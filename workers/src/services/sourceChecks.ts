@@ -52,7 +52,18 @@ export interface SourceSummary {
   listed_only: { total: number; not_seen: number; no_agent: number }
 }
 
+const NO_TOOLS: SourceSummary = {
+  integrations: 0, assets: 0, confirmed: 0, confirmed_percent: null,
+  checks: { not_seen: 0, not_in_register: 0, retired_active: 0, no_agent: 0 },
+  listed_only: { total: 0, not_seen: 0, no_agent: 0 },
+}
+
 export async function sourceSummary(db: DB, tenantId: string | undefined): Promise<SourceSummary> {
+  // Every Inventory and Dashboard load asks: a tenant with no tool connected costs one indexed lookup,
+  // not a count over its assets (the pages hide the tool views when integrations is 0).
+  const [connected] = await db.select({ n: sql<number>`count(*)::int` }).from(integrations)
+    .where(tenantId ? eq(integrations.tenantId, tenantId) : undefined)
+  if (!connected?.n) return NO_TOOLS
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const recScope = tenantId ? eq(sourceRecords.tenantId, tenantId) : undefined
   const [[a], [l], [i]] = await Promise.all([
