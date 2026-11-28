@@ -13,6 +13,8 @@ export interface Env {
   CF_ACCOUNT_ID?: string   // with CF_ANALYTICS_TOKEN: reads performance history (kg/perf.ts)
   CF_ANALYTICS_TOKEN?: string
   PLATFORM_MFA_RESET?: string  // one-time break-glass secret for the Platform Superadmin's MFA
+  INTEGRATION_KEY?: string     // 32 bytes base64: encrypts integrations' API tokens (lib/secretBox.ts)
+  OIDC_SIGNING_KEY?: string    // private RSA JWK: signs the assertions clouds trust (lib/oidcIssuer.ts)
   // ── Vars ──
   APP_ENV: string
   MFA_EXEMPT_USERNAMES?: string
@@ -22,6 +24,7 @@ export interface Env {
   JWT_EXPIRE_MINUTES: string
   FRONTEND_URL: string
   MAIL_FROM?: string       // sender address; with EMAIL, turns email on (services/mailer.ts)
+  OIDC_ISSUER?: string     // this Worker's token issuer URL, <api>/oidc; absent = Azure integrations off
 
   // ── Bindings ──
   REPORTS_BUCKET: R2Bucket

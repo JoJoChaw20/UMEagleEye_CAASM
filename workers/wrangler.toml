@@ -59,6 +59,8 @@ crons = [
 # NVD_API_KEY        — NIST NVD (optional; not used by any job at present)
 # TELEGRAM_BOT_TOKEN — Telegram bot
 # TELEGRAM_CHAT_ID   — Default notification chat
+# INTEGRATION_KEY    — 32 random bytes, base64: encrypts integrations' API tokens (lib/secretBox.ts)
+# OIDC_SIGNING_KEY   — private RSA JWK with a kid: signs what Azure integrations trust (lib/oidcIssuer.ts)
 
 [vars]
 APP_ENV = "production"
@@ -67,6 +69,8 @@ OPENROUTER_MODEL = "deepseek/deepseek-v4-pro"
 SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://umeagleeye.csnet.my"
+# Token issuer Azure integrations trust (lib/oidcIssuer.ts); with the OIDC_SIGNING_KEY secret
+OIDC_ISSUER = "https://umeagleeye-api.syntaxch404.workers.dev/oidc"
 
 [ai]
 binding = "AI"
@@ -120,6 +124,7 @@ OPENROUTER_MODEL = "deepseek/deepseek-v4-pro"
 SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://staging.umeagleeye.pages.dev"
+OIDC_ISSUER = "https://umeagleeye-api-staging.syntaxch404.workers.dev/oidc"
 
 [[env.staging.r2_buckets]]
 binding = "REPORTS_BUCKET"

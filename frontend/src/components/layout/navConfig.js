@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, Bell, FileSearch, Globe, FileText,
-  Settings, Radar, Bot, Building2, Package, Boxes, Users, Share2, Crown, ListChecks, Crosshair, BookOpen, Download, SlidersHorizontal,
+  Settings, Radar, Bot, Building2, Package, Boxes, Users, Share2, Crown, ListChecks, Crosshair, BookOpen, Download, SlidersHorizontal, Plug,
 } from 'lucide-react'
 
 // One source for the sidebar and the command palette. Items are filtered by the same
@@ -54,6 +54,8 @@ export function buildNavSections(can, role) {
   const admin = [
     ...(role === 'superadmin' ? [{ to: '/tenants', icon: Building2, label: 'Tenants', keywords: 'organisations' }] : []),
     ...(role === 'tenant_superadmin' ? [{ to: '/users', icon: Users, label: 'Users', keywords: 'tenant invite roles access actions' }] : []),
+    // Other tools' inventories (Azure, Snipe-IT): connected by the Tenant Superadmin only
+    ...(role === 'tenant_superadmin' ? [{ to: '/integrations', icon: Plug, label: 'Integrations', keywords: 'azure cloud snipe-it asset register connect import sync sources' }] : []),
   ]
   if (admin.length) sections.push({ label: 'Admin', items: admin })
 

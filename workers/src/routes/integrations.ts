@@ -1,0 +1,194 @@
+// Integrations: other tools' inventories (Azure VMs, Snipe-IT) read through their APIs. The Tenant
+// Superadmin connects and manages them for their own tenant; every change is audited. Secrets are
+// write-only: stored encrypted, never sent back (only their last 4 characters).
+import { Hono } from 'hono'
+import { zValidator } from '@hono/zod-validator'
+import { z } from 'zod'
+import { and, count, desc, eq, sql } from 'drizzle-orm'
+import type { Env } from '../types'
+import { authMiddleware, requireTenantSuperadmin } from '../middleware/auth'
+import { getDb } from '../db/client'
+import { audit } from '../services/audit'
+import { assets, integrations, sourceRecords } from '../db/schema'
+import { AZURE_AUDIENCE, tenantSubject } from '../lib/oidcIssuer'
+import { sealSecret, secretHint } from '../lib/secretBox'
+import { azureSettingsError } from '../lib/integrations/azure'
+import { snipeBase, snipeUrlError } from '../lib/integrations/snipeit'
+import { INTEGRATION_KINDS, type IntegrationKind } from '../lib/integrations/types'
+import { fetchRecords, recordState, syncIntegration } from '../services/integrationSync'
+
+const router = new Hono<{ Bindings: Env }>()
+router.use('*', authMiddleware, requireTenantSuperadmin)
+
+type Row = typeof integrations.$inferSelect
+
+const out = (r: Row) => ({
+  integration_id: r.integrationId, kind: r.kind, name: r.name, settings: r.settings,
+  has_secret: !!r.secret, secret_hint: r.secretHint, enabled: r.enabled,
+  last_sync_at: r.lastSyncAt, last_sync_ok: r.lastSyncOk, last_error: r.lastError, last_counts: r.lastCounts,
+  created_at: r.createdAt, updated_at: r.updatedAt,
+})
+
+/** Checks and cleans one kind's settings; the error is for the person filling the form. */
+function cleanSettings(kind: IntegrationKind, raw: Record<string, unknown>): { ok: true; settings: Record<string, string> } | { ok: false; error: string } {
+  if (kind === 'azure') {
+    const s = {
+      directory_id: String(raw['directory_id'] ?? '').trim().toLowerCase(),
+      client_id: String(raw['client_id'] ?? '').trim().toLowerCase(),
+      subscription_id: String(raw['subscription_id'] ?? '').trim().toLowerCase(),
+    }
+    const error = azureSettingsError(s)
+    return error ? { ok: false, error } : { ok: true, settings: s }
+  }
+  const url = String(raw['url'] ?? '').trim()
+  const error = snipeUrlError(url)
+  return error ? { ok: false, error } : { ok: true, settings: { url: snipeBase(url) } }
+}
+
+async function ownIntegration(c: { env: Env; get: (k: 'user') => { tenantId?: string } }, id: string): Promise<Row | null> {
+  const tenantId = c.get('user').tenantId
+  if (!tenantId) return null
+  const [row] = await getDb(c.env.DATABASE_URL).select().from(integrations)
+    .where(and(eq(integrations.integrationId, id), eq(integrations.tenantId, tenantId))).limit(1)
+  return row ?? null
+}
+
+const idParam = z.object({ id: z.string().uuid() })
+
+// The list, and what a customer pastes into Azure's federated credential form.
+router.get('/', async (c) => {
+  const tenantId = c.get('user').tenantId!
+  const db = getDb(c.env.DATABASE_URL)
+  const rows = await db.select().from(integrations).where(eq(integrations.tenantId, tenantId)).orderBy(integrations.createdAt)
+  return c.json({
+    integrations: rows.map(out),
+    azure_trust: c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY
+      ? { issuer: c.env.OIDC_ISSUER, subject: tenantSubject(tenantId), audience: AZURE_AUDIENCE }
+      : null,
+  })
+})
+
+const createSchema = z.object({
+  kind: z.enum(INTEGRATION_KINDS as [IntegrationKind, ...IntegrationKind[]]),
+  name: z.string().trim().min(1).max(100),
+  settings: z.record(z.unknown()),
+  // Snipe-IT's personal access tokens are JWTs of about 1,000 characters
+  secret: z.string().trim().min(8).max(4096).optional(),
+})
+
+router.post('/', zValidator('json', createSchema), async (c) => {
+  const user = c.get('user')
+  const body = c.req.valid('json')
+  const cleaned = cleanSettings(body.kind, body.settings)
+  if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
+  if (body.kind === 'snipeit' && !body.secret) return c.json({ detail: 'Snipe-IT needs an API token' }, 400)
+  if (body.kind === 'azure' && !(c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY)) return c.json({ detail: 'Azure integrations are not set up on this server' }, 400)
+  const db = getDb(c.env.DATABASE_URL)
+  const secret = body.kind === 'snipeit' && body.secret ? await sealSecret(body.secret, c.env.INTEGRATION_KEY) : null
+  const [row] = await db.insert(integrations).values({
+    tenantId: user.tenantId!, kind: body.kind, name: body.name, settings: cleaned.settings,
+    secret, secretHint: secret && body.secret ? secretHint(body.secret) : null, createdBy: user.userId,
+  }).returning()
+  await audit(db, c, { userId: user.userId, tenantId: user.tenantId!, actionType: 'integration.create', targetEntity: row!.integrationId,
+    newState: { kind: body.kind, name: body.name, settings: cleaned.settings } })
+  return c.json(out(row!), 201)
+})
+
+const patchSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  settings: z.record(z.unknown()).optional(),
+  secret: z.string().trim().min(8).max(4096).optional(),
+  enabled: z.boolean().optional(),
+})
+
+router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchema), async (c) => {
+  const user = c.get('user')
+  const row = await ownIntegration(c, c.req.valid('param').id)
+  if (!row) return c.json({ detail: 'Integration not found' }, 404)
+  const body = c.req.valid('json')
+  const set: Partial<typeof integrations.$inferInsert> = { updatedAt: new Date() }
+  if (body.name !== undefined) set.name = body.name
+  if (body.enabled !== undefined) set.enabled = body.enabled
+  if (body.settings) {
+    const cleaned = cleanSettings(row.kind as IntegrationKind, body.settings)
+    if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
+    set.settings = cleaned.settings
+  }
+  if (body.secret && row.kind === 'snipeit') {
+    set.secret = await sealSecret(body.secret, c.env.INTEGRATION_KEY)
+    set.secretHint = secretHint(body.secret)
+  }
+  const db = getDb(c.env.DATABASE_URL)
+  const [updated] = await db.update(integrations).set(set).where(eq(integrations.integrationId, row.integrationId)).returning()
+  await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.update', targetEntity: row.integrationId,
+    previousState: { name: row.name, settings: row.settings, enabled: row.enabled },
+    newState: { name: updated!.name, settings: updated!.settings, enabled: updated!.enabled, secret_changed: !!body.secret } })
+  return c.json(out(updated!))
+})
+
+// Removing a connection deletes its records; assets are never touched.
+router.delete('/:id', zValidator('param', idParam), async (c) => {
+  const user = c.get('user')
+  const row = await ownIntegration(c, c.req.valid('param').id)
+  if (!row) return c.json({ detail: 'Integration not found' }, 404)
+  const db = getDb(c.env.DATABASE_URL)
+  await db.delete(integrations).where(eq(integrations.integrationId, row.integrationId))
+  await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.delete', targetEntity: row.integrationId,
+    previousState: { kind: row.kind, name: row.name, settings: row.settings } })
+  return c.json({ detail: 'Integration removed' })
+})
+
+// Signs in and reads, writes nothing: the first few records, so the person sees it works.
+router.post('/:id/test', zValidator('param', idParam), async (c) => {
+  const row = await ownIntegration(c, c.req.valid('param').id)
+  if (!row) return c.json({ detail: 'Integration not found' }, 404)
+  const r = await fetchRecords(c.env, row, 50)
+  if (!r.ok) return c.json({ ok: false, error: r.error })
+  return c.json({ ok: true, count: r.records.length, sample: r.records.slice(0, 5).map((x) => ({ name: x.name, asset_tag: x.asset_tag, status: x.status, serial: x.serial })) })
+})
+
+// "Sync now": at most once a minute per integration.
+router.post('/:id/sync', zValidator('param', idParam), async (c) => {
+  const user = c.get('user')
+  const row = await ownIntegration(c, c.req.valid('param').id)
+  if (!row) return c.json({ detail: 'Integration not found' }, 404)
+  const key = `integration-sync-now:${row.integrationId}`
+  if (await c.env.KV_CACHE.get(key)) return c.json({ detail: 'This integration was synced less than a minute ago' }, 429)
+  await c.env.KV_CACHE.put(key, '1', { expirationTtl: 60 })
+  const db = getDb(c.env.DATABASE_URL)
+  const summary = await syncIntegration(c.env, db, row.integrationId)
+  await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.sync', targetEntity: row.integrationId, newState: summary })
+  return c.json(summary)
+})
+
+const listSchema = z.object({
+  state: z.enum(['matched', 'unmatched', 'removed']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  page_size: z.coerce.number().int().min(1).max(200).default(50),
+})
+
+router.get('/:id/records', zValidator('param', idParam), zValidator('query', listSchema), async (c) => {
+  const row = await ownIntegration(c, c.req.valid('param').id)
+  if (!row) return c.json({ detail: 'Integration not found' }, 404)
+  const { state, page, page_size } = c.req.valid('query')
+  const db = getDb(c.env.DATABASE_URL)
+  const where = and(eq(sourceRecords.integrationId, row.integrationId), state ? recordState[state] : undefined)
+  const [rows, [total], states] = await Promise.all([
+    db.select({
+      record_id: sourceRecords.recordId, external_id: sourceRecords.externalId, data: sourceRecords.data,
+      asset_id: sourceRecords.assetId, matched_by: sourceRecords.matchedBy, first_seen: sourceRecords.firstSeen,
+      changed_at: sourceRecords.changedAt, removed_at: sourceRecords.removedAt,
+      asset_hostname: assets.hostname, asset_ip: assets.ipAddress,
+    }).from(sourceRecords).leftJoin(assets, eq(assets.assetId, sourceRecords.assetId))
+      .where(where).orderBy(desc(sourceRecords.changedAt)).limit(page_size).offset((page - 1) * page_size),
+    db.select({ n: count() }).from(sourceRecords).where(where),
+    db.select({
+      matched: sql<number>`count(*) filter (where removed_at is null and asset_id is not null)::int`,
+      unmatched: sql<number>`count(*) filter (where removed_at is null and asset_id is null)::int`,
+      removed: sql<number>`count(*) filter (where removed_at is not null)::int`,
+    }).from(sourceRecords).where(eq(sourceRecords.integrationId, row.integrationId)),
+  ])
+  return c.json({ records: rows, total: total?.n ?? 0, page, page_size, states: states[0] })
+})
+
+export default router

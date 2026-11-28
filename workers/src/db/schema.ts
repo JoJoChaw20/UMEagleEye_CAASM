@@ -29,7 +29,10 @@ export const eventTypeEnum = pgEnum('event_type', [
   // one per device and product (lib/serviceIdentity.ts, services/serviceCves.ts)
   'vulnerable_service',
   // A computer below its tenant's security-baseline target: one per device (services/securityBaseline.ts)
-  'security_baseline'
+  'security_baseline',
+  // A device a connected asset register lists as retired / disposed / lost / stolen, still seen on the
+  // network: one per device (services/sourceChecks.ts)
+  'retired_active'
 ])
 // Alert triage lifecycle. open/in_progress count as "open" everywhere
 // (see lib/eventStatus.ts); the other three close the alert.
@@ -764,4 +767,50 @@ export const scanResults = pgTable('scan_results', {
   // Every agent poll looks up its jobs (services/pendingJobs.ts); the nightly purge reads by age.
   index('idx_scans_agent_jobs').on(t.agentId, t.scanType, t.status),
   index('idx_scans_started').on(t.startedAt),
+])
+
+// ─── Integrations: other tools' inventories, read through their APIs ──
+// One row per connection a tenant makes (Azure VMs, Snipe-IT; lib/integrations/). Read-only: nothing
+// is ever written back. Azure signs in with a token UMEagleEye signs itself (lib/oidcIssuer.ts), so it
+// keeps no secret; a tool that needs one (Snipe-IT's API token) has it AES-GCM encrypted
+// (lib/secretBox.ts) and never sent back to the browser.
+export const integrations = pgTable('integrations', {
+  integrationId: uuid('integration_id').primaryKey().default(newUuid()),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  kind: varchar('kind', { length: 32 }).notNull(),              // 'azure' | 'snipeit'
+  name: varchar('name', { length: 100 }).notNull(),
+  // Non-secret connection settings: azure {directory_id, client_id, subscription_id}, snipeit {url}
+  settings: jsonb('settings').notNull().default({}),
+  secret: text('secret'),
+  secretHint: varchar('secret_hint', { length: 8 }),            // last 4 characters, for the page
+  enabled: boolean('enabled').notNull().default(true),
+  lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
+  lastSyncOk: boolean('last_sync_ok'),
+  lastError: text('last_error'),
+  // {records, matched, added, changed, removed} of the last sync
+  lastCounts: jsonb('last_counts'),
+  createdBy: uuid('created_by').references(() => users.userId, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(now()),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(now()),
+}, (t) => [index('idx_integrations_tenant').on(t.tenantId)])
+
+// One row per record an integration returned (lib/integrations/types.ts SourceRecord), kept apart
+// from the asset so each source's view can be compared with what UMEagleEye sees. A record no asset
+// matches is not made into an asset (it shows as "listed only"), so no score or count changes.
+// removed_at: the tool stopped listing it; the row is deleted 30 days later (services/integrationSync.ts).
+export const sourceRecords = pgTable('source_records', {
+  recordId: uuid('record_id').primaryKey().default(newUuid()),
+  integrationId: uuid('integration_id').notNull().references(() => integrations.integrationId, { onDelete: 'cascade' }),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  externalId: varchar('external_id', { length: 255 }).notNull(),
+  data: jsonb('data').notNull(),
+  hash: varchar('hash', { length: 64 }).notNull(),
+  assetId: uuid('asset_id').references(() => assets.assetId, { onDelete: 'set null' }),
+  matchedBy: varchar('matched_by', { length: 16 }),             // hardware_uuid | serial | mac
+  firstSeen: timestamp('first_seen', { withTimezone: true }).notNull().default(now()),
+  changedAt: timestamp('changed_at', { withTimezone: true }).notNull().default(now()),
+  removedAt: timestamp('removed_at', { withTimezone: true }),
+}, (t) => [
+  uniqueIndex('idx_source_records_external').on(t.integrationId, t.externalId),
+  index('idx_source_records_asset').on(t.tenantId, t.assetId),
 ])

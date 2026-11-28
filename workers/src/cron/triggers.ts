@@ -8,6 +8,7 @@ import { CTI_INGEST_LOCK } from '../services/cti'
 import { runAlertHygiene } from '../services/alertHygiene'
 import { rescoreAssets } from '../lib/rescore'
 import { refreshTenantBaselines } from '../services/securityBaseline'
+import { syncAllIntegrations } from '../services/integrationSync'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { runKgSyncJob, signalKgSyncSafe } from '../kg/sync'
 import { kgQuery } from '../kg/store'
@@ -109,6 +110,11 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
             alerts += await refreshCveAlertScores(db, { tenantId: id })
           }
           return `${changed} criticality score(s) changed, ${alerts} CVE alert risk score(s) updated`
+        })
+        // Integrations (services/integrationSync.ts): each tool's records read again, differences written.
+        await step(env, 'integration-sync', async () => {
+          const r = await syncAllIntegrations(env, db)
+          return `${r.synced} integration(s) synced, ${r.failed} failed`
         })
         // Security baseline (services/securityBaseline.ts): re-judged from each computer's stored
         // inventory ("OS still supported" depends on today's date), then the Below baseline alerts.

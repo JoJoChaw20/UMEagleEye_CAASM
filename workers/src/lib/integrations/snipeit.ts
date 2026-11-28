@@ -1,0 +1,109 @@
+// Snipe-IT (open-source asset register), read through its REST API (/api/v1/hardware, Bearer token).
+// Status comes from the status label: archived → retired, a label naming lost / stolen → lost,
+// undeployable → inactive, the rest → active. A MAC comes from any custom field whose name says MAC.
+// Pure parsing (toRecord, snipeStatus, categoryType) is tested in snipeit.test.ts.
+import { normalizeMac } from '../mac'
+import { emptyRecord, readCapped, str, type FetchResult, type RecordDeviceType, type RecordStatus, type SourceRecord, MAX_RECORDS } from './types'
+
+export interface SnipeSettings { url: string }
+
+const PAGE = 500
+
+/** https only, a host name (not an IP literal, not localhost / .local / .internal); else the reason. */
+export function snipeUrlError(raw: string): string | null {
+  let u: URL
+  try { u = new URL(raw) } catch { return 'Not a valid URL' }
+  if (u.protocol !== 'https:') return 'The URL must start with https://'
+  const host = u.hostname.toLowerCase()
+  if (/^[\d.]+$/.test(host) || host.includes(':') || host.startsWith('[')) return 'Use a host name, not an IP address'
+  if (host === 'localhost' || /\.(local|localhost|internal|lan|home|corp)$/.test(host) || !host.includes('.')) {
+    return 'The address must be reachable from the internet (a server inside your network needs the network agent, not yet available)'
+  }
+  if (u.username || u.password) return 'Do not put a user name or password in the URL'
+  return null
+}
+
+export const snipeBase = (raw: string): string => {
+  const u = new URL(raw)
+  return `${u.origin}${u.pathname.replace(/\/+$/, '').replace(/\/api\/v1$/, '')}`
+}
+
+type Row = Record<string, unknown>
+const obj = (v: unknown): Row => (v && typeof v === 'object' && !Array.isArray(v) ? v as Row : {})
+
+export function snipeStatus(label: Row): RecordStatus | null {
+  const name = String(label['name'] ?? '').toLowerCase()
+  const meta = String(label['status_meta'] ?? label['status_type'] ?? '').toLowerCase()
+  if (/\b(lost|stolen|missing)\b/.test(name)) return 'lost'
+  if (meta === 'archived' || /\b(retired|disposed|scrapped|decommissioned)\b/.test(name)) return 'retired'
+  if (meta === 'undeployable') return 'inactive'
+  if (meta || name) return 'active'
+  return null
+}
+
+export function categoryType(category: string | null): RecordDeviceType | null {
+  const c = (category ?? '').toLowerCase()
+  if (!c) return null
+  if (/laptop|desktop|notebook|workstation|computer|\bpc\b|macbook|imac/.test(c)) return 'workstation'
+  if (/phone|mobile|tablet|ipad/.test(c)) return 'mobile'
+  if (/server/.test(c)) return 'server'
+  if (/switch|router|firewall|access point|network|\bap\b/.test(c)) return 'network'
+  if (/printer|display|monitor|camera|tv|projector|iot|sensor/.test(c)) return 'iot'
+  return 'unknown'
+}
+
+export function toRecord(row: Row, base: string): SourceRecord {
+  const r = emptyRecord(String(row['id']))
+  r.name = str(row['name'])
+  r.serial = str(row['serial'], 128)
+  r.asset_tag = str(row['asset_tag'])
+  r.model = str(obj(row['model'])['name'])
+  r.manufacturer = str(obj(row['manufacturer'])['name'])
+  r.device_type = categoryType(str(obj(row['category'])['name']))
+  const label = obj(row['status_label'])
+  r.status = snipeStatus(label)
+  r.status_label = str(label['name'])
+  const user = obj(row['assigned_to'])
+  r.owner = user['type'] === 'user' || user['email'] || user['username']
+    ? [str(user['name']), str(user['email'])].filter(Boolean).join(' · ') || str(user['username'])
+    : null
+  r.location = str(obj(row['location'])['name']) ?? str(obj(row['rtd_location'])['name'])
+  const macs = new Set<string>()
+  for (const [field, v] of Object.entries(obj(row['custom_fields']))) {
+    if (!/mac/i.test(field)) continue
+    const m = normalizeMac(String(obj(v)['value'] ?? ''))
+    if (m) macs.add(m)
+  }
+  r.macs = [...macs]
+  r.last_seen_external = str(obj(row['last_checkin'])['datetime']) ?? str(obj(row['updated_at'])['datetime'])
+  r.url = `${base}/hardware/${r.external_id}`
+  return r
+}
+
+export async function fetchSnipe(settings: SnipeSettings, token: string, limit = MAX_RECORDS): Promise<FetchResult> {
+  const urlError = snipeUrlError(settings.url)
+  if (urlError) return { ok: false, error: urlError }
+  const base = snipeBase(settings.url)
+  const records: SourceRecord[] = []
+  for (let offset = 0; offset < limit; offset += PAGE) {
+    let res: Response
+    try {
+      res = await fetch(`${base}/api/v1/hardware?limit=${PAGE}&offset=${offset}&sort=id&order=asc`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, redirect: 'manual',
+      })
+    } catch (err) {
+      return { ok: false, error: `Snipe-IT could not be reached: ${String(err).slice(0, 200)}` }
+    }
+    if (res.status === 401 || res.status === 403) return { ok: false, error: 'Snipe-IT refused the API token (check it and its permissions)' }
+    if (res.status >= 300 && res.status < 400) return { ok: false, error: 'Snipe-IT answered with a redirect: check the URL' }
+    const text = await readCapped(res)
+    if (!res.ok) return { ok: false, error: `Snipe-IT answered ${res.status}` }
+    let j: { total?: number; rows?: Row[]; status?: string; messages?: unknown }
+    try { j = JSON.parse(text) } catch { return { ok: false, error: 'Snipe-IT did not answer with JSON: check the URL' } }
+    if (j.status === 'error') return { ok: false, error: `Snipe-IT: ${String(j.messages ?? 'error').slice(0, 200)}` }
+    const rows = j.rows ?? []
+    records.push(...rows.filter((row) => row['id'] != null).map((row) => toRecord(row, base)))
+    if (rows.length < PAGE || records.length >= (j.total ?? 0)) break
+  }
+  return { ok: true, records: records.slice(0, limit) }
+}

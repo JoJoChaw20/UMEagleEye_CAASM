@@ -19,6 +19,7 @@ import AgentsPage from './pages/AgentsPage'
 import TenantsPage from './pages/TenantsPage'
 import TenantSettingsPage from './pages/TenantSettingsPage'
 import OwnershipPage from './pages/OwnershipPage'
+import IntegrationsPage from './pages/IntegrationsPage'
 import { useEffect } from 'react'
 import { useChatbot } from './context/ChatbotContext'
 import { useAuth } from './context/AuthContext'
@@ -133,6 +134,7 @@ export default function App() {
         {/* ADMIN */}
         <Route path="tenants" element={<ProtectedRoute check={isPlatformSuperadmin}><TenantsPage /></ProtectedRoute>} />
         <Route path="users"   element={<ProtectedRoute check={isTenantSuperadmin}><TenantSettingsPage /></ProtectedRoute>} />
+        <Route path="integrations" element={<ProtectedRoute check={isTenantSuperadmin}><IntegrationsPage /></ProtectedRoute>} />
       </Route>
     </Routes>
   )

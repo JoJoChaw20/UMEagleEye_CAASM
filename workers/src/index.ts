@@ -27,6 +27,8 @@ import mcpRoutes from './routes/mcp'
 import dashboardRoutes from './routes/dashboard'
 import sbomRoutes from './routes/sbom'
 import sightingRoutes from './routes/sightings'
+import integrationRoutes from './routes/integrations'
+import { discoveryDocument, publicJwks } from './lib/oidcIssuer'
 
 import { handleQueue } from './queues/consumer'
 import { shouldSignalKg, signalKgSyncSafe } from './kg/sync'
@@ -72,6 +74,18 @@ app.use('*', async (c, next) => {
 app.get('/', (c) => c.json({ status: 'ok', service: 'UMEagleEye API', version: '2.0.0' }))
 app.get('/health', (c) => c.json({ status: 'healthy', timestamp: new Date().toISOString() }))
 
+// ── Token issuer (lib/oidcIssuer.ts): public, read by Microsoft when an Azure integration signs in ──
+app.get('/oidc/.well-known/openid-configuration', (c) => {
+  if (!c.env.OIDC_ISSUER || !c.env.OIDC_SIGNING_KEY) return c.json({ detail: 'Route not found' }, 404)
+  c.header('Cache-Control', 'public, max-age=3600')
+  return c.json(discoveryDocument(c.env.OIDC_ISSUER))
+})
+app.get('/oidc/jwks', (c) => {
+  if (!c.env.OIDC_ISSUER || !c.env.OIDC_SIGNING_KEY) return c.json({ detail: 'Route not found' }, 404)
+  c.header('Cache-Control', 'public, max-age=3600')
+  return c.json(publicJwks(c.env.OIDC_SIGNING_KEY))
+})
+
 // ── API v1 routes ─────────────────────────────────────────────────
 const api = new Hono<{ Bindings: Env }>()
 
@@ -97,6 +111,7 @@ api.route('/chatbot', chatbotRoutes)
 api.route('/mcp', mcpRoutes)
 api.route('/sboms', sbomRoutes)
 api.route('/sightings', sightingRoutes)
+api.route('/integrations', integrationRoutes)
 api.route('/dashboard', dashboardRoutes)
 
 app.route('/api/v1', api)
