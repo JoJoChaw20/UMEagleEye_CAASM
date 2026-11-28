@@ -68,6 +68,16 @@ test('a hardware row from /api/v1/hardware becomes a record', () => {
   assert.equal(r.url, 'https://assets.example.com/hardware/17')
 })
 
+test('Snipe-IT\'s HTML-escaped text is stored as plain text', () => {
+  const r = toRecord({ id: 3, model: { name: 'Macbook Pro 13&quot;' }, manufacturer: { name: 'Dell &amp; Co' }, location: { name: 'O&#039;Brien&#x27;s lab' },
+    status_label: { name: 'Lost&#47;Stolen', status_meta: 'archived' } }, 'https://a.example.com')
+  assert.equal(r.model, 'Macbook Pro 13"')
+  assert.equal(r.manufacturer, 'Dell & Co')
+  assert.equal(r.location, "O'Brien's lab")
+  assert.equal(r.status_label, 'Lost/Stolen')
+  assert.equal(r.status, 'lost')
+})
+
 test('an unassigned asset has no owner; an asset assigned to a location is not a person', () => {
   assert.equal(toRecord({ id: 1, assigned_to: null }, 'https://a.example.com').owner, null)
   assert.equal(toRecord({ id: 2, assigned_to: { id: 3, name: 'Store room', type: 'location' } }, 'https://a.example.com').owner, null)

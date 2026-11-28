@@ -50,6 +50,7 @@ export function alertWhat(alertType: string, d: Record<string, unknown>): string
   if (alertType === 'os_patch_missing' && d.platform === 'linux') return short(`${d.updates ?? '?'} Linux security update(s) waiting`)
   if (alertType === 'os_patch_missing') return short(`missing Windows update${kbLabel(d.kb) ? ` ${kbLabel(d.kb)}` : 's'}`)
   if (alertType === 'security_baseline') return short(`security baseline ${d.percent ?? '?'}% (target ${d.target ?? '?'}%), ${d.failed ?? '?'} checks failed`)
+  if (alertType === 'retired_active') return short(`${d.tool ?? 'a connected tool'} lists it as ${d.status_label ?? d.status ?? 'retired'}, yet it is still on the network`)
   return short(alertType.replace(/_/g, ' '))
 }
 

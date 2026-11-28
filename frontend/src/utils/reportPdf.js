@@ -33,7 +33,7 @@ const OS_NAME = { windows: 'Windows', linux: 'Linux', macos: 'macOS' }
 const ALERT_TYPE = {
   cve_detected: 'Vulnerable package', vulnerable_service: 'Vulnerable service', os_patch_missing: 'Missing OS updates',
   exposure: 'Exposure', cti_match: 'Threat-intel match', port_opened: 'New open port', new_device: 'New device',
-  config_change: 'Configuration change', software_change: 'Software change', security_baseline: 'Below security baseline',
+  config_change: 'Configuration change', software_change: 'Software change', security_baseline: 'Below security baseline', retired_active: 'Retired but active',
 }
 
 const safe = (s) => String(s ?? '')

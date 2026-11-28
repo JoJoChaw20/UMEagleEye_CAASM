@@ -1,0 +1,176 @@
+// The cross-checks of lib/sourceChecks.ts in SQL (Inventory filters and the dashboard counts use the
+// same fragments, so a count equals the list it opens), the records a device is linked to, the
+// listed-only records, and the Retired but active alerts.
+// Column names inside sub-selects are written out ("assets"."asset_id"): in a one-table select Drizzle
+// renders ${assets.assetId} bare, which would bind to the sub-select's own table.
+import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import type { DB } from '../db/client'
+import { assets, events, integrations, sourceRecords } from '../db/schema'
+import { OPEN_STATUSES } from '../lib/eventStatus'
+import {
+  COMPUTER_TYPES, NOT_SEEN_DAYS, REGISTER_DEVICE_TYPES, REGISTER_KINDS, RETIRED_STATUSES, SEEN_RECENT_DAYS,
+  confirmedPercent, lastSeenOf, planRetiredAlert, type LinkedRecord, type SourceCheck,
+} from '../lib/sourceChecks'
+
+const list = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '))   // constants only
+const LAST_SEEN = sql.raw(`GREATEST("assets"."last_scanned", "assets"."inventory_collected_at")`)
+const RECORD = (extra = '') => sql.raw(`EXISTS (SELECT 1 FROM source_records sr WHERE sr.asset_id = "assets"."asset_id" AND sr.removed_at IS NULL${extra})`)
+const ACTIVE = ` AND COALESCE(sr.data->>'status', 'active') = 'active'`
+
+/** A WHERE fragment on assets for one check. */
+export function sourceCheckSql(check: SourceCheck): SQL {
+  switch (check) {
+    case 'confirmed':
+      return RECORD()
+    case 'retired_active':
+      return sql`${RECORD(` AND sr.data->>'status' IN (${RETIRED_STATUSES.map((s) => `'${s}'`).join(', ')})`)}
+        AND ${LAST_SEEN} >= now() - make_interval(days => ${SEEN_RECENT_DAYS})`
+    case 'not_in_register':
+      return sql`"assets"."device_type" IN (${list(REGISTER_DEVICE_TYPES)}) AND NOT ${RECORD()}
+        AND EXISTS (SELECT 1 FROM integrations i WHERE i.tenant_id = "assets"."tenant_id" AND i.enabled AND i.last_sync_ok
+                    AND i.kind IN (${list(REGISTER_KINDS)}))`
+    case 'no_agent':
+      return sql`"assets"."device_type" IN (${list(COMPUTER_TYPES)}) AND "assets"."endpoint_inventory" IS NULL AND ${RECORD(ACTIVE)}`
+    case 'not_seen':
+      return sql`${RECORD(ACTIVE)} AND (${LAST_SEEN} IS NULL OR ${LAST_SEEN} < now() - make_interval(days => ${NOT_SEEN_DAYS}))`
+  }
+}
+
+// Listed only: records no asset matches, still in the tool. Of those, "not seen" = in use per the tool;
+// "no agent" = in use and a computer.
+const LISTED = sql`${sourceRecords.removedAt} IS NULL AND ${sourceRecords.assetId} IS NULL`
+const LISTED_ACTIVE = sql`COALESCE(${sourceRecords.data}->>'status', 'active') = 'active'`
+const LISTED_COMPUTER = sql`${sourceRecords.data}->>'device_type' IN (${list(COMPUTER_TYPES)})`
+
+export interface SourceSummary {
+  integrations: number
+  /** All assets, those a tool also lists, and the share (null without assets) */
+  assets: number
+  confirmed: number
+  confirmed_percent: number | null
+  checks: Record<Exclude<SourceCheck, 'confirmed'>, number>
+  listed_only: { total: number; not_seen: number; no_agent: number }
+}
+
+export async function sourceSummary(db: DB, tenantId: string | undefined): Promise<SourceSummary> {
+  const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
+  const recScope = tenantId ? eq(sourceRecords.tenantId, tenantId) : undefined
+  const [[a], [l], [i]] = await Promise.all([
+    db.select({
+      total: sql<number>`count(*)::int`,
+      confirmed: sql<number>`count(*) filter (where ${sourceCheckSql('confirmed')})::int`,
+      not_seen: sql<number>`count(*) filter (where ${sourceCheckSql('not_seen')})::int`,
+      not_in_register: sql<number>`count(*) filter (where ${sourceCheckSql('not_in_register')})::int`,
+      retired_active: sql<number>`count(*) filter (where ${sourceCheckSql('retired_active')})::int`,
+      no_agent: sql<number>`count(*) filter (where ${sourceCheckSql('no_agent')})::int`,
+    }).from(assets).where(scope),
+    db.select({
+      total: sql<number>`count(*)::int`,
+      not_seen: sql<number>`count(*) filter (where ${LISTED_ACTIVE})::int`,
+      no_agent: sql<number>`count(*) filter (where ${LISTED_ACTIVE} AND ${LISTED_COMPUTER})::int`,
+    }).from(sourceRecords).where(and(LISTED, recScope)),
+    db.select({ n: sql<number>`count(*)::int` }).from(integrations).where(tenantId ? eq(integrations.tenantId, tenantId) : undefined),
+  ])
+  return {
+    integrations: i?.n ?? 0,
+    assets: a?.total ?? 0,
+    confirmed: a?.confirmed ?? 0,
+    confirmed_percent: confirmedPercent(a?.confirmed ?? 0, a?.total ?? 0),
+    checks: { not_seen: a?.not_seen ?? 0, not_in_register: a?.not_in_register ?? 0, retired_active: a?.retired_active ?? 0, no_agent: a?.no_agent ?? 0 },
+    listed_only: { total: l?.total ?? 0, not_seen: l?.not_seen ?? 0, no_agent: l?.no_agent ?? 0 },
+  }
+}
+
+/** The tools' records linked to these assets (current ones), for chips, the asset page and the alerts. */
+export async function linkedRecords(db: DB, assetIds: string[]): Promise<Map<string, (LinkedRecord & { data: unknown; matchedBy: string | null; changedAt: Date })[]>> {
+  const out = new Map<string, (LinkedRecord & { data: unknown; matchedBy: string | null; changedAt: Date })[]>()
+  if (!assetIds.length) return out
+  const rows = await db.select({
+    assetId: sourceRecords.assetId, recordId: sourceRecords.recordId, externalId: sourceRecords.externalId, data: sourceRecords.data,
+    matchedBy: sourceRecords.matchedBy, changedAt: sourceRecords.changedAt,
+    integrationId: integrations.integrationId, integrationName: integrations.name, kind: integrations.kind,
+  }).from(sourceRecords).innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
+    .where(and(inArray(sourceRecords.assetId, assetIds), isNull(sourceRecords.removedAt)))
+  for (const r of rows) {
+    const d = (r.data ?? {}) as Record<string, unknown>
+    const s = (k: string) => (typeof d[k] === 'string' ? d[k] as string : null)
+    const item = {
+      recordId: r.recordId, externalId: r.externalId, integrationId: r.integrationId, integrationName: r.integrationName, kind: r.kind,
+      status: s('status'), statusLabel: s('status_label'), name: s('name'), assetTag: s('asset_tag'), owner: s('owner'), url: s('url'),
+      data: r.data, matchedBy: r.matchedBy, changedAt: r.changedAt,
+    }
+    out.set(r.assetId!, [...(out.get(r.assetId!) ?? []), item])
+  }
+  return out
+}
+
+/** Chips for a page of the Inventory: per asset, the tools listing it. */
+export async function sourceChips(db: DB, assetIds: string[]) {
+  const linked = await linkedRecords(db, assetIds)
+  return new Map([...linked].map(([id, recs]) => [id, recs.map((r) => ({
+    integration_id: r.integrationId, name: r.integrationName, kind: r.kind, status: r.status, status_label: r.statusLabel,
+  }))]))
+}
+
+export async function listedOnly(db: DB, tenantId: string | undefined, opts: { check?: 'not_seen' | 'no_agent'; search?: string; page: number; limit: number }) {
+  const conds = [LISTED, tenantId ? eq(sourceRecords.tenantId, tenantId) : undefined]
+  if (opts.check === 'not_seen') conds.push(LISTED_ACTIVE)
+  if (opts.check === 'no_agent') conds.push(sql`${LISTED_ACTIVE} AND ${LISTED_COMPUTER}`)
+  if (opts.search) {
+    const like = `%${opts.search}%`
+    conds.push(sql`(${sourceRecords.data}->>'name' ILIKE ${like} OR ${sourceRecords.data}->>'serial' ILIKE ${like}
+      OR ${sourceRecords.data}->>'asset_tag' ILIKE ${like} OR ${sourceRecords.data}->>'owner' ILIKE ${like}
+      OR ${sourceRecords.data}::text ILIKE ${like})`)
+  }
+  const where = and(...conds)
+  const [rows, [total]] = await Promise.all([
+    db.select({
+      record_id: sourceRecords.recordId, external_id: sourceRecords.externalId, data: sourceRecords.data,
+      first_seen: sourceRecords.firstSeen, changed_at: sourceRecords.changedAt,
+      integration_id: integrations.integrationId, integration_name: integrations.name, kind: integrations.kind,
+    }).from(sourceRecords).innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
+      .where(where).orderBy(integrations.name, sql`${sourceRecords.data}->>'name' NULLS LAST`, sourceRecords.externalId)
+      .limit(opts.limit).offset((opts.page - 1) * opts.limit),
+    db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords).where(where),
+  ])
+  return { total: total?.n ?? 0, items: rows }
+}
+
+export interface RetiredAlertCounts { opened: number; updated: number; resolved: number; suppressed: number }
+
+/** Open, update or resolve the Retired but active alerts of a tenant (after each sync, and nightly with it). */
+export async function syncRetiredAlerts(db: DB, tenantId: string, now = new Date()): Promise<RetiredAlertCounts> {
+  const counts: RetiredAlertCounts = { opened: 0, updated: 0, resolved: 0, suppressed: 0 }
+  // Devices a tool lists as retired / lost, and devices with an alert of this kind (open or closed)
+  const flagged = await db.selectDistinct({ assetId: sourceRecords.assetId }).from(sourceRecords)
+    .where(and(eq(sourceRecords.tenantId, tenantId), isNull(sourceRecords.removedAt),
+      sql`${sourceRecords.assetId} IS NOT NULL AND ${sourceRecords.data}->>'status' IN (${list(RETIRED_STATUSES)})`))
+  const alerted = await db.selectDistinct({ assetId: events.assetId }).from(events).innerJoin(assets, eq(assets.assetId, events.assetId))
+    .where(and(eq(events.eventType, 'retired_active'), eq(assets.tenantId, tenantId), inArray(events.status, OPEN_STATUSES)))
+  const ids = [...new Set([...flagged.map((r) => r.assetId!), ...alerted.map((r) => r.assetId)])]
+  if (!ids.length) return counts
+  const [seenRows, linked, alerts] = await Promise.all([
+    db.select({ assetId: assets.assetId, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt }).from(assets).where(inArray(assets.assetId, ids)),
+    linkedRecords(db, ids),
+    db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details }).from(events)
+      .where(and(eq(events.eventType, 'retired_active'), inArray(events.assetId, ids))).orderBy(desc(events.updatedAt)),
+  ])
+  const stmts: unknown[] = []
+  for (const row of seenRows) {
+    const mine = alerts.filter((a) => a.assetId === row.assetId)
+    const open = mine.find((a) => OPEN_STATUSES.includes(a.status)) ?? null
+    const plan = planRetiredAlert(linked.get(row.assetId) ?? [], lastSeenOf(row.lastScanned, row.inventoryAt), now, open, open ? null : mine[0] ?? null)
+    if (plan.kind === 'open') {
+      stmts.push(db.insert(events).values({ assetId: row.assetId, eventType: 'retired_active', severity: 'high', details: plan.details, firstSeen: now, lastSeen: now }))
+      counts.opened++
+    } else if (plan.kind === 'update') {
+      stmts.push(db.update(events).set({ details: plan.details, lastSeen: now, updatedAt: now }).where(eq(events.eventId, plan.eventId)))
+      counts.updated++
+    } else if (plan.kind === 'resolve') {
+      stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now, resolutionNote: plan.note }).where(eq(events.eventId, plan.eventId)))
+      counts.resolved++
+    } else if (plan.kind === 'suppressed') counts.suppressed++
+  }
+  for (let i = 0; i < stmts.length; i += 100) await db.batch(stmts.slice(i, i + 100) as unknown as Parameters<typeof db.batch>[0])
+  return counts
+}

@@ -28,6 +28,8 @@ import { planMerge, type MergeAsset, type MergeOp, type MergeRelated } from '../
 import { buildBaseline, buildManualBaseline, extractPorts, extractOsVersion, mergeBaselineFields, type AssetBaseline } from '../services/drift'
 import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from '../services/agentPolicy'
+import { SOURCE_CHECKS, type SourceCheck } from '../lib/sourceChecks'
+import { sourceCheckSql, sourceChips } from '../services/sourceChecks'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -251,6 +253,12 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
         ELSE ${assets.postureChecks} @> '[{"state":"bad"}]'::jsonb END`)
     }
 
+    // Cross-checks with connected tools (services/sourceChecks.ts): the same SQL as the dashboard counts.
+    const sourceCheck = c.req.query('source_check')
+    if (sourceCheck && (SOURCE_CHECKS as readonly string[]).includes(sourceCheck)) {
+      conditions.push(sourceCheckSql(sourceCheck as SourceCheck))
+    }
+
     // My Assets membership filter (new canonical param).
     if (inMyAssetsParam === 'true') conditions.push(eq(assets.inMyAssets, true))
     else if (inMyAssetsParam === 'false') conditions.push(eq(assets.inMyAssets, false))
@@ -301,14 +309,18 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
       }
     }
 
+    // The connected tools listing each asset of the page (one query; empty without integrations)
+    const chips = await sourceChips(db, pageIds)
+
     const items = rows.map(r => {
       const rowsForAsset = addrByAsset.get(r.assetId) ?? []
       const addressCount = rowsForAsset.length
+      const sources = chips.get(r.assetId) ?? []
       if (search) {
         const { matches, matchedAddressCount } = computeMatches(r as MatchAsset, rowsForAsset, search)
-        return { ...r, addressCount, matches, matchedAddressCount }
+        return { ...r, addressCount, matches, matchedAddressCount, sources }
       }
-      return { ...r, addressCount, matches: [], matchedAddressCount: 0 }
+      return { ...r, addressCount, matches: [], matchedAddressCount: 0, sources }
     })
 
     // Within the returned page, current-field matches before history-only (ties keep

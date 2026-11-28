@@ -31,6 +31,18 @@ export const snipeBase = (raw: string): string => {
 type Row = Record<string, unknown>
 const obj = (v: unknown): Row => (v && typeof v === 'object' && !Array.isArray(v) ? v as Row : {})
 
+// Snipe-IT's API returns text HTML-escaped (Macbook Pro 13&quot;): stored as the plain text.
+const ENTITIES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' }
+export const unescapeHtml = (s: string): string =>
+  s.replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] === '#') {
+      const code = e[1]?.toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m
+    }
+    return ENTITIES[e.toLowerCase()] ?? m
+  })
+const text = (v: unknown, max = 255): string | null => str(v == null ? v : unescapeHtml(String(v)), max)
+
 export function snipeStatus(label: Row): RecordStatus | null {
   const name = String(label['name'] ?? '').toLowerCase()
   const meta = String(label['status_meta'] ?? label['status_type'] ?? '').toLowerCase()
@@ -54,20 +66,20 @@ export function categoryType(category: string | null): RecordDeviceType | null {
 
 export function toRecord(row: Row, base: string): SourceRecord {
   const r = emptyRecord(String(row['id']))
-  r.name = str(row['name'])
-  r.serial = str(row['serial'], 128)
-  r.asset_tag = str(row['asset_tag'])
-  r.model = str(obj(row['model'])['name'])
-  r.manufacturer = str(obj(row['manufacturer'])['name'])
-  r.device_type = categoryType(str(obj(row['category'])['name']))
+  r.name = text(row['name'])
+  r.serial = text(row['serial'], 128)
+  r.asset_tag = text(row['asset_tag'])
+  r.model = text(obj(row['model'])['name'])
+  r.manufacturer = text(obj(row['manufacturer'])['name'])
+  r.device_type = categoryType(text(obj(row['category'])['name']))
   const label = obj(row['status_label'])
-  r.status = snipeStatus(label)
-  r.status_label = str(label['name'])
+  r.status = snipeStatus({ ...label, name: text(label['name']) })
+  r.status_label = text(label['name'])
   const user = obj(row['assigned_to'])
   r.owner = user['type'] === 'user' || user['email'] || user['username']
-    ? [str(user['name']), str(user['email'])].filter(Boolean).join(' · ') || str(user['username'])
+    ? [text(user['name']), text(user['email'])].filter(Boolean).join(' · ') || text(user['username'])
     : null
-  r.location = str(obj(row['location'])['name']) ?? str(obj(row['rtd_location'])['name'])
+  r.location = text(obj(row['location'])['name']) ?? text(obj(row['rtd_location'])['name'])
   const macs = new Set<string>()
   for (const [field, v] of Object.entries(obj(row['custom_fields']))) {
     if (!/mac/i.test(field)) continue

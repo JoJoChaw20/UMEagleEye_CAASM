@@ -35,6 +35,16 @@ function chain(e) {
         rule: 'R1 · A package with a known vulnerability (Grype matched it against its vulnerability database)',
       }
     }
+    case 'retired_active': {
+      return {
+        evidence: `${where} was seen on the network ${d.last_seen ? `on ${new Date(d.last_seen).toLocaleString()}` : 'recently'} by UMEagleEye's agents or scans`,
+        knowledge: [
+          `${d.tool ?? 'A connected asset register'} lists it as ${d.status_label ?? d.status}${d.record_name ? ` (record "${d.record_name}"${d.asset_tag ? `, asset tag ${d.asset_tag}` : ''})` : ''}${d.owner ? `, assigned to ${d.owner}` : ''}`,
+          'The register record and the device were matched by hardware ID, serial number or MAC address, never by name alone',
+        ],
+        rule: 'R12 · A device a connected asset register lists as retired, disposed of, lost or stolen, seen on the network in the last 7 days',
+      }
+    }
     case 'security_baseline': {
       const failed = d.failed_checks ?? []
       return {

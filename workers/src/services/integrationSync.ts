@@ -15,6 +15,7 @@ import { addToIndex, emptyIndex, matchRecord, type MatchIndex } from '../lib/sou
 import { fetchAzure, type AzureSettings } from '../lib/integrations/azure'
 import { fetchSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
+import { syncRetiredAlerts, type RetiredAlertCounts } from './sourceChecks'
 
 export const REMOVED_KEEP_DAYS = 30
 const LOCK_SECONDS = 300
@@ -67,7 +68,10 @@ async function sha256(text: string): Promise<string> {
 /** Same record, same text: lists sorted so a tool returning them in another order is not a change. */
 const canonical = (r: SourceRecord): SourceRecord => ({ ...r, macs: [...r.macs].sort(), ips: [...r.ips].sort() })
 
-export interface SyncSummary { ok: boolean; error?: string; records: number; matched: number; added: number; changed: number; removed: number; purged: number }
+export interface SyncSummary {
+  ok: boolean; error?: string; records: number; matched: number; added: number; changed: number; removed: number; purged: number
+  alerts?: RetiredAlertCounts
+}
 
 export async function syncIntegration(env: Env, db: DB, integrationId: string): Promise<SyncSummary> {
   const empty = { records: 0, matched: 0, added: 0, changed: 0, removed: 0, purged: 0 }
@@ -132,7 +136,9 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
     const counts = { records: records.size, matched, added: inserts.length, changed, removed: goneIds.length }
     await db.update(integrations).set({ lastSyncAt: now, lastSyncOk: true, lastError: null, lastCounts: counts, updatedAt: now })
       .where(eq(integrations.integrationId, integrationId))
-    return { ok: true, ...counts, purged: purged.length }
+    // A record now says retired / lost (or no longer does): the device's alert follows at once.
+    const alerts = await syncRetiredAlerts(db, row.tenantId, now)
+    return { ok: true, ...counts, purged: purged.length, alerts }
   } finally {
     await env.KV_CACHE.delete(lockKey).catch(() => {})
   }

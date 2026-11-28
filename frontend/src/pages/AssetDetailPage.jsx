@@ -22,6 +22,7 @@ import { isLocallyAdministeredMac } from '../utils/mac'
 import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import { NetworkDeviceSection, NetworkLocationField } from '../components/assets/NetworkSections'
 import BaselineSection, { OpenScapSection } from '../components/assets/BaselineSection'
+import SourcesSection from '../components/assets/SourcesSection'
 import { BASELINE_PLATFORMS } from '../utils/osLabel'
 
 // How long a device has been up: "18 min", "5 h", "12 days".
@@ -501,6 +502,9 @@ export default function AssetDetailPage() {
             <p className="mt-3 text-xs text-dark-300"><span className="text-eagle-400/80 font-medium mr-1">AI:</span>{os.ai_description}</p>
           )}
         </Section>
+
+        {/* What connected tools say about this device (only when one lists it) */}
+        <SourcesSection asset={asset} inv={inv} />
 
         {/* Criticality */}
         <Section icon={ShieldAlert} title="Criticality" right={<CriticalityBadge score={asset.criticalityScore} assetId={asset.assetId} footer="computed" />}>

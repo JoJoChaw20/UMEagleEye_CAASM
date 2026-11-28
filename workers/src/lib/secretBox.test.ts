@@ -18,7 +18,8 @@ test('a wrong key, a changed value or a missing key is refused', async () => {
   const sealed = await sealSecret('secret-value', key)
   await assert.rejects(openSecret(sealed, otherKey))
   const [v, iv, ct] = sealed.split('.')
-  const flipped = `${v}.${iv}.${ct!.slice(0, -2)}${ct!.endsWith('A') ? 'B' : 'A'}${ct!.slice(-1)}`
+  const swap = ct!.at(-2) === 'A' ? 'B' : 'A'                      // always a different character
+  const flipped = `${v}.${iv}.${ct!.slice(0, -2)}${swap}${ct!.slice(-1)}`
   await assert.rejects(openSecret(flipped, key))
   await assert.rejects(sealSecret('x', undefined), /INTEGRATION_KEY is not set/)
   await assert.rejects(sealSecret('x', btoa('short')), /32 bytes/)

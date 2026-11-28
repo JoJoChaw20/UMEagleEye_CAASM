@@ -16,6 +16,7 @@ import { azureSettingsError } from '../lib/integrations/azure'
 import { snipeBase, snipeUrlError } from '../lib/integrations/snipeit'
 import { INTEGRATION_KINDS, type IntegrationKind } from '../lib/integrations/types'
 import { fetchRecords, recordState, syncIntegration } from '../services/integrationSync'
+import { syncRetiredAlerts } from '../services/sourceChecks'
 
 const router = new Hono<{ Bindings: Env }>()
 router.use('*', authMiddleware, requireTenantSuperadmin)
@@ -133,6 +134,7 @@ router.delete('/:id', zValidator('param', idParam), async (c) => {
   if (!row) return c.json({ detail: 'Integration not found' }, 404)
   const db = getDb(c.env.DATABASE_URL)
   await db.delete(integrations).where(eq(integrations.integrationId, row.integrationId))
+  await syncRetiredAlerts(db, row.tenantId)        // its records are gone: alerts only they raised resolve
   await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.delete', targetEntity: row.integrationId,
     previousState: { kind: row.kind, name: row.name, settings: row.settings } })
   return c.json({ detail: 'Integration removed' })

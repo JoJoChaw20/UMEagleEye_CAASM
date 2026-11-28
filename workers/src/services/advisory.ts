@@ -253,6 +253,10 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
       .map(f => `${f.label}${f.found ? ` (found: ${f.found})` : ''}`)
     if (failed.length) other.failed_checks = sanitizeText(failed.slice(0, 12).join('; '), 900)
   }
+  // Retired but active: what the asset register says about the device
+  if (event.eventType === 'retired_active') {
+    other.register = sanitizeText(`${d.tool ?? 'Asset register'} lists it as ${d.status_label ?? d.status ?? 'retired'}${d.asset_tag ? ` (asset tag ${d.asset_tag})` : ''}${d.owner ? `, assigned to ${d.owner}` : ''}`, 200)
+  }
   // A new port: what the last active scan saw listening on it (Nmap service, product, version)
   if (event.eventType === 'port_opened' && d.port != null) {
     const svc = (Array.isArray(osInfo.services) ? osInfo.services as Array<Record<string, unknown>> : [])

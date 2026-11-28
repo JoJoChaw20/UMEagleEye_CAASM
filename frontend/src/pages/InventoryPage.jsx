@@ -18,12 +18,22 @@ import { RISKY_PORTS } from '../components/common/alertMeta'
 import { formatSeen } from '../utils/time'
 import { isLocallyAdministeredMac } from '../utils/mac'
 import { Tabs, Toast, useToast } from '../components/common/PageParts'
+import ListedOnly, { toolMeta } from '../components/assets/ListedOnly'
 
 const PAGE_SIZE = 25
 
+// Cross-checks with connected tools (backend services/sourceChecks.ts), as a filter and as link labels
+export const SOURCE_CHECK_LABELS = {
+  confirmed: 'Also listed by a connected tool',
+  not_in_register: 'Not in any register (seen, but no connected tool lists it)',
+  retired_active: 'Retired but active (a tool lists it as retired or lost, still seen)',
+  no_agent: 'Computers a tool lists as in use, without the agent',
+  not_seen: 'A tool lists it as in use, not seen in 30 days',
+}
+
 // Exact filters that other pages link to (dashboard panels, alert drawer). A link
 // with no `scope` searches both scopes, so its count matches the card it came from.
-const LINK_FILTER_KEYS = ['asset_id', 'gap', 'port', 'internet_facing', 'device_type']
+const LINK_FILTER_KEYS = ['asset_id', 'gap', 'port', 'internet_facing', 'device_type', 'source_check']
 const GAP_LABELS = {
   new_7d:       'New devices this week',
   unidentified: 'Unidentified devices (no type, vendor or hostname)',
@@ -50,12 +60,13 @@ function readLinkFilter(sp) {
   if (params.port) parts.push(`${RISKY_PORTS[params.port] ? `${RISKY_PORTS[params.port]} ` : ''}port ${params.port} open`)
   if (params.internet_facing) parts.push('Internet-facing')
   if (params.device_type) parts.push(`Type: ${DEVICE_TYPE_META[params.device_type]?.label ?? params.device_type}`)
+  if (params.source_check) parts.push(SOURCE_CHECK_LABELS[params.source_check] ?? params.source_check)
   return { params, label: parts.join(' · ') }
 }
 
 function readScope(sp) {
   const s = sp.get('scope')
-  if (s === 'mine' || s === 'discovered' || s === 'any') return s
+  if (s === 'mine' || s === 'discovered' || s === 'any' || s === 'listed') return s
   // Both scopes only through a link: a dashboard panel, the alert drawer or a search.
   return readLinkFilter(sp) ? 'any' : 'mine'
 }
@@ -124,6 +135,9 @@ export default function InventoryPage() {
   const setNotice = useCallback((n) => { if (n?.text) showToast(n.text, 'success') }, [showToast])
   const [scopeCounts, setScopeCounts] = useState({ mine: null, discovered: null })
   const [dupGroups, setDupGroups] = useState([])
+  // What connected tools say (GET /sources/summary): null until loaded; no integrations = nothing shown
+  const [sourceSummary, setSourceSummary] = useState(null)
+  const hasTools = (sourceSummary?.integrations ?? 0) > 0
 
   const [expandedId, setExpandedId] = useState(null)
   const [showAdd, setShowAdd] = useState(false)
@@ -175,7 +189,16 @@ export default function InventoryPage() {
     setSearchParams(next, { replace: true })
   }
 
+  // The tool check lives in the URL, like a link's filter, so dashboard links and the menu agree.
+  const changeSourceCheck = (value) => {
+    const next = new URLSearchParams(searchParams)
+    if (value) next.set('source_check', value)
+    else next.delete('source_check')
+    setSearchParams(next, { replace: true })
+  }
+
   const loadAssets = useCallback(async () => {
+    if (scope === 'listed') { setLoading(false); return }
     setLoading(true)
     setError(null)
     try {
@@ -206,6 +229,10 @@ export default function InventoryPage() {
       ])
       setScopeCounts({ mine: mine.data.total ?? 0, discovered: disc.data.total ?? 0 })
     } catch { /* counts are cosmetic */ }
+    try {
+      const s = await client.get('/sources/summary', { params: tenantFilter ? { tenant_id: tenantFilter } : {} })
+      setSourceSummary(s.data)
+    } catch { setSourceSummary(null) }
   }, [tenantFilter])
 
   const loadDuplicates = useCallback(async () => {
@@ -314,7 +341,8 @@ export default function InventoryPage() {
 
   const subtitle = scope === 'mine' ? 'Assets you manage and track'
     : scope === 'discovered' ? 'Found by scans and not yet adopted. Review them and adopt the ones you manage.'
-      : 'Linked results from both My Assets and Discovered'
+      : scope === 'listed' ? 'Listed by your connected tools, not seen by UMEagleEye'
+        : 'Linked results from both My Assets and Discovered'
   const tabs = [
     { id: 'mine', label: SCOPES.mine.label, count: scopeCounts.mine },
     { id: 'discovered', label: SCOPES.discovered.label, count: scopeCounts.discovered },
@@ -322,6 +350,7 @@ export default function InventoryPage() {
       id: 'any', label: 'All known',
       count: scopeCounts.mine != null && scopeCounts.discovered != null ? scopeCounts.mine + scopeCounts.discovered : null,
     }] : []),
+    ...(hasTools || scope === 'listed' ? [{ id: 'listed', label: 'Listed only', count: sourceSummary?.listed_only?.total ?? null }] : []),
   ]
 
   return (
@@ -364,6 +393,7 @@ export default function InventoryPage() {
 
       <Tabs label="Inventory views" active={scope} onChange={changeScope} tabs={tabs} />
 
+      {scope === 'listed' ? <ListedOnly tenantId={tenantFilter || undefined} counts={sourceSummary?.listed_only} /> : (<>
       {/* One notice at most: the filter a link opened, else the "looks like My Assets" hint */}
       {linkFilter ? (
         <div className="glass-card px-4 py-2.5 flex items-center gap-2 text-sm border-eagle-500/40">
@@ -410,6 +440,16 @@ export default function InventoryPage() {
           <option value="manual">Manual</option>
           <option value="agent">Agent</option>
         </select>
+        {hasTools && (
+          <select value={linkFilter?.params.source_check ?? ''} onChange={(e) => changeSourceCheck(e.target.value)} className="input-field text-sm py-1.5 w-56" aria-label="Check against connected tools">
+            <option value="">All (connected tools)</option>
+            <option value="confirmed">Also listed by a tool{sourceSummary ? ` (${sourceSummary.confirmed})` : ''}</option>
+            <option value="not_in_register">Not in any register{sourceSummary ? ` (${sourceSummary.checks.not_in_register})` : ''}</option>
+            <option value="retired_active">Retired but active{sourceSummary ? ` (${sourceSummary.checks.retired_active})` : ''}</option>
+            <option value="no_agent">Listed in use, no agent{sourceSummary ? ` (${sourceSummary.checks.no_agent})` : ''}</option>
+            <option value="not_seen">Listed in use, not seen 30 days{sourceSummary ? ` (${sourceSummary.checks.not_seen})` : ''}</option>
+          </select>
+        )}
         {(hasFilters || linkFilter) && (
           <button onClick={clearFilters} className="text-xs text-dark-400 hover:text-dark-200 underline underline-offset-2">Clear filters</button>
         )}
@@ -506,6 +546,21 @@ export default function InventoryPage() {
                       </td>
                       <td className="whitespace-nowrap">
                         <span className={`text-xs px-2 py-0.5 rounded-md border font-medium ${srcMeta.cls}`}>{srcMeta.label}</span>
+                        {/* Connected tools listing it too; amber when one says retired or lost */}
+                        {(a.sources ?? []).length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {a.sources.map((s) => {
+                              const m = toolMeta(s.kind)
+                              const retired = s.status === 'retired' || s.status === 'lost'
+                              return (
+                                <span key={s.integration_id} title={`${s.name}${s.status_label ? `: ${s.status_label}` : ''}`}
+                                  className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border ${retired ? 'bg-amber-500/10 text-amber-300 border-amber-500/40' : 'bg-accent-cyan/10 text-accent-cyan border-accent-cyan/30'}`}>
+                                  <m.icon className="w-3 h-3" />{m.label}{retired ? ` · ${s.status_label || s.status}` : ''}
+                                </span>
+                              )
+                            })}
+                          </div>
+                        )}
                       </td>
                       <td className="text-xs">
                         <div className="space-y-0.5 whitespace-nowrap">
@@ -584,6 +639,7 @@ export default function InventoryPage() {
           <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages} className="btn-secondary text-sm py-1 px-3 disabled:opacity-30">Next</button>
         </div>
       )}
+      </>)}
 
       {showAdd && <AddAssetModal onClose={() => setShowAdd(false)} onSave={handleAddAsset} />}
       {showImport && <ImportModal onClose={() => setShowImport(false)} onImport={refreshAll} tenantId={tenantFilter || undefined} />}

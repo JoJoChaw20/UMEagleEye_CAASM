@@ -36,6 +36,7 @@ export const EVENT_TYPE_LABELS = {
   exposure:          'Exposure',
   vulnerable_service: 'Vulnerable Service',
   security_baseline: 'Below Security Baseline',
+  retired_active:    'Retired But Active',
 }
 
 // The Alerts page's type filter: the types the server raises today, by what they are about.
@@ -61,6 +62,7 @@ export const TYPE_GROUPS = [
   } },
   { label: 'Devices', types: {
     new_device:         'A device seen for the first time',
+    retired_active:     'A device a connected asset register lists as retired, disposed of, lost or stolen, still seen on the network',
   } },
 ]
 // No longer raised (workers/src/services/drift.ts): only older alerts have them, so the filter
@@ -126,6 +128,7 @@ export function renderDetail(e) {
   if (e.event_type === 'exposure') return exposureSummary(d)
   if (e.event_type === 'vulnerable_service') return vulnerableServiceSummary(d)
   if (e.event_type === 'security_baseline') return baselineSummary(d)
+  if (e.event_type === 'retired_active') return `${d.tool ?? 'Register'}: ${d.status_label ?? d.status ?? 'retired'}${d.asset_tag ? ` (${d.asset_tag})` : ''}`
   return d.changed_attribute ?? '—'
 }
 
@@ -411,6 +414,12 @@ function basePlaybook(e) {
       return d.exploited || exposed
         ? { urgency: '≤72h', text: `Install ${kb} through Windows Update and restart. It fixes ${d.exploited ? 'a CVE attackers are already using' : 'CVEs on an internet-facing machine'}, so do not wait for the patch cycle.` }
         : { urgency: 'Patch cycle', text: `Install ${kb} through Windows Update and restart in the next patch window. One cumulative update fixes every CVE listed; the alert closes itself at the next inventory.` }
+    }
+    case 'retired_active': {
+      const lost = d.status === 'lost'
+      return { urgency: lost ? '≤72h' : 'Patch cycle', text: lost
+        ? `${d.tool ?? 'The asset register'} lists this device as ${d.status_label ?? 'lost or stolen'}, yet it is still on your network. Find it (its address and switch port are on the asset page), confirm who has it, and if it should not be there, take it off the network and reset its passwords and keys. If it was found, set its status back in ${d.tool ?? 'the register'}; the alert closes at the next sync.`
+        : `${d.tool ?? 'The asset register'} lists this device as ${d.status_label ?? 'retired'}, yet it is still on your network. Either it was put back into use (update its status in ${d.tool ?? 'the register'}, and the alert closes at the next sync) or it should have been wiped and disposed of: take it off the network and dispose of it properly.` }
     }
     case 'security_baseline': {
       const first = (d.failed_checks ?? []).slice(0, 3).map(c => c.label).join('; ')
