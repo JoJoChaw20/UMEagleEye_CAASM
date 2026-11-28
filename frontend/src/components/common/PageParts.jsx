@@ -155,33 +155,58 @@ export function SidePanel({ title, subtitle, onClose, children, footer, dirty = 
 
 // ── Row menu ("…" button with a small dropdown) ──────────────────
 // items: [{ label, icon, onClick, danger?, disabled? }]; falsy items are skipped.
+// The dropdown is portalled to <body> with a fixed position, so a table card's overflow (which keeps a
+// wide table scrolling inside it) can never cut it off; it opens upwards when there is no room below,
+// and closes on a click outside, Esc, scrolling or resizing.
+const MENU_ITEM_PX = 36
 export function RowMenu({ items }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef(null)
-  useEffect(() => {
-    if (!open) return undefined
-    const close = (e) => { if (!ref.current?.contains(e.target)) setOpen(false) }
-    window.addEventListener('mousedown', close)
-    return () => window.removeEventListener('mousedown', close)
-  }, [open])
+  const [pos, setPos] = useState(null)          // null = closed; { top | bottom, right } = open
+  const buttonRef = useRef(null)
+  const menuRef = useRef(null)
   const shown = items.filter(Boolean)
+  useEffect(() => {
+    if (!pos) return undefined
+    const close = () => setPos(null)
+    const outside = (e) => { if (!buttonRef.current?.contains(e.target) && !menuRef.current?.contains(e.target)) close() }
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
+    window.addEventListener('mousedown', outside)
+    window.addEventListener('keydown', esc, true)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('mousedown', outside)
+      window.removeEventListener('keydown', esc, true)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [pos])
   if (!shown.length) return null
+  const toggle = () => {
+    if (pos) { setPos(null); return }
+    const r = buttonRef.current.getBoundingClientRect()
+    const height = shown.length * MENU_ITEM_PX + 8
+    const right = Math.max(8, window.innerWidth - r.right)
+    setPos(window.innerHeight - r.bottom < height + 8 && r.top > height + 8
+      ? { bottom: window.innerHeight - r.top + 4, right }
+      : { top: r.bottom + 4, right })
+  }
   return (
-    <div className="relative" ref={ref}>
-      <button onClick={() => setOpen((v) => !v)} className="p-1.5 rounded hover:bg-dark-700/50 text-dark-400 hover:text-dark-100" aria-label="More actions" aria-expanded={open}>
+    <>
+      <button ref={buttonRef} type="button" onClick={toggle} className="p-1.5 rounded hover:bg-dark-700/50 text-dark-400 hover:text-dark-100" aria-label="More actions" aria-haspopup="menu" aria-expanded={!!pos}>
         <MoreHorizontal className="w-4 h-4" />
       </button>
-      {open && (
-        <div className="absolute right-0 z-20 mt-1 w-48 rounded-lg border border-dark-700 bg-dark-850 shadow-float py-1">
+      {pos && createPortal(
+        <div ref={menuRef} role="menu" style={pos} className="fixed z-[55] w-48 rounded-lg border border-dark-700 bg-dark-850 py-1 shadow-float">
           {shown.map((it) => (
-            <button key={it.label} onClick={() => { setOpen(false); it.onClick() }} disabled={it.disabled}
-              className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-dark-700/50 disabled:opacity-40 ${it.danger ? 'text-red-400' : 'text-dark-200'}`}>
-              <it.icon className="w-4 h-4" /> {it.label}
+            <button key={it.label} type="button" role="menuitem" onClick={() => { setPos(null); it.onClick() }} disabled={it.disabled}
+              className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-dark-700/50 disabled:opacity-40 ${it.danger ? 'text-red-400' : 'text-dark-200'}`}>
+              <it.icon className="h-4 w-4" /> {it.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
-    </div>
+    </>
   )
 }
 

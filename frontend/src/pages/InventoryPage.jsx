@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Server, Search, Plus, Upload, Filter, X, Pencil,
+  Server, Plus, Upload, Filter, X, Pencil,
   Bookmark, MinusCircle, CheckCircle, Trash2, Link2, Layers, ChevronDown,
 } from 'lucide-react'
 import client from '../api/client'
@@ -17,23 +17,28 @@ import DuplicatesPanel from '../components/common/DuplicatesPanel'
 import { RISKY_PORTS } from '../components/common/alertMeta'
 import { formatSeen } from '../utils/time'
 import { isLocallyAdministeredMac } from '../utils/mac'
-import { Tabs, Toast, useToast } from '../components/common/PageParts'
+import { Spinner, Tabs, Toast, useToast } from '../components/common/PageParts'
+import { ChipDivider, ClearFilters, FilterBar, FilterChip, ListPager, ListTotal, pageWithin } from '../components/common/ListParts'
+import { SearchBox } from '../components/threatintel/tiParts'
 import ListedOnly, { toolMeta } from '../components/assets/ListedOnly'
 
 const PAGE_SIZE = 25
 
-// Cross-checks with connected tools (backend services/sourceChecks.ts), as a filter and as link labels
-export const SOURCE_CHECK_LABELS = {
-  confirmed: 'Also listed by a connected tool',
-  not_in_register: 'Not in any register (seen, but no connected tool lists it)',
-  retired_active: 'Retired but active (a tool lists it as retired or lost, still seen)',
-  no_agent: 'Computers a tool lists as in use, without the agent',
-  not_seen: 'A tool lists it as in use, not seen in 30 days',
-}
+// Cross-checks with connected tools (backend services/sourceChecks.ts): the filter chips, with a hint
+const CHECK_CHIPS = [
+  ['confirmed', 'Listed by a tool', 'A connected tool lists it too'],
+  ['not_in_register', 'Not in any register', 'Seen by UMEagleEye, but no connected register lists it (shadow IT)'],
+  ['retired_active', 'Retired but active', 'A tool lists it as retired or lost, and it was seen in the last 7 days'],
+  ['no_agent', 'In use, no agent', 'A computer a tool lists as in use, without the EagleEye agent'],
+  ['not_seen', 'In use, not seen 30 days', 'A tool lists it as in use; UMEagleEye has not seen it for 30 days'],
+]
+const CHECK_KEYS = new Set(CHECK_CHIPS.map(([k]) => k))
+/** The check chip in the URL (source_check): its own setting, not a link filter, so it keeps the tab. */
+const readSourceCheck = (sp) => (CHECK_KEYS.has(sp.get('source_check')) ? sp.get('source_check') : '')
 
 // Exact filters that other pages link to (dashboard panels, alert drawer). A link
 // with no `scope` searches both scopes, so its count matches the card it came from.
-const LINK_FILTER_KEYS = ['asset_id', 'gap', 'port', 'internet_facing', 'device_type', 'source_check']
+const LINK_FILTER_KEYS = ['asset_id', 'gap', 'port', 'internet_facing', 'device_type']
 const GAP_LABELS = {
   new_7d:       'New devices this week',
   unidentified: 'Unidentified devices (no type, vendor or hostname)',
@@ -60,7 +65,6 @@ function readLinkFilter(sp) {
   if (params.port) parts.push(`${RISKY_PORTS[params.port] ? `${RISKY_PORTS[params.port]} ` : ''}port ${params.port} open`)
   if (params.internet_facing) parts.push('Internet-facing')
   if (params.device_type) parts.push(`Type: ${DEVICE_TYPE_META[params.device_type]?.label ?? params.device_type}`)
-  if (params.source_check) parts.push(SOURCE_CHECK_LABELS[params.source_check] ?? params.source_check)
   return { params, label: parts.join(' · ') }
 }
 
@@ -68,7 +72,8 @@ function readScope(sp) {
   const s = sp.get('scope')
   if (s === 'mine' || s === 'discovered' || s === 'any' || s === 'listed') return s
   // Both scopes only through a link: a dashboard panel, the alert drawer or a search.
-  return readLinkFilter(sp) ? 'any' : 'mine'
+  // (A dashboard card's check link has no scope either: its count is across both, so it opens both.)
+  return readLinkFilter(sp) || readSourceCheck(sp) ? 'any' : 'mine'
 }
 
 // A small menu button (header "Add asset" and "⋯"). items: [{ label, icon, onClick, hint? }]
@@ -129,6 +134,8 @@ export default function InventoryPage() {
 
   const [assets, setAssets] = useState([])
   const [total, setTotal] = useState(0)
+  // Chip counts from the list query (counts=1): per type without the type filter, per check without the check
+  const [counts, setCounts] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const { toast, show: showToast } = useToast()
@@ -189,11 +196,14 @@ export default function InventoryPage() {
     setSearchParams(next, { replace: true })
   }
 
-  // The tool check lives in the URL, like a link's filter, so dashboard links and the menu agree.
+  // The check chip lives in the URL (so a dashboard card can open it), with the tab written out, so
+  // pressing it never moves you to another tab.
+  const sourceCheck = readSourceCheck(searchParams)
   const changeSourceCheck = (value) => {
     const next = new URLSearchParams(searchParams)
     if (value) next.set('source_check', value)
     else next.delete('source_check')
+    next.set('scope', scope)
     setSearchParams(next, { replace: true })
   }
 
@@ -202,22 +212,24 @@ export default function InventoryPage() {
     setLoading(true)
     setError(null)
     try {
-      const params = { page, limit: PAGE_SIZE }
+      const params = { page, limit: PAGE_SIZE, counts: '1' }
       if (scope !== 'any') params.in_my_assets = SCOPES[scope].inMyAssets
       if (search) params.search = search
       if (deviceTypeFilter) params.device_type = deviceTypeFilter
       if (sourceFilter) params.source = sourceFilter
       if (tenantFilter) params.tenant_id = tenantFilter
+      if (sourceCheck) params.source_check = sourceCheck
       Object.assign(params, linkFilter?.params)
       const res = await client.get('/assets', { params })
       setAssets(res.data.items || [])
       setTotal(res.data.total || 0)
+      setCounts(res.data.counts ?? null)
     } catch (err) {
       setError(err?.response?.data?.detail || 'Failed to load assets')
     } finally {
       setLoading(false)
     }
-  }, [page, scope, search, deviceTypeFilter, sourceFilter, tenantFilter, linkFilter])
+  }, [page, scope, search, deviceTypeFilter, sourceFilter, tenantFilter, linkFilter, sourceCheck])
 
   // Unfiltered totals for the scope tabs (limit=1: only the count is used).
   const loadScopeCounts = useCallback(async () => {
@@ -317,11 +329,10 @@ export default function InventoryPage() {
 
   const clearFilters = () => {
     setSearch(''); setDeviceTypeFilter(''); setSourceFilter(''); setPage(1)
-    if (linkFilter) clearLinkFilter()
+    if (linkFilter || sourceCheck) clearLinkFilter()      // both live in the URL; the tab is kept
   }
 
   // ── Derived ──
-  const totalPages = Math.ceil(total / PAGE_SIZE)
   const showActions = canEditAsset || canRemoveAsset
   const colCount = showActions ? 8 : 7
   const matchedDiscoveredCount = useMemo(() => {
@@ -337,7 +348,7 @@ export default function InventoryPage() {
   if (deviceTypeFilter) activeFilterBits.push(`type ${DEVICE_TYPE_META[deviceTypeFilter]?.label ?? deviceTypeFilter}`)
   if (sourceFilter) activeFilterBits.push(`source ${SOURCE_META[sourceFilter]?.label ?? sourceFilter}`)
   const filterSummary = activeFilterBits.join(', ')
-  const hasFilters = !!(search || deviceTypeFilter || sourceFilter)
+  const hasFilters = !!(search || deviceTypeFilter || sourceFilter || sourceCheck)
 
   const subtitle = scope === 'mine' ? 'Assets you manage and track'
     : scope === 'discovered' ? 'Found by scans and not yet adopted. Review them and adopt the ones you manage.'
@@ -393,7 +404,7 @@ export default function InventoryPage() {
 
       <Tabs label="Inventory views" active={scope} onChange={changeScope} tabs={tabs} />
 
-      {scope === 'listed' ? <ListedOnly tenantId={tenantFilter || undefined} counts={sourceSummary?.listed_only} /> : (<>
+      {scope === 'listed' ? <ListedOnly tenantId={tenantFilter || undefined} /> : (<>
       {/* One notice at most: the filter a link opened, else the "looks like My Assets" hint */}
       {linkFilter ? (
         <div className="glass-card px-4 py-2.5 flex items-center gap-2 text-sm border-eagle-500/40">
@@ -415,46 +426,35 @@ export default function InventoryPage() {
         </div>
       ) : null}
 
-      {/* Filters */}
-      <div className="flex items-center gap-3 flex-wrap">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-dark-400" />
-          <input
-            type="text"
-            placeholder="Search hostname, vendor, IP or MAC"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); setPage(1) }}
-            className="input-field w-full pl-10 text-sm sm:w-80"
-            aria-label="Search assets"
-          />
-        </div>
-        <select value={deviceTypeFilter} onChange={(e) => changeDeviceType(e.target.value)} className="input-field text-sm py-1.5 w-44" aria-label="Device type">
-          <option value="">All Types</option>
-          {Object.entries(DEVICE_TYPE_META).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
-        </select>
-        <select value={sourceFilter} onChange={(e) => { setSourceFilter(e.target.value); setPage(1) }} className="input-field text-sm py-1.5 w-40" aria-label="Source">
-          <option value="">All Sources</option>
+      {/* One filter bar, as on the Threat Intelligence pages: search, type chips, the source, the checks
+          against connected tools (chips, only once a tool is connected), Clear and the total */}
+      <FilterBar>
+        <SearchBox value={search} onChange={(v) => { setSearch(v); setPage(1) }} placeholder="Hostname, vendor, IP or MAC" label="Search assets" />
+        <FilterChip pressed={!deviceTypeFilter} onClick={() => changeDeviceType('')}
+          count={counts ? Object.values(counts.types).reduce((n, v) => n + v, 0) : null}>All types</FilterChip>
+        {Object.entries(DEVICE_TYPE_META).filter(([k]) => (counts?.types?.[k] ?? 0) > 0 || deviceTypeFilter === k).map(([k, m]) => (
+          <FilterChip key={k} pressed={deviceTypeFilter === k} onClick={() => changeDeviceType(deviceTypeFilter === k ? '' : k)} count={counts?.types?.[k] ?? 0}>{m.label}</FilterChip>
+        ))}
+        <select value={sourceFilter} onChange={(e) => { setSourceFilter(e.target.value); setPage(1) }} className="input-field w-40 py-1.5 text-sm" aria-label="Last seen by">
+          <option value="">All sources</option>
+          <option value="agent">Agent</option>
           <option value="scan_active">Active scan</option>
           <option value="scan_passive">Passive scan</option>
           <option value="scan_network">Network agent</option>
           <option value="manual">Manual</option>
-          <option value="agent">Agent</option>
         </select>
-        {hasTools && (
-          <select value={linkFilter?.params.source_check ?? ''} onChange={(e) => changeSourceCheck(e.target.value)} className="input-field text-sm py-1.5 w-56" aria-label="Check against connected tools">
-            <option value="">All (connected tools)</option>
-            <option value="confirmed">Also listed by a tool{sourceSummary ? ` (${sourceSummary.confirmed})` : ''}</option>
-            <option value="not_in_register">Not in any register{sourceSummary ? ` (${sourceSummary.checks.not_in_register})` : ''}</option>
-            <option value="retired_active">Retired but active{sourceSummary ? ` (${sourceSummary.checks.retired_active})` : ''}</option>
-            <option value="no_agent">Listed in use, no agent{sourceSummary ? ` (${sourceSummary.checks.no_agent})` : ''}</option>
-            <option value="not_seen">Listed in use, not seen 30 days{sourceSummary ? ` (${sourceSummary.checks.not_seen})` : ''}</option>
-          </select>
+        {hasTools && counts?.checks && (
+          <>
+            <ChipDivider />
+            {CHECK_CHIPS.filter(([k]) => counts.checks[k] > 0 || sourceCheck === k).map(([k, label, hint]) => {
+              const on = sourceCheck === k
+              return <FilterChip key={k} pressed={on} title={hint} count={counts.checks[k] ?? 0} onClick={() => changeSourceCheck(on ? '' : k)}>{label}</FilterChip>
+            })}
+          </>
         )}
-        {(hasFilters || linkFilter) && (
-          <button onClick={clearFilters} className="text-xs text-dark-400 hover:text-dark-200 underline underline-offset-2">Clear filters</button>
-        )}
-        <span className="text-dark-400 text-sm ml-auto">{total} assets</span>
-      </div>
+        {(hasFilters || linkFilter) && <ClearFilters onClick={clearFilters} />}
+        <ListTotal><b>{total.toLocaleString()}</b> {total === 1 ? 'asset' : 'assets'}</ListTotal>
+      </FilterBar>
 
       {error && (
         <div className="glass-card p-4 border border-red-500/30">
@@ -464,14 +464,11 @@ export default function InventoryPage() {
       )}
 
       {/* Table */}
-      <div className="glass-card overflow-visible">
-        {loading ? (
-          <div className="flex items-center justify-center py-20">
-            <div className="w-8 h-8 border-4 border-eagle-500/30 border-t-eagle-500 rounded-full animate-spin" />
-          </div>
-        ) : assets.length > 0 ? (
+      <div className="glass-card overflow-hidden">
+        {loading ? <Spinner className="py-20" /> : assets.length > 0 ? (
           // Scrolls sideways on narrow screens so Actions stays inside the card
           // (the criticality and device-type menus are portals, so nothing is clipped).
+          <>
           <div className="overflow-x-auto">
           <table className="data-table">
             <thead>
@@ -607,17 +604,23 @@ export default function InventoryPage() {
             </tbody>
           </table>
           </div>
+          <ListPager page={pageWithin(page, PAGE_SIZE, total)} pageSize={PAGE_SIZE} total={total} one="asset" onChange={setPage} />
+          </>
         ) : (
-          <div className="text-center py-20 text-dark-400">
-            <Server className="w-16 h-16 mx-auto mb-4 opacity-20" />
+          // The empty state of every list (components/common/ListParts.jsx EmptyState), with this page's ways out
+          <div className="px-4 py-14 text-center text-dark-400">
+            <Server className="mx-auto mb-3 h-12 w-12 opacity-20" />
             {search ? (
               <p>No assets match “{search}”{filterSummary ? ` with ${filterSummary}` : ''}. Searched hostname, vendor, and current &amp; historical IPs/MACs.</p>
             ) : filterSummary || linkFilter ? (
-              <p>No assets match the current filters.</p>
+              <>
+                <p className="font-medium text-dark-200">No assets match these filters</p>
+                <button type="button" onClick={clearFilters} className="mt-2 text-sm text-eagle-400 hover:underline">Clear filters</button>
+              </>
             ) : scope === 'mine' ? (
               <>
-                <p className="text-lg font-medium mb-2">No assets in My Assets yet</p>
-                <p className="text-sm mb-4">Add assets by hand, import a CSV, or adopt them from Discovered.</p>
+                <p className="font-medium text-dark-200">No assets in My Assets yet</p>
+                <p className="mb-4 mt-1 text-sm">Add assets by hand, import a CSV, or adopt them from Discovered.</p>
                 <div className="flex items-center justify-center gap-2">
                   {canCreate && (
                     <button onClick={() => setShowAdd(true)} className="btn-primary text-sm flex items-center gap-2"><Plus className="w-4 h-4" /> Add Asset</button>
@@ -632,13 +635,6 @@ export default function InventoryPage() {
         )}
       </div>
 
-      {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2">
-          <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} className="btn-secondary text-sm py-1 px-3 disabled:opacity-30">Previous</button>
-          <span className="text-dark-400 text-sm">Page {page} of {totalPages}</span>
-          <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages} className="btn-secondary text-sm py-1 px-3 disabled:opacity-30">Next</button>
-        </div>
-      )}
       </>)}
 
       {showAdd && <AddAssetModal onClose={() => setShowAdd(false)} onSave={handleAddAsset} />}

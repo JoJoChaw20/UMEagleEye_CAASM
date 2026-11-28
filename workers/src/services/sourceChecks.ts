@@ -123,18 +123,26 @@ export async function sourceChips(db: DB, assetIds: string[]) {
   }))]))
 }
 
-export async function listedOnly(db: DB, tenantId: string | undefined, opts: { check?: 'not_seen' | 'no_agent'; search?: string; page: number; limit: number }) {
+/**
+ * Listed only, filtered by what the tool says: `status` in_use (in service per the tool: the records worth
+ * chasing) or not_in_use (stopped, in repair, retired, lost: not seeing them is expected), and `computers`
+ * (servers and PCs only: candidates for the agent). Each count leaves out its own filter.
+ */
+export async function listedOnly(db: DB, tenantId: string | undefined, opts: {
+  status?: 'in_use' | 'not_in_use'; computers?: boolean; search?: string; page: number; limit: number
+}) {
   const conds = [LISTED, tenantId ? eq(sourceRecords.tenantId, tenantId) : undefined]
-  if (opts.check === 'not_seen') conds.push(LISTED_ACTIVE)
-  if (opts.check === 'no_agent') conds.push(sql`${LISTED_ACTIVE} AND ${LISTED_COMPUTER}`)
   if (opts.search) {
     const like = `%${opts.search}%`
     conds.push(sql`(${sourceRecords.data}->>'name' ILIKE ${like} OR ${sourceRecords.data}->>'serial' ILIKE ${like}
       OR ${sourceRecords.data}->>'asset_tag' ILIKE ${like} OR ${sourceRecords.data}->>'owner' ILIKE ${like}
       OR ${sourceRecords.data}::text ILIKE ${like})`)
   }
-  const where = and(...conds)
-  const [rows, [total]] = await Promise.all([
+  const base = and(...conds)
+  const statusCond = opts.status === 'in_use' ? LISTED_ACTIVE : opts.status === 'not_in_use' ? sql`NOT ${LISTED_ACTIVE}` : undefined
+  const computerCond = opts.computers ? LISTED_COMPUTER : undefined
+  const where = and(base, statusCond, computerCond)
+  const [rows, [total], [byStatus], [computers]] = await Promise.all([
     db.select({
       record_id: sourceRecords.recordId, external_id: sourceRecords.externalId, data: sourceRecords.data,
       first_seen: sourceRecords.firstSeen, changed_at: sourceRecords.changedAt,
@@ -143,8 +151,17 @@ export async function listedOnly(db: DB, tenantId: string | undefined, opts: { c
       .where(where).orderBy(integrations.name, sql`${sourceRecords.data}->>'name' NULLS LAST`, sourceRecords.externalId)
       .limit(opts.limit).offset((opts.page - 1) * opts.limit),
     db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords).where(where),
+    db.select({
+      all: sql<number>`count(*)::int`,
+      in_use: sql<number>`count(*) filter (where ${LISTED_ACTIVE})::int`,
+      not_in_use: sql<number>`count(*) filter (where NOT ${LISTED_ACTIVE})::int`,
+    }).from(sourceRecords).where(and(base, computerCond)),
+    db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords).where(and(base, statusCond, LISTED_COMPUTER)),
   ])
-  return { total: total?.n ?? 0, items: rows }
+  return {
+    total: total?.n ?? 0, items: rows,
+    counts: { ...(byStatus ?? { all: 0, in_use: 0, not_in_use: 0 }), computers: computers?.n ?? 0 },
+  }
 }
 
 export interface RetiredAlertCounts { opened: number; updated: number; resolved: number; suppressed: number }

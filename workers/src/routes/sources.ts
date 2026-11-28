@@ -25,7 +25,8 @@ function scopeOf(c: { get: (k: 'user') => { role: string; tenantId?: string }; r
 router.get('/summary', async (c) => c.json(await sourceSummary(getDb(c.env.DATABASE_URL), scopeOf(c))))
 
 const listedQuery = z.object({
-  check: z.enum(['not_seen', 'no_agent']).optional(),
+  status: z.enum(['in_use', 'not_in_use']).optional(),
+  computers: z.enum(['1']).optional(),
   search: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -33,7 +34,9 @@ const listedQuery = z.object({
 
 router.get('/listed', zValidator('query', listedQuery), async (c) => {
   const q = c.req.valid('query')
-  const r = await listedOnly(getDb(c.env.DATABASE_URL), scopeOf(c), { check: q.check, search: q.search || undefined, page: q.page, limit: q.limit })
+  const r = await listedOnly(getDb(c.env.DATABASE_URL), scopeOf(c), {
+    status: q.status, computers: q.computers === '1', search: q.search || undefined, page: q.page, limit: q.limit,
+  })
   return c.json({ ...r, page: q.page, limit: q.limit })
 })
 
