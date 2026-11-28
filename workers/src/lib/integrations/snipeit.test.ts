@@ -1,6 +1,28 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { categoryType, snipeBase, snipeStatus, snipeUrlError, toRecord } from './snipeit'
+import { categoryType, fetchSnipe, snipeBase, snipeStatus, snipeUrlError, toRecord } from './snipeit'
+
+test('archived assets are fetched too (Snipe-IT leaves them out of the default list)', async () => {
+  const asked: string[] = []
+  const real = globalThis.fetch
+  globalThis.fetch = (async (url: string) => {
+    asked.push(url)
+    const archived = url.includes('status=Archived')
+    const rows = archived ? [{ id: 5, name: 'Old router', status_label: { name: 'Archived', status_meta: 'archived' } }]
+      : [{ id: 1, name: 'LAB-WIN11' }, { id: 5, name: 'Old router' }]      // a duplicate id is kept once
+    return new Response(JSON.stringify({ total: rows.length, rows }), { status: 200 })
+  }) as typeof fetch
+  try {
+    const r = await fetchSnipe({ url: 'https://assets.example.com' }, 'token')
+    assert.equal(r.ok, true)
+    if (!r.ok) return
+    assert.deepEqual(r.records.map((x) => x.external_id).sort(), ['1', '5'])
+    assert.equal(asked.length, 2)
+    assert.ok(asked[1]!.endsWith('&status=Archived'))
+  } finally {
+    globalThis.fetch = real
+  }
+})
 
 test('only an https host name reachable from the internet is accepted', () => {
   assert.equal(snipeUrlError('https://assets.example.com'), null)

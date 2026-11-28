@@ -22,6 +22,12 @@ export function HardwareSection({ inv }) {
         <Field label="Model">{hw.model}</Field>
         <Field label="Form factor">{FORM_FACTOR[hw.form_factor] ?? hw.form_factor}</Field>
         <Field label="Serial number">{inv.identity?.serial_number}</Field>
+        {/* SMBIOS system UUID (macOS: the platform UUID); on an Azure VM it is the VM's id */}
+        <Field label="Hardware ID">
+          {inv.identity?.smbios_uuid ?? inv.identity?.hardware_uuid
+            ? <span className="font-mono text-xs lowercase">{inv.identity?.smbios_uuid ?? inv.identity?.hardware_uuid}</span>
+            : null}
+        </Field>
         <Field label="Processor">
           {cpu ? <>{cpu.name}<span className="block text-[11px] text-dark-400">{cpu.cores} cores, {cpu.threads} threads{(hw.cpus || []).length > 1 ? ` × ${hw.cpus.length}` : ''}</span></> : null}
         </Field>

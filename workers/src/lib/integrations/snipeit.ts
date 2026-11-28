@@ -92,15 +92,29 @@ export function toRecord(row: Row, base: string): SourceRecord {
   return r
 }
 
+// Snipe-IT's /hardware list leaves archived assets out unless asked for them (status=Archived, exact
+// case), and archived is what "retired" means there: so two passes, merged by id.
+const PASSES = ['', '&status=Archived']
+
 export async function fetchSnipe(settings: SnipeSettings, token: string, limit = MAX_RECORDS): Promise<FetchResult> {
   const urlError = snipeUrlError(settings.url)
   if (urlError) return { ok: false, error: urlError }
   const base = snipeBase(settings.url)
+  const byId = new Map<string, SourceRecord>()
+  for (const pass of PASSES) {
+    const r = await fetchPass(base, token, pass, limit)
+    if (!r.ok) return r
+    for (const rec of r.records) if (!byId.has(rec.external_id) && byId.size < limit) byId.set(rec.external_id, rec)
+  }
+  return { ok: true, records: [...byId.values()] }
+}
+
+async function fetchPass(base: string, token: string, pass: string, limit: number): Promise<FetchResult> {
   const records: SourceRecord[] = []
   for (let offset = 0; offset < limit; offset += PAGE) {
     let res: Response
     try {
-      res = await fetch(`${base}/api/v1/hardware?limit=${PAGE}&offset=${offset}&sort=id&order=asc`, {
+      res = await fetch(`${base}/api/v1/hardware?limit=${PAGE}&offset=${offset}&sort=id&order=asc${pass}`, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, redirect: 'manual',
       })
     } catch (err) {

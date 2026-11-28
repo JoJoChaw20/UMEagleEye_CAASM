@@ -1,6 +1,8 @@
 # Hybrid discovery: own scanning + inventory retrieved from other tools: plan
 
-Status: **v1-lite agreed, step 1 in progress** (28 Nov 2026). Follows the RMiT plan (`2026-11-28-bnm-rmit.md`).
+Status: **v1-lite built and evaluated on staging** (28 Nov 2026): steps 1-3 done, matching 10/10 and every sync and
+check as fixed in advance (results in `C:\FYP\AP2\eval\integrations\RESULTS.md`); not yet released to production.
+Follows the RMiT plan (`2026-11-28-bnm-rmit.md`).
 
 ## Agreed v1-lite (28 Nov 2026)
 
