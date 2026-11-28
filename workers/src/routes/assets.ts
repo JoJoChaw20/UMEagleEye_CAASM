@@ -8,7 +8,7 @@ import { getDb } from '../db/client'
 import { agentLiveness } from '../lib/agentLiveness'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
-import { assets, assetAddresses, assetIdentifiers, assetSoftware, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings } from '../db/schema'
+import { assets, assetAddresses, assetIdentifiers, assetSoftware, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema'
 import { closeReviewedNewDevices } from '../services/alertHygiene'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { ACTIVE_MODEL, agentRoleOf, rescoreAssets, scoreAsset, scoreDetail, scoreInputOf } from '../lib/rescore'
@@ -166,11 +166,10 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
       conditions.push(eq(assets.tenantId, tenant_id_param))
     }
 
-    if (device_type) {
-      conditions.push(
-        eq(assets.deviceType, device_type as 'server' | 'workstation' | 'network' | 'iot' | 'mobile' | 'unknown'),
-      )
-    }
+    // Kept apart from `conditions`: the chip counts (counts=1) leave out their own filter
+    const typeCond = device_type
+      ? eq(assets.deviceType, device_type as 'server' | 'workstation' | 'network' | 'iot' | 'mobile' | 'unknown')
+      : undefined
 
     if (hostname) {
       conditions.push(ilike(assets.hostname, `%${hostname}%`))
@@ -255,9 +254,9 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
 
     // Cross-checks with connected tools (services/sourceChecks.ts): the same SQL as the dashboard counts.
     const sourceCheck = c.req.query('source_check')
-    if (sourceCheck && (SOURCE_CHECKS as readonly string[]).includes(sourceCheck)) {
-      conditions.push(sourceCheckSql(sourceCheck as SourceCheck))
-    }
+    const checkCond = sourceCheck && (SOURCE_CHECKS as readonly string[]).includes(sourceCheck)
+      ? sourceCheckSql(sourceCheck as SourceCheck)
+      : undefined
 
     // My Assets membership filter (new canonical param).
     if (inMyAssetsParam === 'true') conditions.push(eq(assets.inMyAssets, true))
@@ -270,7 +269,7 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
       conditions.push(eq(assets.source, source))
     }
 
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined
+    const whereClause = and(...conditions, typeCond, checkCond)
 
     // When searching: current-field matches (hostname/IP/MAC) before history-only,
     // exact before partial, then last_scanned desc. Otherwise last_scanned desc.
@@ -327,7 +326,26 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     // the DB order, which already applied the same rank + last_scanned desc).
     if (search) items.sort((a, b) => matchRank(a.matches) - matchRank(b.matches))
 
-    return c.json({ total: countRows[0]?.count ?? 0, page, limit, items })
+    // Chip counts for the filter bar (counts=1): per device type without the type filter, and per check
+    // against connected tools without the check filter (only when the tenant has a tool connected).
+    let counts: { types: Record<string, number>; checks: Record<string, number> | null } | undefined
+    if (c.req.query('counts') === '1') {
+      const typeRows = await db.select({ type: assets.deviceType, n: sql<number>`count(*)::int` })
+        .from(assets).where(and(...conditions, checkCond)).groupBy(assets.deviceType)
+      const tools = tenantScopeId
+        ? (await db.select({ n: sql<number>`count(*)::int` }).from(integrations).where(eq(integrations.tenantId, tenantScopeId)))[0]?.n ?? 0
+        : 0
+      let checks: Record<string, number> | null = null
+      if (tools > 0) {
+        const [row] = await db.select(Object.fromEntries(SOURCE_CHECKS.map((k) =>
+          [k, sql<number>`count(*) filter (where ${sourceCheckSql(k)})::int`])) as Record<SourceCheck, SQL<number>>)
+          .from(assets).where(and(...conditions, typeCond))
+        checks = row as Record<string, number>
+      }
+      counts = { types: Object.fromEntries(typeRows.map((r) => [r.type, r.n])), checks }
+    }
+
+    return c.json({ total: countRows[0]?.count ?? 0, page, limit, items, counts })
   } catch (err) {
     console.error('assets GET / error:', err)
     return c.json({ detail: 'Failed to fetch assets' }, 500)

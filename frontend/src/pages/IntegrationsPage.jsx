@@ -1,17 +1,62 @@
-// Integrations: other tools' inventories read through their APIs (backend routes/integrations.ts).
-// The Tenant Superadmin connects Azure VMs (no stored secret: Azure trusts UMEagleEye's token issuer)
-// and Snipe-IT (API token, stored encrypted, never shown again). Read-only: nothing is written back.
+// Integrations: other tools' inventories read through their APIs (backend routes/integrations.ts). Built
+// like the Threat Intelligence pages: summary tiles, one table of connections, and the side panel for a
+// connection's details and records (a short paged list inside it) and for the connect / edit form, which
+// asks before discarding changes. The Tenant Superadmin connects Azure VMs (no stored secret: Azure trusts
+// UMEagleEye's token issuer) and Snipe-IT (API token, stored encrypted, never shown again). Read-only.
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { AlertTriangle, Check, CheckCircle2, Cloud, Copy, Pencil, Plug, Plus, RefreshCw, Trash2, X, XCircle, Archive, FlaskConical } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Archive, Check, Cloud, Copy, Database, FlaskConical, Link2, ListX, Pause, Pencil, Play, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import client from '../api/client'
-import { formatSeen } from '../utils/time'
+import { ConfirmDialog, RowMenu, SidePanel, Spinner, StatTile, Toast, ago, useToast } from '../components/common/PageParts'
+import { EmptyState, FilterBar, FilterChip, ListTotal, PanelList, plural } from '../components/common/ListParts'
+import { Badge } from '../components/threatintel/tiParts'
 
 const KINDS = {
-  azure: { label: 'Azure virtual machines', short: 'Azure', icon: Cloud },
-  snipeit: { label: 'Snipe-IT asset register', short: 'Snipe-IT', icon: Archive },
+  azure: { label: 'Azure virtual machines', short: 'Azure', icon: Cloud, hint: 'Your cloud servers, from Azure Resource Graph' },
+  snipeit: { label: 'Snipe-IT asset register', short: 'Snipe-IT', icon: Archive, hint: 'Your asset register: tags, owners, status' },
 }
+const kindOf = (k) => KINDS[k] ?? { label: k, short: k, icon: Plug }
 const errText = (err, fallback) => err?.response?.data?.detail || fallback
+const where = (i) => (i.kind === 'azure' ? `Subscription ${i.settings?.subscription_id ?? '—'}` : i.settings?.url ?? '—')
+
+const STATUS = {
+  ok:      { label: 'Synced', cls: 'border-green-500/40 bg-green-500/10 text-green-300' },
+  failed:  { label: 'Last sync failed', cls: 'border-red-500/40 bg-red-500/10 text-red-300' },
+  paused:  { label: 'Paused', cls: 'border-amber-500/40 bg-amber-500/10 text-amber-300' },
+  never:   { label: 'Not synced yet', cls: 'border-dark-600 bg-dark-700/60 text-dark-300' },
+}
+const statusOf = (i) => (!i.enabled ? 'paused' : i.last_sync_at == null ? 'never' : i.last_sync_ok ? 'ok' : 'failed')
+const RECORD_STATUS = { active: 'text-green-400', inactive: 'text-dark-400', retired: 'text-amber-400', lost: 'text-red-400' }
+
+// ── Shared actions: test, sync, pause / resume (toasts for the result) ──
+function useActions(showToast, onChanged) {
+  const [busy, setBusy] = useState('')
+  const run = useCallback(async (what, i) => {
+    setBusy(`${what}:${i.integration_id}`)
+    try {
+      if (what === 'test') {
+        const { data } = await client.post(`/integrations/${i.integration_id}/test`)
+        const names = (data.sample ?? []).map((s) => s.name || s.asset_tag || s.serial).filter(Boolean)
+        showToast(data.ok ? `${i.name}: signed in and read ${plural(data.count, 'record')}${names.length ? ` (${names.join(', ')})` : ''}.` : `${i.name}: ${data.error}`, data.ok ? 'success' : 'error')
+      } else if (what === 'sync') {
+        const { data } = await client.post(`/integrations/${i.integration_id}/sync`)
+        const alerts = data.alerts && (data.alerts.opened || data.alerts.resolved)
+          ? ` Alerts: ${data.alerts.opened} opened, ${data.alerts.resolved} resolved.` : ''
+        showToast(data.ok
+          ? `${i.name} synced: ${plural(data.records, 'record')}, ${data.matched} matched to an asset, ${data.added} new, ${data.changed} changed, ${data.removed} removed.${alerts}`
+          : `${i.name}: ${data.error}`, data.ok ? 'success' : 'error')
+        onChanged()
+      } else if (what === 'toggle') {
+        await client.patch(`/integrations/${i.integration_id}`, { enabled: !i.enabled })
+        showToast(i.enabled ? `${i.name} paused: it is not synced until resumed.` : `${i.name} resumed.`, 'info')
+        onChanged()
+      }
+    } catch (err) {
+      showToast(errText(err, 'That did not work'), 'error')
+    } finally { setBusy('') }
+  }, [showToast, onChanged])
+  return { busy, run }
+}
 
 function CopyField({ label, value }) {
   const [copied, setCopied] = useState(false)
@@ -21,10 +66,10 @@ function CopyField({ label, value }) {
   return (
     <div>
       <div className="text-xs text-dark-400">{label}</div>
-      <div className="flex items-center gap-2 mt-0.5">
-        <code className="flex-1 min-w-0 break-all text-xs bg-dark-800/60 border border-dark-600/50 rounded px-2 py-1.5 text-dark-100">{value}</code>
-        <button type="button" onClick={copy} className="btn-secondary text-xs py-1.5 px-2" title="Copy">
-          {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
+      <div className="mt-0.5 flex items-center gap-2">
+        <code className="min-w-0 flex-1 break-all rounded border border-dark-700 bg-dark-950/40 px-2 py-1.5 text-xs text-dark-100">{value}</code>
+        <button type="button" onClick={copy} className="btn-secondary px-2 py-1.5 text-xs" title="Copy" aria-label={`Copy ${label}`}>
+          {copied ? <Check className="h-3.5 w-3.5 text-green-400" /> : <Copy className="h-3.5 w-3.5" />}
         </button>
       </div>
     </div>
@@ -34,7 +79,7 @@ function CopyField({ label, value }) {
 function AzureTrust({ trust }) {
   if (!trust) return <p className="text-sm text-amber-400">Azure is not set up on this server yet (no token issuer).</p>
   return (
-    <div className="space-y-3 rounded-lg border border-dark-600/50 bg-dark-800/30 p-4">
+    <div className="space-y-3 rounded-lg border border-dark-700/60 p-4">
       <p className="text-xs text-dark-300">
         In Azure: create a <b>user-assigned managed identity</b>, give it the <b>Reader</b> role on the resource group or subscription
         to read, then open it → <b>Federated credentials</b> → <b>Add credential</b> → scenario <b>Other</b>, and paste these three values.
@@ -47,264 +92,331 @@ function AzureTrust({ trust }) {
   )
 }
 
-function IntegrationForm({ trust, existing, onSaved, onCancel }) {
-  const [kind, setKind] = useState(existing?.kind ?? 'azure')
-  const [name, setName] = useState(existing?.name ?? '')
-  const [settings, setSettings] = useState(existing?.settings ?? {})
-  const [secret, setSecret] = useState('')
+const Section = ({ title, children, right }) => (
+  <section>
+    <div className="mb-2 flex items-center justify-between gap-2">
+      <h3 className="text-xs font-semibold uppercase tracking-wider text-dark-400">{title}</h3>{right}
+    </div>
+    {children}
+  </section>
+)
+
+// ── Connect / edit: the side panel's form (Esc, the backdrop and Cancel ask before discarding) ──
+function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
+  const start = { kind: existing?.kind ?? 'azure', name: existing?.name ?? '', settings: existing?.settings ?? {}, secret: '' }
+  const [form, setForm] = useState(start)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const field = (key) => ({ value: settings[key] ?? '', onChange: (e) => setSettings({ ...settings, [key]: e.target.value }) })
+  const dirty = JSON.stringify(form) !== JSON.stringify(start)
+  const meta = kindOf(form.kind)
+  const field = (key) => ({ value: form.settings[key] ?? '', onChange: (e) => setForm({ ...form, settings: { ...form.settings, [key]: e.target.value } }) })
 
-  const save = async (e) => {
-    e.preventDefault()
+  const save = async () => {
     setSaving(true); setError('')
     try {
-      const body = { name: name || KINDS[kind].label, settings, ...(secret ? { secret } : {}) }
+      const body = { name: form.name.trim() || meta.label, settings: form.settings, ...(form.secret ? { secret: form.secret } : {}) }
       const { data } = existing
         ? await client.patch(`/integrations/${existing.integration_id}`, body)
-        : await client.post('/integrations', { kind, ...body })
+        : await client.post('/integrations', { kind: form.kind, ...body })
+      showToast(existing ? `${data.name} saved.` : `${data.name} connected. Test it, then Sync now.`, 'success')
       onSaved(data)
     } catch (err) {
       setError(errText(err, 'Could not save the integration'))
-    } finally { setSaving(false) }
+      setSaving(false)
+    }
   }
+  const ready = form.kind === 'azure'
+    ? ['directory_id', 'client_id', 'subscription_id'].every((k) => (form.settings[k] ?? '').trim())
+    : (form.settings.url ?? '').trim() && (existing || form.secret.trim())
 
   return (
-    <form onSubmit={save} className="glass-card p-6 space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold text-dark-50">{existing ? `Edit ${existing.name}` : 'Connect a tool'}</h2>
-        <button type="button" onClick={onCancel} className="text-dark-400 hover:text-dark-100"><X className="w-4 h-4" /></button>
-      </div>
-      {!existing && (
-        <div className="flex gap-2 flex-wrap">
-          {Object.entries(KINDS).map(([k, meta]) => (
-            <button key={k} type="button" onClick={() => { setKind(k); setSettings({}) }}
-              className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 ${kind === k ? 'border-eagle-400 text-eagle-300 bg-eagle-500/10' : 'border-dark-600 text-dark-300'}`}>
-              <meta.icon className="w-4 h-4" />{meta.label}
-            </button>
-          ))}
+    <SidePanel title={existing ? `Edit ${existing.name}` : 'Connect a tool'} subtitle={existing ? meta.label : 'UMEagleEye only reads: nothing is written back'}
+      onClose={onClose} dirty={dirty && !saving} width="sm:w-[640px]"
+      footer={(requestClose) => (
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={requestClose} className="btn-secondary text-sm">Cancel</button>
+          <button type="button" onClick={save} disabled={saving || !ready} className="btn-primary text-sm disabled:opacity-50">
+            {saving ? 'Saving…' : existing ? 'Save' : 'Connect'}
+          </button>
         </div>
+      )}>
+      {!existing && (
+        <Section title="Tool">
+          <div className="grid gap-2 sm:grid-cols-2">
+            {Object.entries(KINDS).map(([k, m]) => (
+              <button key={k} type="button" onClick={() => setForm({ ...form, kind: k, settings: {}, secret: '' })} aria-pressed={form.kind === k}
+                className={`rounded-lg border p-3 text-left transition-colors ${form.kind === k ? 'border-eagle-500/50 bg-eagle-600/10' : 'border-dark-700 hover:border-dark-500'}`}>
+                <span className="flex items-center gap-2 text-sm font-medium text-dark-100"><m.icon className="h-4 w-4 text-accent-cyan" />{m.label}</span>
+                <span className="mt-0.5 block text-xs text-dark-400">{m.hint}</span>
+              </button>
+            ))}
+          </div>
+        </Section>
       )}
       <label className="block text-sm text-dark-300">Name
-        <input className="input-field w-full mt-1" value={name} onChange={(e) => setName(e.target.value)} placeholder={KINDS[kind].label} maxLength={100} />
+        <input className="input-field mt-1 w-full" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={meta.label} maxLength={100} />
       </label>
-      {kind === 'azure' && (
+      {form.kind === 'azure' && (
         <>
-          <AzureTrust trust={trust} />
-          <div className="grid gap-3 md:grid-cols-3">
-            <label className="block text-sm text-dark-300">Directory (tenant) ID
-              <input className="input-field w-full mt-1 font-mono text-xs" {...field('directory_id')} placeholder="00000000-0000-…" required />
-            </label>
-            <label className="block text-sm text-dark-300">Managed identity client ID
-              <input className="input-field w-full mt-1 font-mono text-xs" {...field('client_id')} placeholder="00000000-0000-…" required />
-            </label>
-            <label className="block text-sm text-dark-300">Subscription ID
-              <input className="input-field w-full mt-1 font-mono text-xs" {...field('subscription_id')} placeholder="00000000-0000-…" required />
-            </label>
-          </div>
+          <Section title="Let Azure trust UMEagleEye"><AzureTrust trust={trust} /></Section>
+          <Section title="Then tell UMEagleEye where to read">
+            <div className="space-y-3">
+              <label className="block text-sm text-dark-300">Directory (tenant) ID
+                <input className="input-field mt-1 w-full font-mono text-xs" {...field('directory_id')} placeholder="00000000-0000-0000-0000-000000000000" />
+              </label>
+              <label className="block text-sm text-dark-300">Managed identity client ID
+                <input className="input-field mt-1 w-full font-mono text-xs" {...field('client_id')} placeholder="00000000-0000-0000-0000-000000000000" />
+              </label>
+              <label className="block text-sm text-dark-300">Subscription ID
+                <input className="input-field mt-1 w-full font-mono text-xs" {...field('subscription_id')} placeholder="00000000-0000-0000-0000-000000000000" />
+              </label>
+            </div>
+          </Section>
         </>
       )}
-      {kind === 'snipeit' && (
-        <div className="grid gap-3 md:grid-cols-2">
+      {form.kind === 'snipeit' && (
+        <>
           <label className="block text-sm text-dark-300">Snipe-IT address
-            <input className="input-field w-full mt-1" {...field('url')} placeholder="https://assets.example.com" required />
-            <span className="text-xs text-dark-500">Must be reachable from the internet over https.</span>
+            <input className="input-field mt-1 w-full" {...field('url')} placeholder="https://assets.example.com" />
+            <span className="mt-1 block text-xs text-dark-500">Must be reachable from the internet over https.</span>
           </label>
-          <label className="block text-sm text-dark-300">API token {existing?.has_secret && <span className="text-dark-500">(stored, ends …{existing.secret_hint}; leave empty to keep)</span>}
-            <input className="input-field w-full mt-1 font-mono text-xs" type="password" autoComplete="off" value={secret}
-              onChange={(e) => setSecret(e.target.value)} required={!existing} placeholder="Personal access token" />
-            <span className="text-xs text-dark-500">Create it in Snipe-IT → your account → Manage API keys. A read-only user is enough.</span>
+          <label className="block text-sm text-dark-300">API token {existing?.has_secret && <span className="text-dark-500">(stored, ends …{existing.secret_hint}; leave empty to keep it)</span>}
+            <input className="input-field mt-1 w-full font-mono text-xs" type="password" autoComplete="off" value={form.secret}
+              onChange={(e) => setForm({ ...form, secret: e.target.value })} placeholder="Personal access token" />
+            <span className="mt-1 block text-xs text-dark-500">In Snipe-IT: your account → Manage API keys. A user who may only view assets is enough. Stored encrypted and never shown again.</span>
           </label>
-        </div>
+        </>
       )}
-      {error && <div className="flex items-center gap-2 text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg p-3"><AlertTriangle className="w-4 h-4 flex-shrink-0" />{error}</div>}
-      <div className="flex gap-2">
-        <button type="submit" disabled={saving} className="btn-primary text-sm flex items-center gap-2"><Check className="w-4 h-4" />{saving ? 'Saving…' : 'Save'}</button>
-        <button type="button" onClick={onCancel} className="btn-secondary text-sm">Cancel</button>
-      </div>
-    </form>
+      {error && <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
+    </SidePanel>
   )
 }
 
-const STATUS_STYLE = { active: 'text-green-400', inactive: 'text-dark-400', retired: 'text-amber-400', lost: 'text-red-400' }
+// ── A connection's details and records ──
+const RECORD_STATES = [['matched', 'Matched to an asset'], ['unmatched', 'Listed only'], ['removed', 'Removed from the tool']]
 
-function Records({ integration }) {
+function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, onClose }) {
   const [state, setState] = useState('matched')
   const [page, setPage] = useState(1)
-  const [data, setData] = useState(null)
-  const [error, setError] = useState('')
+  const [records, setRecords] = useState(null)
+  const meta = kindOf(i.kind)
+  const c = i.last_counts ?? {}
+  const st = STATUS[statusOf(i)]
+
+  useEffect(() => { setPage(1) }, [state])
   useEffect(() => {
-    client.get(`/integrations/${integration.integration_id}/records`, { params: { state, page, page_size: 25 } })
-      .then((r) => { setData(r.data); setError('') })
-      .catch((err) => setError(errText(err, 'Could not load the records')))
-  }, [integration.integration_id, integration.last_sync_at, state, page])
-  const counts = data?.states ?? {}
-  const tabs = [['matched', 'Matched to an asset'], ['unmatched', 'Listed only'], ['removed', 'Removed from the tool']]
-  const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1
+    client.get(`/integrations/${i.integration_id}/records`, { params: { state, page, page_size: 10 } })
+      .then((r) => setRecords(r.data)).catch(() => setRecords({ records: [], total: 0, states: {} }))
+  }, [i.integration_id, i.last_sync_at, state, page])
+  const busy = (what) => actions.busy === `${what}:${i.integration_id}`
+
   return (
-    <div className="mt-4 space-y-3">
-      <div className="flex gap-2 flex-wrap">
-        {tabs.map(([k, label]) => (
-          <button key={k} onClick={() => { setState(k); setPage(1) }}
-            className={`text-xs px-2.5 py-1 rounded-md border ${state === k ? 'border-eagle-400 text-eagle-300' : 'border-dark-600 text-dark-400'}`}>
-            {label} <span className="text-dark-500">{counts[k] ?? 0}</span>
+    <SidePanel title={i.name} subtitle={meta.label} onClose={onClose} width="sm:w-[760px]"
+      footer={
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => actions.run('sync', i)} disabled={!!actions.busy} className="btn-primary inline-flex items-center gap-1.5 text-sm disabled:opacity-50">
+            <RefreshCw className={`h-3.5 w-3.5 ${busy('sync') ? 'animate-spin' : ''}`} />Sync now
           </button>
-        ))}
+          <button type="button" onClick={() => actions.run('test', i)} disabled={!!actions.busy} className="btn-secondary inline-flex items-center gap-1.5 text-sm disabled:opacity-50">
+            <FlaskConical className="h-3.5 w-3.5" />{busy('test') ? 'Testing…' : 'Test'}
+          </button>
+          <button type="button" onClick={onEdit} className="btn-secondary inline-flex items-center gap-1.5 text-sm"><Pencil className="h-3.5 w-3.5" />Edit</button>
+          <button type="button" onClick={() => actions.run('toggle', i)} disabled={!!actions.busy} className="btn-secondary inline-flex items-center gap-1.5 text-sm disabled:opacity-50">
+            {i.enabled ? <><Pause className="h-3.5 w-3.5" />Pause</> : <><Play className="h-3.5 w-3.5" />Resume</>}
+          </button>
+          <button type="button" onClick={onRemove} className="ml-auto inline-flex items-center gap-1.5 text-sm text-red-400 hover:text-red-300"><Trash2 className="h-3.5 w-3.5" />Remove</button>
+        </div>
+      }>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge cls={st.cls}>{st.label}</Badge>
+        {i.last_sync_at && <span className="text-xs text-dark-400" title={new Date(i.last_sync_at).toLocaleString()}>{ago(i.last_sync_at)}</span>}
       </div>
-      {state === 'unmatched' && <p className="text-xs text-dark-400">Listed by the tool but not matched to anything UMEagleEye sees (by hardware ID, serial number or MAC). Not counted in scores or totals.</p>}
-      {error && <p className="text-sm text-red-400">{error}</p>}
-      {data && (data.records.length === 0 ? <p className="text-sm text-dark-500">None.</p> : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead><tr className="text-left text-dark-400 border-b border-dark-600/50">
-              <th className="py-2 pr-3">Name</th><th className="pr-3">Serial / hardware ID</th><th className="pr-3">MAC</th>
-              <th className="pr-3">Status in the tool</th><th className="pr-3">Owner</th><th className="pr-3">UMEagleEye asset</th><th>Changed</th>
-            </tr></thead>
-            <tbody>
-              {data.records.map((r) => {
+      {i.last_sync_ok === false && i.last_error && (
+        <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{i.last_error}</p>
+      )}
+      <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1.5 text-sm">
+        {i.kind === 'azure' ? (
+          <>
+            <dt className="text-dark-400">Subscription</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.subscription_id}</dd>
+            <dt className="text-dark-400">Directory (tenant)</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.directory_id}</dd>
+            <dt className="text-dark-400">Managed identity</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.client_id}</dd>
+            <dt className="text-dark-400">Sign-in</dt><dd className="text-dark-100">No stored secret (Azure trusts UMEagleEye's token issuer)</dd>
+          </>
+        ) : (
+          <>
+            <dt className="text-dark-400">Address</dt><dd className="break-all text-dark-100">{i.settings?.url}</dd>
+            <dt className="text-dark-400">API token</dt><dd className="text-dark-100">{i.has_secret ? `Stored encrypted, ends …${i.secret_hint}` : 'None'}</dd>
+          </>
+        )}
+        <dt className="text-dark-400">Last sync</dt>
+        <dd className="text-dark-100">{i.last_sync_at
+          ? <>{plural(c.records, 'record')}, {c.matched ?? 0} matched<span className="block text-xs text-dark-400">{c.added ?? 0} new · {c.changed ?? 0} changed · {c.removed ?? 0} removed</span></>
+          : 'Not synced yet'}</dd>
+      </dl>
+      {i.kind === 'azure' && (
+        <details className="rounded-lg border border-dark-700/60 px-3 py-2">
+          <summary className="cursor-pointer text-xs text-dark-400">The values Azure trusts</summary>
+          <div className="mt-3"><AzureTrust trust={trust} /></div>
+        </details>
+      )}
+      <Section title="Records">
+        <div className="space-y-2">
+          <FilterBar>
+            {RECORD_STATES.map(([k, label]) => (
+              <FilterChip key={k} pressed={state === k} onClick={() => setState(k)} count={records?.states?.[k] ?? null}>{label}</FilterChip>
+            ))}
+          </FilterBar>
+          {state === 'unmatched' && <p className="text-xs text-dark-400">Not matched to anything UMEagleEye sees (by hardware ID, serial number or MAC). Not counted in scores or totals.</p>}
+          {!records ? <Spinner className="py-8" /> : (
+            <PanelList rows={records.records} total={records.total} page={page} onPage={setPage} one="record"
+              head={['Name', 'Serial / hardware ID', 'Status in the tool', 'UMEagleEye asset']}
+              empty={state === 'matched' ? 'No record matches an asset yet.' : state === 'unmatched' ? 'Every record matches an asset.' : 'Nothing removed.'}
+              row={(r) => {
                 const d = r.data ?? {}
                 return (
-                  <tr key={r.record_id} className="border-b border-dark-700/40 align-top">
-                    <td className="py-2 pr-3 text-dark-100">{d.url ? <a href={d.url} target="_blank" rel="noreferrer" className="hover:text-eagle-300">{d.name ?? r.external_id}</a> : (d.name ?? r.external_id)}
-                      {d.asset_tag && <div className="text-dark-500">{d.asset_tag}</div>}</td>
-                    <td className="pr-3 font-mono break-all">{d.serial ?? d.hardware_uuid ?? '—'}</td>
-                    <td className="pr-3 font-mono">{(d.macs ?? []).join(', ') || '—'}</td>
-                    <td className={`pr-3 ${STATUS_STYLE[d.status] ?? 'text-dark-400'}`}>{d.status_label ?? d.status ?? '—'}</td>
-                    <td className="pr-3">{d.owner ?? '—'}</td>
-                    <td className="pr-3">{r.asset_id
-                      ? <Link to={`/inventory/${r.asset_id}`} className="text-eagle-300 hover:underline">{r.asset_hostname || r.asset_ip}</Link>
-                      : <span className="text-dark-500">—</span>}
-                      {r.matched_by && <div className="text-dark-500">by {r.matched_by.replace('_', ' ')}</div>}</td>
-                    <td className="text-dark-400" title={formatSeen(r.removed_at ?? r.changed_at).title ?? ''}>{formatSeen(r.removed_at ?? r.changed_at).text}</td>
+                  <tr key={r.record_id}>
+                    <td className="text-sm text-dark-100">{d.url ? <a href={d.url} target="_blank" rel="noreferrer" className="hover:text-eagle-400">{d.name || d.asset_tag || r.external_id}</a> : (d.name || d.asset_tag || r.external_id)}
+                      {d.asset_tag && d.name && <div className="text-[11px] text-dark-500">{d.asset_tag}</div>}</td>
+                    <td className="max-w-[14rem] break-all font-mono text-xs text-dark-300">{d.serial || d.hardware_uuid || '—'}</td>
+                    <td className={`text-xs ${RECORD_STATUS[d.status] ?? 'text-dark-400'}`}>{d.status_label || d.status || '—'}</td>
+                    <td className="text-xs">{r.asset_id
+                      ? <Link to={`/inventory/${r.asset_id}`} className="text-eagle-400 hover:underline">{r.asset_hostname || r.asset_ip}</Link>
+                      : <span className="text-dark-500">{r.removed_at ? `removed ${ago(r.removed_at)}` : '—'}</span>}
+                      {r.matched_by && <div className="text-[11px] text-dark-500">by {r.matched_by.replace('_', ' ')}</div>}</td>
                   </tr>
                 )
-              })}
-            </tbody>
-          </table>
+              }} />
+          )}
         </div>
-      ))}
-      {pages > 1 && (
-        <div className="flex items-center gap-2 text-xs text-dark-400">
-          <button disabled={page <= 1} onClick={() => setPage(page - 1)} className="btn-secondary text-xs py-1 px-2">Previous</button>
-          Page {page} of {pages}
-          <button disabled={page >= pages} onClick={() => setPage(page + 1)} className="btn-secondary text-xs py-1 px-2">Next</button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function IntegrationCard({ integration, trust, onChanged, onEdit }) {
-  const [busy, setBusy] = useState('')
-  const [note, setNote] = useState(null)
-  const [showRecords, setShowRecords] = useState(false)
-  const meta = KINDS[integration.kind] ?? { short: integration.kind, icon: Plug }
-  const c = integration.last_counts ?? {}
-  const seen = formatSeen(integration.last_sync_at, { nullText: 'never' })
-
-  const run = async (what) => {
-    setBusy(what); setNote(null)
-    try {
-      if (what === 'test') {
-        const { data } = await client.post(`/integrations/${integration.integration_id}/test`)
-        // A record with no name (Snipe-IT's sample data) is shown by its asset tag or serial instead
-        const names = (data.sample ?? []).map((s) => s.name || s.asset_tag || s.serial).filter(Boolean)
-        setNote(data.ok
-          ? { ok: true, text: `Signed in and read ${data.count} record(s)${names.length ? `: ${names.join(', ')}` : ''}.` }
-          : { ok: false, text: data.error })
-      } else if (what === 'sync') {
-        const { data } = await client.post(`/integrations/${integration.integration_id}/sync`)
-        setNote(data.ok
-          ? { ok: true, text: `Synced: ${data.records} record(s), ${data.matched} matched to an asset, ${data.added} new, ${data.changed} changed, ${data.removed} removed.` }
-          : { ok: false, text: data.error })
-        onChanged()
-      } else if (what === 'toggle') {
-        await client.patch(`/integrations/${integration.integration_id}`, { enabled: !integration.enabled })
-        onChanged()
-      } else if (what === 'delete') {
-        if (!window.confirm(`Remove "${integration.name}"? Its records are deleted; your assets are not touched.`)) return
-        await client.delete(`/integrations/${integration.integration_id}`)
-        onChanged()
-      }
-    } catch (err) {
-      setNote({ ok: false, text: errText(err, 'That did not work') })
-    } finally { setBusy('') }
-  }
-
-  return (
-    <div className="glass-card p-5">
-      <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div className="flex items-start gap-3">
-          <meta.icon className="w-5 h-5 text-accent-cyan mt-0.5" />
-          <div>
-            <div className="font-semibold text-dark-50">{integration.name} <span className="text-xs font-normal text-dark-400 ml-1">{meta.short}</span>
-              {!integration.enabled && <span className="ml-2 text-xs text-amber-400">paused</span>}</div>
-            <div className="text-xs text-dark-400 mt-0.5 break-all">
-              {integration.kind === 'azure' ? `Subscription ${integration.settings?.subscription_id}` : integration.settings?.url}
-              {integration.has_secret && ` · token …${integration.secret_hint}`}
-            </div>
-            <div className="text-xs mt-1 flex items-center gap-1.5">
-              {integration.last_sync_at == null ? <span className="text-dark-500">Not synced yet</span>
-                : integration.last_sync_ok
-                  ? <><CheckCircle2 className="w-3.5 h-3.5 text-green-400" /><span className="text-dark-300" title={seen.title ?? ''}>Synced {seen.text}: {c.records ?? 0} record(s), {c.matched ?? 0} matched</span></>
-                  : <><XCircle className="w-3.5 h-3.5 text-red-400" /><span className="text-red-300" title={seen.title ?? ''}>Last sync failed {seen.text}: {integration.last_error}</span></>}
-            </div>
-          </div>
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          <button onClick={() => run('test')} disabled={!!busy} className="btn-secondary text-xs py-1.5 px-3 flex items-center gap-1.5"><FlaskConical className="w-3.5 h-3.5" />{busy === 'test' ? 'Testing…' : 'Test'}</button>
-          <button onClick={() => run('sync')} disabled={!!busy} className="btn-secondary text-xs py-1.5 px-3 flex items-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${busy === 'sync' ? 'animate-spin' : ''}`} />Sync now</button>
-          <button onClick={() => setShowRecords(!showRecords)} className="btn-secondary text-xs py-1.5 px-3">{showRecords ? 'Hide records' : 'Records'}</button>
-          <button onClick={() => onEdit(integration)} className="btn-secondary text-xs py-1.5 px-3" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-          <button onClick={() => run('toggle')} disabled={!!busy} className="btn-secondary text-xs py-1.5 px-3">{integration.enabled ? 'Pause' : 'Resume'}</button>
-          <button onClick={() => run('delete')} disabled={!!busy} className="btn-secondary text-xs py-1.5 px-3 text-red-300" title="Remove"><Trash2 className="w-3.5 h-3.5" /></button>
-        </div>
-      </div>
-      {note && <div className={`mt-3 text-sm rounded-lg p-3 border ${note.ok ? 'text-green-300 bg-green-500/10 border-green-500/30' : 'text-red-300 bg-red-500/10 border-red-500/30'}`}>{note.text}</div>}
-      {integration.kind === 'azure' && showRecords && <details className="mt-3"><summary className="text-xs text-dark-400 cursor-pointer">Values Azure trusts</summary><div className="mt-2"><AzureTrust trust={trust} /></div></details>}
-      {showRecords && <Records integration={integration} />}
-    </div>
+      </Section>
+    </SidePanel>
   )
 }
 
 export default function IntegrationsPage() {
+  const navigate = useNavigate()
+  const { toast, show: showToast } = useToast()
   const [data, setData] = useState(null)
-  const [error, setError] = useState('')
-  const [form, setForm] = useState(null)   // null | 'new' | integration being edited
+  const [summary, setSummary] = useState(null)
+  const [panel, setPanel] = useState(null)      // null | { form: integration | null } | { id }
+  const [removing, setRemoving] = useState(null)
 
   const load = useCallback(async () => {
-    try { const r = await client.get('/integrations'); setData(r.data); setError('') }
-    catch (err) { setError(errText(err, 'Could not load the integrations')) }
-  }, [])
+    try {
+      const [r, s] = await Promise.all([client.get('/integrations'), client.get('/sources/summary')])
+      setData(r.data); setSummary(s.data)
+    } catch (err) { showToast(errText(err, 'Could not load the integrations'), 'error'); setData({ integrations: [] }) }
+  }, [showToast])
   useEffect(() => { load() }, [load])
+  const actions = useActions(showToast, load)
+
+  const list = data?.integrations ?? []
+  const records = list.reduce((n, i) => n + (i.last_counts?.records ?? 0), 0)
+  const matched = list.reduce((n, i) => n + (i.last_counts?.matched ?? 0), 0)
+  const failed = list.filter((i) => statusOf(i) === 'failed').length
+  const open = panel?.id ? list.find((i) => i.integration_id === panel.id) : null
+
+  const remove = async () => {
+    const i = removing
+    setRemoving(null)
+    try {
+      await client.delete(`/integrations/${i.integration_id}`)
+      showToast(`${i.name} removed, with its records. Your assets are not touched.`, 'success')
+      setPanel(null); load()
+    } catch (err) { showToast(errText(err, 'Could not remove it'), 'error') }
+  }
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between flex-wrap gap-3">
+      <Toast toast={toast} />
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="page-title">Integrations</h1>
-          <p className="text-sm text-dark-400 mt-1 max-w-3xl">
-            Read the inventories your other tools keep, and check them against what UMEagleEye's agents and scans see.
-            UMEagleEye only reads: nothing is written back. Synced every night and with Sync now.
+          <p className="mt-1 max-w-2xl text-sm text-dark-400">
+            The inventories your other tools keep, checked against what UMEagleEye's agents and scans see. UMEagleEye only reads:
+            nothing is written back. Synced every night and with Sync now.
           </p>
         </div>
-        {!form && <button onClick={() => setForm('new')} className="btn-primary text-sm flex items-center gap-2"><Plus className="w-4 h-4" />Connect a tool</button>}
+        <button type="button" onClick={() => setPanel({ form: null })} className="btn-primary inline-flex items-center gap-2 text-sm"><Plus className="h-4 w-4" />Connect a tool</button>
       </div>
-      {error && <p className="text-sm text-red-400">{error}</p>}
-      {form && (
-        <IntegrationForm trust={data?.azure_trust} existing={form === 'new' ? null : form}
-          onCancel={() => setForm(null)} onSaved={() => { setForm(null); load() }} />
-      )}
-      {data && data.integrations.length === 0 && !form && (
-        <div className="glass-card p-8 text-center text-sm text-dark-400">
-          <Plug className="w-8 h-8 mx-auto mb-3 text-dark-500" />
-          No tools connected yet. Connect Azure to bring in your cloud servers, or Snipe-IT to bring in your asset register.
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile label="Connected tools" icon={Plug} tone={failed ? 'danger' : 'default'}
+          value={data ? list.length : '—'} sub={data ? (failed ? `${failed} with a failed last sync` : list.length ? 'all syncing' : 'none yet') : ' '} />
+        <StatTile label="Records read" icon={Database} value={data ? records.toLocaleString() : '—'}
+          sub={data ? `from ${plural(list.length, 'tool')} at their last sync` : ' '} />
+        <StatTile label="Matched to an asset" icon={Link2} tone={matched ? 'good' : 'muted'} value={data ? matched.toLocaleString() : '—'}
+          sub={data && records ? `${Math.floor((1000 * matched) / records) / 10}% of records` : ' '} />
+        <StatTile label="Listed only" icon={ListX} tone={summary?.listed_only?.total ? 'warning' : 'muted'}
+          value={summary ? summary.listed_only.total.toLocaleString() : '—'} sub="not seen by UMEagleEye: open on Inventory"
+          onClick={() => navigate('/inventory?scope=listed')} />
+      </div>
+
+      <div className="space-y-3">
+        <FilterBar><ListTotal><b>{list.length}</b> {list.length === 1 ? 'connection' : 'connections'}</ListTotal></FilterBar>
+        <div className="glass-card overflow-hidden">
+          {!data ? <Spinner className="py-20" /> : list.length === 0 ? (
+            <EmptyState icon={Plug} title="No tools connected">
+              Connect Azure to bring in your cloud servers, or Snipe-IT to bring in your asset register. Each one is checked against
+              what UMEagleEye's agents and scans see.
+            </EmptyState>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="data-table">
+                <thead><tr><th>Tool</th><th>Reads from</th><th>Status</th><th className="text-right">Records</th><th className="text-right">Matched</th><th className="actions-col">Actions</th></tr></thead>
+                <tbody>
+                  {list.map((i) => {
+                    const meta = kindOf(i.kind)
+                    const st = STATUS[statusOf(i)]
+                    const c = i.last_counts ?? {}
+                    return (
+                      <tr key={i.integration_id} tabIndex={0} className="cursor-pointer hover:bg-dark-700/30"
+                        onClick={() => setPanel({ id: i.integration_id })} onKeyDown={(e) => { if (e.key === 'Enter') setPanel({ id: i.integration_id }) }}>
+                        <td><span className="inline-flex items-center gap-2 text-sm font-medium text-dark-100"><meta.icon className="h-4 w-4 text-accent-cyan" />{i.name}</span>
+                          <div className="text-[11px] text-dark-500">{meta.short}</div></td>
+                        <td className="max-w-[18rem] break-all text-xs text-dark-300">{where(i)}</td>
+                        <td><Badge cls={st.cls} title={i.last_sync_ok === false ? i.last_error ?? '' : undefined}>{st.label}</Badge>
+                          {i.last_sync_at && <div className="mt-0.5 text-[11px] text-dark-500">{ago(i.last_sync_at)}</div>}</td>
+                        <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.records ?? 0).toLocaleString() : '—'}</td>
+                        <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.matched ?? 0).toLocaleString() : '—'}</td>
+                        <td className="actions-col" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-end gap-1">
+                            <button type="button" onClick={() => actions.run('sync', i)} disabled={!!actions.busy}
+                              className="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs disabled:opacity-50">
+                              <RefreshCw className={`h-3.5 w-3.5 ${actions.busy === `sync:${i.integration_id}` ? 'animate-spin' : ''}`} />Sync now
+                            </button>
+                            <RowMenu items={[
+                              { label: 'Test', icon: FlaskConical, onClick: () => actions.run('test', i), disabled: !!actions.busy },
+                              { label: 'Edit', icon: Pencil, onClick: () => setPanel({ form: i }) },
+                              { label: i.enabled ? 'Pause' : 'Resume', icon: i.enabled ? Pause : Play, onClick: () => actions.run('toggle', i) },
+                              { label: 'Remove', icon: Trash2, danger: true, onClick: () => setRemoving(i) },
+                            ]} />
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
+      </div>
+
+      {panel && 'form' in panel && (
+        <IntegrationForm existing={panel.form} trust={data?.azure_trust} showToast={showToast}
+          onClose={() => setPanel(panel.form ? { id: panel.form.integration_id } : null)}
+          onSaved={(saved) => { setPanel({ id: saved.integration_id }); load() }} />
       )}
-      {data?.integrations.map((i) => (
-        <IntegrationCard key={i.integration_id} integration={i} trust={data.azure_trust} onChanged={load} onEdit={(x) => setForm(x)} />
-      ))}
+      {open && (
+        <IntegrationDetail integration={open} trust={data?.azure_trust} actions={actions}
+          onEdit={() => setPanel({ form: open })} onRemove={() => setRemoving(open)} onClose={() => setPanel(null)} />
+      )}
+      {removing && (
+        <ConfirmDialog title={`Remove ${removing.name}?`} confirmLabel="Remove" danger onCancel={() => setRemoving(null)} onConfirm={remove}>
+          Its records are deleted and alerts only it raised are resolved. Your assets are not touched, and you can connect it again later.
+        </ConfirmDialog>
+      )}
     </div>
   )
 }
