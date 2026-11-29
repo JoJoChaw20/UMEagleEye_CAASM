@@ -1,6 +1,11 @@
 # Security baseline (CIS-based, 95% target): plan
 
-Status: **proposal, no code yet** (23 Nov 2026). Asked for by the stakeholders on 23 Nov: "baseline, follow
+> **Update 29 Nov 2026:** the baseline is now **framed by BNM RMiT** (`2026-11-28-rmit-baseline.md`). RMiT says what
+> must be controlled, the CIS settings below stay as each check's pass/fail setting, and the score is UMEagleEye's.
+> Two RMiT checks were added (Linux antivirus / endpoint protection, Windows time sync): **31 checks on Windows and
+> Linux, 30 on macOS**. Everything below is the original 23 Nov design and still describes the settings.
+
+Status: **released 23 Nov 2026** (originally: proposal, no code yet, 23 Nov 2026). Asked for by the stakeholders on 23 Nov: "baseline, follow
 security benchmark", "target area around 95%", "be fair for Linux and Windows", "OpenSCAP".
 
 ## What exists today

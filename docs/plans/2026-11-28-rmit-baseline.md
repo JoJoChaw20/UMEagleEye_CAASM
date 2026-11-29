@@ -1,6 +1,8 @@
 # Security baseline framed by BNM RMiT: plan
 
-Status: **plan with build steps, no code yet** (29 Nov 2026). Follows `2026-11-28-bnm-rmit.md` (what RMiT is and is not).
+Status: **R1 and R2 built and verified on staging (29 Nov 2026)**, docs (R3) done; not yet released to production
+(R1 is Worker and frontend only; R2 also needs the agent packages uploaded to production). Lab results:
+`C:\FYP\AP2\eval\security-baseline\RMIT-CHECKS.md`. Follows `2026-11-28-bnm-rmit.md` (what RMiT is and is not).
 
 Decided by the user on 28 Nov:
 - **Option A:** keep the checks and their settings; frame them by RMiT.
