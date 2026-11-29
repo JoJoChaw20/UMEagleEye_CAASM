@@ -19,9 +19,10 @@ import { evaluateFramework } from '../lib/frameworks/measures'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import { PDPA } from '../lib/frameworks/pdpa'
 import { frameworkMeasures } from './frameworkMeasures'
+import type { Lang } from '../lib/language'
 
 /** kv: KV_CACHE, for the RMiT section's sources line and last Monthly report (null: shown as unknown). */
-export async function buildReportData(db: DB, tenantId: string | undefined, reportType: string, kv: KVNamespace | null = null) {
+export async function buildReportData(db: DB, tenantId: string | undefined, reportType: string, kv: KVNamespace | null = null, lang: Lang = 'en') {
   const af   = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const pmf  = tenantId ? eq(postureMetrics.tenantId, tenantId) : isNull(postureMetrics.tenantId)   // platform-wide: the platform snapshots only
   const sf   = tenantId ? eq(scanResults.tenantId, tenantId) : undefined
@@ -110,7 +111,7 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
   // The report's storyline (verdict, first actions, hotspots, changes, progress, coverage), and the
   // fix-time figures for management (services/fixTime.ts, the same as the Dashboard)
   const [story, fixTime, weekly, securityBaseline, rmitMeasures] = await Promise.all([
-    buildReportStory(db, tenantId, reportType), fixTimeSummary(db, tenantId),
+    buildReportStory(db, tenantId, reportType, lang), fixTimeSummary(db, tenantId),
     // a tenant's weekly report: last finished week against the week before (services/weekly.ts)
     reportType === 'weekly' && tenantId ? weeklyView(db, tenantId, 2) : Promise.resolve(null),
     baselineSummary(db, tenantId),     // the security baseline (services/securityBaseline.ts, as on the Dashboard)
@@ -134,6 +135,7 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
   return {
     generated_at:      now.toISOString(),
     report_type:       reportType,
+    language:          lang,             // the PDF's words (frontend/src/utils/reportText.js)
     posture_score:     score,
     score_trend:       scoreTrend,
     total_assets:      assetRows[0]?.count ?? 0,

@@ -14,6 +14,7 @@ import { extractPorts } from './drift'
 import { cweList } from '../lib/cwe'
 import { refText, rmitOf } from '../lib/rmitMap'
 import { enrichCve } from '../lib/advisoryEnrich'
+import { answerLanguage, type Lang } from '../lib/language'
 import {
   sanitizeText, commandsFor, urgencyFor, buildSources, ruleBasedDraft, parseAiDraftWithReason, cveIdsIn,
   formatAdvisoryText, groupSummary, type AdvisoryFacts, type AdvisoryDraft,
@@ -36,6 +37,8 @@ interface GeneratedAdvisory {
 export interface AdvisoryOptions {
   kv?: KVNamespace
   nvdKey?: string
+  /** The requesting user's language (users.language): the AI writes the advisory in it; the rule-based fallback stays English */
+  lang?: Lang
 }
 
 /** A reply cut off by the token limit is never used; it earns one retry with a bigger budget. */
@@ -343,7 +346,7 @@ export async function generateAdvisory(
   const enriched = [facts.cve?.nvd ? 'NVD' : '', facts.cve?.osv ? 'OSV' : ''].filter(Boolean)
   try {
     const aiMessages: AIMessage[] = [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: `${SYSTEM_PROMPT}\n\nLanguage: ${answerLanguage(opts.lang ?? 'en')} The JSON keys stay in English.` },
       { role: 'user', content: JSON.stringify({
         eventType: facts.eventType, severity: facts.severity, asset: facts.asset, neighbours: facts.neighbours,
         cve: facts.cve, otherDetails: facts.other, urgency: facts.urgency,

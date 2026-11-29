@@ -230,6 +230,28 @@ Effort: about 2-2.5 sessions plus 0.5 for the agent notice. Migration 0050.
 
 ---
 
+## Build 4 status
+
+**BUILT, on staging 29 Nov 2026** (Worker 4f43d577; migration 0051 applied to staging only; agent builds
+0.1.0+20261129T094701Z.d70ce03 Windows and 0.1.0+20261129T094832Z.d70ce03 Linux in staging R2):
+- Language settings (0051): `users.language` (Settings › Language / Bahasa, `PUT /auth/me/language`) and
+  `tenants.report_language` (scheduled reports, Tenant Superadmin). `lib/language.ts`.
+- Agent privacy notice in Malay and English, English prevails (`privacy.py`, CONSENT_VERSION 8); it also now says
+  threat sightings check running programs' fingerprints (shipped 23 Nov, missing from the notice until now).
+- USB storage facts on all three collectors; `lib/removableMedia.ts` judges blocked / read only / encryption
+  required / allowed; asset page field; PDPA row *Removable media controlled* now counts computers (never scored).
+- Reports in Malay: `frontend/src/utils/reportText.js` (every PDF word), `workers/src/lib/storyText.ts` (verdict,
+  actions, reasons), language per report on the Reports page, the user's language by default, the tenant's for
+  scheduled reports. Frameworks rows: titles translated, figures still English (noted in the report).
+- AI advisories and the assistant answer in the user's language (`answerLanguage` in their prompts).
+- Alerts: type labels, filter groups and descriptions, the next step (playbook) and Why this alert, via `tr()`
+  (`frontend/src/i18n/lang.js`).
+- Emails: Malay first, then English (`lib/mailText.ts`): MFA reset and recovery code in full, ownership emails
+  with a Malay summary.
+- Glossary: `docs/i18n/glossary-ms.md`. Self-reviewed (fixes: "Tugaskan" for assigning alerts, "Eskalasi" for
+  escalate, short column headers, no double brackets); a native speaker reviews before release.
+- Tests: server 1001 (key parity, no English left in the Malay report text, Malay dates), agent 728.
+
 ## Bahasa Melayu: where it applies
 
 Ranked by need, cost and who reads it.

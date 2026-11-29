@@ -252,6 +252,17 @@ $baseline = Section 'baseline' {
         audit_logon           = $auditLogon
         security_log_kb       = $securityLogKb
         time_sync             = $timeSync
+        # USB storage controls (PDP Standard 2015 items 4.1(9), 6.1(7)): policy values only, no device or file is
+        # read; the server judges blocked / encryption required / allowed (workers/src/lib/removableMedia.ts)
+        removable_media       = [ordered]@{
+            deny_all             = (RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices' 'Deny_All')
+            disk_deny_read       = (RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}' 'Deny_Read')
+            disk_deny_write      = (RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}' 'Deny_Write')
+            # "Deny write access to removable drives not protected by BitLocker": as set by policy, and as applied
+            bitlocker_deny_write = (RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' 'RDVDenyWriteAccess')
+            bitlocker_deny_write_applied = (RegValue 'HKLM:\SYSTEM\CurrentControlSet\Policies\Microsoft\FVE' 'RDVDenyWriteAccess')
+            usbstor_start        = (RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start')   # 4 = driver disabled
+        }
     }
 }
 

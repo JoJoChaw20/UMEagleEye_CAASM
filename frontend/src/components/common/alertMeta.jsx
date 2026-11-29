@@ -1,6 +1,7 @@
 // Shared alert vocabulary for the Dashboard and Alerts pages: labels, detail
 // rendering, status badges and the junior-analyst playbook.
 import { Crosshair, Radio, Fingerprint, Bug, MonitorSmartphone } from 'lucide-react'
+import { bilingualMap, tr } from '../../i18n/lang'
 
 // Theme tokens (src/index.css), so severity reads correctly in dark and light mode.
 export const SEVERITY_COLORS = {
@@ -18,7 +19,9 @@ export const sevColor = (sev, alpha) => {
 /** CVSS base score → severity colour (9+ critical, 7+ high, 4+ medium, else low). */
 export const cvssColor = (score) => sevColor(score >= 9 ? 'critical' : score >= 7 ? 'high' : score >= 4 ? 'medium' : 'low')
 
-export const EVENT_TYPE_LABELS = {
+// Labels and descriptions in English and Bahasa Melayu (i18n/lang.js, the user's language; terms:
+// docs/i18n/glossary-ms.md). Read like plain objects.
+export const EVENT_TYPE_LABELS = bilingualMap({
   // one alert per vulnerable package, its CVEs inside (workers/src/lib/packageAlerts.ts)
   cve_detected:      'Vulnerable Package',
   cti_match:         'Threat Intel Match',
@@ -37,39 +40,68 @@ export const EVENT_TYPE_LABELS = {
   vulnerable_service: 'Vulnerable Service',
   security_baseline: 'Below Security Baseline',
   retired_active:    'Retired But Active',
-}
+}, {
+  cve_detected:      'Pakej Terdedah',
+  cti_match:         'Padanan Perisikan Ancaman',
+  cti_sighting:      'Ancaman Dihubungi',
+  port_opened:       'Port Dibuka',
+  port_closed:       'Port Ditutup',
+  version_downgrade: 'Penurunan Versi',
+  version_upgrade:   'Naik Taraf Versi',
+  config_change:     'Perubahan Konfigurasi',
+  new_package:       'Pakej Baharu',
+  removed_package:   'Pakej Dibuang',
+  new_device:        'Peranti Baharu',
+  os_patch_missing:  'Kemas Kini OS Tertinggal',
+  exposure:          'Pendedahan',
+  vulnerable_service: 'Perkhidmatan Terdedah',
+  security_baseline: 'Di Bawah Garis Dasar Keselamatan',
+  retired_active:    'Dilupuskan Tetapi Aktif',
+})
 
 // The Alerts page's type filter: the types the server raises today, by what they are about.
 // What each one is (title of its option): workers/src/services and lib/exposureRules.ts.
-export const TYPE_GROUPS = [
-  { label: 'Vulnerabilities', types: {
-    cve_detected:       'A package from the device\'s SBOM with known CVEs (one alert per package, its CVEs inside)',
-    vulnerable_service: 'A service version with known CVEs, from its network banner (devices without an SBOM)',
-    os_patch_missing:   'A computer behind on its operating system\'s security updates: Windows against the fixes Microsoft released, Linux against its distribution\'s security channel',
+const TYPE_GROUPS_TEXT = [
+  { label: ['Vulnerabilities', 'Kerentanan'], types: {
+    cve_detected:       ['A package from the device\'s SBOM with known CVEs (one alert per package, its CVEs inside)',
+                         'Pakej daripada SBOM peranti dengan CVE yang diketahui (satu amaran bagi setiap pakej, CVE-nya di dalamnya)'],
+    vulnerable_service: ['A service version with known CVEs, from its network banner (devices without an SBOM)',
+                         'Versi perkhidmatan dengan CVE yang diketahui, daripada banner rangkaiannya (peranti tanpa SBOM)'],
+    os_patch_missing:   ['A computer behind on its operating system\'s security updates: Windows against the fixes Microsoft released, Linux against its distribution\'s security channel',
+                         'Komputer yang ketinggalan kemas kini keselamatan sistem pengendaliannya: Windows berbanding pembetulan yang dikeluarkan Microsoft, Linux berbanding saluran keselamatan pengedarannya'],
   } },
-  { label: 'Threats', types: {
-    cti_match:          'Every threat-intel match: the device\'s address or name is listed, it contacted a listed domain or IP, or watched software is installed',
-    cti_sighting:       'The device\'s agent saw it look up or connect to a domain or IP threat intel lists',
+  { label: ['Threats', 'Ancaman'], types: {
+    cti_match:          ['Every threat-intel match: the device\'s address or name is listed, it contacted a listed domain or IP, or watched software is installed',
+                         'Setiap padanan perisikan ancaman: alamat atau nama peranti tersenarai, peranti menghubungi domain atau IP yang tersenarai, atau perisian yang dipantau dipasang'],
+    cti_sighting:       ['The device\'s agent saw it look up or connect to a domain or IP threat intel lists',
+                         'Ejen peranti melihatnya mencari atau menyambung ke domain atau IP yang disenaraikan oleh perisikan ancaman'],
   } },
-  { label: 'Exposure', types: {
-    exposure:           'A risky setup a scan saw now: Telnet, a database without a password, RDP from the internet…',
-    port_opened:        'A port open that was not in the device\'s baseline',
-    security_baseline:  'A computer passing fewer of its security-baseline checks (aligned with BNM RMiT) than the organisation\'s target',
+  { label: ['Exposure', 'Pendedahan'], types: {
+    exposure:           ['A risky setup a scan saw now: Telnet, a database without a password, RDP from the internet…',
+                         'Tetapan berisiko yang dilihat oleh imbasan sekarang: Telnet, pangkalan data tanpa kata laluan, RDP dari Internet…'],
+    port_opened:        ['A port open that was not in the device\'s baseline', 'Port terbuka yang tiada dalam garis dasar peranti'],
+    security_baseline:  ['A computer passing fewer of its security-baseline checks (aligned with BNM RMiT) than the organisation\'s target',
+                         'Komputer yang lulus semakan garis dasar keselamatan (selaras dengan BNM RMiT) kurang daripada sasaran organisasi'],
   } },
-  { label: 'Changes', types: {
-    config_change:      'Hostname, MAC, device type, internet exposure or firmware changed',
-    version_downgrade:  'The operating system went back to an older version',
+  { label: ['Changes', 'Perubahan'], types: {
+    config_change:      ['Hostname, MAC, device type, internet exposure or firmware changed', 'Nama hos, MAC, jenis peranti, pendedahan Internet atau perisian tegar berubah'],
+    version_downgrade:  ['The operating system went back to an older version', 'Sistem pengendalian kembali kepada versi yang lebih lama'],
   } },
-  { label: 'Devices', types: {
-    new_device:         'A device seen for the first time',
-    retired_active:     'A device a connected asset register lists as retired, disposed of, lost or stolen, still seen on the network',
+  { label: ['Devices', 'Peranti'], types: {
+    new_device:         ['A device seen for the first time', 'Peranti yang dilihat buat kali pertama'],
+    retired_active:     ['A device a connected asset register lists as retired, disposed of, lost or stolen, still seen on the network',
+                         'Peranti yang disenaraikan oleh daftar aset yang disambungkan sebagai dilupuskan, hilang atau dicuri, tetapi masih dilihat dalam rangkaian'],
   } },
 ]
+export const TYPE_GROUPS = TYPE_GROUPS_TEXT.map((g) => ({
+  get label() { return tr(...g.label) },
+  get types() { return Object.fromEntries(Object.entries(g.types).map(([k, [en, ms]]) => [k, tr(en, ms)])) },
+}))
 // No longer raised (workers/src/services/drift.ts): only older alerts have them, so the filter
 // offers them on the closed views.
 export const RETIRED_TYPES = ['port_closed', 'version_upgrade', 'new_package', 'removed_package']
 
-const CONFIG_CHANGE_LABELS = {
+const CONFIG_CHANGE_LABELS = bilingualMap({
   hostname:        'Hostname Changed',
   mac_address:     'MAC Address Changed',
   internet_facing: 'Exposure Changed',
@@ -78,7 +110,16 @@ const CONFIG_CHANGE_LABELS = {
   os_version:      'OS Version Changed',
   package_version: 'Package Updated',
   firmware:        'Firmware Changed',
-}
+}, {
+  hostname:        'Nama Hos Berubah',
+  mac_address:     'Alamat MAC Berubah',
+  internet_facing: 'Pendedahan Berubah',
+  device_type:     'Jenis Peranti Berubah',
+  availability:    'Aset Luar Talian',
+  os_version:      'Versi OS Berubah',
+  package_version: 'Pakej Dikemas Kini',
+  firmware:        'Perisian Tegar Berubah',
+})
 
 // Must match workers/src/lib/exposure.ts RISKY_PORTS
 export const RISKY_PORTS = {
@@ -88,14 +129,15 @@ export const RISKY_PORTS = {
 }
 
 export function alertLabel(e) {
-  if (e.event_type === 'cti_match' && e.details?.match_kind === 'watchlist') return 'Watched Software Found'
-  if (isMaliciousPackage(e)) return e.details?.match_scope === 'name' ? 'Package Named as Malware' : 'Malicious Package'
-  if (isSighting(e)) return 'Threat Contacted'
-  if (isPublicAddressListed(e)) return e.details?.address_status === 'ours' ? 'Public Address Listed' : 'Public Address Listed (to confirm)'
-  if (e.event_type === 'config_change') return CONFIG_CHANGE_LABELS[e.details?.changed_attribute] ?? 'Config Change'
-  if (e.event_type === 'os_patch_missing' && e.details?.patch_status === 'unsupported') return 'Windows Out of Support'
-  if (e.event_type === 'os_patch_missing') return e.details?.platform === 'linux' ? 'Linux Security Updates Missing' : 'Windows Updates Missing'
-  if (e.event_type === 'exposure') return e.details?.title ?? 'Exposure'
+  if (e.event_type === 'cti_match' && e.details?.match_kind === 'watchlist') return tr('Watched Software Found', 'Perisian Dipantau Ditemui')
+  if (isMaliciousPackage(e)) return e.details?.match_scope === 'name' ? tr('Package Named as Malware', 'Pakej Dinamakan sebagai Perisian Hasad') : tr('Malicious Package', 'Pakej Berniat Jahat')
+  if (isSighting(e)) return tr('Threat Contacted', 'Ancaman Dihubungi')
+  if (isPublicAddressListed(e)) return e.details?.address_status === 'ours' ? tr('Public Address Listed', 'Alamat Awam Tersenarai') : tr('Public Address Listed (to confirm)', 'Alamat Awam Tersenarai (perlu disahkan)')
+  if (e.event_type === 'config_change') return CONFIG_CHANGE_LABELS[e.details?.changed_attribute] ?? tr('Config Change', 'Perubahan Konfigurasi')
+  if (e.event_type === 'os_patch_missing' && e.details?.patch_status === 'unsupported') return tr('Windows Out of Support', 'Windows Tiada Sokongan Lagi')
+  if (e.event_type === 'os_patch_missing') return e.details?.platform === 'linux' ? tr('Linux Security Updates Missing', 'Kemas Kini Keselamatan Linux Tertinggal') : tr('Windows Updates Missing', 'Kemas Kini Windows Tertinggal')
+  // an exposure's title comes from the server's rule catalogue (workers/src/lib/exposureRules.ts), in English
+  if (e.event_type === 'exposure') return e.details?.title ?? tr('Exposure', 'Pendedahan')
   return EVENT_TYPE_LABELS[e.event_type] || e.event_type
 }
 
@@ -360,137 +402,201 @@ function basePlaybook(e) {
   const d = e.details ?? {}
   const exposed = e.asset_internet_facing ?? e.asset?.internet_facing
   if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
-    return { urgency: '≤72h', text: `Your threat intel watches ${d.indicator_value} and ${d.observed} is on this asset. Read the event's description, then update or remove the software, or mark it accepted risk if this version is not affected.` }
+    return { urgency: '≤72h', text: tr(
+      `Your threat intel watches ${d.indicator_value} and ${d.observed} is on this asset. Read the event's description, then update or remove the software, or mark it accepted risk if this version is not affected.`,
+      `Perisikan ancaman anda memantau ${d.indicator_value} dan ${d.observed} terdapat pada aset ini. Baca keterangan peristiwa itu, kemudian kemas kini atau buang perisian tersebut, atau tandakan sebagai risiko diterima jika versi ini tidak terjejas.`) }
   }
   if (isMaliciousPackage(e) && d.match_scope === 'name') {
-    return { urgency: 'Review', text: `A package named ${d.package_name} (${d.ecosystem}) was published as malware${d.summary ? ` (${d.summary})` : ''}, under that name in any version: often a squat of a company's internal package name. The copy on this device may be something else with the same name, such as a VS Code extension or an in-house package. Find where it is installed and where it came from. If it was downloaded from the public registry, treat the device as compromised: isolate it, remove the package and rotate its secrets. If not, mark the alert a false positive.` }
+    return { urgency: 'Review', text: tr(
+      `A package named ${d.package_name} (${d.ecosystem}) was published as malware${d.summary ? ` (${d.summary})` : ''}, under that name in any version: often a squat of a company's internal package name. The copy on this device may be something else with the same name, such as a VS Code extension or an in-house package. Find where it is installed and where it came from. If it was downloaded from the public registry, treat the device as compromised: isolate it, remove the package and rotate its secrets. If not, mark the alert a false positive.`,
+      `Pakej bernama ${d.package_name} (${d.ecosystem}) telah diterbitkan sebagai perisian hasad${d.summary ? ` (${d.summary})` : ''}, dengan nama itu dalam apa-apa versi: selalunya meniru nama pakej dalaman sesebuah syarikat. Salinan dalam peranti ini mungkin sesuatu yang lain dengan nama yang sama, seperti sambungan VS Code atau pakej dalaman. Cari di mana ia dipasang dan dari mana asalnya. Jika ia dimuat turun daripada registri awam, anggap peranti itu telah diceroboh: asingkannya, buang pakej itu dan tukar rahsianya. Jika tidak, tandakan amaran ini sebagai positif palsu.`) }
   }
   if (isMaliciousPackage(e)) {
-    return { urgency: 'Now', text: `${d.package_name} ${d.package_version} (${d.ecosystem}) is a release published as malware${d.summary ? `: ${d.summary}` : ''}. Its install scripts may already have run on this device. Isolate it, find which project or program pulled the package in, remove it, and rotate any secrets the device holds (tokens, SSH keys, cloud credentials). Escalate to a senior analyst.` }
+    return { urgency: 'Now', text: tr(
+      `${d.package_name} ${d.package_version} (${d.ecosystem}) is a release published as malware${d.summary ? `: ${d.summary}` : ''}. Its install scripts may already have run on this device. Isolate it, find which project or program pulled the package in, remove it, and rotate any secrets the device holds (tokens, SSH keys, cloud credentials). Escalate to a senior analyst.`,
+      `${d.package_name} ${d.package_version} (${d.ecosystem}) ialah keluaran yang diterbitkan sebagai perisian hasad${d.summary ? `: ${d.summary}` : ''}. Skrip pemasangannya mungkin telah dijalankan pada peranti ini. Asingkan peranti, cari projek atau program yang memasukkan pakej itu, buang pakej tersebut, dan tukar semua rahsia yang disimpan oleh peranti (token, kunci SSH, bukti kelayakan awan). Eskalasi kepada penganalisis kanan.`) }
   }
   if (isPublicAddressListed(e)) {
-    const lists = (d.sources ?? []).join(', ') || 'a blocklist'
+    const lists = (d.sources ?? []).join(', ') || tr('a blocklist', 'senarai sekatan')
     const c2 = (d.listings ?? []).some((l) => l.kind === 'c2')
     if (d.address_status !== 'ours') {
-      return { urgency: 'Review', text: `Your agents reach the internet from ${d.indicator_value}, and ${lists} lists it. First decide whose address it is (Network → Public addresses): a laptop at home or a shared campus network also reports addresses that are not the organisation's. Mark it ours to make this a firm alert, or not ours to close it.` }
+      return { urgency: 'Review', text: tr(
+        `Your agents reach the internet from ${d.indicator_value}, and ${lists} lists it. First decide whose address it is (Network → Public addresses): a laptop at home or a shared campus network also reports addresses that are not the organisation's. Mark it ours to make this a firm alert, or not ours to close it.`,
+        `Ejen anda menyambung ke Internet daripada ${d.indicator_value}, dan ${lists} menyenaraikannya. Tentukan dahulu milik siapa alamat itu (Network → Public addresses): komputer riba di rumah atau rangkaian kampus yang dikongsi juga melaporkan alamat yang bukan milik organisasi. Tandakan sebagai milik kita untuk menjadikan amaran ini muktamad, atau bukan milik kita untuk menutupnya.`) }
     }
-    return { urgency: 'Now', text: `The organisation's own address ${d.indicator_value} is listed by ${lists}${c2 ? ' as a command-and-control or malware server' : ''}. Something behind it is probably infected or misused: find which computer or port-forward makes the traffic (the firewall's outbound log for the listed time, the threat sightings of computers behind it), clean it up, then ask the list to remove the address.` }
+    return { urgency: 'Now', text: tr(
+      `The organisation's own address ${d.indicator_value} is listed by ${lists}${c2 ? ' as a command-and-control or malware server' : ''}. Something behind it is probably infected or misused: find which computer or port-forward makes the traffic (the firewall's outbound log for the listed time, the threat sightings of computers behind it), clean it up, then ask the list to remove the address.`,
+      `Alamat milik organisasi sendiri ${d.indicator_value} disenaraikan oleh ${lists}${c2 ? ' sebagai pelayan kawalan (command-and-control) atau perisian hasad' : ''}. Kemungkinan besar ada sesuatu di sebaliknya yang dijangkiti atau disalah guna: cari komputer atau port-forward yang menghasilkan trafik itu (log keluar tembok api bagi masa yang tersenarai, pengesanan ancaman komputer di sebaliknya), bersihkannya, kemudian minta senarai itu membuang alamat tersebut.`) }
   }
+  const sources = (d.sources ?? []).join(', ') || tr('threat intel', 'perisikan ancaman')
   if (isSighting(e) && d.matched_on === 'process') {
-    return { urgency: 'Now', text: `The program ${d.process ?? '(name unknown)'} running on this computer is a file ${(d.sources ?? []).join(', ') || 'threat intel'} lists as malware (its file hash matches exactly). Isolate the computer from the network and escalate to a senior analyst. Do not delete the file before it is examined: note where it runs from, how it starts (services, scheduled tasks, Run keys) and when it arrived. If the listing is wrong (a legitimate tool listed by mistake), mark the alert a false positive.` }
+    return { urgency: 'Now', text: tr(
+      `The program ${d.process ?? '(name unknown)'} running on this computer is a file ${sources} lists as malware (its file hash matches exactly). Isolate the computer from the network and escalate to a senior analyst. Do not delete the file before it is examined: note where it runs from, how it starts (services, scheduled tasks, Run keys) and when it arrived. If the listing is wrong (a legitimate tool listed by mistake), mark the alert a false positive.`,
+      `Program ${d.process ?? '(nama tidak diketahui)'} yang berjalan pada komputer ini ialah fail yang disenaraikan oleh ${sources} sebagai perisian hasad (cincangan failnya sepadan sepenuhnya). Asingkan komputer daripada rangkaian dan eskalasi kepada penganalisis kanan. Jangan padam fail itu sebelum ia diperiksa: catat dari mana ia dijalankan, bagaimana ia bermula (perkhidmatan, tugas berjadual, kunci Run) dan bila ia tiba. Jika penyenaraian itu salah (alat yang sah tersenarai secara silap), tandakan amaran ini sebagai positif palsu.`) }
   }
   if (isSighting(e)) {
-    const who = d.process ? ` Find ${d.process} on the computer: where it was installed from, and whether anyone expects it to run.` : ' Find which program made it (the agent names the program only for connections).'
-    return { urgency: 'Now', text: `This computer ${d.matched_on === 'connection' ? 'connected to' : 'looked up'} ${d.observed ?? d.indicator_value}, which ${(d.sources ?? []).join(', ') || 'threat intel'} lists as malicious. Isolate it from the network and escalate to a senior analyst.${who} If the contact is legitimate (a security tool, a sinkholed domain), mark the alert a false positive.` }
+    const who = d.process
+      ? tr(` Find ${d.process} on the computer: where it was installed from, and whether anyone expects it to run.`, ` Cari ${d.process} pada komputer: dari mana ia dipasang, dan sama ada sesiapa menjangka ia berjalan.`)
+      : tr(' Find which program made it (the agent names the program only for connections).', ' Cari program yang membuatnya (ejen hanya menamakan program bagi sambungan).')
+    const conn = d.matched_on === 'connection'
+    return { urgency: 'Now', text: tr(
+      `This computer ${conn ? 'connected to' : 'looked up'} ${d.observed ?? d.indicator_value}, which ${sources} lists as malicious. Isolate it from the network and escalate to a senior analyst.${who} If the contact is legitimate (a security tool, a sinkholed domain), mark the alert a false positive.`,
+      `Komputer ini ${conn ? 'menyambung ke' : 'mencari'} ${d.observed ?? d.indicator_value}, yang disenaraikan oleh ${sources} sebagai berniat jahat. Asingkannya daripada rangkaian dan eskalasi kepada penganalisis kanan.${who} Jika hubungan itu sah (alat keselamatan, domain sinkhole), tandakan amaran ini sebagai positif palsu.`) }
   }
   if (isCtiHit(e)) {
-    const what = e.event_type === 'cti_match' && d.observed ? ` (${d.observed} is listed by ${(d.sources ?? []).join(', ') || 'threat intel'})` : ''
-    return { urgency: 'Now', text: `Treat as possible compromise${what}. Isolate the host from the network and escalate to a senior analyst before touching it.` }
+    const what = e.event_type === 'cti_match' && d.observed ? tr(` (${d.observed} is listed by ${sources})`, ` (${d.observed} disenaraikan oleh ${sources})`) : ''
+    return { urgency: 'Now', text: tr(
+      `Treat as possible compromise${what}. Isolate the host from the network and escalate to a senior analyst before touching it.`,
+      `Anggap sebagai kemungkinan pencerobohan${what}. Asingkan hos daripada rangkaian dan eskalasi kepada penganalisis kanan sebelum menyentuhnya.`) }
   }
   switch (e.event_type) {
     case 'cve_detected': {
       if (isPackageAlert(d)) return packagePlaybook(d, e.severity, exposed)
       const epss = d.epss_score ?? 0
       const fix = upgradePlan(d)
+      const pkg = d.package_name ?? tr('the package', 'pakej itu')
       if (d.has_cti_match) {
         const titles = Array.isArray(d.ti_event_titles) ? d.ti_event_titles : []
-        const why = d.kev ? "It is on CISA's Known Exploited Vulnerabilities list: attackers are using it now."
-          : titles.length ? `Your threat intel names it ("${titles[0]}").` : 'A threat feed names this CVE.'
-        return { urgency: '≤72h', text: `${why} Patch ${d.package_name ?? 'the package'}${fix} first. If you cannot patch yet, restrict access to the host or remove the software.` }
+        const why = d.kev ? tr("It is on CISA's Known Exploited Vulnerabilities list: attackers are using it now.", 'CVE ini tersenarai dalam Known Exploited Vulnerabilities CISA: penyerang sedang menggunakannya sekarang.')
+          : titles.length ? tr(`Your threat intel names it ("${titles[0]}").`, `Perisikan ancaman anda menamakannya ("${titles[0]}").`) : tr('A threat feed names this CVE.', 'Suapan ancaman menamakan CVE ini.')
+        return { urgency: '≤72h', text: tr(
+          `${why} Patch ${pkg}${fix} first. If you cannot patch yet, restrict access to the host or remove the software.`,
+          `${why} Pasang tampalan pada ${pkg}${fix} dahulu. Jika belum boleh, hadkan akses ke hos atau buang perisian itu.`) }
       }
       if (exposed || epss >= 0.1 || e.severity === 'critical') {
-        return { urgency: '≤72h', text: `Patch ${d.package_name ?? 'the package'}${fix}. Internet exposure or high exploit likelihood — do not wait for the patch cycle.` }
+        return { urgency: '≤72h', text: tr(
+          `Patch ${pkg}${fix}. Internet exposure or high exploit likelihood — do not wait for the patch cycle.`,
+          `Pasang tampalan pada ${pkg}${fix}. Terdedah kepada Internet atau kemungkinan eksploitasi tinggi: jangan tunggu kitaran tampalan.`) }
       }
-      return { urgency: 'Patch cycle', text: `Schedule upgrade of ${d.package_name ?? 'the package'}${fix} in the next patch window.` }
+      return { urgency: 'Patch cycle', text: tr(`Schedule upgrade of ${pkg}${fix} in the next patch window.`, `Jadualkan naik taraf ${pkg}${fix} dalam tetingkap tampalan seterusnya.`) }
     }
     case 'os_patch_missing': {
       if (d.platform === 'linux') {
-        return { urgency: 'Patch cycle', text: `Install the ${d.updates} waiting security update${d.updates === 1 ? '' : 's'} from the distribution: sudo apt update && sudo apt upgrade (Red Hat family: sudo dnf upgrade --security), then restart if the kernel or core libraries changed. Turning on unattended-upgrades (dnf-automatic) keeps it current. The alert closes itself at the next inventory, and the SBOM's package alerts for the same packages close with it.` }
+        return { urgency: 'Patch cycle', text: tr(
+          `Install the ${d.updates} waiting security update${d.updates === 1 ? '' : 's'} from the distribution: sudo apt update && sudo apt upgrade (Red Hat family: sudo dnf upgrade --security), then restart if the kernel or core libraries changed. Turning on unattended-upgrades (dnf-automatic) keeps it current. The alert closes itself at the next inventory, and the SBOM's package alerts for the same packages close with it.`,
+          `Pasang ${d.updates} kemas kini keselamatan yang sedang menunggu daripada pengedaran: sudo apt update && sudo apt upgrade (keluarga Red Hat: sudo dnf upgrade --security), kemudian mulakan semula jika kernel atau pustaka teras berubah. Menghidupkan unattended-upgrades (dnf-automatic) memastikannya sentiasa terkini. Amaran ini ditutup dengan sendirinya pada inventori seterusnya, dan amaran pakej SBOM bagi pakej yang sama turut ditutup.`) }
       }
       if (d.patch_status === 'unsupported') {
-        return { urgency: '≤3d', text: `This Windows version no longer receives security updates. Plan an upgrade to a supported version (Windows 10 22H2 needs Extended Security Updates). Until then, limit what the machine can reach.` }
+        return { urgency: '≤3d', text: tr(
+          `This Windows version no longer receives security updates. Plan an upgrade to a supported version (Windows 10 22H2 needs Extended Security Updates). Until then, limit what the machine can reach.`,
+          `Versi Windows ini tidak lagi menerima kemas kini keselamatan. Rancang naik taraf kepada versi yang disokong (Windows 10 22H2 memerlukan Extended Security Updates). Sementara itu, hadkan apa yang boleh dicapai oleh mesin ini.`) }
       }
-      const kb = d.kb ? `KB${d.kb}` : 'the latest cumulative update'
+      const kb = d.kb ? `KB${d.kb}` : tr('the latest cumulative update', 'kemas kini kumulatif terkini')
       return d.exploited || exposed
-        ? { urgency: '≤72h', text: `Install ${kb} through Windows Update and restart. It fixes ${d.exploited ? 'a CVE attackers are already using' : 'CVEs on an internet-facing machine'}, so do not wait for the patch cycle.` }
-        : { urgency: 'Patch cycle', text: `Install ${kb} through Windows Update and restart in the next patch window. One cumulative update fixes every CVE listed; the alert closes itself at the next inventory.` }
+        ? { urgency: '≤72h', text: tr(
+          `Install ${kb} through Windows Update and restart. It fixes ${d.exploited ? 'a CVE attackers are already using' : 'CVEs on an internet-facing machine'}, so do not wait for the patch cycle.`,
+          `Pasang ${kb} melalui Windows Update dan mulakan semula. Ia membetulkan ${d.exploited ? 'CVE yang sudah digunakan oleh penyerang' : 'CVE pada mesin yang terdedah kepada Internet'}, jadi jangan tunggu kitaran tampalan.`) }
+        : { urgency: 'Patch cycle', text: tr(
+          `Install ${kb} through Windows Update and restart in the next patch window. One cumulative update fixes every CVE listed; the alert closes itself at the next inventory.`,
+          `Pasang ${kb} melalui Windows Update dan mulakan semula dalam tetingkap tampalan seterusnya. Satu kemas kini kumulatif membetulkan semua CVE yang disenaraikan; amaran ini ditutup dengan sendirinya pada inventori seterusnya.`) }
     }
     case 'retired_active': {
       const lost = d.status === 'lost'
+      const tool = d.tool ?? tr('The asset register', 'Daftar aset')
+      const reg = d.tool ?? tr('the register', 'daftar itu')
       return { urgency: lost ? '≤72h' : 'Patch cycle', text: lost
-        ? `${d.tool ?? 'The asset register'} lists this device as ${d.status_label ?? 'lost or stolen'}, yet it is still on your network. Find it (its address and switch port are on the asset page), confirm who has it, and if it should not be there, take it off the network and reset its passwords and keys. If it was found, set its status back in ${d.tool ?? 'the register'}; the alert closes at the next sync.`
-        : `${d.tool ?? 'The asset register'} lists this device as ${d.status_label ?? 'retired'}, yet it is still on your network. Either it was put back into use (update its status in ${d.tool ?? 'the register'}, and the alert closes at the next sync) or it should have been wiped and disposed of: take it off the network and dispose of it properly.` }
+        ? tr(`${tool} lists this device as ${d.status_label ?? 'lost or stolen'}, yet it is still on your network. Find it (its address and switch port are on the asset page), confirm who has it, and if it should not be there, take it off the network and reset its passwords and keys. If it was found, set its status back in ${reg}; the alert closes at the next sync.`,
+          `${tool} menyenaraikan peranti ini sebagai ${d.status_label ?? 'hilang atau dicuri'}, tetapi ia masih berada dalam rangkaian anda. Cari peranti itu (alamat dan port suisnya ada di halaman aset), sahkan siapa yang memegangnya, dan jika ia tidak sepatutnya berada di situ, keluarkannya daripada rangkaian dan tetapkan semula kata laluan serta kuncinya. Jika ia telah ditemui, kembalikan statusnya dalam ${reg}; amaran ini ditutup pada penyegerakan seterusnya.`)
+        : tr(`${tool} lists this device as ${d.status_label ?? 'retired'}, yet it is still on your network. Either it was put back into use (update its status in ${reg}, and the alert closes at the next sync) or it should have been wiped and disposed of: take it off the network and dispose of it properly.`,
+          `${tool} menyenaraikan peranti ini sebagai ${d.status_label ?? 'dilupuskan'}, tetapi ia masih berada dalam rangkaian anda. Sama ada ia telah digunakan semula (kemas kini statusnya dalam ${reg}, dan amaran ini ditutup pada penyegerakan seterusnya) atau ia sepatutnya telah dipadam dan dilupuskan: keluarkannya daripada rangkaian dan lupuskannya dengan betul.`) }
     }
     case 'security_baseline': {
       const first = (d.failed_checks ?? []).slice(0, 3).map(c => c.label).join('; ')
-      return { urgency: 'Patch cycle', text: `This computer passes ${d.percent}% of the security-baseline checks; the organisation's target is ${d.target}%. Fix the failed checks listed below (each has its own instructions on the asset page)${first ? `, starting with: ${first}` : ''}. For many computers, apply the settings once through Group Policy, Intune or a configuration script. The alert closes itself at the next inventory that reaches the target.` }
+      return { urgency: 'Patch cycle', text: tr(
+        `This computer passes ${d.percent}% of the security-baseline checks; the organisation's target is ${d.target}%. Fix the failed checks listed below (each has its own instructions on the asset page)${first ? `, starting with: ${first}` : ''}. For many computers, apply the settings once through Group Policy, Intune or a configuration script. The alert closes itself at the next inventory that reaches the target.`,
+        `Komputer ini lulus ${d.percent}% semakan garis dasar keselamatan; sasaran organisasi ialah ${d.target}%. Betulkan semakan yang gagal di bawah (setiap satu mempunyai arahan sendiri di halaman aset)${first ? `, bermula dengan: ${first}` : ''}. Bagi banyak komputer, gunakan tetapan itu sekali gus melalui Group Policy, Intune atau skrip konfigurasi. Amaran ini ditutup dengan sendirinya pada inventori seterusnya yang mencapai sasaran.`) }
     }
     case 'vulnerable_service': {
-      const distro = d.outside_sbom ? ' It is not in the device\'s SBOM: look for a container (docker ps) or a hand-installed copy serving this port, and update its image or binary.'
-        : d.distro ? ` The banner names ${d.distro}: its packages often carry the fixes without changing the version, so check the installed package first (e.g. apt changelog / rpm -q --changelog).` : ''
+      const distro = d.outside_sbom
+        ? tr(' It is not in the device\'s SBOM: look for a container (docker ps) or a hand-installed copy serving this port, and update its image or binary.',
+          ' Ia tiada dalam SBOM peranti: cari kontena (docker ps) atau salinan yang dipasang secara manual yang melayani port ini, dan kemas kini imej atau fail binarinya.')
+        : d.distro ? tr(` The banner names ${d.distro}: its packages often carry the fixes without changing the version, so check the installed package first (e.g. apt changelog / rpm -q --changelog).`,
+          ` Banner menamakan ${d.distro}: pakejnya sering membawa pembetulan tanpa mengubah nombor versi, jadi semak pakej yang dipasang dahulu (cth. apt changelog / rpm -q --changelog).`) : ''
       const urgency = d.kev_count ? '≤72h' : e.severity === 'critical' ? '≤72h' : 'Patch cycle'
-      return { urgency, text: `Update ${d.product ?? 'the service'}${d.version ? ` ${d.version}` : ''} on port ${d.port} to a version without these CVEs, or close the port if it is not needed.${distro} The alert closes itself when a scan sees a version without known CVEs.` }
+      const svc = `${d.product ?? tr('the service', 'perkhidmatan itu')}${d.version ? ` ${d.version}` : ''}`
+      return { urgency, text: tr(
+        `Update ${svc} on port ${d.port} to a version without these CVEs, or close the port if it is not needed.${distro} The alert closes itself when a scan sees a version without known CVEs.`,
+        `Kemas kini ${svc} pada port ${d.port} kepada versi tanpa CVE ini, atau tutup port itu jika tidak diperlukan.${distro} Amaran ini ditutup dengan sendirinya apabila imbasan melihat versi tanpa CVE yang diketahui.`) }
     }
     case 'exposure': {
       const urgency = e.severity === 'critical' ? '≤24h' : e.severity === 'high' ? '≤72h' : 'Patch cycle'
-      return { urgency, text: `${d.fix ?? 'Remove the risky configuration.'} The alert closes itself when the next active scan of this device no longer sees it; if it is intended, mark it accepted risk.` }
+      // the fix text comes from the server's rule catalogue (workers/src/lib/exposureRules.ts), in English
+      return { urgency, text: tr(
+        `${d.fix ?? 'Remove the risky configuration.'} The alert closes itself when the next active scan of this device no longer sees it; if it is intended, mark it accepted risk.`,
+        `${d.fix ?? 'Buang konfigurasi berisiko itu.'} Amaran ini ditutup dengan sendirinya apabila imbasan aktif seterusnya pada peranti ini tidak lagi melihatnya; jika ia memang dikehendaki, tandakan sebagai risiko diterima.`) }
     }
     case 'port_opened': {
       const svc = RISKY_PORTS[d.port]
       return svc
-        ? { urgency: '≤24h', text: `${svc} (port ${d.port}) is a commonly attacked service. Confirm with the asset owner; if not required, close it or firewall it to admin hosts only.` }
-        : { urgency: '≤3d', text: `Confirm port ${d.port} is expected with the asset owner. If yes, accept the risk; if not, close it.` }
+        ? { urgency: '≤24h', text: tr(
+          `${svc} (port ${d.port}) is a commonly attacked service. Confirm with the asset owner; if not required, close it or firewall it to admin hosts only.`,
+          `${svc} (port ${d.port}) ialah perkhidmatan yang sering diserang. Sahkan dengan pemilik aset; jika tidak diperlukan, tutup atau hadkannya dengan tembok api kepada hos pentadbir sahaja.`) }
+        : { urgency: '≤3d', text: tr(
+          `Confirm port ${d.port} is expected with the asset owner. If yes, accept the risk; if not, close it.`,
+          `Sahkan dengan pemilik aset bahawa port ${d.port} memang dijangka. Jika ya, terima risikonya; jika tidak, tutup port itu.`) }
     }
     case 'port_closed':
-      return { urgency: 'Review', text: 'Check the service was intentionally stopped. If expected, accept the change to update the baseline.' }
+      return { urgency: 'Review', text: tr('Check the service was intentionally stopped. If expected, accept the change to update the baseline.', 'Semak bahawa perkhidmatan itu sengaja dihentikan. Jika dijangka, terima perubahan itu untuk mengemas kini garis dasar.') }
     case 'new_device':
-      return { urgency: '≤24h', text: 'Identify the device from MAC vendor, hostname and open ports. If nobody can claim it within 24h, isolate it as a rogue device.' }
+      return { urgency: '≤24h', text: tr('Identify the device from MAC vendor, hostname and open ports. If nobody can claim it within 24h, isolate it as a rogue device.', 'Kenal pasti peranti itu daripada vendor MAC, nama hos dan port terbuka. Jika tiada sesiapa menuntutnya dalam masa 24 jam, asingkannya sebagai peranti tidak sah.') }
     case 'version_downgrade':
-      return { urgency: '≤24h', text: 'Confirm whether this was a planned rollback. An unexplained downgrade can reintroduce old CVEs or indicate tampering.' }
+      return { urgency: '≤24h', text: tr('Confirm whether this was a planned rollback. An unexplained downgrade can reintroduce old CVEs or indicate tampering.', 'Sahkan sama ada ini rollback yang dirancang. Penurunan versi yang tidak dapat dijelaskan boleh membawa semula CVE lama atau menandakan gangguan.') }
     case 'version_upgrade':
     case 'new_package':
     case 'removed_package':
-      return { urgency: 'Review', text: 'Match against a change ticket. If planned, accept the change to update the baseline.' }
+      return { urgency: 'Review', text: tr('Match against a change ticket. If planned, accept the change to update the baseline.', 'Padankan dengan tiket perubahan. Jika dirancang, terima perubahan itu untuk mengemas kini garis dasar.') }
     case 'config_change':
       switch (d.changed_attribute) {
         case 'mac_address':
-          return { urgency: '≤24h', text: 'Same IP, different hardware. Check the switch port and DHCP logs — possible spoofing or an unrecorded hardware swap.' }
+          return { urgency: '≤24h', text: tr('Same IP, different hardware. Check the switch port and DHCP logs — possible spoofing or an unrecorded hardware swap.', 'IP yang sama, perkakasan berbeza. Semak port suis dan log DHCP: kemungkinan penyamaran (spoofing) atau pertukaran perkakasan yang tidak direkodkan.') }
         case 'internet_facing':
           return d.to
-            ? { urgency: 'Now', text: 'Host became internet-facing. Confirm the firewall/NAT change was approved; if not, revert it immediately.' }
-            : { urgency: 'Review', text: 'Host is no longer internet-facing. Confirm this was intended and accept the change.' }
+            ? { urgency: 'Now', text: tr('Host became internet-facing. Confirm the firewall/NAT change was approved; if not, revert it immediately.', 'Hos menjadi terdedah kepada Internet. Sahkan perubahan tembok api/NAT telah diluluskan; jika tidak, kembalikannya dengan segera.') }
+            : { urgency: 'Review', text: tr('Host is no longer internet-facing. Confirm this was intended and accept the change.', 'Hos tidak lagi terdedah kepada Internet. Sahkan ini memang dikehendaki dan terima perubahan itu.') }
         case 'firmware':
-          return { urgency: '≤3d', text: 'Network device firmware changed. Match against a change ticket and confirm the image is vendor-signed.' }
+          return { urgency: '≤3d', text: tr('Network device firmware changed. Match against a change ticket and confirm the image is vendor-signed.', 'Perisian tegar peranti rangkaian berubah. Padankan dengan tiket perubahan dan sahkan imej itu ditandatangani oleh vendor.') }
         case 'hostname':
-          return { urgency: 'Review', text: 'Confirm the rename with the asset owner, then accept the change.' }
+          return { urgency: 'Review', text: tr('Confirm the rename with the asset owner, then accept the change.', 'Sahkan penukaran nama dengan pemilik aset, kemudian terima perubahan itu.') }
         default:
-          return { urgency: 'Review', text: 'Confirm the change was planned, then accept it or investigate.' }
+          return { urgency: 'Review', text: tr('Confirm the change was planned, then accept it or investigate.', 'Sahkan perubahan itu dirancang, kemudian terimanya atau siasat.') }
       }
     default:
-      return { urgency: 'Review', text: 'Review the evidence and decide: resolve, accept the risk, or mark as false positive.' }
+      return { urgency: 'Review', text: tr('Review the evidence and decide: resolve, accept the risk, or mark as false positive.', 'Semak bukti dan putuskan: selesaikan, terima risiko, atau tandakan sebagai positif palsu.') }
   }
 }
 
 // An SBOM alert for one vulnerable package (its CVEs inside): what to do and by when.
 function packagePlaybook(d, severity, exposed) {
   const n = d.cve_count ?? 0
-  const pkg = `${d.package_name ?? 'the package'}${d.package_version ? ` ${d.package_version}` : ''}`
-  const fix = d.fix_to ? ` to ${d.fix_to}` : ''
-  const rest = d.fix_to && d.no_fix_count ? ` ${d.no_fix_count} of its CVEs have no fix yet; they stay listed on this alert.` : ''
+  const fc = d.fixable_count ?? n
+  const pkg = `${d.package_name ?? tr('the package', 'pakej itu')}${d.package_version ? ` ${d.package_version}` : ''}`
+  const fix = d.fix_to ? ` ${tr('to', 'kepada')} ${d.fix_to}` : ''
+  const rest = d.fix_to && d.no_fix_count
+    ? tr(` ${d.no_fix_count} of its CVEs have no fix yet; they stay listed on this alert.`, ` ${d.no_fix_count} daripada CVE-nya belum ada pembetulan; ia kekal tersenarai dalam amaran ini.`) : ''
   const titles = Array.isArray(d.ti_event_titles) ? d.ti_event_titles : []
   if (d.kev) {
-    return { urgency: '≤72h', text: `${d.kev_count > 1 ? `${d.kev_count} of its CVEs are` : 'One of its CVEs is'} on CISA's Known Exploited Vulnerabilities list: attackers are using ${d.kev_count > 1 ? 'them' : 'it'} now. Upgrade ${pkg}${fix} first; if you cannot yet, restrict access to the host or remove the software.${rest}` }
+    return { urgency: '≤72h', text: tr(
+      `${d.kev_count > 1 ? `${d.kev_count} of its CVEs are` : 'One of its CVEs is'} on CISA's Known Exploited Vulnerabilities list: attackers are using ${d.kev_count > 1 ? 'them' : 'it'} now. Upgrade ${pkg}${fix} first; if you cannot yet, restrict access to the host or remove the software.${rest}`,
+      `${d.kev_count > 1 ? `${d.kev_count} daripada CVE-nya` : 'Satu daripada CVE-nya'} tersenarai dalam Known Exploited Vulnerabilities CISA: penyerang sedang menggunakannya sekarang. Naik taraf ${pkg}${fix} dahulu; jika belum boleh, hadkan akses ke hos atau buang perisian itu.${rest}`) }
   }
   if (!d.fix_to) {
-    return { urgency: 'Patch cycle', text: `No fixed version of ${pkg} is published yet for its ${n} CVE${n === 1 ? '' : 's'}. Check the vendor's advisory for a workaround, limit who can reach the software, and watch for an update: the alert shows the fix as soon as one appears.` }
+    return { urgency: 'Patch cycle', text: tr(
+      `No fixed version of ${pkg} is published yet for its ${n} CVE${n === 1 ? '' : 's'}. Check the vendor's advisory for a workaround, limit who can reach the software, and watch for an update: the alert shows the fix as soon as one appears.`,
+      `Belum ada versi ${pkg} yang membetulkan ${n} CVE-nya. Semak nasihat vendor untuk penyelesaian sementara, hadkan siapa yang boleh mencapai perisian itu, dan pantau kemas kini: amaran ini menunjukkan pembetulan sebaik sahaja ia tersedia.`) }
   }
   if (d.has_cti_match && titles.length) {
-    return { urgency: '≤72h', text: `Your threat intel names a CVE of this package ("${titles[0]}"). Upgrade ${pkg}${fix} first.${rest}` }
+    return { urgency: '≤72h', text: tr(
+      `Your threat intel names a CVE of this package ("${titles[0]}"). Upgrade ${pkg}${fix} first.${rest}`,
+      `Perisikan ancaman anda menamakan satu CVE pakej ini ("${titles[0]}"). Naik taraf ${pkg}${fix} dahulu.${rest}`) }
   }
   if (exposed || (d.max_epss ?? 0) >= 0.1 || severity === 'critical') {
-    return { urgency: '≤72h', text: `Upgrade ${pkg}${fix}: it fixes ${d.fixable_count ?? n} of its ${n} CVE${n === 1 ? '' : 's'}. Internet exposure or high exploit likelihood — do not wait for the patch cycle.${rest}` }
+    return { urgency: '≤72h', text: tr(
+      `Upgrade ${pkg}${fix}: it fixes ${fc} of its ${n} CVE${n === 1 ? '' : 's'}. Internet exposure or high exploit likelihood — do not wait for the patch cycle.${rest}`,
+      `Naik taraf ${pkg}${fix}: ia membetulkan ${fc} daripada ${n} CVE-nya. Terdedah kepada Internet atau kemungkinan eksploitasi tinggi: jangan tunggu kitaran tampalan.${rest}`) }
   }
-  return { urgency: 'Patch cycle', text: `Schedule the upgrade of ${pkg}${fix} in the next patch window: it fixes ${d.fixable_count ?? n} of its ${n} CVE${n === 1 ? '' : 's'}.${rest} The alert closes itself when the next SBOM no longer finds them.` }
+  return { urgency: 'Patch cycle', text: tr(
+    `Schedule the upgrade of ${pkg}${fix} in the next patch window: it fixes ${fc} of its ${n} CVE${n === 1 ? '' : 's'}.${rest} The alert closes itself when the next SBOM no longer finds them.`,
+    `Jadualkan naik taraf ${pkg}${fix} dalam tetingkap tampalan seterusnya: ia membetulkan ${fc} daripada ${n} CVE-nya.${rest} Amaran ini ditutup dengan sendirinya apabila SBOM seterusnya tidak lagi menemuinya.`) }
 }
 
 // A CVE alert covers every installed version of its package the CVE affects
@@ -532,11 +638,15 @@ export function upgradePlan(d) {
     byTarget.set(to, [...(byTarget.get(to) ?? []), v.version])
   }
   if (byTarget.size === 0) return ''
-  if (versions.length <= 1) return ` to ${[...byTarget.keys()][0]}`
-  const parts = [...byTarget].sort(([a], [b]) => compareVer(a, b)).map(([to, from]) => `${versionList(from)} to ${to}`)
+  const to = tr('to', 'kepada')
+  if (versions.length <= 1) return ` ${to} ${[...byTarget.keys()][0]}`
+  const parts = [...byTarget].sort(([a], [b]) => compareVer(a, b)).map(([target, from]) => `${versionList(from)} ${to} ${target}`)
   const unfixed = versions.filter(v => !fixFor(v.version, v.fix_versions)).map(v => v.version)
-  return ` (${parts.join('; ')}${unfixed.length ? `; ${versionList(unfixed)}: no fix yet` : ''})`
+  return ` (${parts.join('; ')}${unfixed.length ? `; ${versionList(unfixed)}: ${tr('no fix yet', 'belum ada pembetulan')}` : ''})`
 }
+
+/** The playbook's urgency as shown (the keys stay English: URGENCY_HOURS) */
+export const urgencyLabel = (u) => tr(u, { 'Now': 'Sekarang', 'Patch cycle': 'Kitaran tampalan', 'Review': 'Semak' }[u] ?? u)
 
 export const STATUS_META = {
   open:           { label: 'Open',           cls: 'bg-eagle-500/15 text-eagle-400 border-eagle-500/30' },

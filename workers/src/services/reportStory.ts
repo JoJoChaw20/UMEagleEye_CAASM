@@ -21,6 +21,8 @@ import { DIRECT_INTEL, KEV_ALERT, isDirectIntel, isKevAlert, kbLabel } from '../
 import { fixTarget } from '../lib/fixTarget'
 import { isPackageAlert } from '../lib/packageAlerts'
 import { ACTIVE_ADVISORY_STATUSES, advisoryInTenant } from '../lib/advisoryScope'
+import { shortDate, type Lang } from '../lib/language'
+import { storyText, type StoryText } from '../lib/storyText'
 
 const STALE_DAYS = 14
 
@@ -42,46 +44,37 @@ export interface ReportAction {
   assigned: boolean
 }
 
-/** PURE. The due date as a report shows it. */
-export function dueLabel(dueAt: Date | string | null, status: string | null, now: Date = new Date()): string {
+/** PURE. The due date as a report shows it, in the report's language. */
+export function dueLabel(dueAt: Date | string | null, status: string | null, now: Date = new Date(), lang: Lang = 'en'): string {
   if (!dueAt) return '—'
   const d = new Date(dueAt)
-  if (status === 'overdue') {
-    const days = Math.max(1, Math.floor((now.getTime() - d.getTime()) / 86400_000))
-    return `${days} day${days === 1 ? '' : 's'} overdue`
-  }
+  const T = storyText(lang)
+  if (status === 'overdue') return T.overdue(Math.max(1, Math.floor((now.getTime() - d.getTime()) / 86400_000)))
   const hoursLeft = (d.getTime() - now.getTime()) / 3600_000
-  if (hoursLeft < 48) return `in ${Math.max(1, Math.round(hoursLeft))} hours`
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kuala_Lumpur' })
+  if (hoursLeft < 48) return T.inHours(Math.max(1, Math.round(hoursLeft)))
+  return shortDate(d, lang)
 }
 
-const label = (a: { hostname: string | null; ipAddress: string | null }) => a.hostname || a.ipAddress || 'unknown asset'
 const num = (v: unknown): number | null => (v == null || v === '' || Number.isNaN(Number(v)) ? null : Number(v))
 
-function actionText(type: string, d: Record<string, unknown>, group?: { pkg: string; to: string | null; count: number }): string {
-  if (group) {
-    return group.to
-      ? `Upgrade ${group.pkg} to ${group.to} (fixes ${group.count} CVE${group.count === 1 ? '' : 's'})`
-      : `Mitigate ${group.pkg}: no fixed version yet (${group.count} CVE${group.count === 1 ? '' : 's'})`
-  }
+function actionText(T: StoryText, type: string, d: Record<string, unknown>, group?: { pkg: string; to: string | null; count: number }): string {
+  if (group) return group.to ? T.upgrade(group.pkg, group.to, group.count) : T.mitigate(group.pkg, group.count)
   switch (type) {
-    case 'port_opened': return `Review new open port ${d.port ?? '?'}/${d.protocol ?? 'tcp'}: close it or accept it`
-    case 'new_device': return 'Identify the new device and give it an owner, or isolate it'
-    case 'cti_match': return 'Investigate the threat-intelligence match on this host'
-    case 'vulnerable_service': return `Update ${String(d.product ?? 'the service')}${d.version ? ` ${String(d.version)}` : ''} on port ${d.port ?? '?'} (${d.cve_count ?? '?'} known CVEs${d.kev_count ? `, ${d.kev_count} exploited` : ''})`
-    case 'exposure': return `${String(d.title ?? 'Fix the exposure')} on port ${d.port ?? '?'}: ${String(d.fix ?? '').slice(0, 160)}`
-    case 'os_patch_missing': return d.platform === 'linux'
-      ? `Install the ${d.updates != null ? `${d.updates} ` : ''}waiting Linux security updates (apt upgrade / dnf upgrade --security)`
-      : `Install the missing Windows updates${kbLabel(d.kb) ? ` (latest ${kbLabel(d.kb)!.slice(0, 40)})` : ''}`
-    case 'security_baseline': return `Fix the ${d.failed ?? '?'} failed security-baseline checks (${d.percent ?? '?'}% against a ${d.target ?? '?'}% target)`
-    case 'retired_active': return `Find out why a device ${String(d.tool ?? 'the asset register')} lists as ${String(d.status_label ?? d.status ?? 'retired')} is still on the network, then update the register or remove the device`
-    case 'version_downgrade': return `Check the downgrade of ${d.changed_attribute ?? 'a component'}${d.from ? ` from ${d.from} to ${d.to}` : ''}`
-    case 'config_change': return `Review the configuration change${d.changed_attribute ? ` (${d.changed_attribute})` : ''}`
-    default: return `Review the ${type.replace(/_/g, ' ')} alert`
+    case 'port_opened': return T.portOpened(d.port, d.protocol)
+    case 'new_device': return T.newDevice
+    case 'cti_match': return T.ctiMatch
+    case 'vulnerable_service': return T.vulnerableService(String(d.product ?? 'the service'), d.version ? String(d.version) : '', d.port, d.cve_count, d.kev_count)
+    case 'exposure': return T.exposure(d.title ? String(d.title) : '', d.port, String(d.fix ?? '').slice(0, 160))
+    case 'os_patch_missing': return d.platform === 'linux' ? T.linuxUpdates(d.updates) : T.windowsUpdates(kbLabel(d.kb) ? kbLabel(d.kb)!.slice(0, 40) : null)
+    case 'security_baseline': return T.baseline(d.failed, d.percent, d.target)
+    case 'retired_active': return T.retiredActive(String(d.tool ?? 'the asset register'), String(d.status_label ?? d.status ?? 'retired'))
+    case 'version_downgrade': return T.downgrade(String(d.changed_attribute ?? 'a component'), d.from, d.to)
+    case 'config_change': return T.configChange(d.changed_attribute)
+    default: return T.review(type)
   }
 }
 
-function whyAndDue(type: string, severity: string, d: Record<string, unknown>, a: {
+function whyAndDue(T: StoryText, lang: Lang, type: string, severity: string, d: Record<string, unknown>, a: {
   isInternetFacing: boolean | null; criticalityScore: number | null; dueAt?: string | Date | null; dueStatus?: string | null; tier?: number | null
 }) {
   const why: string[] = []
@@ -90,20 +83,23 @@ function whyAndDue(type: string, severity: string, d: Record<string, unknown>, a
   // an SBOM package alert keeps its worst CVE's values as max_epss / max_cvss
   const epss = num(d.max_epss) ?? num(d.epss_score) ?? 0
   const cvss = num(d.max_cvss) ?? num(d.cvss_base_score)
-  if (kev) why.push('exploited in the wild (CISA KEV)')
-  if (ti) why.push('named by threat intelligence')
-  if (type === 'os_patch_missing' && (num(d.exploited) ?? 0) > 0) why.push('missing fixes include exploited CVEs')
+  if (kev) why.push(T.why.kev)
+  if (ti) why.push(T.why.intel)
+  if (type === 'os_patch_missing' && (num(d.exploited) ?? 0) > 0) why.push(T.why.patchExploited)
   if (epss >= 0.1) why.push(`EPSS ${Math.round(epss * 100)}%`)
   if (cvss != null && cvss >= 9) why.push(`CVSS ${cvss}`)
-  if (a.isInternetFacing) why.push('internet-facing')
-  if ((a.criticalityScore ?? 0) >= 8) why.push(`critical asset (${a.criticalityScore}/10)`)
-  if (why.length === 0) why.push(`${severity} severity`)
+  if (a.isInternetFacing) why.push(T.why.internet)
+  if ((a.criticalityScore ?? 0) >= 8) why.push(T.why.critical(a.criticalityScore ?? 0))
+  if (why.length === 0) why.push(T.why.severity(severity))
   // when it is due comes from the fix-time policy (lib/priority.ts dueAtExpr), not from here
-  const due = dueLabel(a.dueAt ?? null, a.dueStatus ?? null)
+  const due = dueLabel(a.dueAt ?? null, a.dueStatus ?? null, new Date(), lang)
   return { why, due, due_at: a.dueAt ? new Date(a.dueAt).toISOString() : null, due_status: a.dueStatus ?? null, tier: Number(a.tier ?? 4) }
 }
 
-export async function buildReportStory(db: DB, tenantId: string | undefined, reportType: string) {
+/** lang: the report's language (lib/language.ts); English by default. */
+export async function buildReportStory(db: DB, tenantId: string | undefined, reportType: string, lang: Lang = 'en') {
+  const T = storyText(lang)
+  const label = (a: { hostname: string | null; ipAddress: string | null }) => a.hostname || a.ipAddress || T.unknownAsset
   const days = PERIOD_DAYS[reportType] ?? 30
   const now = new Date()
   const since = new Date(now.getTime() - days * 86400_000)
@@ -195,12 +191,12 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
     // an SBOM package alert is already one package with its CVEs and fix target
     if (r.type === 'cve_detected' && isPackageAlert(d)) {
       if (actions.length >= 8) continue
-      const { why, ...dueInfo } = whyAndDue(r.type, r.severity, d, r)
+      const { why, ...dueInfo } = whyAndDue(T, lang, r.type, r.severity, d, r)
       const ver = typeof d.package_version === 'string' ? ` ${d.package_version}` : ''
       actions.push({
         rank: actions.length + 1, asset: label(r), ip: r.hostname ? r.ipAddress : null,
         // "fixes N": the CVEs the target fixes; with no target, how many are waiting for one
-        action: actionText('cve_detected', {}, typeof d.fix_to === 'string' && d.fix_to
+        action: actionText(T, 'cve_detected', {}, typeof d.fix_to === 'string' && d.fix_to
           ? { pkg: `${String(d.package_name ?? '')}${ver}`, to: d.fix_to, count: num(d.fixable_count) ?? 1 }
           : { pkg: `${String(d.package_name ?? '')}${ver}`, to: null, count: num(d.cve_count) ?? 1 }),
         why, severity: r.severity, ...dueInfo, owner: r.owner?.trim() || null, assigned: !!r.assignedTo,
@@ -216,9 +212,9 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
       continue
     }
     if (actions.length >= 8) continue
-    const { why, ...dueInfo } = whyAndDue(r.type, r.severity, d, r)
+    const { why, ...dueInfo } = whyAndDue(T, lang, r.type, r.severity, d, r)
     actions.push({
-      rank: actions.length + 1, action: actionText(r.type, d), asset: label(r), ip: r.hostname ? r.ipAddress : null,
+      rank: actions.length + 1, action: actionText(T, r.type, d), asset: label(r), ip: r.hostname ? r.ipAddress : null,
       why, severity: r.severity, ...dueInfo, owner: r.owner?.trim() || null, assigned: !!r.assignedTo,
     })
     if (key) grouped.set(key, { idx: actions.length - 1, installed: typeof d.package_version === 'string' ? d.package_version : null, fixes: [d.fix_versions], count: 1 })
@@ -226,7 +222,7 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
   for (const [key, g] of grouped) {
     const pkg = key.split('|').slice(1).join('|')
     const t = fixTarget(g.installed, g.fixes)
-    actions[g.idx]!.action = actionText('cve_detected', {}, { pkg: `${pkg}${g.installed ? ` ${g.installed}` : ''}`, to: t.to, count: g.count })
+    actions[g.idx]!.action = actionText(T, 'cve_detected', {}, { pkg: `${pkg}${g.installed ? ` ${g.installed}` : ''}`, to: t.to, count: g.count })
   }
 
   // ── the verdict ──
@@ -236,17 +232,13 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
     r0.kev > 0 || r0.threat_intel > 0 || r0.exposed_assets > 0 ? 'critical'
       : r0.critical > 0 || r0.high > 0 ? 'elevated' : 'stable'
   const parts: string[] = []
-  if (r0.kev) parts.push(`${r0.kev} alert${r0.kev === 1 ? ' is' : 's are'} on CVEs exploited in the wild`)
-  if (r0.threat_intel) parts.push(`${r0.threat_intel} alert${r0.threat_intel === 1 ? ' shows' : 's show'} threat intelligence seen on a host`)
-  if (r0.exposed_assets) parts.push(`${r0.exposed_assets} internet-facing asset${r0.exposed_assets === 1 ? ' has' : 's have'} critical or high alerts`)
+  if (r0.kev) parts.push(T.headline.kev(r0.kev))
+  if (r0.threat_intel) parts.push(T.headline.intel(r0.threat_intel))
+  if (r0.exposed_assets) parts.push(T.headline.exposed(r0.exposed_assets))
   const headline = level === 'critical'
-    ? `Act now: ${parts.join('; ')}. ${r0.critical} critical and ${r0.high} high alerts are open on ${r0.affected_assets} assets.`
-    : level === 'elevated'
-      ? `Needs attention: ${r0.critical} critical and ${r0.high} high alerts are open on ${r0.affected_assets} assets; none is known to be exploited or internet-facing.`
-      : 'Stable: no critical or high alerts are open.'
-  const blindSpot = cov.total > 0 && cov.cve_checked < cov.total
-    ? `${cov.total - cov.cve_checked} of ${cov.total} assets are not CVE-checked (no SBOM), so their vulnerabilities are not in these numbers.`
-    : null
+    ? T.headline.critical(parts, r0.critical, r0.high, r0.affected_assets)
+    : level === 'elevated' ? T.headline.elevated(r0.critical, r0.high, r0.affected_assets) : T.headline.stable
+  const blindSpot = cov.total > 0 && cov.cve_checked < cov.total ? T.blindSpot(cov.total - cov.cve_checked, cov.total) : null
 
   const statusCount = Object.fromEntries(advStatus.map(s => [s.status, s.n])) as Record<string, number>
   return {
@@ -266,7 +258,7 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
       sla_total: slaTotal[0]?.n ?? 0,
       // open alerts past their fix-time target (was: advisories older than 72 hours)
       sla_breaches: slaList.map(s => ({
-        summary: `${actionText(s.type, (s.details ?? {}) as Record<string, unknown>)} (${label(s)})`,
+        summary: `${actionText(T, s.type, (s.details ?? {}) as Record<string, unknown>)} (${label(s)})`,
         age_days: Math.max(1, Math.floor((now.getTime() - new Date(s.dueAt).getTime()) / 86400_000)), assigned: !!s.assignedTo,
       })),
       unassigned_critical: r0.unassigned_critical,

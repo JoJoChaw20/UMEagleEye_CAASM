@@ -327,3 +327,11 @@ def test_a_configuration_profile_wins_and_fills_the_password_policy():
     b = build_inventory(mac_with({k: v for k, v in HARDENED_MAC.items() if k != "pwpolicy -getaccountpolicies"}, files))["baseline"]
     assert b["guest_enabled"] is True
     assert b["password_policy"] == {"min_length": 14, "max_failed": 10, "max_age_days": None}
+
+
+def test_usb_storage_from_a_profiles_mount_controls():
+    assert build_inventory(FakeMac())["baseline"]["removable_media"] == {"profile_read": False, "external_disk": None}
+    files = {"/Library/Managed Preferences/com.apple.systemuiserver.plist":
+             plistlib.dumps({"mount-controls": {"harddisk-external": ["read-only"], "dvd": ["deny"]}})}
+    b = build_inventory(mac_with({}, files))["baseline"]
+    assert b["removable_media"] == {"profile_read": True, "external_disk": ["read-only"]}

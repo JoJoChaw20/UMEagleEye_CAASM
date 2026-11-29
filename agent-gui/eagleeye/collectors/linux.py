@@ -718,6 +718,23 @@ def _mode(sys_: System, *paths: str) -> Optional[dict[str, int]]:
     return None
 
 
+def _removable_media(sys_: System) -> dict[str, Any]:
+    """USB storage controls (PDP Standard 2015 items 4.1(9) and 6.1(7)): whether the usb-storage driver can load,
+    and whether USBGuard blocks new devices by default. Raw facts: the server decides blocked or allowed
+    (workers/src/lib/removableMedia.ts). Settings only: no device or file on one is read."""
+    conf = "\n".join(sys_.read(f"/etc/modprobe.d/{n}") or "" for n in sys_.listdir("/etc/modprobe.d") if n.endswith(".conf"))
+    install = re.search(r"^\s*install\s+usb[-_]storage\s+(\S+)", conf, re.M)
+    usbguard = sys_.read("/etc/usbguard/usbguard-daemon.conf")
+    implicit = _conf_value(usbguard, "ImplicitPolicyTarget") if usbguard else None
+    return {
+        "usb_storage_install": install.group(1) if install else None,     # "/bin/false" or "/bin/true": it cannot load
+        "usb_storage_blacklisted": bool(re.search(r"^\s*blacklist\s+usb[-_]storage\b", conf, re.M)),
+        "usb_storage_loaded": sys_.exists("/sys/module/usb_storage"),
+        "usbguard_active": _service_active(sys_, "usbguard"),
+        "usbguard_implicit": implicit.lower() if implicit else None,     # "block" / "reject": unknown devices refused
+    }
+
+
 def _baseline(sys_: System, software: list[dict[str, Any]], firewall: list[dict[str, Any]],
               interfaces: list[dict[str, Any]]) -> dict[str, Any]:
     pwq = _pam_module(sys_, _PAM_PASSWORD, "pam_pwquality.so")
@@ -772,6 +789,7 @@ def _baseline(sys_: System, software: list[dict[str, Any]], firewall: list[dict[
         # Whether the installed services could be listed, so "no endpoint protection" (security.antivirus
         # empty) is a finding rather than a blind spot (without systemd the products are not looked for)
         "endpoint_protection_listed": _service_units(sys_) is not None,
+        "removable_media": _removable_media(sys_),
     }
 
 

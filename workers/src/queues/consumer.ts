@@ -11,7 +11,8 @@ import { mycertSourceOf } from '../services/mycert'
 import { runDriftAudit } from '../services/drift'
 import { runServiceCves, type ServiceCveJob } from '../services/serviceCves'
 import { checkMaliciousPackages } from '../services/maliciousPackages'
-import { postureMetrics, assets, events, advisories } from '../db/schema'
+import { postureMetrics, assets, events, advisories, users } from '../db/schema'
+import { langOf, type Lang } from '../lib/language'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { handleKgSyncMessages, signalKgSyncSafe } from '../kg/sync'
 import { recordJob } from '../kg/perf'
@@ -30,6 +31,8 @@ interface ReportJob {
   r2Key?: string
   requestedBy: string
   tenantId?: string
+  /** 'en' | 'ms' (lib/language.ts); English when missing (jobs queued before build 4) */
+  language?: string
 }
 
 interface CtiIngestJob {
@@ -66,9 +69,9 @@ type Job = AdvisoryJob | ReportJob | CtiIngestJob | ServiceCveJob | KgSyncJob | 
 // The same report as the dashboard's download: same data (services/reportData.ts), same
 // layout (frontend/src/utils/reportPdf.js). A queued report is always a tenant's (only tenant
 // admins can queue one), or every tenant's when no tenant is given.
-async function buildReportPdf(db: ReturnType<typeof getDb>, reportType: string, tenantId: string | undefined, kv: KVNamespace): Promise<ArrayBuffer> {
-  const data = await buildReportData(db, tenantId, reportType, kv)
-  return buildPdf(data, reportType).output('arraybuffer')
+async function buildReportPdf(db: ReturnType<typeof getDb>, reportType: string, tenantId: string | undefined, kv: KVNamespace, lang: Lang): Promise<ArrayBuffer> {
+  const data = await buildReportData(db, tenantId, reportType, kv, lang)
+  return buildPdf(data, reportType, lang).output('arraybuffer')
 }
 
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
@@ -109,10 +112,13 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
     const jobName = String((job as { type?: string })?.type ?? 'unknown').slice(0, 40)
     try {
       if (job.type === 'advisory') {
+        // written in the requesting user's language (users.language, lib/language.ts)
+        const [requester] = job.userId && /^[0-9a-f-]{36}$/i.test(job.userId)
+          ? await db.select({ language: users.language }).from(users).where(eq(users.userId, job.userId)).limit(1) : []
         const advisory = await generateAdvisory(
           db, job.eventId,
           env.OPENROUTER_API_KEY, env.OPENROUTER_MODEL, env.DEEPSEEK_API_KEY,
-          { kv: env.KV_CACHE, nvdKey: env.NVD_API_KEY },
+          { kv: env.KV_CACHE, nvdKey: env.NVD_API_KEY, lang: langOf(requester?.language) },
         )
         if (advisory) {
           console.log(`[advisory] Generated ${advisory.advisoryId} for ${advisory.assetLabel} (${advisory.severity} ${advisory.eventType})`)
@@ -123,7 +129,7 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
         const filename = job.filename ?? `report_${job.reportType}_${Date.now()}.pdf`
         const r2Key    = job.r2Key    ?? filename
         try {
-          const pdfBytes = await buildReportPdf(db, job.reportType ?? 'executive', job.tenantId, env.KV_CACHE)
+          const pdfBytes = await buildReportPdf(db, job.reportType ?? 'executive', job.tenantId, env.KV_CACHE, langOf(job.language))
 
           await env.REPORTS_BUCKET.put(r2Key, pdfBytes, {
             httpMetadata: { contentType: 'application/pdf' },

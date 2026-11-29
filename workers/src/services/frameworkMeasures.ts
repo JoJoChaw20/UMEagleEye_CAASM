@@ -19,6 +19,7 @@ import { dueAtExpr, tierExpr } from '../lib/priority'
 import { breachDeadlines, readDpo } from '../lib/breach'
 import { personalDataReasons, portsOf } from '../lib/personalData'
 import { lastSeenOf, seenWithin } from '../lib/sourceChecks'
+import { removableMediaState } from '../lib/removableMedia'
 import { ACTIVE_NETWORK_DAYS, ASSESSMENT_DAYS, UNSEEN_DAYS, type Measures } from '../lib/frameworks/measures'
 import { fixTimeSummary } from './fixTime'
 import { baselineSummary, tenantTarget } from './securityBaseline'
@@ -183,6 +184,9 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
       internetFacing: assets.isInternetFacing, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt,
       baselinePercent: assets.securityBaselinePercent,
       retiredActive: tools ? sql<boolean>`(${sourceCheckSql('retired_active')})` : sql<boolean>`false`,
+      // only the USB storage facts of the agent's inventory, not the whole document
+      hasInventory: sql<boolean>`${assets.endpointInventory} is not null`,
+      removable: sql<unknown>`${assets.endpointInventory}->'baseline'->'removable_media'`,
     }).from(assets).where(inTenant),
     db.select({
       exploited: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${KEV_ALERT})::int`,
@@ -206,6 +210,9 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
   const marked = assetRows.filter((a) => a.personalData === 'personal' || a.personalData === 'sensitive')
   const assessed = marked.filter((a) => a.baselinePercent != null)
   const deadlines = breaches.map((b) => breachDeadlines({ ...b, harmCriteria: Array.isArray(b.harmCriteria) ? b.harmCriteria as string[] : [] }, now))
+  const usb = assetRows.filter((a) => a.hasInventory && (a.deviceType === 'server' || a.deviceType === 'workstation'))
+    .map((a) => removableMediaState({ baseline: { removable_media: a.removable } }).state)
+  const usbCount = (s: string) => usb.filter((x) => x === s).length
   return {
     marked: marked.length,
     sensitive: marked.filter((a) => a.personalData === 'sensitive').length,
@@ -228,6 +235,10 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
     breaches_open: deadlines.filter((d) => d.open).length,
     breaches_overdue: deadlines.filter((d) => d.overdue).length,
     dpo: readDpo(dpoRows[0]?.dpo),
+    removable: {
+      computers: usb.length, blocked: usbCount('blocked'), read_only: usbCount('read_only'),
+      encryption_required: usbCount('encryption_required'), allowed: usbCount('allowed'), unknown: usbCount('unknown'),
+    },
   }
 }
 

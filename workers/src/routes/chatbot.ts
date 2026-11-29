@@ -9,6 +9,9 @@ import { loadAdvisoryContext } from '../kg/advisoryContext'
 import { intelRunner, overviewRunner } from '../kg/intelRunner'
 import { SUPERADMIN_ADVISORY_REFUSAL } from '../kg/guard'
 import { getDb } from '../db/client'
+import { eq } from 'drizzle-orm'
+import { users } from '../db/schema'
+import { langOf } from '../lib/language'
 import { confirmAdvisory } from '../kg/confirm'
 import { signalKgSyncSafe } from '../kg/sync'
 
@@ -154,7 +157,9 @@ app.post(
       const advisoryContext = advisory_id ? await loadAdvisoryContext(getDb(c.env.DATABASE_URL), chatUser, advisory_id) : null
       if (advisory_id && !advisoryContext) return c.json({ detail: 'Advisory not found' }, 404)
       // The company comes from the signed-in user; accessFor honours tenant_id for a superadmin only.
-      const ctx = { query: kgQuery(c.env), env: c.env, ai, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id) }
+      // the answer comes in the caller's language (users.language, lib/language.ts)
+      const [me] = await getDb(c.env.DATABASE_URL).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
+      const ctx = { query: kgQuery(c.env), env: c.env, ai, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), lang: langOf(me?.language) }
       if (wantStream) return graphStream(ctx, message, history)
       const { body, status } = await graphReply(ctx, message, history)
       return c.json(body, status)

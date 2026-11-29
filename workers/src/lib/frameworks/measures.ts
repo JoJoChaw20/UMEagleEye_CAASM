@@ -80,6 +80,8 @@ export interface Measures {
     breaches_open: number
     breaches_overdue: number
     dpo: DpoRecord | null
+    /** USB storage on computers with an agent (lib/removableMedia.ts); unknown = an agent before build 4 */
+    removable: { computers: number; blocked: number; read_only: number; encryption_required: number; allowed: number; unknown: number }
   }
   vulns: { open_cve_alerts: number; exploited_open: number; unsupported_os: number }
   fix: {

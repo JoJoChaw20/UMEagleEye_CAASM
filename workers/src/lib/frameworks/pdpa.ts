@@ -103,9 +103,21 @@ const ROWS: FrameworkRow[] = [
     ref: 'Standard 4.1(9)(10), 6.1(7)',
     title: 'Removable media controlled',
     asks: 'No transfer or storage of personal data on removable media (or the cloud) without written approval from top management, and a record of each transfer.',
-    rule: 'Partial: not checked yet. The USB storage check comes with the next agent update; the approvals and the transfer record stay with the organisation.',
-    link: '/inventory',
-    evaluate: () => ({ status: 'partial', figure: 'Not checked yet', detail: 'Each computer will show USB storage as blocked, encryption required or allowed' }),
+    rule: 'No open issues when every computer blocks USB storage or allows only encrypted drives. Partial when some allow it: the Standard permits that with written approval from top management and a record of each transfer, which stay with the organisation. Never scored.',
+    link: '/inventory?scope=any&gap=no_agent',
+    evaluate: (m) => {
+      const r = m.pdpa.removable
+      const reported = r.computers - r.unknown
+      if (!reported) return { status: 'partial', figure: 'Not reported yet', detail: 'Computer agents report USB storage settings from the 29 November 2026 update (Update agent)' }
+      const controlled = r.blocked + r.read_only + r.encryption_required
+      return {
+        status: r.allowed ? 'partial' : 'ok',
+        figure: `${n(controlled)} of ${plural(reported, 'computer')} control USB storage (${n(r.blocked + r.read_only)} block copying, ${n(r.encryption_required)} only to encrypted drives) · ${n(r.allowed)} allow it`,
+        detail: r.allowed
+          ? 'Where USB storage is allowed, keep top management’s written approval and a record of each transfer of personal data'
+          : r.unknown ? `${plural(r.unknown, 'computer')} not reported yet (agent not updated)` : undefined,
+      }
+    },
   },
   {
     id: 'access_records',

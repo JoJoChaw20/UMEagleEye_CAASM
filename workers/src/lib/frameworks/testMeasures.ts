@@ -20,6 +20,7 @@ export function cleanMeasures(): Measures {
       compromise_open: 0, compromise_on_marked: 0, compromise_unassessed: 0,
       breaches: 1, breaches_open: 0, breaches_overdue: 0,
       dpo: { status: 'appointed', name: 'Aisyah Rahman', email: 'dpo@example.my', registered_on: '2026-10-01' },
+      removable: { computers: 5, blocked: 3, read_only: 0, encryption_required: 2, allowed: 0, unknown: 0 },
     },
     vulns: { open_cve_alerts: 4, exploited_open: 0, unsupported_os: 0 },
     fix: { overdue: 0, due_7d: 2, on_time_pct: 100, on_time_resolved: 6, time_to_resolve: [] },

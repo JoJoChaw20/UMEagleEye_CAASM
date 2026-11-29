@@ -18,6 +18,7 @@ import { audit } from '../services/audit'
 import { mfaClearStatements, stepUp } from '../services/mfaStepUp'
 import { ACCOUNT_CHANGED, deleteUserStatements } from '../services/userDelete'
 import { sendMail } from '../services/mailer'
+import { MAIL_MS } from '../lib/mailText'
 import { stillOwner } from '../lib/ownership'
 import { isDeactivated } from '../lib/sessionGate'
 import { ALREADY_OWNED, OWNERSHIP_ONLY, auditOwnerInvite, ownerInviteStatement, planOwnerInvite, usernameFor } from '../services/ownerInvite'
@@ -27,6 +28,7 @@ import { inviteCredentials } from '../lib/passwordRules'
 import { SLA_DEFAULTS, SLA_KEYS, SLA_MAX_HOURS, SLA_MIN_HOURS, cleanSlaPolicy, slaPolicy, type SlaKey } from '../lib/alertRank'
 import { refreshIntelAlerts } from '../services/iocMatch'
 import { DEFAULT_TARGET } from '../lib/baseline'
+import { LANGUAGES, langOf } from '../lib/language'
 import { syncBaselineAlerts } from '../services/securityBaseline'
 
 const USERNAME_TAKEN = { detail: 'That username is already taken. Choose another one.' }
@@ -365,6 +367,34 @@ router.put(
     })
     const alerts = await syncBaselineAlerts(db, tenantId)
     return c.json({ ...baselineTargetOut(target, true), alerts_change: alerts })
+  }
+)
+
+// ── The language of the reports made automatically (Weekly on Monday, Monthly on the 1st): lib/language.ts ──
+router.get('/:tenantId/report-language', authMiddleware, requireAction('report.view'), requireOwnTenant, async (c) => {
+  const db = getDb(c.env.DATABASE_URL)
+  const [tenant] = await db.select({ language: tenants.reportLanguage }).from(tenants).where(eq(tenants.tenantId, c.req.param('tenantId'))).limit(1)
+  if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
+  return c.json({ language: langOf(tenant.language), can_edit: c.get('user').role === 'tenant_superadmin' })
+})
+
+router.put(
+  '/:tenantId/report-language',
+  authMiddleware,
+  requireTenantSuperadmin,
+  requireOwnTenant,
+  zValidator('json', z.object({ language: z.enum(LANGUAGES) })),
+  async (c) => {
+    const db = getDb(c.env.DATABASE_URL)
+    const user = c.get('user')
+    const { tenantId } = c.req.param()
+    const [tenant] = await db.select({ language: tenants.reportLanguage }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+    if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
+    const { language } = c.req.valid('json')
+    await db.update(tenants).set({ reportLanguage: language }).where(eq(tenants.tenantId, tenantId))
+    await audit(db, c, { userId: user.userId, tenantId, actionType: 'tenant.report_language', targetEntity: tenantId,
+      previousState: { language: tenant.language }, newState: { language } })
+    return c.json({ language, can_edit: true })
   }
 )
 
@@ -735,6 +765,7 @@ router.post(
       await sendMail(c.env, {
         to: target.email, subject: 'Your MFA was reset',
         text: `Your MFA was reset by ${me.username} on ${new Date().toISOString().slice(0, 10)}. If you did not ask for this, contact them immediately.`,
+        ms: MAIL_MS.mfaReset(me.username, new Date().toISOString().slice(0, 10)),
       })
       return c.json({ ok: true })
     } catch (err) {

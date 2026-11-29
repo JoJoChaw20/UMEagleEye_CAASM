@@ -1,10 +1,18 @@
 // "Why this alert": what was observed on the asset (evidence), what it was compared
 // with (knowledge) and the rule that turned the two into an alert. Built from the alert's
-// details only, so it works for every alert the server stores.
+// details only, so it works for every alert the server stores. In English or Bahasa Melayu
+// (tr, the user's language; terms: docs/i18n/glossary-ms.md). Rule codes (R1…R12) stay as they are.
 import { Eye, BookOpen, Scale, Radar } from 'lucide-react'
 import { RISKY_PORTS, riskReasons, affectedVersions, versionList, isPackageAlert } from './alertMeta'
+import { tr } from '../../i18n/lang'
 
-const host = (e) => e.asset?.hostname || e.asset?.ip_address || 'this asset'
+const host = (e) => e.asset?.hostname || e.asset?.ip_address || tr('this asset', 'aset ini')
+const SBOM_NOTE = () => tr('(packages listed by the EagleEye agent on that computer)', '(pakej yang disenaraikan oleh ejen EagleEye pada komputer itu)')
+const KEV_NOW = (n) => tr(
+  `${n} of them ${n === 1 ? 'is' : 'are'} on CISA's Known Exploited Vulnerabilities list: attackers are using ${n === 1 ? 'it' : 'them'} now`,
+  `${n} daripadanya tersenarai dalam Known Exploited Vulnerabilities CISA: penyerang sedang menggunakannya sekarang`)
+const NAMED_IN = (t) => tr(`Named in threat-intel event "${t}"`, `Dinamakan dalam peristiwa perisikan ancaman "${t}"`)
+const DRIFT_RULE = () => tr('Drift · The asset differs from its accepted baseline', 'Perubahan · Aset berbeza daripada garis dasar yang diterima')
 
 function chain(e) {
   const d = e.details ?? {}
@@ -14,155 +22,221 @@ function chain(e) {
       if (isPackageAlert(d)) {
         const n = d.cve_count ?? 0
         const copies = (d.installed_versions ?? []).map(v => v.version)
-        const known = [`Grype lists ${n} CVE${n === 1 ? '' : 's'} for ${d.package_name} ${versionList(copies.length ? copies : [d.package_version])}${d.max_cvss ? ` (worst CVSS ${d.max_cvss}` : ''}${d.max_cvss && d.max_epss ? `, highest ${(d.max_epss * 100).toFixed(1)}% chance of exploitation in 30 days (EPSS))` : d.max_cvss ? ')' : ''}`]
-        if (d.kev_count) known.push(`${d.kev_count} of them ${d.kev_count === 1 ? 'is' : 'are'} on CISA's Known Exploited Vulnerabilities list: attackers are using ${d.kev_count === 1 ? 'it' : 'them'} now`)
-        for (const t of d.ti_event_titles ?? []) known.push(`Named in threat-intel event "${t}"`)
-        known.push(d.fix_to ? `Upgrading to ${d.fix_to} fixes ${d.fixable_count ?? n} of them${d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}` : 'No fixed version is published yet')
+        const vers = versionList(copies.length ? copies : [d.package_version])
+        const epss = d.max_cvss && d.max_epss ? (d.max_epss * 100).toFixed(1) : null
+        const known = [tr(
+          `Grype lists ${n} CVE${n === 1 ? '' : 's'} for ${d.package_name} ${vers}${d.max_cvss ? ` (worst CVSS ${d.max_cvss}` : ''}${epss ? `, highest ${epss}% chance of exploitation in 30 days (EPSS))` : d.max_cvss ? ')' : ''}`,
+          `Grype menyenaraikan ${n} CVE bagi ${d.package_name} ${vers}${d.max_cvss ? ` (CVSS terburuk ${d.max_cvss}` : ''}${epss ? `, kemungkinan tertinggi ${epss}% dieksploitasi dalam 30 hari (EPSS))` : d.max_cvss ? ')' : ''}`)]
+        if (d.kev_count) known.push(KEV_NOW(d.kev_count))
+        for (const t of d.ti_event_titles ?? []) known.push(NAMED_IN(t))
+        known.push(d.fix_to
+          ? tr(`Upgrading to ${d.fix_to} fixes ${d.fixable_count ?? n} of them${d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}`,
+            `Naik taraf kepada ${d.fix_to} membetulkan ${d.fixable_count ?? n} daripadanya${d.no_fix_count ? `; ${d.no_fix_count} belum ada pembetulan` : ''}`)
+          : tr('No fixed version is published yet', 'Belum ada versi yang membetulkannya'))
         return {
-          evidence: `${d.package_name} ${versionList(copies.length ? copies : [d.package_version])} ${copies.length > 1 ? 'are' : 'is'} in ${where}'s SBOM (packages listed by the EagleEye agent on that computer)`,
+          evidence: tr(`${d.package_name} ${vers} ${copies.length > 1 ? 'are' : 'is'} in ${where}'s SBOM ${SBOM_NOTE()}`,
+            `${d.package_name} ${vers} terdapat dalam SBOM ${where} ${SBOM_NOTE()}`),
           knowledge: known,
-          rule: 'R1 · A package with known vulnerabilities (Grype matched it against its vulnerability database); one alert per package, its CVEs inside',
+          rule: tr('R1 · A package with known vulnerabilities (Grype matched it against its vulnerability database); one alert per package, its CVEs inside',
+            'R1 · Pakej dengan kerentanan yang diketahui (Grype memadankannya dengan pangkalan data kerentanannya); satu amaran bagi setiap pakej, CVE-nya di dalamnya'),
         }
       }
-      const known = [`${d.cve_id}${d.cvss_base_score ? `: CVSS ${d.cvss_base_score}` : ''}${d.epss_score != null ? `, ${(d.epss_score * 100).toFixed(1)}% chance of exploitation in 30 days (EPSS)` : ''}`]
-      if (d.kev) known.push("On CISA's Known Exploited Vulnerabilities list: attackers are using it now")
-      for (const t of d.ti_event_titles ?? []) known.push(`Named in threat-intel event "${t}"`)
+      const epss = d.epss_score != null ? (d.epss_score * 100).toFixed(1) : null
+      const known = [`${d.cve_id}${d.cvss_base_score ? `: CVSS ${d.cvss_base_score}` : ''}${epss != null
+        ? tr(`, ${epss}% chance of exploitation in 30 days (EPSS)`, `, kemungkinan ${epss}% dieksploitasi dalam 30 hari (EPSS)`) : ''}`]
+      if (d.kev) known.push(tr("On CISA's Known Exploited Vulnerabilities list: attackers are using it now", 'Tersenarai dalam Known Exploited Vulnerabilities CISA: penyerang sedang menggunakannya sekarang'))
+      for (const t of d.ti_event_titles ?? []) known.push(NAMED_IN(t))
+      const many = affectedVersions(d).length > 1
+      const pkg = many ? `${d.package_name} ${versionList(affectedVersions(d).map(v => v.version))}` : `${d.package_name}${d.package_version ? ` ${d.package_version}` : ''}`
       return {
-        evidence: affectedVersions(d).length > 1
-          ? `${d.package_name} ${versionList(affectedVersions(d).map(v => v.version))} are in ${where}'s SBOM (packages listed by the EagleEye agent on that computer)`
-          : `${d.package_name}${d.package_version ? ` ${d.package_version}` : ''} is in ${where}'s SBOM (packages listed by the EagleEye agent on that computer)`,
+        evidence: tr(`${pkg} ${many ? 'are' : 'is'} in ${where}'s SBOM ${SBOM_NOTE()}`, `${pkg} terdapat dalam SBOM ${where} ${SBOM_NOTE()}`),
         knowledge: known,
-        rule: 'R1 · A package with a known vulnerability (Grype matched it against its vulnerability database)',
+        rule: tr('R1 · A package with a known vulnerability (Grype matched it against its vulnerability database)',
+          'R1 · Pakej dengan kerentanan yang diketahui (Grype memadankannya dengan pangkalan data kerentanannya)'),
       }
     }
     case 'retired_active': {
+      const when = d.last_seen ? new Date(d.last_seen).toLocaleString() : null
       return {
-        evidence: `${where} was seen on the network ${d.last_seen ? `on ${new Date(d.last_seen).toLocaleString()}` : 'recently'} by UMEagleEye's agents or scans`,
+        evidence: tr(`${where} was seen on the network ${when ? `on ${when}` : 'recently'} by UMEagleEye's agents or scans`,
+          `${where} dilihat dalam rangkaian ${when ? `pada ${when}` : 'baru-baru ini'} oleh ejen atau imbasan UMEagleEye`),
         knowledge: [
-          `${d.tool ?? 'A connected asset register'} lists it as ${d.status_label ?? d.status}${d.record_name ? ` (record "${d.record_name}"${d.asset_tag ? `, asset tag ${d.asset_tag}` : ''})` : ''}${d.owner ? `, assigned to ${d.owner}` : ''}`,
-          'The register record and the device were matched by hardware ID, serial number or MAC address, never by name alone',
+          tr(`${d.tool ?? 'A connected asset register'} lists it as ${d.status_label ?? d.status}${d.record_name ? ` (record "${d.record_name}"${d.asset_tag ? `, asset tag ${d.asset_tag}` : ''})` : ''}${d.owner ? `, assigned to ${d.owner}` : ''}`,
+            `${d.tool ?? 'Daftar aset yang disambungkan'} menyenaraikannya sebagai ${d.status_label ?? d.status}${d.record_name ? ` (rekod "${d.record_name}"${d.asset_tag ? `, tag aset ${d.asset_tag}` : ''})` : ''}${d.owner ? `, diserahkan kepada ${d.owner}` : ''}`),
+          tr('The register record and the device were matched by hardware ID, serial number or MAC address, never by name alone',
+            'Rekod daftar dan peranti dipadankan melalui ID perkakasan, nombor siri atau alamat MAC, tidak sekali-kali melalui nama sahaja'),
         ],
-        rule: 'R12 · A device a connected asset register lists as retired, disposed of, lost or stolen, seen on the network in the last 7 days',
+        rule: tr('R12 · A device a connected asset register lists as retired, disposed of, lost or stolen, seen on the network in the last 7 days',
+          'R12 · Peranti yang disenaraikan oleh daftar aset yang disambungkan sebagai dilupuskan, hilang atau dicuri, dilihat dalam rangkaian dalam 7 hari yang lalu'),
       }
     }
     case 'security_baseline': {
       const failed = d.failed_checks ?? []
+      const list = failed.slice(0, 6).map(c => c.label).join('; ')
       return {
-        evidence: `${where} passes ${d.passed} of ${d.judged} security-baseline checks (${d.percent}%), from the settings its EagleEye agent read`,
+        evidence: tr(`${where} passes ${d.passed} of ${d.judged} security-baseline checks (${d.percent}%), from the settings its EagleEye agent read`,
+          `${where} lulus ${d.passed} daripada ${d.judged} semakan garis dasar keselamatan (${d.percent}%), daripada tetapan yang dibaca oleh ejen EagleEye-nya`),
         knowledge: [
-          `The organisation's target is ${d.target}% (Alert rules page)`,
-          ...(failed.length ? [`Failed: ${failed.slice(0, 6).map(c => c.label).join('; ')}${failed.length > 6 ? ` and ${failed.length - 6} more` : ''}`] : []),
+          tr(`The organisation's target is ${d.target}% (Alert rules page)`, `Sasaran organisasi ialah ${d.target}% (halaman Alert rules)`),
+          ...(failed.length ? [tr(`Failed: ${list}${failed.length > 6 ? ` and ${failed.length - 6} more` : ''}`, `Gagal: ${list}${failed.length > 6 ? ` dan ${failed.length - 6} lagi` : ''}`)] : []),
         ],
-        rule: 'R10 · A computer below its organisation\'s security-baseline target (checks aligned with BNM RMiT, settings from the CIS Benchmarks: 31 on Windows and Linux, 30 on macOS)',
+        rule: tr('R10 · A computer below its organisation\'s security-baseline target (checks aligned with BNM RMiT, settings from the CIS Benchmarks: 31 on Windows and Linux, 30 on macOS)',
+          'R10 · Komputer di bawah sasaran garis dasar keselamatan organisasinya (semakan selaras dengan BNM RMiT, tetapan daripada CIS Benchmarks: 31 bagi Windows dan Linux, 30 bagi macOS)'),
       }
     }
     case 'os_patch_missing': {
       if (d.platform === 'linux') {
         const names = (d.packages ?? []).slice(0, 5).map(p => p.name).join(', ')
+        const more = names ? `: ${names}${d.updates > 5 ? ', …' : ''}` : ''
         return {
-          evidence: `${where} runs ${d.product ?? 'Linux'}; its package manager lists ${d.updates} update${d.updates === 1 ? '' : 's'} from the security channel not yet installed (EagleEye agent inventory)`,
-          knowledge: [`The distribution published these as security fixes${names ? `: ${names}${d.updates > 5 ? ', …' : ''}` : ''}`],
-          rule: 'R8 · Security updates the distribution has released but the computer has not installed (apt / dnf security channel)',
+          evidence: tr(`${where} runs ${d.product ?? 'Linux'}; its package manager lists ${d.updates} update${d.updates === 1 ? '' : 's'} from the security channel not yet installed (EagleEye agent inventory)`,
+            `${where} menjalankan ${d.product ?? 'Linux'}; pengurus pakejnya menyenaraikan ${d.updates} kemas kini daripada saluran keselamatan yang belum dipasang (inventori ejen EagleEye)`),
+          knowledge: [tr(`The distribution published these as security fixes${more}`, `Pengedaran itu menerbitkannya sebagai pembetulan keselamatan${more}`)],
+          rule: tr('R8 · Security updates the distribution has released but the computer has not installed (apt / dnf security channel)',
+            'R8 · Kemas kini keselamatan yang telah dikeluarkan oleh pengedaran tetapi belum dipasang pada komputer (saluran keselamatan apt / dnf)'),
         }
       }
       const known = d.patch_status === 'unsupported'
-        ? ['Microsoft has stopped releasing security updates for this Windows version']
-        : [`Microsoft has released build ${d.latest_build ?? 'newer'}${d.kb ? ` (KB${d.kb})` : ''}, which fixes ${Number(d.cves ?? 0).toLocaleString()} CVEs this build is missing`]
-      if (d.exploited) known.push(`${d.exploited} of them ${d.exploited === 1 ? 'is' : 'are'} marked "exploited" by Microsoft: attackers are using ${d.exploited === 1 ? 'it' : 'them'} now`)
+        ? [tr('Microsoft has stopped releasing security updates for this Windows version', 'Microsoft telah berhenti mengeluarkan kemas kini keselamatan bagi versi Windows ini')]
+        : [tr(`Microsoft has released build ${d.latest_build ?? 'newer'}${d.kb ? ` (KB${d.kb})` : ''}, which fixes ${Number(d.cves ?? 0).toLocaleString()} CVEs this build is missing`,
+          `Microsoft telah mengeluarkan binaan ${d.latest_build ?? 'yang lebih baharu'}${d.kb ? ` (KB${d.kb})` : ''}, yang membetulkan ${Number(d.cves ?? 0).toLocaleString()} CVE yang tertinggal pada binaan ini`)]
+      if (d.exploited) known.push(tr(`${d.exploited} of them ${d.exploited === 1 ? 'is' : 'are'} marked "exploited" by Microsoft: attackers are using ${d.exploited === 1 ? 'it' : 'them'} now`,
+        `${d.exploited} daripadanya ditandakan "exploited" oleh Microsoft: penyerang sedang menggunakannya sekarang`))
       return {
-        evidence: `${where} runs ${d.product ?? 'Windows'}, build ${d.build ?? '?'} (EagleEye agent inventory)`,
+        evidence: tr(`${where} runs ${d.product ?? 'Windows'}, build ${d.build ?? '?'} (EagleEye agent inventory)`, `${where} menjalankan ${d.product ?? 'Windows'}, binaan ${d.build ?? '?'} (inventori ejen EagleEye)`),
         knowledge: known,
-        rule: "R8 · A Windows build older than Microsoft's fixed builds (Security Update Guide) is missing those fixes",
+        rule: tr("R8 · A Windows build older than Microsoft's fixed builds (Security Update Guide) is missing those fixes",
+          'R8 · Binaan Windows yang lebih lama daripada binaan Microsoft yang telah dibetulkan (Security Update Guide) ketinggalan pembetulan tersebut'),
       }
     }
     case 'cti_match': {
-      const sources = (d.sources ?? []).join(', ') || 'a threat feed'
+      const sources = (d.sources ?? []).join(', ') || tr('a threat feed', 'suapan ancaman')
       if (d.match_kind === 'watchlist') {
         return {
-          evidence: `${d.observed} is ${d.matched_on === 'package' ? `a package in ${where}'s SBOM` : `installed on ${where} (agent inventory)`}`,
-          knowledge: [`"${d.indicator_value}" is on the software watchlist of ${sources}`],
-          rule: 'R6 · Software a threat-intel event watches is present: exposure to what the event warns about, not a compromise',
+          evidence: d.matched_on === 'package'
+            ? tr(`${d.observed} is a package in ${where}'s SBOM`, `${d.observed} ialah pakej dalam SBOM ${where}`)
+            : tr(`${d.observed} is installed on ${where} (agent inventory)`, `${d.observed} dipasang pada ${where} (inventori ejen)`),
+          knowledge: [tr(`"${d.indicator_value}" is on the software watchlist of ${sources}`, `"${d.indicator_value}" tersenarai dalam senarai pantauan perisian ${sources}`)],
+          rule: tr('R6 · Software a threat-intel event watches is present: exposure to what the event warns about, not a compromise',
+            'R6 · Perisian yang dipantau oleh peristiwa perisikan ancaman wujud: pendedahan kepada apa yang diamaran oleh peristiwa itu, bukan pencerobohan'),
         }
       }
       if (d.match_kind === 'sighting') {
         const did = d.matched_on === 'connection'
-          ? `${where} connected to ${d.observed}${d.port ? ` on port ${d.port}` : ''}${d.process ? ` (program ${d.process})` : ''}`
-          : `${where} looked up ${d.observed} (a DNS answer it received)`
+          ? tr(`${where} connected to ${d.observed}${d.port ? ` on port ${d.port}` : ''}${d.process ? ` (program ${d.process})` : ''}`,
+            `${where} menyambung ke ${d.observed}${d.port ? ` pada port ${d.port}` : ''}${d.process ? ` (program ${d.process})` : ''}`)
+          : tr(`${where} looked up ${d.observed} (a DNS answer it received)`, `${where} mencari ${d.observed} (jawapan DNS yang diterimanya)`)
         const listed = d.indicator_type === 'url'
-          ? `${d.indicator_value} hosts a URL listed by ${sources}${d.listed_urls?.length ? ` (${d.listed_urls[0]})` : ''}`
-          : `${d.indicator_type === 'ip' ? 'The IP' : 'The domain'} ${d.indicator_value} is listed by ${sources}${d.observed !== d.indicator_value ? ` (${d.observed} is under it)` : ''}`
+          ? tr(`${d.indicator_value} hosts a URL listed by ${sources}${d.listed_urls?.length ? ` (${d.listed_urls[0]})` : ''}`,
+            `${d.indicator_value} mengehos URL yang disenaraikan oleh ${sources}${d.listed_urls?.length ? ` (${d.listed_urls[0]})` : ''}`)
+          : tr(`${d.indicator_type === 'ip' ? 'The IP' : 'The domain'} ${d.indicator_value} is listed by ${sources}${d.observed !== d.indicator_value ? ` (${d.observed} is under it)` : ''}`,
+            `${d.indicator_type === 'ip' ? 'IP' : 'Domain'} ${d.indicator_value} disenaraikan oleh ${sources}${d.observed !== d.indicator_value ? ` (${d.observed} berada di bawahnya)` : ''}`)
+        const count = (d.count ?? 1).toLocaleString()
         return {
-          evidence: `${did}, ${(d.count ?? 1).toLocaleString()} time${d.count === 1 ? '' : 's'} (EagleEye agent; checked on the computer, only matches are sent)`,
+          evidence: tr(`${did}, ${count} time${d.count === 1 ? '' : 's'} (EagleEye agent; checked on the computer, only matches are sent)`,
+            `${did}, ${count} kali (ejen EagleEye; disemak dalam komputer, hanya padanan yang dihantar)`),
           knowledge: [listed],
-          rule: 'R7 · A computer contacted a domain or IP in threat intel: treat as a possible compromise',
+          rule: tr('R7 · A computer contacted a domain or IP in threat intel: treat as a possible compromise',
+            'R7 · Komputer menghubungi domain atau IP dalam perisikan ancaman: anggap sebagai kemungkinan pencerobohan'),
         }
       }
       if (d.match_kind === 'public_address') {
-        const listed = (d.listings ?? []).slice(0, 4).map((l) =>
-          `${l.source} lists ${l.value}${l.kind === 'c2' ? ' as a command-and-control or malware server' : l.kind === 'malware' ? ' (a malware download on it)' : ''}${l.confidence != null ? ` (${Math.round(l.confidence * 100)}% confidence)` : ''}`)
+        const listed = (d.listings ?? []).slice(0, 4).map((l) => {
+          const kind = l.kind === 'c2' ? tr(' as a command-and-control or malware server', ' sebagai pelayan kawalan (command-and-control) atau perisian hasad')
+            : l.kind === 'malware' ? tr(' (a malware download on it)', ' (muat turun perisian hasad padanya)') : ''
+          const conf = l.confidence != null ? tr(` (${Math.round(l.confidence * 100)}% confidence)`, ` (keyakinan ${Math.round(l.confidence * 100)}%)`) : ''
+          return tr(`${l.source} lists ${l.value}${kind}${conf}`, `${l.source} menyenaraikan ${l.value}${kind}${conf}`)
+        })
+        const whose = d.address_status === 'ours'
+          ? tr("The organisation's own public address", 'Alamat awam milik organisasi sendiri')
+          : tr("A public address your agents connect from (not yet confirmed as the organisation's)", 'Alamat awam yang digunakan oleh ejen anda untuk menyambung (belum disahkan sebagai milik organisasi)')
         return {
-          evidence: `${d.address_status === 'ours' ? "The organisation's own public address" : 'A public address your agents connect from (not yet confirmed as the organisation\'s)'} ${d.indicator_value}; the alert sits on ${where}, its gateway or the computer that reported it`,
-          knowledge: listed.length ? listed : [`Listed by ${sources}`],
+          evidence: tr(`${whose} ${d.indicator_value}; the alert sits on ${where}, its gateway or the computer that reported it`,
+            `${whose} ${d.indicator_value}; amaran ini diletakkan pada ${where}, iaitu get laluannya atau komputer yang melaporkannya`),
+          knowledge: listed.length ? listed : [tr(`Listed by ${sources}`, `Disenaraikan oleh ${sources}`)],
           rule: d.address_status === 'ours'
-            ? "R11 · The organisation's own public address is on a blocklist: something behind it is probably infected or misused"
-            : 'R11 · A public address agents connect from is on a blocklist: confirm whose it is (a review item until marked ours)',
+            ? tr("R11 · The organisation's own public address is on a blocklist: something behind it is probably infected or misused",
+              'R11 · Alamat awam milik organisasi sendiri berada dalam senarai sekatan: kemungkinan besar ada sesuatu di sebaliknya yang dijangkiti atau disalah guna')
+            : tr('R11 · A public address agents connect from is on a blocklist: confirm whose it is (a review item until marked ours)',
+              'R11 · Alamat awam yang digunakan oleh ejen berada dalam senarai sekatan: sahkan milik siapa (perkara untuk disemak sehingga ditandakan milik kita)'),
         }
       }
-      const what = d.matched_on === 'ip' ? `public IP ${d.observed}` : `hostname ${d.observed}`
+      const what = d.matched_on === 'ip' ? tr(`public IP ${d.observed}`, `IP awam ${d.observed}`) : tr(`hostname ${d.observed}`, `nama hos ${d.observed}`)
       const how = d.indicator_type === 'domain' && d.observed !== d.indicator_value
-        ? ` (a subdomain of ${d.indicator_value})`
-        : d.indicator_type === 'url' ? ` (it hosts ${d.indicator_value})` : ''
+        ? tr(` (a subdomain of ${d.indicator_value})`, ` (subdomain bagi ${d.indicator_value})`)
+        : d.indicator_type === 'url' ? tr(` (it hosts ${d.indicator_value})`, ` (ia mengehos ${d.indicator_value})`) : ''
+      const thing = d.indicator_type === 'ip' ? tr('The IP', 'IP itu') : d.indicator_type === 'url' ? tr('A URL on it', 'URL padanya') : tr('The domain', 'Domain itu')
       return {
-        evidence: `${where}'s ${what}`,
-        knowledge: [`${d.indicator_type === 'ip' ? 'The IP' : d.indicator_type === 'url' ? 'A URL on it' : 'The domain'} is listed by ${sources}${how}`],
-        rule: 'R5 · An address or name of your own asset is in threat intel: treat as a possible compromise',
+        evidence: tr(`${where}'s ${what}`, `${what} bagi ${where}`),
+        knowledge: [tr(`${thing} is listed by ${sources}${how}`, `${thing} disenaraikan oleh ${sources}${how}`)],
+        rule: tr('R5 · An address or name of your own asset is in threat intel: treat as a possible compromise',
+          'R5 · Alamat atau nama aset anda sendiri berada dalam perisikan ancaman: anggap sebagai kemungkinan pencerobohan'),
       }
     }
     case 'vulnerable_service': {
-      const known = [`NVD lists ${d.cve_count ?? 'known'} CVE${d.cve_count === 1 ? '' : 's'} for ${d.product} ${d.version ?? ''}${d.max_cvss ? ` (worst CVSS ${d.max_cvss})` : ''}`]
-      if (d.kev_count) known.push(`${d.kev_count} of them ${d.kev_count === 1 ? 'is' : 'are'} on CISA's Known Exploited Vulnerabilities list`)
-      if (d.distro) known.push(`The banner names ${d.distro}: the distribution may have backported the fixes (lower confidence)`)
-      if (d.outside_sbom) known.push("The device's SBOM does not list this version, so its package scan cannot see it (a container, or a program installed by hand)")
+      const known = [tr(`NVD lists ${d.cve_count ?? 'known'} CVE${d.cve_count === 1 ? '' : 's'} for ${d.product} ${d.version ?? ''}${d.max_cvss ? ` (worst CVSS ${d.max_cvss})` : ''}`,
+        `NVD menyenaraikan ${d.cve_count ?? 'beberapa'} CVE bagi ${d.product} ${d.version ?? ''}${d.max_cvss ? ` (CVSS terburuk ${d.max_cvss})` : ''}`)]
+      if (d.kev_count) known.push(tr(`${d.kev_count} of them ${d.kev_count === 1 ? 'is' : 'are'} on CISA's Known Exploited Vulnerabilities list`, `${d.kev_count} daripadanya tersenarai dalam Known Exploited Vulnerabilities CISA`))
+      if (d.distro) known.push(tr(`The banner names ${d.distro}: the distribution may have backported the fixes (lower confidence)`, `Banner menamakan ${d.distro}: pengedaran itu mungkin telah menyertakan pembetulan ke versi lama (keyakinan lebih rendah)`))
+      if (d.outside_sbom) known.push(tr("The device's SBOM does not list this version, so its package scan cannot see it (a container, or a program installed by hand)", 'SBOM peranti tidak menyenaraikan versi ini, jadi imbasan pakejnya tidak dapat melihatnya (kontena, atau program yang dipasang secara manual)'))
+      const seen = d.seen ?? `${d.product} ${d.version ?? ''}`
+      const id = `${d.vendor ? `${d.vendor} ` : ''}${d.product} ${d.version ?? ''}`
       return {
-        evidence: `A scan of ${where} found port ${d.port} answering "${d.seen ?? `${d.product} ${d.version ?? ''}`}", identified as ${d.vendor ? `${d.vendor} ` : ''}${d.product} ${d.version ?? ''} (Rapid7 Recog fingerprints)`,
+        evidence: tr(`A scan of ${where} found port ${d.port} answering "${seen}", identified as ${id} (Rapid7 Recog fingerprints)`,
+          `Imbasan ${where} mendapati port ${d.port} menjawab "${seen}", dikenal pasti sebagai ${id} (cap jari Rapid7 Recog)`),
         knowledge: known,
-        rule: 'R9 · A product version with known CVEs on a device without an SBOM (version from the network banner)',
+        rule: tr('R9 · A product version with known CVEs on a device without an SBOM (version from the network banner)',
+          'R9 · Versi produk dengan CVE yang diketahui pada peranti tanpa SBOM (versi daripada banner rangkaian)'),
       }
     }
     case 'exposure': {
       const ev = d.evidence ?? {}
       const seen = [
         ev.product && `${ev.product}${ev.version ? ` ${ev.version}` : ''}`,
-        ev.realm && `a login prompt (realm "${ev.realm}")`, ev.title && `a page titled "${ev.title}"`,
-        ev.http_status && `HTTP ${ev.http_status}`, ev.not_after && `a certificate valid until ${new Date(ev.not_after).toLocaleDateString()}`,
-        ev.security && `RDP security "${ev.security}"`, ev.dialect && `SMB ${ev.dialect} without required signing`,
-        ev.checked, ev.what && `${ev.what}, and the asset is internet-facing`,
+        ev.realm && tr(`a login prompt (realm "${ev.realm}")`, `gesaan log masuk (realm "${ev.realm}")`),
+        ev.title && tr(`a page titled "${ev.title}"`, `halaman bertajuk "${ev.title}"`),
+        ev.http_status && `HTTP ${ev.http_status}`,
+        ev.not_after && tr(`a certificate valid until ${new Date(ev.not_after).toLocaleDateString()}`, `sijil sah sehingga ${new Date(ev.not_after).toLocaleDateString()}`),
+        ev.security && tr(`RDP security "${ev.security}"`, `keselamatan RDP "${ev.security}"`),
+        ev.dialect && tr(`SMB ${ev.dialect} without required signing`, `SMB ${ev.dialect} tanpa tandatangan wajib`),
+        ev.checked, ev.what && tr(`${ev.what}, and the asset is internet-facing`, `${ev.what}, dan aset itu terdedah kepada Internet`),
       ].filter(Boolean)
       return {
-        evidence: `An active scan of ${where} found port ${d.port} open${seen.length ? `: ${seen.join(', ')}` : ''}`,
-        knowledge: [d.fix ?? 'This configuration is a known risk'],
-        rule: `Exposure · ${d.title ?? 'A risky configuration seen now'} (stays open while scans still see it)`,
+        evidence: tr(`An active scan of ${where} found port ${d.port} open${seen.length ? `: ${seen.join(', ')}` : ''}`,
+          `Imbasan aktif ${where} mendapati port ${d.port} terbuka${seen.length ? `: ${seen.join(', ')}` : ''}`),
+        // the fix and title come from the server's rule catalogue (workers/src/lib/exposureRules.ts), in English
+        knowledge: [d.fix ?? tr('This configuration is a known risk', 'Konfigurasi ini ialah risiko yang diketahui')],
+        rule: tr(`Exposure · ${d.title ?? 'A risky configuration seen now'} (stays open while scans still see it)`,
+          `Pendedahan · ${d.title ?? 'Konfigurasi berisiko yang dilihat sekarang'} (kekal terbuka selagi imbasan masih melihatnya)`),
       }
     }
     case 'port_opened':
-    case 'port_closed':
+    case 'port_closed': {
+      const opened = e.event_type === 'port_opened'
+      const svc = RISKY_PORTS[d.port] ? ` (${RISKY_PORTS[d.port]})` : ''
       return {
-        evidence: `A scan of ${where} found port ${d.port} ${e.event_type === 'port_opened' ? 'open' : 'closed'}${RISKY_PORTS[d.port] ? ` (${RISKY_PORTS[d.port]})` : ''}`,
-        knowledge: [`The asset's baseline had it ${e.event_type === 'port_opened' ? 'closed' : 'open'}`],
-        rule: 'Drift · The asset differs from its accepted baseline',
+        evidence: tr(`A scan of ${where} found port ${d.port} ${opened ? 'open' : 'closed'}${svc}`, `Imbasan ${where} mendapati port ${d.port} ${opened ? 'terbuka' : 'tertutup'}${svc}`),
+        knowledge: [tr(`The asset's baseline had it ${opened ? 'closed' : 'open'}`, `Garis dasar aset merekodkannya ${opened ? 'tertutup' : 'terbuka'}`)],
+        rule: DRIFT_RULE(),
       }
-    case 'new_device':
+    }
+    case 'new_device': {
+      const id = `${d.ip ?? tr('a device', 'sebuah peranti')}${d.mac ? ` (${d.mac})` : ''}${d.hostname ? `, ${d.hostname}` : ''}`
+      const who = d.source === 'network_agent' ? tr('The network agent found', 'Ejen rangkaian menemui')
+        : d.source === 'passive_scan' ? tr('A passive scan saw', 'Imbasan pasif melihat') : tr('A network scan saw', 'Imbasan rangkaian melihat')
       return {
-        evidence: `${d.source === 'network_agent' ? 'The network agent found' : `A ${d.source === 'passive_scan' ? 'passive' : 'network'} scan saw`} ${d.ip ?? 'a device'}${d.mac ? ` (${d.mac})` : ''}${d.hostname ? `, ${d.hostname}` : ''}`,
-        knowledge: ['No known asset in this organisation had that identity'],
-        rule: 'Discovery · A device nobody has claimed joined the network',
+        evidence: `${who} ${id}`,
+        knowledge: [tr('No known asset in this organisation had that identity', 'Tiada aset yang diketahui dalam organisasi ini mempunyai identiti itu')],
+        rule: tr('Discovery · A device nobody has claimed joined the network', 'Penemuan · Peranti yang belum dituntut oleh sesiapa menyertai rangkaian'),
       }
+    }
     default:
       if (d.from != null || d.to != null) {
+        const what = d.changed_attribute ?? d.package ?? tr('a change', 'perubahan')
         return {
-          evidence: `${where} now reports ${d.changed_attribute ?? d.package ?? 'a change'}: ${String(d.to ?? '—')}`,
-          knowledge: [`The asset's baseline had ${String(d.from ?? '—')}`],
-          rule: 'Drift · The asset differs from its accepted baseline',
+          evidence: tr(`${where} now reports ${what}: ${String(d.to ?? '—')}`, `${where} kini melaporkan ${what}: ${String(d.to ?? '—')}`),
+          knowledge: [tr(`The asset's baseline had ${String(d.from ?? '—')}`, `Garis dasar aset merekodkan ${String(d.from ?? '—')}`)],
+          rule: DRIFT_RULE(),
         }
       }
       return null
@@ -175,18 +249,20 @@ function investigationText(inv, ip) {
   const when = (t) => (t ? ` (${new Date(t).toLocaleString()})` : '')
   switch (inv.status) {
     case 'queued':
-      return `An active scan of ${ip ?? 'this device'} is queued; the agent that heard it runs it a few minutes after it was found.`
+      return tr(`An active scan of ${ip ?? 'this device'} is queued; the agent that heard it runs it a few minutes after it was found.`,
+        `Imbasan aktif ${ip ?? 'peranti ini'} dalam baris gilir; ejen yang mendengarnya akan menjalankannya beberapa minit selepas ia ditemui.`)
     case 'no_answer':
-      return `The active scan got no answer${when(inv.completed_at)}: the device left the network or blocks probes.`
+      return tr(`The active scan got no answer${when(inv.completed_at)}: the device left the network or blocks probes.`,
+        `Imbasan aktif tidak mendapat jawapan${when(inv.completed_at)}: peranti telah meninggalkan rangkaian atau menyekat penyiasatan.`)
     case 'failed':
-      return `The active scan did not run: ${inv.reason ?? 'unknown reason'}.`
+      return tr(`The active scan did not run: ${inv.reason ?? 'unknown reason'}.`, `Imbasan aktif tidak dijalankan: ${inv.reason ?? 'sebab tidak diketahui'}.`)
     case 'completed': {
       const ports = (inv.open_ports ?? []).map((p) =>
         [`${p.port}/${p.protocol ?? 'tcp'}`, p.service, [p.product, p.version].filter(Boolean).join(' ')].filter(Boolean).join(' '))
       return [
-        ports.length ? `Open ports: ${ports.join(', ')}` : 'No open ports found',
-        inv.os ? `OS guess: ${inv.os}` : null,
-        inv.hostname ? `Name: ${inv.hostname}` : null,
+        ports.length ? tr(`Open ports: ${ports.join(', ')}`, `Port terbuka: ${ports.join(', ')}`) : tr('No open ports found', 'Tiada port terbuka ditemui'),
+        inv.os ? tr(`OS guess: ${inv.os}`, `Anggaran OS: ${inv.os}`) : null,
+        inv.hostname ? tr(`Name: ${inv.hostname}`, `Nama: ${inv.hostname}`) : null,
       ].filter(Boolean).join(' · ') + when(inv.completed_at)
     }
     default:
@@ -212,17 +288,17 @@ export default function WhyAlert({ event }) {
   const reasons = riskReasons({ ...event, asset_internet_facing: event.asset?.is_internet_facing, asset_criticality: event.asset?.criticality_score })
   return (
     <div className="rounded-lg border border-dark-700 bg-dark-800/40 p-3 space-y-2.5">
-      <p className="text-sm font-semibold text-dark-100">Why this alert</p>
-      <Step icon={Eye} label="Evidence">{c.evidence}</Step>
-      <Step icon={BookOpen} label="Compared with">
+      <p className="text-sm font-semibold text-dark-100">{tr('Why this alert', 'Mengapa amaran ini')}</p>
+      <Step icon={Eye} label={tr('Evidence', 'Bukti')}>{c.evidence}</Step>
+      <Step icon={BookOpen} label={tr('Compared with', 'Dibandingkan dengan')}>
         <ul className="space-y-0.5">{c.knowledge.map((k, i) => <li key={i}>{k}</li>)}</ul>
       </Step>
-      <Step icon={Scale} label="Rule">{c.rule}</Step>
+      <Step icon={Scale} label={tr('Rule', 'Peraturan')}>{c.rule}</Step>
       {event.event_type === 'new_device' && event.details?.investigation && investigationText(event.details.investigation, event.details.ip) && (
-        <Step icon={Radar} label="Investigated">{investigationText(event.details.investigation, event.details.ip)}</Step>
+        <Step icon={Radar} label={tr('Investigated', 'Disiasat')}>{investigationText(event.details.investigation, event.details.ip)}</Step>
       )}
       {reasons.length > 0 && (
-        <p className="text-[11px] text-dark-400">Ranked up by: {reasons.map(r => r.label).join(' · ')}</p>
+        <p className="text-[11px] text-dark-400">{tr('Ranked up by', 'Dinaikkan kedudukannya oleh')}: {reasons.map(r => r.label).join(' · ')}</p>
       )}
     </div>
   )

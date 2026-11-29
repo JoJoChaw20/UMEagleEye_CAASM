@@ -6,8 +6,9 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
-import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms } from '../db/schema'
+import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, users } from '../db/schema'
 import { buildReportData } from '../services/reportData'
+import { LANGUAGES, langOf } from '../lib/language'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -19,7 +20,7 @@ app.get('/data', authMiddleware, requireAction('report.view'), async (c) => {
     if (user.role !== 'superadmin' && !user.tenantId) return c.json({ detail: 'Your account is not part of an organisation' }, 403)
     const db   = getDb(c.env.DATABASE_URL)
     const tenantId = user.role !== 'superadmin' ? (user.tenantId ?? undefined) : undefined
-    return c.json(await buildReportData(db, tenantId, c.req.query('type') ?? 'executive', c.env.KV_CACHE))
+    return c.json(await buildReportData(db, tenantId, c.req.query('type') ?? 'executive', c.env.KV_CACHE, langOf(c.req.query('lang'))))
   } catch (err) {
     console.error('reports GET /data error:', err)
     return c.json({ detail: 'Failed to fetch report data' }, 500)
@@ -29,12 +30,16 @@ app.get('/data', authMiddleware, requireAction('report.view'), async (c) => {
 // ── POST /generate ───────────────────────────────────────────────
 const generateSchema = z.object({
   report_type: z.enum(['weekly', 'monthly', 'executive']),
+  // the report's language (lib/language.ts); the requester's own language when not given
+  language: z.enum(LANGUAGES).optional(),
 })
 
 app.post('/generate', authMiddleware, requireAction('report.generate'), zValidator('json', generateSchema), async (c) => {
   try {
     const user = c.get('user')
     const { report_type } = c.req.valid('json')
+    const [me] = await getDb(c.env.DATABASE_URL).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
+    const language = c.req.valid('json').language ?? langOf(me?.language)
 
     const filename = `report_${report_type}_${Date.now()}.pdf`  // consumer honours this filename
     const r2Key = `reports/${user.tenantId ?? 'global'}/${filename}`
@@ -47,12 +52,14 @@ app.post('/generate', authMiddleware, requireAction('report.generate'), zValidat
       r2Key,
       tenantId:    user.tenantId ?? undefined,
       requestedBy: user.userId,
+      language,
     })
 
     // Store metadata in KV for listing
     const meta = {
       filename,
       report_type,
+      language,
       created_at: new Date().toISOString(),
       r2_key: r2Key,
       tenant_id: user.tenantId ?? null,

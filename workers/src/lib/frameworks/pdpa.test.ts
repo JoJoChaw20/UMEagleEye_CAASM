@@ -6,8 +6,19 @@ import { NOW, cleanMeasures as clean } from './testMeasures'
 
 const rowOf = (m: Measures, id: string) => evaluateFramework(PDPA, m, NOW).rows.find((r) => r.id === id)!
 
-test('a clean organisation: judged rows ok; removable media, access records and retention partial', () => {
-  const partial = new Set(['removable_media', 'access_records', 'retention'])
+test('USB storage: ok when every reporting computer controls it, partial (never attention) when some allow it', () => {
+  const m = clean()
+  assert.equal(rowOf(m, 'removable_media').status, 'ok')
+  assert.equal(rowOf(m, 'removable_media').figure, '5 of 5 computers control USB storage (3 block copying, 2 only to encrypted drives) · 0 allow it')
+  m.pdpa.removable = { computers: 5, blocked: 1, read_only: 0, encryption_required: 0, allowed: 3, unknown: 1 }
+  assert.equal(rowOf(m, 'removable_media').status, 'partial')
+  assert.match(rowOf(m, 'removable_media').figure, /^1 of 4 computers control USB storage .* 3 allow it$/)
+  m.pdpa.removable = { computers: 2, blocked: 0, read_only: 0, encryption_required: 0, allowed: 0, unknown: 2 }
+  assert.equal(rowOf(m, 'removable_media').figure, 'Not reported yet')
+})
+
+test('a clean organisation: judged rows ok; access records and retention partial', () => {
+  const partial = new Set(['access_records', 'retention'])
   for (const row of evaluateFramework(PDPA, clean(), NOW).rows) {
     assert.equal(row.status, partial.has(row.id) ? 'partial' : 'ok', `${row.id}: ${row.figure}`)
   }

@@ -129,12 +129,14 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
         })
         // Weekly history (services/weekly.ts): the week that just ended (Monday), and any missing before
         // it; each tenant's Weekly Summary report for a week just ended is queued (the report queue).
+        // Reports made on schedule are in each tenant's report language (tenants.report_language, lib/language.ts)
+        const reportLang = new Map((await db.select({ id: tenants.tenantId, lang: tenants.reportLanguage }).from(tenants)).map((t) => [t.id, t.lang]))
         await step(env, 'weekly-history', async () => {
           const r = await recordWeeks(db)
           for (const w of r.live) {
             const name = `weekly_${isoWeek(w.weekStart)}_${w.tenantId.slice(0, 8)}.pdf`
             await env.ADVISORY_QUEUE.send({ type: 'report', reportType: 'weekly', filename: name, r2Key: name,
-              requestedBy: 'schedule', tenantId: w.tenantId })
+              requestedBy: 'schedule', tenantId: w.tenantId, language: reportLang.get(w.tenantId) ?? 'en' })
           }
           return `${r.weeks} week(s) recorded for ${r.tenants} tenant(s); ${r.live.length} weekly report(s) queued`
         })
@@ -146,7 +148,7 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
             for (const id of tenantIds) {
               const filename = monthlyReportName(now, id)
               await env.REPORT_QUEUE.send({ type: 'report', reportType: 'monthly', filename,
-                r2Key: `reports/${id}/${filename}`, requestedBy: 'schedule', tenantId: id })
+                r2Key: `reports/${id}/${filename}`, requestedBy: 'schedule', tenantId: id, language: reportLang.get(id) ?? 'en' })
             }
             return `${tenantIds.length} monthly report(s) queued`
           })

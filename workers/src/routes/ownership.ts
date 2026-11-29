@@ -18,6 +18,7 @@ import { actionChanges, parseActionList } from '../lib/userAdmin'
 import { audit } from '../services/audit'
 import { stepUp } from '../services/mfaStepUp'
 import { sendMail } from '../services/mailer'
+import { MAIL_MS } from '../lib/mailText'
 import {
   acceptTransfer, closeRecoveryNotices, closeRequestNotice, closeStaleRecovery, completeRecovery, openRecovery, postNotice, restoreOwnership, settleOwnership,
 } from '../services/ownership'
@@ -124,7 +125,7 @@ router.post(
         userId: caller.userId, tenantId, actionType: 'ownership.transfer_requested', targetEntity: to.userId,
         newState: { transfer_id: transferId, after_mode: after.mode, expires_at: expiresAt.toISOString() },
       })
-      await sendMail(c.env, { to: to.email, subject: 'Ownership transfer request', text: `${message} You have 72 hours to accept or decline.` })
+      await sendMail(c.env, { to: to.email, subject: 'Ownership transfer request', text: `${message} You have 72 hours to accept or decline.`, ms: MAIL_MS.transferRequest() })
       return c.json({ transfer_id: transferId, expires_at: expiresAt.toISOString() }, 201)
     } catch (err) {
       console.error('ownership transfer error:', err)
@@ -207,7 +208,7 @@ router.post(
         })
       }
       for (const to of [former?.email, me.email]) {
-        if (to) await sendMail(c.env, { to, subject: 'Tenant ownership changed', text: note })
+        if (to) await sendMail(c.env, { to, subject: 'Tenant ownership changed', text: note, ms: MAIL_MS.ownershipChanged() })
       }
       return c.json({ ok: true })
     } catch (err) {
@@ -359,10 +360,10 @@ router.post(
       const message = `${successor.username} asked to take over ${tenant?.name ?? 'this tenant'} as Tenant Superadmin after ${owner.username} (reason: ${label}). Approve within 72 hours if this is right.`
       const heads = `An emergency recovery of ${tenant?.name ?? 'this tenant'} was started by ${successor.username} (reason: ${label}). It needs two approvals.`
       await postNotice(db, tenantId, owner.userId, 'recovery_started', heads, expiresAt)
-      await sendMail(c.env, { to: owner.email, subject: 'An emergency recovery of your tenant was started', text: heads })
+      await sendMail(c.env, { to: owner.email, subject: 'An emergency recovery of your tenant was started', text: heads, ms: MAIL_MS.recoveryStarted() })
       for (const a of [a1, a2]) {
         await postNotice(db, tenantId, a.userId, 'recovery_request', message, expiresAt)
-        await sendMail(c.env, { to: a.email, subject: 'Emergency ownership recovery needs your approval', text: message })
+        await sendMail(c.env, { to: a.email, subject: 'Emergency ownership recovery needs your approval', text: message, ms: MAIL_MS.recoveryApproval() })
       }
       await audit(db, c, {
         userId: caller.userId, tenantId, actionType: 'ownership.recovery_requested', targetEntity: owner.userId,
@@ -435,7 +436,7 @@ router.post(
         const [succ] = await db.select({ username: users.username }).from(users).where(eq(users.userId, r.successorId)).limit(1)
         const message = `Both recovery approvers confirmed an emergency recovery: ${succ?.username ?? 'the successor'} will become Tenant Superadmin on ${next.holdUntil.toISOString().slice(0, 10)} unless you cancel. Sign in and cancel with your password and MFA code if this is wrong.`
         await postNotice(db, tenantId, r.formerOwnerId, 'recovery_hold', message, next.holdUntil)
-        if (former) await sendMail(c.env, { to: former.email, subject: 'Your tenant ownership will move in 72 hours', text: message })
+        if (former) await sendMail(c.env, { to: former.email, subject: 'Your tenant ownership will move in 72 hours', text: message, ms: MAIL_MS.recoveryHold() })
       }
       return c.json({ ok: true, status: next.status })
     } catch (err) {
@@ -479,7 +480,7 @@ router.post(
       const rows = await db.select({ userId: users.userId, email: users.email }).from(users).where(inArray(users.userId, targets))
       for (const t of rows) {
         await postNotice(db, tenantId, t.userId, 'recovery_disputed', text)
-        await sendMail(c.env, { to: t.email, subject: 'Emergency ownership recovery stopped', text })
+        await sendMail(c.env, { to: t.email, subject: 'Emergency ownership recovery stopped', text, ms: MAIL_MS.recoveryStopped() })
       }
       await audit(db, c, {
         userId: caller.userId, tenantId, actionType: 'ownership.recovery_disputed',

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useGoogleLogin } from '@react-oauth/google'
-import { Users, Shield, Clock, Eye, EyeOff, Lock, Check, LifeBuoy, Link2 } from 'lucide-react'
+import { Users, Shield, Clock, Eye, EyeOff, Lock, Check, LifeBuoy, Link2, Languages } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import client from '../api/client'
 import { roleLabel } from '../utils/actions'
@@ -64,6 +64,65 @@ function ConnectGoogle({ user, onConnected }) {
           Confirm it is you. The Google account you just chose will be able to sign in to this account.
         </StepUpDialog>
       )}
+    </div>
+  )
+}
+
+// ── Language: the user's own (alert texts, AI advisories, the assistant, reports they make), and for the
+// Tenant Superadmin the language of the reports made automatically (backend lib/language.ts) ──
+const LANGS = [['en', 'English'], ['ms', 'Bahasa Melayu']]
+
+function LanguageCard({ user, onSaved }) {
+  const [saving, setSaving] = useState('')
+  const [error, setError] = useState('')
+  const [reportLang, setReportLang] = useState(null)
+  const tenantId = user?.tenantId ?? user?.tenant_id
+  const isOwner = user?.role === 'tenant_superadmin'
+  useEffect(() => {
+    if (!tenantId) return
+    client.get(`/tenants/${tenantId}/report-language`).then(({ data }) => setReportLang(data)).catch(() => setReportLang(null))
+  }, [tenantId])
+
+  const saveMine = async (language) => {
+    setSaving('me'); setError('')
+    try { await client.put('/auth/me/language', { language }); await onSaved() } catch (err) { setError(errorText(err, 'Could not save')) }
+    setSaving('')
+  }
+  const saveReports = async (language) => {
+    setSaving('reports'); setError('')
+    try { const { data } = await client.put(`/tenants/${tenantId}/report-language`, { language }); setReportLang(data) } catch (err) { setError(errorText(err, 'Could not save')) }
+    setSaving('')
+  }
+  const choice = (value, onPick, busy) => (
+    <div className="flex flex-wrap gap-2">
+      {LANGS.map(([v, label]) => (
+        <button key={v} type="button" disabled={busy} onClick={() => onPick(v)} aria-pressed={value === v}
+          className={`rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50 ${value === v ? 'border-eagle-500/50 bg-eagle-500/10 text-eagle-300' : 'border-dark-600 text-dark-300 hover:bg-dark-700/50'}`}>
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+  return (
+    <div className="glass-card p-6">
+      <div className="mb-4 flex items-center gap-3">
+        <Languages className="h-5 w-5 text-eagle-400" />
+        <h2 className="text-lg font-semibold text-dark-50">Language / Bahasa</h2>
+      </div>
+      <FormAlert className="mb-3">{error}</FormAlert>
+      <div className="space-y-4">
+        <div>
+          <p className="mb-2 text-sm text-dark-300">Alert texts (name, why, next step), AI advisories, the assistant, and the reports you make. The rest of the dashboard stays in English for now.</p>
+          {choice(user?.language === 'ms' ? 'ms' : 'en', saveMine, saving === 'me')}
+        </div>
+        {reportLang && (
+          <div>
+            <p className="mb-2 text-sm text-dark-300">Reports made automatically for the organisation (Weekly Summary on Monday, Monthly Report on the 1st).</p>
+            {isOwner ? choice(reportLang.language, saveReports, saving === 'reports')
+              : <p className="text-sm text-dark-100">{LANGS.find(([v]) => v === reportLang.language)?.[1]} <span className="text-dark-500">(set by the Tenant Superadmin)</span></p>}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -195,6 +254,8 @@ export default function SettingsPage() {
       </div>
 
       <ConnectGoogle user={user} onConnected={refreshUser} />
+
+      <LanguageCard user={user} onSaved={refreshUser} />
 
       {/* Password */}
       <div className="glass-card p-6">

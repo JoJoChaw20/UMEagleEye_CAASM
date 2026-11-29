@@ -17,6 +17,8 @@ import {
 import { authenticator } from 'otplib'
 import { TOO_MANY, clearFailures, overLimit, recordFailure } from '../lib/loginLimit'
 import { audit, callerIp } from '../services/audit'
+import { LANGUAGES } from '../lib/language'
+import { MAIL_MS } from '../lib/mailText'
 import { claimStep, codeFailed, codeLimited, stepUp } from '../services/mfaStepUp'
 import { mailConfigured, sendMail } from '../services/mailer'
 import { applyDueBreakGlass } from '../services/breakGlass'
@@ -381,6 +383,7 @@ app.post('/mfa/verify', zValidator('json', mfaVerifySchema), async (c) => {
       await sendMail(c.env, {
         to: user.email, subject: 'A recovery code was used',
         text: `A recovery code was used to sign in to your UMEagleEye account on ${new Date().toISOString().slice(0, 10)}. You have ${recovery_codes_left} recovery code${recovery_codes_left === 1 ? '' : 's'} left. If this was not you, change your password and contact your Tenant Superadmin.`,
+        ms: MAIL_MS.recoveryCodeUsed(new Date().toISOString().slice(0, 10), recovery_codes_left ?? 0),
       })
     }
 
@@ -727,6 +730,7 @@ app.get('/me', authMiddleware, async (c) => {
         actions:        users.actions,
         googleId:       users.googleId,
         passwordChangeRequired: users.passwordChangeRequired,
+        language:       users.language,
       })
       .from(users)
       .leftJoin(tenants, eq(users.tenantId, tenants.tenantId))
@@ -748,6 +752,15 @@ app.get('/me', authMiddleware, async (c) => {
     console.error('me error:', err)
     return c.json({ detail: 'Failed to fetch user profile' }, 500)
   }
+})
+
+// ── PUT /me/language — the signed-in user's language: alert texts, AI advisories and the assistant,
+// and the reports they make (lib/language.ts). Any signed-in account sets its own.
+app.put('/me/language', authMiddleware, zValidator('json', z.object({ language: z.enum(LANGUAGES) })), async (c) => {
+  const authUser = c.get('user')
+  const { language } = c.req.valid('json')
+  await getDb(c.env.DATABASE_URL).update(users).set({ language }).where(eq(users.userId, authUser.userId))
+  return c.json({ language })
 })
 
 // ── GET /actions ─────────────────────────────────────────────────

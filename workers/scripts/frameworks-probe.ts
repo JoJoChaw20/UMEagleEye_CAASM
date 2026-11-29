@@ -15,7 +15,7 @@ import { RMIT_ORG } from '../src/lib/frameworks/rmitOrg'
 import { PDPA } from '../src/lib/frameworks/pdpa'
 import { frameworkMeasures } from '../src/services/frameworkMeasures'
 
-const [target, name = 'lab network', pdfOut] = process.argv.slice(2)
+const [target, name = 'lab network', pdfOut, pdfLang = 'en'] = process.argv.slice(2)
 const file = readFileSync(`.env.${target}`, 'utf8')
 const vars = Object.fromEntries(file.split(/\r?\n/).filter((l) => /^[A-Z_]+=/.test(l))
   .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).replace(/^["']|["']$/g, '')]))
@@ -44,7 +44,8 @@ console.log('check: open tier-1 (compromise) alerts', await one(sql`SELECT count
 console.log('check: full scans in 90 days', JSON.stringify((await db.execute(sql`SELECT subnet, max(completed_at) last FROM scan_results WHERE tenant_id = ${t}::uuid AND scan_type = 'active' AND status = 'completed' AND started_at > now() - interval '90 days' GROUP BY subnet`)).rows))
 
 if (pdfOut) {
-  const data = await buildReportData(db, t, 'monthly', null)
-  writeFileSync(pdfOut, Buffer.from(buildPdf(data, 'monthly').output('arraybuffer')))
+  const lang = pdfLang === 'ms' ? 'ms' : 'en'
+  const data = await buildReportData(db, t, 'monthly', null, lang)
+  writeFileSync(pdfOut, Buffer.from(buildPdf(data, 'monthly', lang).output('arraybuffer')))
   console.log(`Monthly report written to ${pdfOut}`)
 }

@@ -16,6 +16,7 @@ import { postureColumns } from '../lib/endpointPosture'
 import { baselineColumns, evaluateBaseline } from '../lib/baseline'
 import { tenantTarget } from '../services/securityBaseline'
 import { PERSONAL_DATA_VALUES, personalDataReasons } from '../lib/personalData'
+import { removableMediaState } from '../lib/removableMedia'
 import { clearFrameworkCache } from '../services/frameworkMeasures'
 import { automaticDeviceType } from '../lib/deviceClassify'
 import { planScanLogPurge } from '../lib/scanLog'
@@ -674,6 +675,8 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
     })
     return c.json({
       ...asset, agents_here: agentsHere, personal_data_reasons: personalDataReasonsHere,
+      // USB storage on this computer, from its agent's facts (lib/removableMedia.ts; PDP Standard 4.1(9), 6.1(7))
+      removable_media: asset.endpointInventory ? removableMediaState(asset.endpointInventory) : null,
       baseline: baseline && { ...baseline, target: baselineTarget, rmit: { issue: RMIT_ISSUE, groups: RMIT_GROUPS } },
     })
   } catch (err) {

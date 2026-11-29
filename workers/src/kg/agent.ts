@@ -34,6 +34,7 @@ import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './s
 import { OVERVIEW_SUBREQUESTS } from './overview'
 import { CONTINUE_PROMPT, MAX_ANSWER_TOKENS, MAX_CONTINUATIONS, joinContinuation } from './continuation'
 import { CHAT_DRAIN_REQUESTS, drainOutbox, signalKgSyncSafe } from './sync'
+import { answerLanguage, type Lang } from '../lib/language'
 
 export const MAX_ROUNDS = 4
 export const MAX_TOOL_CALLS = 6
@@ -134,6 +135,8 @@ export interface GraphCtx {
   overview?: () => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
+  /** The caller's language (users.language, lib/language.ts): the model answers in it. Set by the route. */
+  lang?: Lang
 }
 
 export type IntelToolName = 'lookup_cve' | 'lookup_attack_technique' | 'lookup_cwe'
@@ -1098,7 +1101,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
 
     if (kind === 'general') {
       // Not checked against the graph, but checked for anything about this company's own environment.
-      const messages: ChatMessage[] = [{ role: 'system', content: GENERAL_PROMPT }, ...historyMessages(history), { role: 'user', content: question }]
+      const messages: ChatMessage[] = [{ role: 'system', content: `${GENERAL_PROMPT}\n${answerLanguage(ctx.lang ?? 'en')}` }, ...historyMessages(history), { role: 'user', content: question }]
       let reply = await finish(messages, await ctx.ai(messages), 2)
       let problems = generalAnswerProblems(reply.text)
       if (problems.length > 0) {
@@ -1145,7 +1148,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // cited. Nothing the user or the model wrote goes in: the asked-time line holds only the parsed time.
     s.evidence.push(...perfFacts)
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...historyMessages(history),

@@ -14,8 +14,9 @@ import PackageCveList from '../components/common/PackageCveList'
 import {
   SEVERITY_COLORS, cvssColor, EVENT_TYPE_LABELS, TYPE_GROUPS, RETIRED_TYPES, DRIFT_TYPES, alertLabel, renderDetail, playbook,
   StatusBadge, SevBadge, timeAgo, CHART_TOOLTIP_STYLE, RISKY_PORTS, CONCERNS, riskReasons, isCtiHit,
-  affectedVersions, versionList, fixFor, isPackageAlert, TIERS,
+  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel,
 } from '../components/common/alertMeta'
+import { tr } from '../i18n/lang'
 import {
   ConcernFilterBar, AgingHeatmap, ReasonChips, PriorityTier, DueLabel, fmtNum,
 } from '../components/common/triageViz'
@@ -802,9 +803,9 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
             {guide && (
               <div className="rounded-lg border border-eagle-500/30 bg-eagle-500/5 p-3">
                 <div className="flex items-center gap-2 text-sm font-semibold text-eagle-300 mb-1">
-                  <Lightbulb className="w-4 h-4" /> Next step
+                  <Lightbulb className="w-4 h-4" /> {tr('Next step', 'Langkah seterusnya')}
                   {/* the fix-time target when the server sent one; the playbook's own hint otherwise */}
-                  {!e.due_at && <span className="ml-auto text-[11px] font-mono px-1.5 py-0.5 rounded bg-dark-800 text-dark-200">{guide.urgency}</span>}
+                  {!e.due_at && <span className="ml-auto text-[11px] font-mono px-1.5 py-0.5 rounded bg-dark-800 text-dark-200">{urgencyLabel(guide.urgency)}</span>}
                 </div>
                 <p className="text-sm text-dark-200">{guide.text}</p>
               </div>

@@ -12,6 +12,7 @@ import {
 import { auditOwnerInvite, candidateEligible, ownerInviteStatement, type OwnerInvitePlan } from './ownerInvite'
 import { audit } from './audit'
 import { sendMail } from './mailer'
+import { MAIL_MS } from '../lib/mailText'
 
 /**
  * Settles what time alone decides: pending transfers past expires_at become 'expired'; an open recovery
@@ -215,7 +216,7 @@ async function afterRecovery(db: DB, r: OpenRecovery, env: Env | undefined, c: C
   })
   if (env) {
     for (const to of [former?.email, successor?.email]) {
-      if (to) await sendMail(env, { to, subject: 'Tenant ownership changed', text: note })
+      if (to) await sendMail(env, { to, subject: 'Tenant ownership changed', text: note, ms: MAIL_MS.ownershipChanged() })
     }
   }
 }
@@ -345,7 +346,7 @@ async function afterRestore(
       ? ownershipChangedNotice(former.username, added.username, date) + ' ' + restoredNotice(date)
       : restoredNotice(date)
     for (const to of [former?.email, added.email]) {
-      if (to) await sendMail(env, { to, subject: 'Tenant ownership restored', text })
+      if (to) await sendMail(env, { to, subject: 'Tenant ownership restored', text, ms: MAIL_MS.ownershipRestored() })
     }
   }
 }

@@ -492,6 +492,20 @@ def _baseline(sys_: System, listening: list[dict[str, Any]]) -> dict[str, Any]:
         "auditd": "absent" if not sys_.exists("/usr/sbin/auditd") else
                   "enabled" if sys_.run(["launchctl", "print", "system/com.apple.auditd"]) is not None else "disabled",
         "install_log_ttl_days": int(ttl.group(1)) if ttl else None,
+        "removable_media": _removable_media(sys_),
+    }
+
+
+def _removable_media(sys_: System) -> dict[str, Any]:
+    """USB storage controls (PDP Standard 2015 items 4.1(9), 6.1(7)): an MDM profile's mount controls for external
+    disks ("deny" or "read-only"), from the managed preferences. Settings only; the server judges
+    (workers/src/lib/removableMedia.ts). Not yet run on a real Mac."""
+    managed = plist(sys_.read_bytes("/Library/Managed Preferences/com.apple.systemuiserver.plist"))
+    controls = managed.get("mount-controls") if isinstance(managed, dict) else None
+    external = controls.get("harddisk-external") if isinstance(controls, dict) else None
+    return {
+        "profile_read": managed is not None,
+        "external_disk": [str(v) for v in external] if isinstance(external, list) else None,
     }
 
 

@@ -436,3 +436,20 @@ def test_insecure_servers_come_from_the_package_list():
     dpkg = DPKG + "telnetd\t0.17-44\tUbuntu Developers <x@y>\tamd64\tinstalled\n"
     cmd = ("dpkg-query", "-W", "-f", "${Package}\t${Version}\t${Maintainer}\t${Architecture}\t${db:Status-Status}\n")
     assert inv(commands={cmd: dpkg})["baseline"]["insecure_servers"] == ["telnetd"]
+
+
+def test_usb_storage_facts_default_ubuntu():
+    # nothing configured: the driver can load, no USBGuard
+    rm = inv(exists=["/sys/module/usb_storage"])["baseline"]["removable_media"]
+    assert rm == {"usb_storage_install": None, "usb_storage_blacklisted": False, "usb_storage_loaded": True,
+                  "usbguard_active": False, "usbguard_implicit": None}
+
+
+def test_usb_storage_disabled_as_the_cis_benchmark_sets_it_and_usbguard_blocking():
+    files = {"/etc/modprobe.d/usb_storage.conf": "install usb-storage /bin/false\nblacklist usb-storage\n",
+             "/etc/modprobe.d/other.txt": "install usb-storage /bin/true\n",      # not a .conf file: modprobe ignores it
+             "/etc/usbguard/usbguard-daemon.conf": "RuleFile=/etc/usbguard/rules.conf\nImplicitPolicyTarget=block\n"}
+    rm = inv(files=files, dirs={"/etc/modprobe.d": ["other.txt", "usb_storage.conf"]},
+             commands={("systemctl", "is-active", "usbguard"): "active\n"})["baseline"]["removable_media"]
+    assert rm == {"usb_storage_install": "/bin/false", "usb_storage_blacklisted": True, "usb_storage_loaded": False,
+                  "usbguard_active": True, "usbguard_implicit": "block"}

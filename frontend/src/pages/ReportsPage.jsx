@@ -16,7 +16,9 @@ const REPORT_TYPES = [
 // The PDF itself (storyline and layout): utils/reportPdf.js
 
 export default function ReportsPage() {
-  const { can } = useAuth()
+  const { can, user } = useAuth()
+  // the report's language: English or Bahasa Melayu (utils/reportText.js); the user's own by default
+  const [reportLang, setReportLang] = useState(user?.language === 'ms' ? 'ms' : 'en')
   const canSnapshot = can('report.snapshot')
   const canGenerate = can('report.generate')
   const canDownload = can('report.download')
@@ -43,8 +45,8 @@ export default function ReportsPage() {
   const generateReport = async () => {
     setGenerating(true)
     try {
-      const res  = await client.get('/reports/data', { params: { type: reportType } })
-      const doc  = buildPdf(res.data, reportType)
+      const res  = await client.get('/reports/data', { params: { type: reportType, lang: reportLang } })
+      const doc  = buildPdf(res.data, reportType, reportLang)
       const blob = doc.output('blob')
 
       const form = new FormData()
@@ -118,6 +120,14 @@ export default function ReportsPage() {
                 <select value={reportType} onChange={e => setReportType(e.target.value)}
                   className="input-field text-sm py-2 pl-3 pr-8 rounded-r-none border-r-0 appearance-none">
                   {REPORT_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                </select>
+                <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-dark-400 pointer-events-none" />
+              </div>
+              <div className="relative">
+                <select value={reportLang} onChange={e => setReportLang(e.target.value)} aria-label="Report language"
+                  className="input-field text-sm py-2 pl-3 pr-8 rounded-none border-r-0 appearance-none">
+                  <option value="en">English</option>
+                  <option value="ms">Bahasa Melayu</option>
                 </select>
                 <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-dark-400 pointer-events-none" />
               </div>

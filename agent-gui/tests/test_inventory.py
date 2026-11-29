@@ -206,6 +206,14 @@ def test_time_sync_facts_pass_through():
     assert windows.normalize(raw, collected_at=NOW)["baseline"]["time_sync"] == ts
 
 
+def test_usb_storage_policy_passes_through():
+    raw = json.loads(json.dumps(RAW))
+    rm = {"deny_all": None, "disk_deny_read": None, "disk_deny_write": None, "bitlocker_deny_write": 1,
+          "bitlocker_deny_write_applied": 1, "usbstor_start": 3}
+    raw["baseline"] = {"removable_media": rm}
+    assert windows.normalize(raw, collected_at=NOW)["baseline"]["removable_media"] == rm
+
+
 # ── stages ──
 class FakeClient:
     def __init__(self, ok=True):

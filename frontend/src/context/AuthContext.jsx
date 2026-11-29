@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import client from '../api/client'
+import { setLang } from '../i18n/lang'
 
 const AuthContext = createContext(null)
 
@@ -156,6 +157,8 @@ export function AuthProvider({ children }) {
     setUser(null)
   }
 
+  // the user's language for alert texts (i18n/lang.js): set before the app renders with this profile
+  setLang(user?.language)
   const value = useMemo(() => ({
     user, token, loading, ready, isPlatformSuperadmin: user?.role === 'superadmin',
     login, loginWithGoogle, verifyMfa, startMfaEnrol, finishMfaEnrol, startSession,

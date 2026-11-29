@@ -101,6 +101,8 @@ export const tenants = pgTable('tenants', {
   // PDPA s.12A: the Data Protection Officer as the Tenant Superadmin records it (lib/breach.ts DpoRecord):
   // {status: 'appointed', name, email, registered_on} or {status: 'not_required', reason}. NULL = not recorded.
   dpo: jsonb('dpo'),
+  // 'en' | 'ms': the language of the reports made automatically (Weekly on Monday, Monthly on the 1st)
+  reportLanguage: varchar('report_language', { length: 2 }).notNull().default('en'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(now()),
 }, (t) => [uniqueIndex('idx_tenants_slug').on(t.slug)])
 
@@ -135,6 +137,8 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(now()),
   lastLogin: timestamp('last_login', { withTimezone: true }),
   telegramChatId: varchar('telegram_chat_id', { length: 64 }),
+  // 'en' | 'ms' (Bahasa Melayu): alert texts, AI advisories and the assistant, and reports this user makes
+  language: varchar('language', { length: 2 }).notNull().default('en'),
 }, (t) => [
   index('idx_users_username').on(t.username),
   index('idx_users_tenant').on(t.tenantId),
