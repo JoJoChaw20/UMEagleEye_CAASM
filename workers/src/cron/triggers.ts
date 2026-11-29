@@ -17,6 +17,7 @@ import { refreshPlatformProblems } from '../kg/problems'
 import { tenants } from '../db/schema'
 import { recordWeeks } from '../services/weekly'
 import { isoWeek } from '../lib/weekly'
+import { isMonthlyReportDay, monthlyReportName } from '../lib/monthlyReport'
 
 // Maps cron expression to handler name for logging
 function getCronName(cron: string): string {
@@ -137,6 +138,19 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
           }
           return `${r.weeks} week(s) recorded for ${r.tenants} tenant(s); ${r.live.length} weekly report(s) queued`
         })
+        // Monthly report on the 1st (lib/monthlyReport.ts; RMiT App 5 C.3, shown on the Frameworks page):
+        // each tenant's Monthly report for the month that just ended, through the report queue.
+        if (isMonthlyReportDay(new Date())) {
+          await step(env, 'monthly-report', async () => {
+            const now = new Date()
+            for (const id of tenantIds) {
+              const filename = monthlyReportName(now, id)
+              await env.REPORT_QUEUE.send({ type: 'report', reportType: 'monthly', filename,
+                r2Key: `reports/${id}/${filename}`, requestedBy: 'schedule', tenantId: id })
+            }
+            return `${tenantIds.length} monthly report(s) queued`
+          })
+        }
         // Safety net for the relationships (they are also rebuilt when devices come or go).
         await step(env, 'relationships', async () => {
           let made = 0

@@ -15,8 +15,12 @@ import { fixTimeSummary } from './fixTime'
 import { baselineSummary } from './securityBaseline'
 import { weeklyView } from './weekly'
 import { compareWeeks, isoWeek } from '../lib/weekly'
+import { evaluateFramework } from '../lib/frameworks/measures'
+import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
+import { frameworkMeasures } from './frameworkMeasures'
 
-export async function buildReportData(db: DB, tenantId: string | undefined, reportType: string) {
+/** kv: KV_CACHE, for the RMiT section's sources line and last Monthly report (null: shown as unknown). */
+export async function buildReportData(db: DB, tenantId: string | undefined, reportType: string, kv: KVNamespace | null = null) {
   const af   = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const pmf  = tenantId ? eq(postureMetrics.tenantId, tenantId) : isNull(postureMetrics.tenantId)   // platform-wide: the platform snapshots only
   const sf   = tenantId ? eq(scanResults.tenantId, tenantId) : undefined
@@ -104,11 +108,13 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
 
   // The report's storyline (verdict, first actions, hotspots, changes, progress, coverage), and the
   // fix-time figures for management (services/fixTime.ts, the same as the Dashboard)
-  const [story, fixTime, weekly, securityBaseline] = await Promise.all([
+  const [story, fixTime, weekly, securityBaseline, rmitMeasures] = await Promise.all([
     buildReportStory(db, tenantId, reportType), fixTimeSummary(db, tenantId),
     // a tenant's weekly report: last finished week against the week before (services/weekly.ts)
     reportType === 'weekly' && tenantId ? weeklyView(db, tenantId, 2) : Promise.resolve(null),
     baselineSummary(db, tenantId),     // the security baseline (services/securityBaseline.ts, as on the Dashboard)
+    // BNM RMiT at organisation level (the Frameworks page): in the Monthly and Executive reports
+    reportType === 'monthly' || reportType === 'executive' ? frameworkMeasures(kv, db, tenantId, now) : Promise.resolve(null),
   ])
   const lastWeek = weekly?.weeks[0] ?? null
   const weekOverWeek = weekly && lastWeek ? {
@@ -149,5 +155,6 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
     fix_time:          fixTime,
     security_baseline: securityBaseline,
     week_over_week:    weekOverWeek,
+    rmit_org:          rmitMeasures ? evaluateFramework(RMIT_ORG, rmitMeasures, now) : null,
   }
 }

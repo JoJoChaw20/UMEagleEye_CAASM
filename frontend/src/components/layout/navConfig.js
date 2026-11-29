@@ -1,6 +1,7 @@
 import {
   LayoutDashboard, Bell, FileSearch, Globe, FileText,
   Settings, Radar, Bot, Building2, Package, Boxes, Users, Share2, Crown, ListChecks, Crosshair, BookOpen, Download, SlidersHorizontal, Plug,
+  Landmark,
 } from 'lucide-react'
 
 // One source for the sidebar and the command palette. Items are filtered by the same
@@ -34,6 +35,8 @@ export function buildNavSections(can, role) {
     ]},
     { label: 'Reports', items: [
       ...item('report.view', { to: '/reports', icon: FileText, label: 'Reports', keywords: 'pdf export' }),
+      ...item('report.view', { to: '/frameworks', icon: Landmark, label: 'Frameworks',
+        keywords: 'rmit bnm bank negara pdpa regulation requirements evidence organisation' }),
     ]},
     { label: 'System', items: [
       ...item('agent.view', { to: '/agents', end: true, icon: Bot, label: 'Agents', keywords: 'eagleeye agent heartbeat status online' }),

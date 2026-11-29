@@ -20,6 +20,7 @@ import TenantsPage from './pages/TenantsPage'
 import TenantSettingsPage from './pages/TenantSettingsPage'
 import OwnershipPage from './pages/OwnershipPage'
 import IntegrationsPage from './pages/IntegrationsPage'
+import FrameworksPage from './pages/FrameworksPage'
 import { useEffect } from 'react'
 import { useChatbot } from './context/ChatbotContext'
 import { useAuth } from './context/AuthContext'
@@ -122,6 +123,7 @@ export default function App() {
 
         {/* REPORTS */}
         <Route path="reports" element={<ProtectedRoute action="report.view"><ReportsPage /></ProtectedRoute>} />
+        <Route path="frameworks" element={<ProtectedRoute action="report.view"><FrameworksPage /></ProtectedRoute>} />
 
         {/* SYSTEM */}
         <Route path="agents/install" element={<ProtectedRoute action="agent.view"><AgentsPage view="install" /></ProtectedRoute>} />

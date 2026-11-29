@@ -39,6 +39,15 @@ Effort: about half a session. Risk: low (no schema change; the score and rules f
 
 ## Build 2: the organisation-level page, RMiT tab
 
+**BUILT, on staging 29 Nov 2026** (Worker 73fb5913): `lib/frameworks/measures.ts` + `rmitOrg.ts` (14 rows, 11
+outside items; tests), `services/frameworkMeasures.ts`, `routes/frameworks.ts` (`GET /api/v1/frameworks`,
+`/frameworks/rmit`, Reports permission), `lib/monthlyReport.ts` (+ test) and the nightly `monthly-report` step,
+`rmit_org` in the report data with a PDF section (Monthly: every row; Executive: rows needing attention),
+`FrameworksPage.jsx` under Reports. Figures kept 5 minutes **in the Worker's memory, not KV** (KV allows 1,000
+writes a day account-wide). Checked with `scripts/frameworks-probe.ts` on the staging lab tenant: every figure
+matches an independent count (computers without an agent 0, My Assets without owner 4, open new devices 11, open
+sightings 0, 2 of 7 networks fully scanned in 90 days); the Monthly PDF renders the section. Server tests 968.
+
 ### Shape
 
 One page, **Frameworks**, under Reports in the sidebar, with tabs **BNM RMiT** and (build 3) **PDPA**. Each tab is a

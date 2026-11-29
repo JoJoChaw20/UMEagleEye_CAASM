@@ -29,6 +29,7 @@ import sbomRoutes from './routes/sbom'
 import sightingRoutes from './routes/sightings'
 import integrationRoutes from './routes/integrations'
 import sourceRoutes from './routes/sources'
+import frameworkRoutes from './routes/frameworks'
 import { discoveryDocument, publicJwks } from './lib/oidcIssuer'
 
 import { handleQueue } from './queues/consumer'
@@ -114,6 +115,7 @@ api.route('/sboms', sbomRoutes)
 api.route('/sightings', sightingRoutes)
 api.route('/integrations', integrationRoutes)
 api.route('/sources', sourceRoutes)
+api.route('/frameworks', frameworkRoutes)
 api.route('/dashboard', dashboardRoutes)
 
 app.route('/api/v1', api)

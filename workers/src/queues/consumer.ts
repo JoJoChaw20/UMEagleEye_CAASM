@@ -66,8 +66,8 @@ type Job = AdvisoryJob | ReportJob | CtiIngestJob | ServiceCveJob | KgSyncJob | 
 // The same report as the dashboard's download: same data (services/reportData.ts), same
 // layout (frontend/src/utils/reportPdf.js). A queued report is always a tenant's (only tenant
 // admins can queue one), or every tenant's when no tenant is given.
-async function buildReportPdf(db: ReturnType<typeof getDb>, reportType: string, tenantId?: string): Promise<ArrayBuffer> {
-  const data = await buildReportData(db, tenantId, reportType)
+async function buildReportPdf(db: ReturnType<typeof getDb>, reportType: string, tenantId: string | undefined, kv: KVNamespace): Promise<ArrayBuffer> {
+  const data = await buildReportData(db, tenantId, reportType, kv)
   return buildPdf(data, reportType).output('arraybuffer')
 }
 
@@ -123,7 +123,7 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
         const filename = job.filename ?? `report_${job.reportType}_${Date.now()}.pdf`
         const r2Key    = job.r2Key    ?? filename
         try {
-          const pdfBytes = await buildReportPdf(db, job.reportType ?? 'executive', job.tenantId)
+          const pdfBytes = await buildReportPdf(db, job.reportType ?? 'executive', job.tenantId, env.KV_CACHE)
 
           await env.REPORTS_BUCKET.put(r2Key, pdfBytes, {
             httpMetadata: { contentType: 'application/pdf' },

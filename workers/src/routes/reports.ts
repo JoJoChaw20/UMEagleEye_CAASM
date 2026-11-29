@@ -19,7 +19,7 @@ app.get('/data', authMiddleware, requireAction('report.view'), async (c) => {
     if (user.role !== 'superadmin' && !user.tenantId) return c.json({ detail: 'Your account is not part of an organisation' }, 403)
     const db   = getDb(c.env.DATABASE_URL)
     const tenantId = user.role !== 'superadmin' ? (user.tenantId ?? undefined) : undefined
-    return c.json(await buildReportData(db, tenantId, c.req.query('type') ?? 'executive'))
+    return c.json(await buildReportData(db, tenantId, c.req.query('type') ?? 'executive', c.env.KV_CACHE))
   } catch (err) {
     console.error('reports GET /data error:', err)
     return c.json({ detail: 'Failed to fetch report data' }, 500)
