@@ -13,14 +13,14 @@ test('every check of every OS is mapped, and the map names no check that does no
   for (const id of Object.keys(RMIT_MAP)) assert.ok(all.includes(id), `${id} is mapped but is not a check`)
 })
 
-test('group sizes per OS (plan §2, before the two new checks)', () => {
+test('group sizes per OS (plan §2: Windows 31, Linux 31, macOS 30)', () => {
   const count = (ids: string[]) => {
     const c: Partial<Record<RmitGroup, number>> = {}
     for (const id of ids) c[RMIT_MAP[id]!.group] = (c[RMIT_MAP[id]!.group] ?? 0) + 1
     return c
   }
-  assert.deepEqual(count(OS.windows), { patches: 3, endpoint: 3, disk: 1, privilege: 5, passwords: 5, remote: 2, network: 5, logging: 3, hardening: 3 })
-  assert.deepEqual(count(OS.linux), { patches: 3, disk: 1, privilege: 4, passwords: 3, remote: 4, network: 4, logging: 3, hardening: 8 })
+  assert.deepEqual(count(OS.windows), { patches: 3, endpoint: 3, disk: 1, privilege: 5, passwords: 5, remote: 2, network: 5, logging: 4, hardening: 3 })
+  assert.deepEqual(count(OS.linux), { patches: 3, endpoint: 1, disk: 1, privilege: 4, passwords: 3, remote: 4, network: 4, logging: 3, hardening: 8 })
   assert.deepEqual(count(OS.macos), { patches: 3, endpoint: 2, disk: 1, privilege: 6, passwords: 3, remote: 3, network: 5, logging: 3, hardening: 4 })
 })
 

@@ -376,12 +376,52 @@ def _local_admins(sys_: System) -> list[str]:
     return sorted(members)
 
 
+_CLAMAV_DB = "/var/lib/clamav"
+
+# Endpoint protection products for Linux, found by their systemd service (RMiT App 5 A.4(d) asks for
+# protection on every endpoint): the name shown, and the unit names each product installs.
+_ENDPOINT_PROTECTION = (
+    ("Microsoft Defender for Endpoint", ("mdatp",)),
+    ("CrowdStrike Falcon", ("falcon-sensor",)),
+    ("SentinelOne", ("sentinelone",)),
+    ("Sophos Protection for Linux", ("sophos-spl",)),
+    ("Trend Micro Deep Security", ("ds_agent",)),
+    ("ESET Endpoint Antivirus", ("eea", "esets")),
+    ("Trellix Endpoint Security", ("mfetpd",)),
+)
+
+
+def _service_units(sys_: System) -> Optional[set[str]]:
+    """Every installed systemd service's name (templates without "@"); None without systemd."""
+    out = sys_.run(["systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager"])
+    if out is None:
+        return None
+    names = set()
+    for line in out.splitlines():
+        unit = (line.split() or [""])[0]
+        if unit.endswith(".service"):
+            names.add(unit[: -len(".service")].split("@")[0])
+    return names
+
+
 def _antivirus(sys_: System) -> list[dict[str, Any]]:
-    if not (sys_.which("clamscan") or sys_.which("clamd") or sys_.exists("/usr/sbin/clamd")):
-        return []
-    enabled = _service_active(sys_, "clamav-daemon", "clamd@scan", "clamd")
-    updater = _service_active(sys_, "clamav-freshclam", "clamav-freshclam.service")
-    return [{"name": "ClamAV", "enabled": enabled, "up_to_date": updater or None}]
+    found: list[dict[str, Any]] = []
+    if sys_.which("clamscan") or sys_.which("clamd") or sys_.exists("/usr/sbin/clamd"):
+        enabled = _service_active(sys_, "clamav-daemon", "clamd@scan", "clamd")
+        # Up to date: the updater runs AND its daily signatures are on disk and at most 7 days old. False
+        # (not None) otherwise: freshclam running before its first download (seen on the Azure lab VM, 29 Nov
+        # 2026) or no daily file means no current signatures.
+        updater = _service_active(sys_, "clamav-freshclam", "clamav-freshclam.service")
+        daily = [m for m in (sys_.stat_mtime(f"{_CLAMAV_DB}/daily.{ext}") for ext in ("cld", "cvd")) if m is not None]
+        fresh = bool(daily) and (sys_.now().timestamp() - max(daily)) <= 7 * 86400
+        found.append({"name": "ClamAV", "enabled": enabled, "up_to_date": updater and fresh})
+    units = _service_units(sys_) or set()
+    for name, unit_names in _ENDPOINT_PROTECTION:
+        present = [u for u in unit_names if u in units]
+        if present:
+            # These products update themselves; their freshness is not readable here
+            found.append({"name": name, "enabled": _service_active(sys_, *present), "up_to_date": None})
+    return found
 
 
 def _interfaces(sys_: System) -> list[dict[str, Any]]:
@@ -729,6 +769,9 @@ def _baseline(sys_: System, software: list[dict[str, Any]], firewall: list[dict[
         "persistent_logs": (journald or "").lower() == "persistent" or sys_.exists("/var/log/journal")
                            or _service_active(sys_, "rsyslog", "syslog-ng"),
         "time_sync": ntp == "yes" if ntp else _service_active(sys_, "systemd-timesyncd", "chronyd", "chrony", "ntpsec", "ntp"),
+        # Whether the installed services could be listed, so "no endpoint protection" (security.antivirus
+        # empty) is a finding rather than a blind spot (without systemd the products are not looked for)
+        "endpoint_protection_listed": _service_units(sys_) is not None,
     }
 
 

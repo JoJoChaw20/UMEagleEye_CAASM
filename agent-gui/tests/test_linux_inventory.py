@@ -190,6 +190,50 @@ def test_security_matches_the_test_vm():
     assert sec["antivirus"] == [] and sec["local_admin_count"] == 2 and sec["local_admins"] == []
 
 
+UNIT_FILES = ("systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager")
+
+
+def test_no_endpoint_protection_is_a_finding_once_services_can_be_listed():
+    doc = inv(commands={UNIT_FILES: "ssh.service enabled enabled\ncron.service enabled enabled\n"})
+    assert doc["security"]["antivirus"] == []
+    assert doc["baseline"]["endpoint_protection_listed"] is True
+    # without systemd's list the products are not looked for: unread, not "none"
+    assert inv()["baseline"]["endpoint_protection_listed"] is False
+
+
+def test_edr_products_found_by_their_systemd_service():
+    units = ("mdatp.service enabled enabled\nfalcon-sensor.service enabled enabled\n"
+             "clamav-daemon.service enabled enabled\nclamd@.service static -\n")
+    doc = inv(commands={UNIT_FILES: units, ("systemctl", "is-active", "mdatp"): "active\n",
+                        ("systemctl", "is-active", "clamav-daemon"): "active\n"},
+              tools=["clamscan"])
+    assert doc["security"]["antivirus"] == [
+        {"name": "ClamAV", "enabled": True, "up_to_date": False},           # freshclam off: no signature updates
+        {"name": "Microsoft Defender for Endpoint", "enabled": True, "up_to_date": None},
+        {"name": "CrowdStrike Falcon", "enabled": False, "up_to_date": None},   # installed, not running
+    ]
+
+
+class ClamSystem(FakeSystem):
+    """ClamAV with freshclam running, and its daily signatures `age_days` old (None: never downloaded)."""
+    def __init__(self, age_days, **kw):
+        super().__init__(**kw)
+        self.age_days = age_days
+
+    def stat_mtime(self, path):
+        if path == "/var/lib/clamav/daily.cld" and self.age_days is not None:
+            return NOW.timestamp() - self.age_days * 86400
+        return super().stat_mtime(path)
+
+
+def test_clamav_counts_as_current_only_with_fresh_signatures_on_disk():
+    cmds = {("systemctl", "is-active", "clamav-freshclam"): "active\n", ("systemctl", "is-active", "clamav-daemon"): "active\n"}
+    clam = lambda age: build_inventory(ClamSystem(age, commands=cmds, tools=["clamscan"]))["security"]["antivirus"][0]  # noqa: E731
+    assert clam(1)["up_to_date"] is True
+    assert clam(10)["up_to_date"] is False                                  # signatures older than 7 days
+    assert clam(None)["up_to_date"] is False                                # freshclam running, nothing downloaded yet
+
+
 def test_luks_ufw_on_uefi_secure_boot_tpm():
     tree = json.dumps({"blockdevices": [{"name": "nvme0n1", "type": "disk", "mountpoints": [None], "children": [
         {"name": "nvme0n1p3", "type": "part", "mountpoints": [None], "children": [

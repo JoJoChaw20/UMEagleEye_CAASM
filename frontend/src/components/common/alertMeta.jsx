@@ -54,7 +54,7 @@ export const TYPE_GROUPS = [
   { label: 'Exposure', types: {
     exposure:           'A risky setup a scan saw now: Telnet, a database without a password, RDP from the internet…',
     port_opened:        'A port open that was not in the device\'s baseline',
-    security_baseline:  'A computer passing fewer of the 30 security-baseline checks (aligned with BNM RMiT) than the organisation\'s target',
+    security_baseline:  'A computer passing fewer of its security-baseline checks (aligned with BNM RMiT) than the organisation\'s target',
   } },
   { label: 'Changes', types: {
     config_change:      'Hostname, MAC, device type, internet exposure or firmware changed',

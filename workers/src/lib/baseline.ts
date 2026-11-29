@@ -1,5 +1,5 @@
 /**
- * Security baseline, aligned with BNM RMiT: 30 checks per operating system, in the same eight areas.
+ * Security baseline, aligned with BNM RMiT: 31 checks on Windows and Linux, 30 on macOS, in the same eight areas.
  * Three layers (docs/plans/2026-11-28-rmit-baseline.md): RMiT says what must be controlled (each check's
  * group and paragraphs, lib/rmitMap.ts), the CIS Benchmarks give the setting each check tests (Level 1:
  * Windows 11 Enterprise, Ubuntu / Red Hat family, macOS), and this module gives the score. The agent reports raw
@@ -20,7 +20,9 @@
 import { rmitOf, type RmitGroup, type RmitRef } from './rmitMap'
 
 export const BASELINE_MODEL = 1
-export const CHECKS_PER_OS = 30
+/** Windows and Linux are judged equally hard (the same count); macOS already covers the two RMiT controls
+ *  added on 29 Nov 2026 (endpoint protection, time sync), so it keeps 30. */
+export const CHECKS_PER_OS: Record<'windows' | 'linux' | 'macos', number> = { windows: 31, linux: 31, macos: 30 }
 export const MIN_READABLE = 24
 export const DEFAULT_TARGET = 95
 
@@ -314,7 +316,31 @@ const WINDOWS: Rule[] = [
   { id: 'win.security_log', area: 'logging', label: 'Security log large enough', expected: 'Security event log of 196,608 KB or more',
     cis: "Ensure 'Security: Specify the maximum log file size (KB)' is set to '196,608 KB or greater'", fix: 'Run: wevtutil sl Security /ms:201326592',
     judge: c => { const kb = num(c.facts['security_log_kb']); return kb == null ? unread(c) : passIf(kb >= 196608, `${kb.toLocaleString('en')} KB`) } },
+  // RMiT App 5 A.5 (clocks synchronised), as on Linux and macOS. Windows 11 starts the time service on demand,
+  // so a stopped service is fine while it is allowed to start; a last sync over 7 days old is not.
+  { id: 'win.time_sync', area: 'logging', label: 'Clock synchronised', expected: 'Windows Time syncing from a time source (NTP or the domain), last sync within 7 days',
+    cis: "Ensure 'Enable Windows NTP Client' is set to 'Enabled'", fix: 'Run as Administrator: w32tm /config /syncfromflags:manual /manualpeerlist:"time.windows.com" /update && w32tm /resync (and set the Windows Time service to Manual or Automatic).',
+    judge: c => winTimeSync(rec(c.facts['time_sync']), 'time_sync' in c.facts, c) },
 ]
+
+/** The Windows Time facts (windows_inventory.ps1 baseline.time_sync) judged; `reported`: the agent sends them. */
+function winTimeSync(t: Rec, reported: boolean, c: Ctx): Verdict {
+  if (!reported || !Object.keys(t).length) return unread(c, false)
+  const type = String(t['type'] ?? '').toLowerCase()
+  const source = str(t['source'])?.split(',')[0] ?? str(t['ntp_server'])?.split(/[\s,]/)[0] ?? null
+  if (t['start_type'] === 'Disabled') return no('Windows Time service disabled')
+  if (type === 'nosync') return no('time sync turned off (Type = NoSync)')
+  if (source && /local cmos clock|free-running/i.test(source)) return no(`not syncing (${source})`)
+  const last = str(t['last_sync']) ? new Date(String(t['last_sync'])) : null
+  if (last && !Number.isNaN(last.getTime())) {
+    const days = Math.floor((c.now.getTime() - last.getTime()) / 86400_000)
+    return passIf(days <= 7, `${source ?? 'time source'}, last sync ${days <= 0 ? 'today' : `${plural(days, 'day')} ago`}`)
+  }
+  if (['ntp', 'nt5ds', 'allsync'].includes(type)) {
+    return yes(`${type === 'nt5ds' ? 'the domain' : source ?? 'NTP'}; ${t['service'] === 'Running' ? 'service running' : 'service starts when needed'}`)
+  }
+  return unread(c, false)
+}
 
 function hasFacts(c: Ctx): boolean {
   return Object.keys(c.facts).length > 0
@@ -502,6 +528,22 @@ const LINUX_RULES: Rule[] = [
       if (!m) return unread(c, false)
       const mode = num(m['mode']) ?? 0o777
       return passIf((mode & 0o137) === 0 && m['uid'] === 0, `mode ${octal(mode)}`)
+    } },
+  // RMiT App 5 A.4(d): endpoint protection on every endpoint. The CIS Benchmarks for Linux have no such
+  // recommendation, so this check's setting is RMiT's own (the card says so).
+  { id: 'linux.endpoint_protection', area: 'integrity', label: 'Antivirus or endpoint protection running',
+    expected: 'an endpoint protection service running (Defender for Endpoint, CrowdStrike, SentinelOne, Sophos, Trend Micro, ESET, Trellix), or ClamAV with its signature updates',
+    cis: 'Not in the CIS Benchmarks for Linux: endpoint protection is required by RMiT App 5 A.4(d)',
+    fix: 'Install your organisation\'s endpoint protection, or ClamAV: sudo apt install clamav-daemon clamav-freshclam && sudo systemctl enable --now clamav-daemon clamav-freshclam',
+    judge: c => {
+      if (!('endpoint_protection_listed' in c.facts)) return unread(c, false)         // an agent older than this check
+      const av = list(c.sec['antivirus'])
+      const name = (a: Rec) => String(a['name'] ?? 'antivirus')
+      const ok = av.filter(a => a['enabled'] === true && !(name(a) === 'ClamAV' && a['up_to_date'] === false))
+      if (ok.length) return yes(`${ok.map(name).join(', ')} running`)
+      if (av.some(a => name(a) === 'ClamAV' && a['enabled'] === true)) return no('ClamAV running, but its signatures are missing or over 7 days old (check clamav-freshclam)')
+      if (av.length) return no(`${av.map(name).join(', ')} installed but not running`)
+      return c.facts['endpoint_protection_listed'] === false ? unread(c, false) : no('no antivirus or endpoint protection running')
     } },
 
   { id: 'linux.auditd', area: 'logging', label: 'Audit daemon running', expected: 'auditd active', cis: 'Ensure auditd service is enabled and active',

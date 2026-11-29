@@ -57,7 +57,8 @@ function Check({ c }) {
             <div className="flex flex-wrap items-center gap-1"><dt className="text-dark-500">Evidence for:</dt>
               {c.rmit.map((r) => <dd key={r.para}><RmitRef r={r} /></dd>)}</div>
           )}
-          <div><dt className="inline text-dark-500">Setting from: </dt><dd className="inline text-dark-400">CIS Benchmark, {c.cis}</dd></div>
+          {/* a check with no CIS recommendation (Linux endpoint protection) says so in its own words */}
+          <div><dt className="inline text-dark-500">Setting from: </dt><dd className="inline text-dark-400">{c.cis.startsWith('Not in the CIS') ? c.cis : `CIS Benchmark, ${c.cis}`}</dd></div>
         </dl>
       )}
     </li>

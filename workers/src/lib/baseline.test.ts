@@ -38,6 +38,9 @@ const PC_AS_SERVICE = {
     ...PC.baseline, smb_signing_required: true, audit_logon: 'Success', security_log_kb: 20480,
     secpol: { min_password_length: 0, password_complexity: 0, max_password_age: 42, lockout_threshold: 10, lockout_duration: 10,
       guest_enabled: 0, admin_enabled: 0, admin_name: 'Administrator' },
+    // Read on the same PC on 29 Nov 2026 (the time-sync check was added then; no Administrator needed)
+    time_sync: { service: 'Running', start_type: 'Automatic', type: 'NTP', ntp_server: 'time.windows.com,0x9',
+      source: 'time.windows.com,0x9', last_sync: '2026-11-22T03:41:21.0000000Z' },
   },
 }
 // Recorded 23 Nov 2026 on the Ubuntu 26.04 lab VM (Docker host), collector run as a normal user.
@@ -59,12 +62,13 @@ const VM = {
   },
 }
 
-test('the same number of checks for each OS, in the same areas', () => {
+test('Windows and Linux have the same number of checks (macOS one fewer), in the same areas', () => {
   for (const os of ['windows', 'linux', 'macos'] as const) {
-    assert.equal(RULES[os].length, CHECKS_PER_OS, os)
-    assert.equal(new Set(RULES[os].map(r => r.id)).size, CHECKS_PER_OS)
+    assert.equal(RULES[os].length, CHECKS_PER_OS[os], os)
+    assert.equal(new Set(RULES[os].map(r => r.id)).size, CHECKS_PER_OS[os])
     for (const r of RULES[os]) assert.ok(r.area in AREAS && r.cis && r.fix && r.expected, r.id)
   }
+  assert.equal(CHECKS_PER_OS.windows, CHECKS_PER_OS.linux)
   const areas = (os: 'windows' | 'linux' | 'macos') => [...new Set(RULES[os].map(r => r.area))].sort()
   assert.deepEqual(areas('windows'), areas('linux'))
   assert.deepEqual(areas('macos'), areas('linux'))
@@ -129,8 +133,9 @@ test('as the service sees it, the PC is assessed and scored', () => {
   for (const id of ['win.guest', 'win.smb_signing', 'win.tpm', 'win.rdp', 'win.smb1', 'win.winrm_basic']) assert.equal(state(r, id), 'pass', id)
   assert.equal(found(r, 'win.admin_account'), 'still named "Administrator", disabled')
   assert.equal(found(r, 'win.smartscreen'), 'on (Windows default: warns, the user can bypass it)')
-  assert.equal(r.passed + r.failed, 30)
-  assert.equal(r.percent, Math.floor((1000 * r.passed) / 30) / 10)
+  assert.equal(state(r, 'win.time_sync'), 'pass')
+  assert.equal(r.passed + r.failed, 31)
+  assert.equal(r.percent, Math.floor((1000 * r.passed) / 31) / 10)
   assert.equal(found(r, 'win.lockout_threshold'), '10 tries')
 })
 
@@ -255,4 +260,44 @@ test('the Below baseline alert: opened under target, updated, resolved at target
   const worse = { ...vm, checks: vm.checks.map(c => (c.id === 'linux.time_sync' ? { ...c, state: 'fail' as const } : c)) }
   assert.equal(planBaselineAlert(worse, 95, null, closed).kind, 'open')
   assert.equal(planBaselineAlert(vm, 95, null, { status: 'resolved', details: open.details }).kind, 'open')
+})
+
+// ── The two RMiT checks added on 29 Nov 2026 ──
+const TS_NOW = new Date('2026-11-29T05:00:00Z')
+const winCheck = (timeSync: unknown) =>
+  evaluateBaseline({ platform: 'windows', is_admin: false, security: {}, baseline: timeSync === undefined ? { other: 1 } : { time_sync: timeSync } }, TS_NOW)!
+    .checks.find(c => c.id === 'win.time_sync')!
+
+test('Windows time sync: read on the developer PC (en-MY), stale, turned off, disabled, on demand, not reported', () => {
+  const dev = { service: 'Running', start_type: 'Automatic', type: 'NTP', ntp_server: 'time.windows.com,0x9', source: 'time.windows.com,0x9', last_sync: '2026-11-29T03:41:21.0000000Z' }
+  assert.deepEqual([winCheck(dev).state, winCheck(dev).found], ['pass', 'time.windows.com, last sync today'])
+  assert.deepEqual([winCheck({ ...dev, last_sync: '2026-11-19T03:00:00Z' }).state, winCheck({ ...dev, last_sync: '2026-11-19T03:00:00Z' }).found],
+    ['fail', 'time.windows.com, last sync 10 days ago'])
+  assert.equal(winCheck({ ...dev, type: 'NoSync' }).found, 'time sync turned off (Type = NoSync)')
+  assert.equal(winCheck({ ...dev, start_type: 'Disabled', service: 'Stopped' }).state, 'fail')
+  assert.equal(winCheck({ ...dev, source: 'Local CMOS Clock', last_sync: null }).state, 'fail')
+  // Windows 11 out of a domain: the service starts on demand, w32tm cannot be asked while it is stopped
+  const onDemand = { service: 'Stopped', start_type: 'Manual', type: 'NTP', ntp_server: 'time.windows.com,0x9', source: null, last_sync: null }
+  assert.deepEqual([winCheck(onDemand).state, winCheck(onDemand).found], ['pass', 'time.windows.com; service starts when needed'])
+  assert.equal(winCheck({ ...onDemand, type: 'NT5DS' }).found, 'the domain; service starts when needed')
+  assert.equal(winCheck(undefined).state, 'unknown')                                           // an older agent
+})
+
+const linuxCheck = (antivirus: unknown[], listed: boolean | undefined) =>
+  evaluateBaseline({ platform: 'linux', is_admin: true, security: { antivirus }, baseline: listed === undefined ? { aide: false } : { endpoint_protection_listed: listed } }, TS_NOW)!
+    .checks.find(c => c.id === 'linux.endpoint_protection')!
+
+test('Linux endpoint protection: none, an EDR, ClamAV with and without signature updates, installed but off, unreadable', () => {
+  assert.deepEqual([linuxCheck([], true).state, linuxCheck([], true).found], ['fail', 'no antivirus or endpoint protection running'])
+  assert.deepEqual([linuxCheck([{ name: 'Microsoft Defender for Endpoint', enabled: true, up_to_date: null }], true).state,
+    linuxCheck([{ name: 'Microsoft Defender for Endpoint', enabled: true, up_to_date: null }], true).found], ['pass', 'Microsoft Defender for Endpoint running'])
+  assert.equal(linuxCheck([{ name: 'ClamAV', enabled: true, up_to_date: true }], true).state, 'pass')
+  assert.equal(linuxCheck([{ name: 'ClamAV', enabled: true, up_to_date: false }], true).found, 'ClamAV running, but its signatures are missing or over 7 days old (check clamav-freshclam)')
+  // seen on the Azure lab VM (29 Nov 2026): freshclam had not downloaded yet, so systemd skipped the daemon
+  assert.equal(linuxCheck([{ name: 'ClamAV', enabled: false, up_to_date: false }], true).found, 'ClamAV installed but not running')
+  assert.equal(linuxCheck([{ name: 'ClamAV', enabled: true, up_to_date: null }], true).state, 'pass')                 // an older agent's ClamAV
+  assert.equal(linuxCheck([{ name: 'CrowdStrike Falcon', enabled: false, up_to_date: null }], true).found, 'CrowdStrike Falcon installed but not running')
+  assert.equal(linuxCheck([], false).state, 'unknown')                                        // no systemd: not looked for
+  assert.equal(linuxCheck([], undefined).state, 'unknown')                                    // an older agent
+  assert.equal(linuxCheck([], true).cis.startsWith('Not in the CIS'), true)                   // its setting is RMiT's own
 })

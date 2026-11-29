@@ -191,6 +191,35 @@ if ($isAdmin) {
     }
     $securityLogKb = Section 'baseline_security_log' { [int64]((Get-WinEvent -ListLog Security).MaximumSizeInBytes / 1KB) }
 }
+# Time sync (RMiT App 5 A.5): the Windows Time service, where it syncs from, and when it last did. No
+# Administrator needed. w32tm answers only while the service runs (Windows 11 starts it on demand), and its
+# labels are English on an English Windows: otherwise source and last_sync stay null and the server judges
+# the setup (service start type, sync type). Its date is in the computer's own format, parsed as such.
+$timeSync = Section 'baseline_time' {
+    $ErrorActionPreference = 'Continue'      # w32tm writes to stderr when it cannot answer: not an error here
+    $svc = Get-Service -Name W32Time -ErrorAction SilentlyContinue
+    $source = $null; $last = $null
+    if ($svc -and [string]$svc.Status -eq 'Running') {
+        $out = & w32tm.exe /query /status 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            foreach ($line in @($out)) {
+                if ($line -match '^\s*Source:\s*(.+?)\s*$') { $source = $Matches[1] }
+                elseif ($line -match '^\s*Last Successful Sync Time:\s*(.+?)\s*$') {
+                    try { $last = [datetime]::Parse($Matches[1], [Globalization.CultureInfo]::CurrentCulture).ToUniversalTime().ToString('o') } catch { $last = $null }
+                }
+            }
+        }
+    }
+    $p = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
+    [ordered]@{
+        service    = $(if ($svc) { [string]$svc.Status } else { $null })
+        start_type = $(if ($svc) { [string]$svc.StartType } else { $null })
+        type       = (RegValue $p 'Type')
+        ntp_server = (RegValue $p 'NtpServer')
+        source     = $source
+        last_sync  = $last
+    }
+}
 $baseline = Section 'baseline' {
     $wu = Get-Service -Name wuauserv -ErrorAction SilentlyContinue
     [ordered]@{
@@ -222,6 +251,7 @@ $baseline = Section 'baseline' {
         smartscreen_local     = (RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'SmartScreenEnabled')
         audit_logon           = $auditLogon
         security_log_kb       = $securityLogKb
+        time_sync             = $timeSync
     }
 }
 

@@ -197,6 +197,15 @@ def test_baseline_facts_pass_through_trimmed():
     assert windows.normalize(json.loads(json.dumps(RAW)), collected_at=NOW)["baseline"] is None    # an older script
 
 
+def test_time_sync_facts_pass_through():
+    raw = json.loads(json.dumps(RAW))
+    # As read on the developer PC (29 Nov 2026, en-MY: the script parses w32tm's date in that format)
+    ts = {"service": "Running", "start_type": "Automatic", "type": "NTP", "ntp_server": "time.windows.com,0x9",
+          "source": "time.windows.com,0x9", "last_sync": "2026-11-29T03:41:21.0000000Z"}
+    raw["baseline"] = {"time_sync": ts}
+    assert windows.normalize(raw, collected_at=NOW)["baseline"]["time_sync"] == ts
+
+
 # ── stages ──
 class FakeClient:
     def __init__(self, ok=True):
