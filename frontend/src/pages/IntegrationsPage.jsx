@@ -345,8 +345,12 @@ export default function IntegrationsPage() {
           value={data ? list.length : '—'} sub={data ? (failed ? `${failed} with a failed last sync` : list.length ? 'all syncing' : 'none yet') : ' '} />
         <StatTile label="Records read" icon={Database} value={data ? records.toLocaleString() : '—'}
           sub={data ? `from ${plural(list.length, 'tool')} at their last sync` : ' '} />
-        <StatTile label="Matched to an asset" icon={Link2} tone={matched ? 'good' : 'muted'} value={data ? matched.toLocaleString() : '—'}
-          sub={data && records ? `${Math.floor((1000 * matched) / records) / 10}% of records` : ' '} />
+        {/* Records, not devices: one device two tools list is two matched records but one asset (the
+            dashboard's "confirmed" counts assets, summary.confirmed) */}
+        <StatTile label="Records matched to an asset" icon={Link2} tone={matched ? 'good' : 'muted'} value={data ? matched.toLocaleString() : '—'}
+          sub={data && records
+            ? `${Math.floor((1000 * matched) / records) / 10}% of records${summary ? ` · on ${plural(summary.confirmed, 'asset')}` : ''}`
+            : ' '} />
         <StatTile label="Listed only" icon={ListX} tone={summary?.listed_only?.total ? 'warning' : 'muted'}
           value={summary ? summary.listed_only.total.toLocaleString() : '—'} sub="not seen by UMEagleEye: open on Inventory"
           onClick={() => navigate('/inventory?scope=listed')} />
