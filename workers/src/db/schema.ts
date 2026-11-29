@@ -51,6 +51,8 @@ export const tiEventStatusEnum = pgEnum('ti_event_status', ['draft', 'published'
 // platform: a superadmin's event for everyone (no authoring tenant)
 export const tiDistributionEnum = pgEnum('ti_distribution', ['organisation', 'all_tenants', 'platform'])
 export const tiThreatLevelEnum = pgEnum('ti_threat_level', ['low', 'medium', 'high'])
+// Whether an asset holds personal data (PDPA 2010), set by a person (lib/personalData.ts suggests): NULL = not marked
+export const personalDataEnum = pgEnum('personal_data', ['none', 'personal', 'sensitive'])
 export const advisoryStatusEnum = pgEnum('advisory_status', [
   'open', 'acknowledged', 'in_progress', 'resolved'
 ])
@@ -96,6 +98,9 @@ export const tenants = pgTable('tenants', {
   sharedEventAlerts: boolean('shared_event_alerts').notNull().default(false),
   // Security-baseline target, % of checks passed (lib/baseline.ts); a computer below it gets an alert.
   securityBaselineTarget: smallint('security_baseline_target').notNull().default(95),
+  // PDPA s.12A: the Data Protection Officer as the Tenant Superadmin records it (lib/breach.ts DpoRecord):
+  // {status: 'appointed', name, email, registered_on} or {status: 'not_required', reason}. NULL = not recorded.
+  dpo: jsonb('dpo'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(now()),
 }, (t) => [uniqueIndex('idx_tenants_slug').on(t.slug)])
 
@@ -255,6 +260,9 @@ export const assets = pgTable('assets', {
   securityBaselinePercent: numeric('security_baseline_percent', { precision: 4, scale: 1 }),
   securityBaseline: jsonb('security_baseline'),
   securityBaselineAt: timestamp('security_baseline_at', { withTimezone: true }),
+  // PDPA: whether it holds personal data, and when a person said so (never set by a scan)
+  personalData: personalDataEnum('personal_data'),
+  personalDataAt: timestamp('personal_data_at', { withTimezone: true }),
   baselineState: jsonb('baseline_state'),
   isInternetFacing: boolean('is_internet_facing').notNull().default(false),
   // Analyst-confirmed exposure. NULL = not confirmed, so scans keep inferring it.
@@ -814,3 +822,36 @@ export const sourceRecords = pgTable('source_records', {
   uniqueIndex('idx_source_records_external').on(t.integrationId, t.externalId),
   index('idx_source_records_asset').on(t.tenantId, t.assetId),
 ])
+
+// PDPA breach register (s.12B; Guideline on Data Breach Notification, para 14): every personal data breach,
+// notified or not, with the guideline's minimum contents. Kept at least 2 years from the later of the breach
+// and the notification (lib/breach.ts keepUntil), so it is its own table: closed alerts are deleted after 365
+// days, and the alert and asset links are only set null when those go.
+export const breachRegister = pgTable('breach_register', {
+  breachId: uuid('breach_id').primaryKey().default(newUuid()),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  eventId: uuid('event_id').references(() => events.eventId, { onDelete: 'set null' }),
+  assetId: uuid('asset_id').references(() => assets.assetId, { onDelete: 'set null' }),
+  title: varchar('title', { length: 200 }).notNull(),
+  awareAt: timestamp('aware_at', { withTimezone: true }).notNull(),     // G 14.1.1: when the controller became aware
+  occurredAt: timestamp('occurred_at', { withTimezone: true }),
+  rootCause: text('root_cause'),
+  dataTypes: text('data_types'),
+  sensitive: boolean('sensitive').notNull().default(false),
+  peopleAffected: integer('people_affected'),
+  recordsAffected: integer('records_affected'),
+  systemInvolved: text('system_involved'),
+  consequences: text('consequences'),                                    // G 14.1.2
+  chronology: text('chronology'),                                        // G 14.1.3
+  containment: text('containment'),                                      // G 14.1.4
+  // G 5.2 significant-harm criteria that apply (lib/breach.ts HARM_CRITERIA keys)
+  harmCriteria: jsonb('harm_criteria').notNull().default([]),
+  // G 14.1.5: notifications made, or why not
+  commissionerNotifiedAt: timestamp('commissioner_notified_at', { withTimezone: true }),
+  commissionerRef: varchar('commissioner_ref', { length: 100 }),
+  subjectsNotifiedAt: timestamp('subjects_notified_at', { withTimezone: true }),
+  noNoticeReason: text('no_notice_reason'),
+  createdBy: uuid('created_by').references(() => users.userId, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(now()),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(now()),
+}, (t) => [index('idx_breach_register_tenant').on(t.tenantId, t.awareAt)])

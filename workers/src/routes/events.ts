@@ -17,7 +17,7 @@ import { assignableUsers, canBeAssignedAlerts } from '../lib/accountRows'
 import { getDb, type DB } from '../db/client'
 import {
   events, assets, advisories, users, auditLogs, tenants,
-  assetRelationships, eventCtiIndicators, ctiIndicators, tiEvents, cveFindings,
+  assetRelationships, eventCtiIndicators, ctiIndicators, tiEvents, cveFindings, breachRegister,
 } from '../db/schema'
 import { buildBaseline, baselinePackagesKnown, extractPorts, type AssetBaseline } from '../services/drift'
 import { OPEN_STATUSES, CLOSED_STATUSES, isOpenEvent, type EventStatus } from '../lib/eventStatus'
@@ -542,13 +542,15 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
     const osInfo = (asset.osInfo ?? {}) as Record<string, unknown>
     const advisory = advisoryRows[0]
     // its tier, score and fix-time target, as the queue shows them (lib/priority.ts)
-    const [[rank], expected] = await Promise.all([
+    const [[rank], expected, [breach]] = await Promise.all([
       db.select({
         priority: priorityExpr, tier: tierExpr, rankScore: rankScoreExpr, dueAt: dueAtExpr, dueStatus: dueStatusExpr, slaHours: slaHoursExpr,
         effortKey: effortKeyExpr, effortHours: effortHoursExpr,
       }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(eq(events.eventId, event.eventId)).limit(1),
       // how long this kind of alert takes to resolve here (services/fixTime.ts), when enough are resolved
       expectedTimeToResolve(db, asset.tenantId, event.eventType),
+      // PDPA: the breach register entry made from this alert, if any (routes/breaches.ts)
+      db.select({ breachId: breachRegister.breachId }).from(breachRegister).where(eq(breachRegister.eventId, event.eventId)).limit(1),
     ])
     const open = event.status === 'open' || event.status === 'in_progress'
 
@@ -581,7 +583,9 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
       resolution_note:      event.resolutionNote,
       asset_hostname:       asset.hostname,
       asset_ip:             asset.ipAddress,
+      breach_id:            breach?.breachId ?? null,
       asset: {
+        personal_data:      asset.personalData,
         asset_id:           asset.assetId,
         hostname:           asset.hostname,
         ip_address:         asset.ipAddress,

@@ -17,6 +17,7 @@ import { weeklyView } from './weekly'
 import { compareWeeks, isoWeek } from '../lib/weekly'
 import { evaluateFramework } from '../lib/frameworks/measures'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
+import { PDPA } from '../lib/frameworks/pdpa'
 import { frameworkMeasures } from './frameworkMeasures'
 
 /** kv: KV_CACHE, for the RMiT section's sources line and last Monthly report (null: shown as unknown). */
@@ -156,5 +157,6 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
     security_baseline: securityBaseline,
     week_over_week:    weekOverWeek,
     rmit_org:          rmitMeasures ? evaluateFramework(RMIT_ORG, rmitMeasures, now) : null,
+    pdpa_org:          rmitMeasures ? evaluateFramework(PDPA, rmitMeasures, now) : null,
   }
 }

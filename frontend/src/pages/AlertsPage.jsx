@@ -8,6 +8,7 @@ import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
 import WhyAlert from '../components/common/WhyAlert'
+import BreachNotice from '../components/frameworks/BreachNotice'
 import WindowsCveList from '../components/common/WindowsCveList'
 import PackageCveList from '../components/common/PackageCveList'
 import {
@@ -793,6 +794,9 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
             </div>
 
             <WhyAlert event={e} />
+
+            {/* PDPA: a possible compromise may be a personal data breach (components/frameworks/BreachNotice.jsx) */}
+            <BreachNotice event={e} />
 
             {/* Next step */}
             {guide && (

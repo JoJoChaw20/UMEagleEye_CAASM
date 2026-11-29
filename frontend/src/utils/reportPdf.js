@@ -339,27 +339,31 @@ export function buildPdf(data, reportType) {
     y += 2
   }
 
-  // BNM RMiT at organisation level (workers/src/lib/frameworks/rmitOrg.ts, the Frameworks page): every row in
-  // the Monthly report, only those needing attention in the Executive briefing
-  const ro = data.rmit_org
-  if (ro && (reportType === 'monthly' || reportType === 'executive')) {
+  // The Frameworks page's tabs (workers/src/lib/frameworks/rmitOrg.ts, pdpa.ts): every row in the Monthly
+  // report, only those needing attention in the Executive briefing
+  const frameworkSection = (fw, heading, outsideNote) => {
+    if (!fw || (reportType !== 'monthly' && reportType !== 'executive')) return
     const STATUS_LABEL = { attention: 'Needs attention', partial: 'Partial evidence', ok: 'No open issues', info: 'Measured' }
     const STATUS_COLOR = { attention: C.amber, partial: C.muted, ok: C.green, info: C.muted }
-    const shown = reportType === 'executive' ? ro.rows.filter(r => r.status === 'attention') : ro.rows
-    font(8.5, 'bold', C.ink); ensure(24); doc.text('BNM RMiT at organisation level: what UMEagleEye shows for each requirement', M, y); y += 4
+    const shown = reportType === 'executive' ? fw.rows.filter(r => r.status === 'attention') : fw.rows
+    font(8.5, 'bold', C.ink); ensure(24); doc.text(heading, M, y); y += 4
     tiles([
-      { value: String(ro.counts.attention ?? 0), label: 'Need attention', color: ro.counts.attention ? C.amber : C.green },
-      { value: String(ro.counts.partial ?? 0), label: 'Partial evidence' },
-      { value: String(ro.counts.ok ?? 0), label: 'No open issues', color: C.green },
+      { value: String(fw.counts.attention ?? 0), label: 'Need attention', color: fw.counts.attention ? C.amber : C.green },
+      { value: String(fw.counts.partial ?? 0), label: 'Partial evidence' },
+      { value: String(fw.counts.ok ?? 0), label: 'No open issues', color: C.green },
     ], 15)
     table([
       { label: 'Requirement', w: 55, get: r => `${r.title} (${r.ref})`, bold: true, color: () => C.ink },
       { label: 'What UMEagleEye shows', w: 95, get: r => (r.detail ? `${r.figure}. ${r.detail}` : r.figure) },
       { label: 'Status', w: 30, get: r => STATUS_LABEL[r.status] ?? r.status, color: r => STATUS_COLOR[r.status] ?? C.body, bold: true },
     ], shown, { empty: 'No requirement needs attention.' })
-    paragraph(`Evidence from live data for the organisation's own assessment, not a compliance rating: there is no overall score. ${reportType === 'executive' ? 'The full list is in the Monthly report and on the Frameworks page. ' : ''}Outside UMEagleEye (governance, backup, third parties, incident drills, audits, training and others) is not shown. ${ro.issue}.`, 7.5, C.muted)
+    paragraph(`Evidence from live data for the organisation's own assessment, not a compliance rating: there is no overall score. ${reportType === 'executive' ? 'The full list is in the Monthly report and on the Frameworks page. ' : ''}${outsideNote} ${fw.issue}.`, 7.5, C.muted)
     y += 2
   }
+  frameworkSection(data.rmit_org, 'BNM RMiT at organisation level: what UMEagleEye shows for each requirement',
+    'Outside UMEagleEye (governance, backup, third parties, incident drills, audits, training and others) is not shown.')
+  frameworkSection(data.pdpa_org, 'PDPA 2010: what UMEagleEye shows for its security, breach and retention duties',
+    'Not legal advice. Outside UMEagleEye (consent and notices, access requests, staff register, backup, cross-border transfers and others) is not shown.')
 
   // ════ Appendix (weekly / monthly) ════
   if (reportType !== 'executive') {

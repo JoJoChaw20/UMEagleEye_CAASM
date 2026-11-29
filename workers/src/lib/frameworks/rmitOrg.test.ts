@@ -2,26 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { RMIT_ORG } from './rmitOrg'
 import { evaluateFramework, type Measures } from './measures'
-
-const NOW = new Date('2026-11-29T08:00:00Z')
-
-/** An organisation with nothing to flag: every judged row should be ok. */
-function clean(): Measures {
-  return {
-    generated_at: NOW.toISOString(),
-    assets: { total: 20, computers: 5, computers_with_agent: 5, my_assets: 12, my_assets_no_owner: 0 },
-    sources: { tools: 2, confirmed: 8, confirmed_percent: 40, listed_only: 3, not_seen: 0, not_in_register: 0, retired_active: 0 },
-    new_devices_open: 0,
-    baseline: { percent: 96.2, assessed: 5, at_target: 5, target: 95, weakest: { title: 'Passwords and sign-in', paras: '10.53', percent: 90 } },
-    vulns: { open_cve_alerts: 4, exploited_open: 0, unsupported_os: 0 },
-    fix: { overdue: 0, due_7d: 2, on_time_pct: 100, on_time_resolved: 6, time_to_resolve: [] },
-    sbom: { computers: 5, current: 5 },
-    networks: { active: 2, mapped_by_network_agent: 1, not_assessed: [] },
-    feeds: ['MyCERT', 'CISA KEV', 'ThreatFox'].map((source) => ({ source, ok: true, last_ok_at: '2026-11-28T22:10:00Z' })),
-    sightings: { open: 0, host_agents: 5, agents_on: 5 },
-    monthly_report: { last_at: '2026-11-01T00:05:00Z' },
-  }
-}
+import { NOW, cleanMeasures as clean } from './testMeasures'
 const rowOf = (m: Measures, id: string) => evaluateFramework(RMIT_ORG, m, NOW).rows.find((r) => r.id === id)!
 
 test('a clean organisation: judged rows ok, the blueprint partial, time to respond shown only', () => {
@@ -95,7 +76,7 @@ test('the edges: 36 hours and 31 days still count as current, the target itself 
 test('Partial where UMEagleEye lacks the evidence, never ok', () => {
   const m = clean()
   m.sources = { tools: 0, confirmed: 0, confirmed_percent: null, listed_only: 0, not_seen: 0, not_in_register: 0, retired_active: 0 }
-  m.baseline = { percent: null, assessed: 0, at_target: 0, target: 95, weakest: null }
+  m.baseline = { percent: null, assessed: 0, at_target: 0, target: 95, weakest: null, groups: {} }
   m.sightings = { open: 0, host_agents: 5, agents_on: 3 }
   m.sbom = { computers: 0, current: 0 }
   m.networks = { active: 0, mapped_by_network_agent: 0, not_assessed: [] }

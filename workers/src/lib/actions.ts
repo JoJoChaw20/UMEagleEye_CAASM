@@ -13,6 +13,7 @@ export const ACTION_KEYS = [
   'network.view', 'network.map.run', 'topology.edit', 'network.public_address.edit',
   'relationship.view', 'relationship.manage', 'relationship.delete',
   'report.view', 'report.download', 'report.generate', 'report.delete', 'report.snapshot',
+  'breach.view', 'breach.edit',
   'agent.view', 'agent.installer.download', 'agent.enrol', 'agent.rename', 'agent.configure',
   'agent.roles.assign', 'agent.sightings.enable', 'agent.key.rotate', 'agent.update', 'agent.remove',
   'settings.view', 'settings.scan_policy.edit', 'settings.agent_defaults.edit',
@@ -31,6 +32,7 @@ export const GROUPS = [
   { key: 'threat_intel', label: 'Threat intelligence' },
   { key: 'network', label: 'Network map and relationships' },
   { key: 'reports', label: 'Reports' },
+  { key: 'privacy', label: 'Data protection (PDPA)' },
   { key: 'agents', label: 'Agents' },
   { key: 'settings', label: 'Tenant settings' },
   { key: 'assistant', label: 'AI assistant' },
@@ -106,6 +108,9 @@ const ROWS: Row[] = [
   ['report.generate', 'reports', 'Generate reports', 'Allows the user to create new reports and upload report files.', 'medium', ['report.view']],
   ['report.delete', 'reports', 'Delete reports', 'Allows the user to permanently delete report files.', 'high', ['report.view']],
   ['report.snapshot', 'reports', 'Take posture snapshots', 'Allows the user to record the current security posture as a fixed point for later comparison.', 'medium', ['report.view']],
+
+  ['breach.view', 'privacy', 'View the breach register', "Allows the user to see the organisation's register of personal data breaches (PDPA): what happened, the people and data affected, and the notices to the Commissioner and to those affected.", 'medium', []],
+  ['breach.edit', 'privacy', 'Record breaches', 'Allows the user to add and update entries in the breach register, including the dates notices were sent. Entries are kept at least 2 years and cannot be deleted before then.', 'high', ['breach.view']],
 
   ['agent.view', 'agents', 'View agents', 'Allows the user to see agents, their status, roles and settings.', 'low', []],
   ['agent.installer.download', 'agents', 'Download agent installer', 'Allows the user to download the agent installer.', 'low', ['agent.view']],
@@ -204,7 +209,7 @@ const TENANT_ADMIN_NOT_GRANTED: readonly string[] = [
  */
 // Actions added to the catalog after migration 0036 ran: what 0036 granted stays as it was (it is
 // applied), so the reference below leaves these out. New actions are granted by a tenant superadmin.
-export const ADDED_AFTER_0036: readonly ActionKey[] = ['agent.update', 'network.public_address.edit']
+export const ADDED_AFTER_0036: readonly ActionKey[] = ['agent.update', 'network.public_address.edit', 'breach.view', 'breach.edit']
 /** The catalog as migration 0036 knew it. */
 export const ACTIONS_AT_0036: readonly ActionKey[] = ACTION_KEYS.filter((k) => !ADDED_AFTER_0036.includes(k))
 

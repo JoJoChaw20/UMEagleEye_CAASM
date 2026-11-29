@@ -12,6 +12,7 @@ import { buildReportData } from '../src/services/reportData'
 import { buildPdf } from '../../frontend/src/utils/reportPdf.js'
 import { evaluateFramework } from '../src/lib/frameworks/measures'
 import { RMIT_ORG } from '../src/lib/frameworks/rmitOrg'
+import { PDPA } from '../src/lib/frameworks/pdpa'
 import { frameworkMeasures } from '../src/services/frameworkMeasures'
 
 const [target, name = 'lab network', pdfOut] = process.argv.slice(2)
@@ -27,9 +28,11 @@ const t = tenant.tenant_id
 
 const m = await frameworkMeasures(null, db, t)
 console.log('measures', JSON.stringify(m, null, 1))
-const r = evaluateFramework(RMIT_ORG, m, new Date())
-console.log('counts', JSON.stringify(r.counts))
-for (const row of r.rows) console.log(`${row.status.padEnd(9)} ${row.id.padEnd(25)} ${row.figure}${row.detail ? `  [${row.detail}]` : ''}`)
+for (const f of [RMIT_ORG, PDPA]) {
+  const r = evaluateFramework(f, m, new Date())
+  console.log(`== ${f.title} counts`, JSON.stringify(r.counts))
+  for (const row of r.rows) console.log(`${row.status.padEnd(9)} ${row.id.padEnd(25)} ${row.figure}${row.detail ? `  [${row.detail}]` : ''}`)
+}
 
 // Independent counts (the Inventory gap filters, written out again here)
 const one = async (q: ReturnType<typeof sql>) => Number(((await db.execute(q)).rows[0] as { n: number }).n)
@@ -37,6 +40,7 @@ console.log('check: no_agent gap', await one(sql`SELECT count(*)::int n FROM ass
 console.log('check: owner gap in My Assets', await one(sql`SELECT count(*)::int n FROM assets WHERE tenant_id = ${t}::uuid AND in_my_assets AND NULLIF(btrim(owner), '') IS NULL`))
 console.log('check: open new-device alerts', await one(sql`SELECT count(*)::int n FROM events e JOIN assets a USING (asset_id) WHERE a.tenant_id = ${t}::uuid AND e.event_type = 'new_device' AND e.status IN ('open','in_progress')`))
 console.log('check: open sightings', await one(sql`SELECT count(*)::int n FROM events e JOIN assets a USING (asset_id) WHERE a.tenant_id = ${t}::uuid AND e.event_type = 'cti_match' AND e.details->>'match_kind' = 'sighting' AND e.status IN ('open','in_progress')`))
+console.log('check: open tier-1 (compromise) alerts', await one(sql`SELECT count(*)::int n FROM events e JOIN assets a USING (asset_id) WHERE a.tenant_id = ${t}::uuid AND e.status IN ('open','in_progress') AND e.event_type = 'cti_match' AND e.severity IN ('high','critical') AND COALESCE(e.details->>'match_kind','') <> 'watchlist'`))
 console.log('check: full scans in 90 days', JSON.stringify((await db.execute(sql`SELECT subnet, max(completed_at) last FROM scan_results WHERE tenant_id = ${t}::uuid AND scan_type = 'active' AND status = 'completed' AND started_at > now() - interval '90 days' GROUP BY subnet`)).rows))
 
 if (pdfOut) {

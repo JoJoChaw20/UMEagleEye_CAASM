@@ -38,7 +38,7 @@ const readSourceCheck = (sp) => (CHECK_KEYS.has(sp.get('source_check')) ? sp.get
 
 // Exact filters that other pages link to (dashboard panels, alert drawer). A link
 // with no `scope` searches both scopes, so its count matches the card it came from.
-const LINK_FILTER_KEYS = ['asset_id', 'gap', 'port', 'internet_facing', 'device_type']
+const LINK_FILTER_KEYS = ['asset_id', 'gap', 'port', 'internet_facing', 'device_type', 'personal_data']
 const GAP_LABELS = {
   new_7d:       'New devices this week',
   unidentified: 'Unidentified devices (no type, vendor or hostname)',
@@ -65,6 +65,8 @@ function readLinkFilter(sp) {
   if (params.port) parts.push(`${RISKY_PORTS[params.port] ? `${RISKY_PORTS[params.port]} ` : ''}port ${params.port} open`)
   if (params.internet_facing) parts.push('Internet-facing')
   if (params.device_type) parts.push(`Type: ${DEVICE_TYPE_META[params.device_type]?.label ?? params.device_type}`)
+  // PDPA (Frameworks page): assets a person marked as holding personal data
+  if (params.personal_data) parts.push(params.personal_data === 'sensitive' ? 'Holds sensitive personal data' : 'Holds personal data')
   return { params, label: parts.join(' · ') }
 }
 

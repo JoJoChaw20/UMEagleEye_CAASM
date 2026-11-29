@@ -8,6 +8,8 @@
  * an organisation is "compliant". Tested by rmitOrg.test.ts.
  */
 
+import type { DpoRecord } from '../breach'
+
 /** No open issues / Needs attention / UMEagleEye covers only part of it / measured, not judged */
 export type RowStatus = 'ok' | 'attention' | 'partial' | 'info'
 
@@ -21,6 +23,8 @@ export const ASSESSMENT_DAYS = 90
 export const ACTIVE_NETWORK_DAYS = 30
 /** RMiT App 5 C.3: a threat assessment report every month (made automatically on the 1st). */
 export const MONTHLY_REPORT_DAYS = 31
+/** A system holding personal data not seen this long: was it disposed of properly? */
+export const UNSEEN_DAYS = 30
 
 export interface Measures {
   generated_at: string
@@ -50,6 +54,32 @@ export interface Measures {
     at_target: number
     target: number
     weakest: { title: string; paras: string; percent: number } | null
+    /** % passed per RMiT group (lib/rmitMap.ts RmitGroup), null when none judged */
+    groups: Record<string, number | null>
+  }
+  /** PDPA: systems a person marked as holding personal data, and the breach register (lib/breach.ts) */
+  pdpa: {
+    marked: number
+    sensitive: number
+    /** not marked, and lib/personalData.ts finds a reason */
+    suggested: number
+    marked_assessed: number
+    marked_below_target: number
+    marked_exploited: number
+    marked_critical: number
+    marked_overdue: number
+    marked_internet_facing: number
+    marked_exposure_alerts: number
+    marked_retired_active: number
+    marked_unseen_30d: number
+    /** open tier-1 alerts (possible compromise), those on marked systems, and those not in the register */
+    compromise_open: number
+    compromise_on_marked: number
+    compromise_unassessed: number
+    breaches: number
+    breaches_open: number
+    breaches_overdue: number
+    dpo: DpoRecord | null
   }
   vulns: { open_cve_alerts: number; exploited_open: number; unsupported_os: number }
   fix: {

@@ -23,6 +23,7 @@ import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import { NetworkDeviceSection, NetworkLocationField } from '../components/assets/NetworkSections'
 import BaselineSection, { OpenScapSection } from '../components/assets/BaselineSection'
 import SourcesSection from '../components/assets/SourcesSection'
+import PersonalDataField from '../components/assets/PersonalDataField'
 import { BASELINE_PLATFORMS } from '../utils/osLabel'
 
 // How long a device has been up: "18 min", "5 h", "12 days".
@@ -495,6 +496,7 @@ export default function AssetDetailPage() {
               {asset.isInternetFacing ? 'Yes' : 'No'}
               {asset.internetFacingOverride != null && <span className="block text-[11px] text-dark-400">Confirmed by an analyst</span>}
             </Field>
+            <PersonalDataField key={asset.assetId} asset={asset} canEdit={canEditAsset} onSaved={() => setNotice('Personal data marking saved.')} />
             <Field label="First seen">{fmtDateTime(asset.createdAt)}</Field>
             <Field label="Last scanned">{asset.lastScanned ? fmtDateTime(asset.lastScanned) : 'Never'}</Field>
           </dl>

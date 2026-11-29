@@ -1,14 +1,18 @@
-// Frameworks: the organisation-level requirements of a framework (BNM RMiT now; the PDPA next) with the live
-// figure UMEagleEye holds for each, a status, and a link to the list behind it (backend routes/frameworks.ts,
-// lib/frameworks/*). Built like the Threat Intel and Integrations pages: summary tiles that filter, one filter
-// bar, one table, details in the side panel. No overall score: it shows evidence, never "compliant".
-import { useEffect, useMemo, useState } from 'react'
+// Frameworks: the organisation-level requirements of a framework (BNM RMiT, the PDPA) with the live figure
+// UMEagleEye holds for each, a status, and a link to the list behind it (backend routes/frameworks.ts,
+// lib/frameworks/*), plus the PDPA breach register (routes/breaches.ts). Built like the Threat Intel and
+// Integrations pages: summary tiles that filter, one filter bar, one table, details in the side panel. No overall
+// score: it shows evidence, never "compliant".
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, CheckCircle2, CircleDashed, Info, Landmark } from 'lucide-react'
 import client from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import { SidePanel, Spinner, StatTile, Tabs, ago } from '../components/common/PageParts'
 import { EmptyState, FilterBar, FilterChip, ListTotal } from '../components/common/ListParts'
 import { Badge } from '../components/threatintel/tiParts'
+import { DpoRecord, PersonalDataReview } from '../components/frameworks/PdpaPanels'
+import BreachRegister from '../components/frameworks/BreachRegister'
 
 const STATUS = {
   attention: { label: 'Needs attention', icon: AlertTriangle, cls: 'border-amber-500/40 bg-amber-500/10 text-amber-300' },
@@ -23,10 +27,18 @@ function StatusBadge({ status }) {
   return <Badge cls={s.cls}><s.icon className="mr-1 h-3 w-3" />{s.label}</Badge>
 }
 
-function RowPanel({ row, onClose }) {
+function RowPanel({ row, onClose, onChanged }) {
+  const { user, can } = useAuth()
+  // the PDPA rows that are worked on here rather than on another page
+  const extra = row.id === 'personal_data_systems'
+    ? { title: 'Systems to review', body: <PersonalDataReview canEdit={can('asset.edit')} onChanged={onChanged} /> }
+    : row.id === 'dpo'
+      ? { title: 'The DPO record', body: <DpoRecord canEdit={user?.role === 'tenant_superadmin'} onSaved={onChanged} /> }
+      : null
+  const selfLink = row.link.startsWith('/frameworks?framework=pdpa')
   return (
     <SidePanel title={row.title} subtitle={row.ref} onClose={onClose}
-      footer={<Link to={row.link} className="btn-primary inline-flex items-center gap-2 text-sm">Open the list<ArrowRight className="h-4 w-4" /></Link>}>
+      footer={!selfLink && <Link to={row.link} className="btn-primary inline-flex items-center gap-2 text-sm">Open the list<ArrowRight className="h-4 w-4" /></Link>}>
       <div className="space-y-5 text-sm">
         <div><StatusBadge status={row.status} /></div>
         <section>
@@ -42,33 +54,48 @@ function RowPanel({ row, onClose }) {
           <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-dark-400">How the status is decided</h3>
           <p className="text-dark-300">{row.rule}</p>
         </section>
+        {extra && (
+          <section className="border-t border-dark-700 pt-4">
+            <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-dark-400">{extra.title}</h3>
+            {extra.body}
+          </section>
+        )}
       </div>
     </SidePanel>
   )
 }
 
+const BREACHES = { id: 'breaches', title: 'Breach register' }
+
 export default function FrameworksPage() {
   const navigate = useNavigate()
+  const { can } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [frameworks, setFrameworks] = useState([])
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const [openId, setOpenId] = useState(null)
+  const [reloads, setReloads] = useState(0)
   const active = searchParams.get('framework') || frameworks[0]?.id || 'rmit'
+  const tabs = can('breach.view') ? [...frameworks, BREACHES] : frameworks
+  const reload = useCallback(() => setReloads((n) => n + 1), [])
 
   useEffect(() => {
     client.get('/frameworks').then(({ data: d }) => setFrameworks(d.frameworks ?? [])).catch(() => setFrameworks([{ id: 'rmit', title: 'BNM RMiT' }]))
   }, [])
 
+  useEffect(() => { setStatus(''); setOpenId(null) }, [active])
   useEffect(() => {
+    if (active === BREACHES.id) return undefined
     let live = true
-    setData(null); setError(''); setStatus(''); setOpenId(null)
+    setError('')
+    if (!reloads) setData(null)
     client.get(`/frameworks/${active}`)
       .then(({ data: d }) => { if (live) setData(d) })
       .catch((err) => { if (live) setError(err?.response?.data?.detail || 'Could not load the figures') })
     return () => { live = false }
-  }, [active])
+  }, [active, reloads])
 
   const rows = useMemo(() => {
     const all = data?.rows ?? []
@@ -87,14 +114,17 @@ export default function FrameworksPage() {
         </p>
       </div>
 
-      {frameworks.length > 1 && (
+      {tabs.length > 1 && (
         <Tabs label="Framework" active={active} onChange={(id) => setSearchParams({ framework: id })}
-          tabs={frameworks.map((f) => ({ id: f.id, label: f.title }))} />
+          tabs={tabs.map((f) => ({ id: f.id, label: f.title }))} />
       )}
 
-      {error ? (
+      {active === BREACHES.id ? (
+        can('breach.view') ? <BreachRegister canEdit={can('breach.edit')} onChanged={reload} />
+          : <div className="glass-card"><EmptyState icon={Landmark} title="No access to the breach register">Ask your Tenant Superadmin for the View the breach register action.</EmptyState></div>
+      ) : error ? (
         <div className="glass-card"><EmptyState icon={Landmark} title="Could not load the figures">{error}</EmptyState></div>
-      ) : !data ? <Spinner className="py-20" /> : (
+      ) : !data || data.framework !== active ? <Spinner className="py-20" /> : (
         <>
           <p className="max-w-3xl text-sm text-dark-300">{data.intro}</p>
 
@@ -167,7 +197,7 @@ export default function FrameworksPage() {
         </>
       )}
 
-      {open && <RowPanel row={open} onClose={() => setOpenId(null)} />}
+      {open && active !== BREACHES.id && <RowPanel row={open} onClose={() => setOpenId(null)} onChanged={reload} />}
     </div>
   )
 }

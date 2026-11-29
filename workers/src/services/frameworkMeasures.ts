@@ -9,16 +9,20 @@
 
 import { and, eq, gte, isNull, notInArray, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { agents, assets, events, scanResults } from '../db/schema'
+import { agents, assets, breachRegister, events, scanResults, tenants } from '../db/schema'
 import { isOpenEvent } from '../lib/eventStatus'
 import { KEV_ALERT } from '../lib/alertSignals'
 import { DEFAULT_TARGET } from '../lib/baseline'
 import { buildNetworks } from '../lib/discoveryNetworks'
 import { computerState } from '../lib/sbomCoverage'
-import { ACTIVE_NETWORK_DAYS, ASSESSMENT_DAYS, type Measures } from '../lib/frameworks/measures'
+import { dueAtExpr, tierExpr } from '../lib/priority'
+import { breachDeadlines, readDpo } from '../lib/breach'
+import { personalDataReasons, portsOf } from '../lib/personalData'
+import { lastSeenOf, seenWithin } from '../lib/sourceChecks'
+import { ACTIVE_NETWORK_DAYS, ASSESSMENT_DAYS, UNSEEN_DAYS, type Measures } from '../lib/frameworks/measures'
 import { fixTimeSummary } from './fixTime'
 import { baselineSummary, tenantTarget } from './securityBaseline'
-import { sourceSummary } from './sourceChecks'
+import { sourceCheckSql, sourceSummary } from './sourceChecks'
 import { ACTIVE_FEEDS, LAST_INGEST_KEY, type LastIngest } from './cti'
 import { policyOf, tenantPolicies } from './agentPolicy'
 
@@ -113,6 +117,7 @@ async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefin
   const agentsOn = hostAgents.filter((a) => policyOf(a, policies.get(a.tenantId ?? '') ?? null).effective.sightings === true).length
 
   const weakest = baseline.by_group.filter((g) => g.percent != null).sort((x, y) => x.percent! - y.percent!)[0]
+  const pdpa = await gatherPdpa(db, tenantId, now, target, sources.integrations > 0)
 
   return {
     generated_at: now.toISOString(),
@@ -139,7 +144,9 @@ async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefin
       at_target: baseline.at_target,
       target,
       weakest: weakest ? { title: weakest.title, paras: weakest.paras, percent: weakest.percent! } : null,
+      groups: Object.fromEntries(baseline.by_group.map((g) => [g.group, g.percent])),
     },
+    pdpa,
     vulns: { open_cve_alerts: alertRow?.cve ?? 0, exploited_open: alertRow?.exploited ?? 0, unsupported_os: assetRow?.unsupportedOs ?? 0 },
     fix: {
       overdue: fix.overdue.count,
@@ -159,6 +166,68 @@ async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefin
     })),
     sightings: { open: alertRow?.sightings ?? 0, host_agents: hostAgents.length, agents_on: agentsOn },
     monthly_report: { last_at: monthlyAt },
+  }
+}
+
+/** An asset a person marked as holding personal data (assets.personal_data, lib/personalData.ts). */
+export const MARKED_PERSONAL = sql`"assets"."personal_data" IN ('personal', 'sensitive')`
+
+/** The PDPA figures: marked systems and their alerts, possible compromises, the breach register, the DPO. */
+async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, target: number, tools: boolean): Promise<Measures['pdpa']> {
+  const inTenant = tenantId ? eq(assets.tenantId, tenantId) : undefined
+  const tier1 = sql`${tierExpr} = 1`
+  const [assetRows, [alertRow], breaches, dpoRows] = await Promise.all([
+    db.select({
+      hostname: assets.hostname, deviceType: assets.deviceType, vendor: assets.hardwareVendor,
+      ports: sql<unknown>`${assets.osInfo}->'ports'`, personalData: assets.personalData,
+      internetFacing: assets.isInternetFacing, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt,
+      baselinePercent: assets.securityBaselinePercent,
+      retiredActive: tools ? sql<boolean>`(${sourceCheckSql('retired_active')})` : sql<boolean>`false`,
+    }).from(assets).where(inTenant),
+    db.select({
+      exploited: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${KEV_ALERT})::int`,
+      critical: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${events.severity} = 'critical')::int`,
+      overdue: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and now() > ${dueAtExpr})::int`,
+      exposure: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${events.eventType} = 'exposure')::int`,
+      compromise: sql<number>`count(*) filter (where ${tier1})::int`,
+      compromiseMarked: sql<number>`count(*) filter (where ${tier1} and ${MARKED_PERSONAL})::int`,
+      unassessed: sql<number>`count(*) filter (where ${tier1} and not exists (
+        select 1 from breach_register b where b.event_id = ${events.eventId}))::int`,
+    }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(inTenant, isOpenEvent())),
+    db.select({
+      awareAt: breachRegister.awareAt, occurredAt: breachRegister.occurredAt, sensitive: breachRegister.sensitive,
+      peopleAffected: breachRegister.peopleAffected, harmCriteria: breachRegister.harmCriteria,
+      commissionerNotifiedAt: breachRegister.commissionerNotifiedAt, subjectsNotifiedAt: breachRegister.subjectsNotifiedAt,
+      noNoticeReason: breachRegister.noNoticeReason,
+    }).from(breachRegister).where(tenantId ? eq(breachRegister.tenantId, tenantId) : undefined),
+    tenantId ? db.select({ dpo: tenants.dpo }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1) : Promise.resolve([]),
+  ])
+
+  const marked = assetRows.filter((a) => a.personalData === 'personal' || a.personalData === 'sensitive')
+  const assessed = marked.filter((a) => a.baselinePercent != null)
+  const deadlines = breaches.map((b) => breachDeadlines({ ...b, harmCriteria: Array.isArray(b.harmCriteria) ? b.harmCriteria as string[] : [] }, now))
+  return {
+    marked: marked.length,
+    sensitive: marked.filter((a) => a.personalData === 'sensitive').length,
+    suggested: assetRows.filter((a) => a.personalData == null && personalDataReasons({
+      hostname: a.hostname, deviceType: a.deviceType, vendor: a.vendor, ports: portsOf(a.ports),
+    }).length > 0).length,
+    marked_assessed: assessed.length,
+    marked_below_target: assessed.filter((a) => Number(a.baselinePercent) < target).length,
+    marked_exploited: alertRow?.exploited ?? 0,
+    marked_critical: alertRow?.critical ?? 0,
+    marked_overdue: alertRow?.overdue ?? 0,
+    marked_internet_facing: marked.filter((a) => a.internetFacing).length,
+    marked_exposure_alerts: alertRow?.exposure ?? 0,
+    marked_retired_active: marked.filter((a) => a.retiredActive).length,
+    marked_unseen_30d: marked.filter((a) => !seenWithin(lastSeenOf(a.lastScanned, a.inventoryAt), UNSEEN_DAYS, now)).length,
+    compromise_open: alertRow?.compromise ?? 0,
+    compromise_on_marked: alertRow?.compromiseMarked ?? 0,
+    compromise_unassessed: alertRow?.unassessed ?? 0,
+    breaches: breaches.length,
+    breaches_open: deadlines.filter((d) => d.open).length,
+    breaches_overdue: deadlines.filter((d) => d.overdue).length,
+    dpo: readDpo(dpoRows[0]?.dpo),
   }
 }
 
@@ -187,5 +256,7 @@ async function lastMonthlyReport(kv: KVNamespace, tenantId: string | undefined):
   }
 }
 
-/** Forget a tenant's cached figures (tests). */
-export function clearFrameworkCache() { cache.clear() }
+/** Forget cached figures: one tenant's after a change it made (a marking, the DPO record, the register), or all. */
+export function clearFrameworkCache(tenantId?: string) {
+  if (tenantId) { cache.delete(tenantId); cache.delete('all') } else cache.clear()
+}

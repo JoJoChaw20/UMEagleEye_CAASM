@@ -15,6 +15,8 @@ import { ACTIVE_MODEL, agentRoleOf, rescoreAssets, scoreAsset, scoreDetail, scor
 import { postureColumns } from '../lib/endpointPosture'
 import { baselineColumns, evaluateBaseline } from '../lib/baseline'
 import { tenantTarget } from '../services/securityBaseline'
+import { PERSONAL_DATA_VALUES, personalDataReasons } from '../lib/personalData'
+import { clearFrameworkCache } from '../services/frameworkMeasures'
 import { automaticDeviceType } from '../lib/deviceClassify'
 import { planScanLogPurge } from '../lib/scanLog'
 import type { DeviceTypeHint } from '../lib/deviceHints'
@@ -252,6 +254,11 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
         THEN ${assets.securityBaselinePercent} < (SELECT t.security_baseline_target FROM tenants t WHERE t.tenant_id = "assets"."tenant_id")
         ELSE ${assets.postureChecks} @> '[{"state":"bad"}]'::jsonb END`)
     }
+
+    // PDPA: assets a person marked as holding personal data (the Frameworks page's PDPA rows link here)
+    const personalDataParam = c.req.query('personal_data')
+    if (personalDataParam === 'marked') conditions.push(inArray(assets.personalData, ['personal', 'sensitive']))
+    else if (personalDataParam === 'sensitive') conditions.push(eq(assets.personalData, 'sensitive'))
 
     // Cross-checks with connected tools (services/sourceChecks.ts): the same SQL as the dashboard counts.
     const sourceCheck = c.req.query('source_check')
@@ -661,7 +668,14 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
     const baseline = evaluateBaseline(asset.endpointInventory)
     const baselineTarget = baseline && asset.tenantId ? await tenantTarget(db, asset.tenantId) : null
     // The RMiT groups go with it so the card can group and title the checks (lib/rmitMap.ts)
-    return c.json({ ...asset, agents_here: agentsHere, baseline: baseline && { ...baseline, target: baselineTarget, rmit: { issue: RMIT_ISSUE, groups: RMIT_GROUPS } } })
+    // PDPA: why UMEagleEye thinks it may hold personal data (lib/personalData.ts), for the person who marks it
+    const personalDataReasonsHere = personalDataReasons({
+      hostname: asset.hostname, deviceType: asset.deviceType, vendor: asset.hardwareVendor, ports: extractPorts(asset.osInfo as Record<string, unknown>),
+    })
+    return c.json({
+      ...asset, agents_here: agentsHere, personal_data_reasons: personalDataReasonsHere,
+      baseline: baseline && { ...baseline, target: baselineTarget, rmit: { issue: RMIT_ISSUE, groups: RMIT_GROUPS } },
+    })
   } catch (err) {
     console.error('assets GET /:assetId error:', err)
     return c.json({ detail: 'Failed to fetch asset' }, 500)
@@ -691,6 +705,31 @@ app.get('/:assetId/software', authMiddleware, requireAction('asset.view'), async
   } catch (err) {
     console.error('assets GET /:assetId/software error:', err)
     return c.json({ detail: 'Failed to fetch software' }, 500)
+  }
+})
+
+// ── PUT /:assetId/personal-data — whether it holds personal data (PDPA), as a person decides ──
+// value: none | personal | sensitive, or null to unmark. Audited; never set by a scan (lib/personalData.ts
+// only suggests). The Frameworks page's PDPA rows count the marked assets.
+app.put('/:assetId/personal-data', authMiddleware, requireAction('asset.edit'),
+  zValidator('json', z.object({ value: z.enum(PERSONAL_DATA_VALUES).nullable() })), async (c) => {
+  try {
+    const user = c.get('user')
+    const db = getDb(c.env.DATABASE_URL)
+    const { assetId } = c.req.param()
+    if (!z.string().uuid().safeParse(assetId).success) return c.json({ detail: 'Invalid asset id' }, 400)
+    const { value } = c.req.valid('json')
+    const [asset] = await db.select({ tenantId: assets.tenantId, personalData: assets.personalData }).from(assets).where(eq(assets.assetId, assetId)).limit(1)
+    if (!asset || (user.role !== 'superadmin' && asset.tenantId !== user.tenantId)) return c.json({ detail: 'Asset not found' }, 404)
+    const at = new Date()
+    await db.update(assets).set({ personalData: value, personalDataAt: value == null ? null : at }).where(eq(assets.assetId, assetId))
+    await audit(db, c, { userId: user.userId, tenantId: asset.tenantId, actionType: 'asset.personal_data', targetEntity: assetId,
+      previousState: { personal_data: asset.personalData }, newState: { personal_data: value } })
+    if (asset.tenantId) clearFrameworkCache(asset.tenantId)
+    return c.json({ asset_id: assetId, personal_data: value, personal_data_at: value == null ? null : at.toISOString() })
+  } catch (err) {
+    console.error('assets PUT /:assetId/personal-data error:', err)
+    return c.json({ detail: 'Failed to save' }, 500)
   }
 })
 

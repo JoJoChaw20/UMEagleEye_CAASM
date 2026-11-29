@@ -104,6 +104,17 @@ No migration. Effort: about 1.5-2 sessions.
 
 ## Build 3: the PDPA tab
 
+**BUILT, on staging 29 Nov 2026** (Worker e0f9b47d; migration 0050 applied to staging only):
+`lib/frameworks/pdpa.ts` (11 rows, 9 outside items), `lib/breach.ts` (criteria, deadlines, retention, DPO record),
+`lib/personalData.ts` (suggestions), all with tests; `routes/breaches.ts` (list, prefill from an alert, add,
+update, CSV export, delete only after retention; audited); `routes/frameworks.ts` PDPA tab, `/pdpa/systems`,
+`/pdpa/dpo`; `PUT /assets/:id/personal-data` (audited) and the `personal_data` Inventory filter; actions
+`breach.view` and `breach.edit` (group "Data protection (PDPA)", not in any preset: granted by the Tenant
+Superadmin); alert detail carries the asset's marking and its register entry; PDPA section in the Monthly and
+Executive PDFs. Frontend: Frameworks tabs BNM RMiT / PDPA / Breach register, the review list and DPO record in
+their rows' side panels, the asset page's Personal data field, the 72-hour notice on possible-compromise alerts.
+Probe on the staging lab: 2 suggestions, 2 open possible compromises (matches an independent count), no DPO.
+
 ### What the PDPA asks (sources: Act 709; Amendment Act 2024; PDP Standard 2015; Commissioner's guidelines 2025)
 
 *Checked against the official texts (29 Nov): Act 709 reprint as at 15 September 2026 (English and BM, pdp.gov.my,
