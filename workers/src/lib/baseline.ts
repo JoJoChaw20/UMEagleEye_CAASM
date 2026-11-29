@@ -1,6 +1,8 @@
 /**
- * Security baseline: 30 checks per operating system, in the same eight areas, after the CIS
- * Benchmarks (Level 1: Windows 11 Enterprise, Ubuntu / Red Hat family). The agent reports raw
+ * Security baseline, aligned with BNM RMiT: 30 checks per operating system, in the same eight areas.
+ * Three layers (docs/plans/2026-11-28-rmit-baseline.md): RMiT says what must be controlled (each check's
+ * group and paragraphs, lib/rmitMap.ts), the CIS Benchmarks give the setting each check tests (Level 1:
+ * Windows 11 Enterprise, Ubuntu / Red Hat family, macOS), and this module gives the score. The agent reports raw
  * facts (inventory.baseline, plus the security and patches sections it already sends); this
  * module decides pass or fail, so a rule can be corrected without an agent release.
  * Plan: docs/plans/2026-11-23-security-baseline.md.
@@ -14,6 +16,8 @@
  * added once checked against the benchmark documents. UMEagleEye does not claim CIS certification.
  * Pure; tested by baseline.test.ts with facts recorded on the lab machines.
  */
+
+import { rmitOf, type RmitGroup, type RmitRef } from './rmitMap'
 
 export const BASELINE_MODEL = 1
 export const CHECKS_PER_OS = 30
@@ -38,8 +42,12 @@ export interface BaselineCheck {
   /** What the agent found, in words (null when not reported). */
   found: string | null
   state: BaselineState
+  /** The CIS recommendation the setting comes from (shown as "Setting from") */
   cis: string
   fix: string
+  /** The RMiT requirement this check is evidence for (lib/rmitMap.ts), added when evaluated, never stored */
+  group: RmitGroup
+  rmit: RmitRef[]
 }
 export interface BaselineResult {
   model: number
@@ -765,7 +773,8 @@ export function evaluateBaseline(inventory: unknown, now: Date = new Date()): Ba
   const checks = RULES[os].map((r): BaselineCheck => {
     let verdict: Verdict
     try { verdict = r.judge(ctx) } catch { verdict = ['unknown', null] }
-    return { id: r.id, area: r.area, label: r.label, expected: r.expected, found: verdict[1], state: verdict[0], cis: r.cis, fix: r.fix }
+    const rm = rmitOf(r.id)
+    return { id: r.id, area: r.area, label: r.label, expected: r.expected, found: verdict[1], state: verdict[0], cis: r.cis, fix: r.fix, group: rm.group, rmit: rm.refs }
   })
   const passed = checks.filter(c => c.state === 'pass').length
   const failed = checks.filter(c => c.state === 'fail').length

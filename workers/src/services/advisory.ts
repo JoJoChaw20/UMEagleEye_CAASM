@@ -12,6 +12,7 @@ import { CLOSED_STATUSES, OPEN_STATUSES } from '../lib/eventStatus'
 import { insertAdvisoryIfNoneSql, liveAdvisoryOf } from '../lib/advisoryScope'
 import { extractPorts } from './drift'
 import { cweList } from '../lib/cwe'
+import { refText, rmitOf } from '../lib/rmitMap'
 import { enrichCve } from '../lib/advisoryEnrich'
 import {
   sanitizeText, commandsFor, urgencyFor, buildSources, ruleBasedDraft, parseAiDraftWithReason, cveIdsIn,
@@ -246,11 +247,12 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
     const title = d.kb_title ?? d.kbTitle
     if (title != null) other.kbTitle = sanitizeText(title, 160)
   }
-  // Below the security baseline: the score and the checks that failed, with what was found
+  // Below the security baseline (aligned with BNM RMiT): the score and the checks that failed, each with
+  // the RMiT paragraph it is evidence for (lib/rmitMap.ts) and what was found
   if (event.eventType === 'security_baseline') {
-    other.baseline = sanitizeText(`${d.percent ?? '?'}% of checks passed, target ${d.target ?? '?'}% (${d.os ?? ''})`, 80)
+    other.baseline = sanitizeText(`${d.percent ?? '?'}% of checks passed, target ${d.target ?? '?'}% (${d.os ?? ''}); checks aligned with BNM RMiT, settings from the CIS Benchmarks`, 160)
     const failed = (Array.isArray(d.failed_checks) ? d.failed_checks as Array<Record<string, unknown>> : [])
-      .map(f => `${f.label}${f.found ? ` (found: ${f.found})` : ''}`)
+      .map(f => `${f.label} [${rmitOf(String(f.id)).refs.map(refText).join(', ')}]${f.found ? ` (found: ${f.found})` : ''}`)
     if (failed.length) other.failed_checks = sanitizeText(failed.slice(0, 12).join('; '), 900)
   }
   // Retired but active: what the asset register says about the device

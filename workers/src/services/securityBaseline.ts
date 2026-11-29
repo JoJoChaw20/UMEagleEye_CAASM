@@ -4,8 +4,9 @@ import { assets, events, tenants } from '../db/schema'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { baselineColumns, DEFAULT_TARGET, planBaselineAlert, type StoredBaseline } from '../lib/baseline'
 import { sameJson } from '../lib/rescore'
+import { RMIT_GROUPS, rmitOf, type RmitGroup } from '../lib/rmitMap'
 
-// Security baseline (lib/baseline.ts): the score is stored on each computer from its inventory
+// Security baseline (lib/baseline.ts), aligned with BNM RMiT (lib/rmitMap.ts): the score is stored on each computer from its inventory
 // (routes/agents.ts), and one security_baseline alert is kept per computer under its tenant's target.
 // The alerts follow the stored scores: after an inventory (that computer), after the target changes
 // (the whole tenant), and nightly (refreshTenantBaselines: "OS still supported" depends on the date,
@@ -78,6 +79,8 @@ export interface BaselineSummary {
   /** All passed checks / all judged checks of the assessed computers (one bad server is not averaged away). */
   percent: number | null
   by_os: Record<string, { assessed: number; at_target: number; percent: number | null }>
+  /** Per RMiT requirement (lib/rmitMap.ts), across the assessed computers: passed / judged checks, in group order */
+  by_group: { group: RmitGroup; title: string; paras: string; passed: number; judged: number; percent: number | null }[]
   lowest: { asset_id: string; hostname: string | null; os: string; percent: number; target: number }[]
 }
 
@@ -98,6 +101,21 @@ export async function baselineSummary(db: DB, tenantId: string | undefined): Pro
       percent: pct(mine.reduce((n, r) => n + r.b.passed, 0), mine.reduce((n, r) => n + r.b.judged, 0)),
     }
   }
+  // The stored results keep {id, state} per check; the group comes from the map, so a mapping change applies at once
+  const groups = new Map<RmitGroup, { passed: number; judged: number }>()
+  for (const r of scored) {
+    for (const c of r.b.checks ?? []) {
+      if (c.state !== 'pass' && c.state !== 'fail') continue
+      const g = groups.get(rmitOf(c.id).group) ?? { passed: 0, judged: 0 }
+      g.judged++
+      if (c.state === 'pass') g.passed++
+      groups.set(rmitOf(c.id).group, g)
+    }
+  }
+  const byGroup = (Object.keys(RMIT_GROUPS) as RmitGroup[]).filter(g => groups.has(g)).map(g => ({
+    group: g, title: RMIT_GROUPS[g].title, paras: RMIT_GROUPS[g].paras,
+    passed: groups.get(g)!.passed, judged: groups.get(g)!.judged, percent: pct(groups.get(g)!.passed, groups.get(g)!.judged),
+  }))
   return {
     target: tenantId ? rows[0]?.target ?? await tenantTarget(db, tenantId) : null,
     computers: rows.length,
@@ -105,6 +123,7 @@ export async function baselineSummary(db: DB, tenantId: string | undefined): Pro
     at_target: scored.filter(r => r.b.percent! >= r.target).length,
     percent: pct(scored.reduce((n, r) => n + r.b.passed, 0), scored.reduce((n, r) => n + r.b.judged, 0)),
     by_os: byOs,
+    by_group: byGroup,
     lowest: scored.sort((a, b) => a.b.percent! - b.b.percent!).slice(0, 5)
       .map(r => ({ asset_id: r.assetId, hostname: r.hostname, os: r.b.os, percent: r.b.percent!, target: r.target })),
   }

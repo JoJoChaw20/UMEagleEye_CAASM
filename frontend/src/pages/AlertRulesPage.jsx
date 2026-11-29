@@ -22,7 +22,7 @@ const SOURCE = {
   cti_sighting: { from: 'The computer\'s agent: its DNS look-ups, connections and running programs against the threat list, on the computer', work: 'Investigate: 4 h' },
   exposure: { from: 'Active scans: what a port answers (Telnet, a database without a password, RDP, TLS…)', work: 'Fix the setting or close the port: 30 min' },
   port_opened: { from: 'Scans and the drift audit: a port not in the device\'s baseline', work: 'Risky port 30 min; other ports reviewed: 15 min' },
-  security_baseline: { from: 'The computer\'s agent: its security settings, judged against the target set below', work: 'Harden the computer\'s settings: 2 h' },
+  security_baseline: { from: 'The computer\'s agent: its security settings, checked against the baseline aligned with BNM RMiT (settings from the CIS Benchmarks) and the target set below', work: 'Harden the computer\'s settings: 2 h' },
   config_change: { from: 'The drift audit (every 6 hours and after scans): against the device\'s baseline', work: 'Review: 15 min' },
   version_downgrade: { from: 'The drift audit', work: 'Review: 15 min' },
   new_device: { from: 'Scans and passive listening: a device seen for the first time', work: 'Review: 15 min' },

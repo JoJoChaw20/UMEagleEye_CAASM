@@ -29,6 +29,7 @@ import { buildBaseline, buildManualBaseline, extractPorts, extractOsVersion, mer
 import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from '../services/agentPolicy'
 import { SOURCE_CHECKS, type SourceCheck } from '../lib/sourceChecks'
+import { RMIT_GROUPS, RMIT_ISSUE } from '../lib/rmitMap'
 import { sourceCheckSql, sourceChips } from '../services/sourceChecks'
 
 const app = new Hono<{ Bindings: Env }>()
@@ -659,7 +660,8 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
       .from(agents).where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt)))
     const baseline = evaluateBaseline(asset.endpointInventory)
     const baselineTarget = baseline && asset.tenantId ? await tenantTarget(db, asset.tenantId) : null
-    return c.json({ ...asset, agents_here: agentsHere, baseline: baseline && { ...baseline, target: baselineTarget } })
+    // The RMiT groups go with it so the card can group and title the checks (lib/rmitMap.ts)
+    return c.json({ ...asset, agents_here: agentsHere, baseline: baseline && { ...baseline, target: baselineTarget, rmit: { issue: RMIT_ISSUE, groups: RMIT_GROUPS } } })
   } catch (err) {
     console.error('assets GET /:assetId error:', err)
     return c.json({ detail: 'Failed to fetch asset' }, 500)

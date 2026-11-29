@@ -308,10 +308,10 @@ export function buildPdf(data, reportType) {
   ], 15)
   paragraph('Printers, routers, IoT and phones are discovered and watched for changes but cannot be CVE-checked; only computers running the agent are.', 8, C.muted)
   y += 2
-  // Security baseline (workers/src/services/securityBaseline.ts): 30 CIS-based checks per computer
+  // Security baseline (workers/src/services/securityBaseline.ts): checks aligned with BNM RMiT, settings from CIS
   const sb = data.security_baseline
   if (sb && sb.computers > 0) {
-    font(8.5, 'bold', C.ink); ensure(24); doc.text('Security baseline: computers\' settings against 30 CIS-based checks', M, y); y += 4
+    font(8.5, 'bold', C.ink); ensure(24); doc.text('Security baseline (aligned with BNM RMiT): computers\' settings against 30 checks', M, y); y += 4
     const tone = (p, t) => (p == null || t == null ? C.ink : p >= t ? C.green : p >= 80 ? C.amber : C.red)
     tiles([
       { value: sb.percent == null ? '-' : `${sb.percent}%`, label: `Checks passed across scored computers${sb.target != null ? ` (target ${sb.target}%)` : ''}`, color: tone(sb.percent, sb.target) },
@@ -326,7 +326,16 @@ export function buildPdf(data, reportType) {
         { label: 'Target', w: 30, align: 'right', get: r => `${r.target}%` },
       ], sb.lowest)
     }
-    paragraph('The same number of checks for Windows, Linux and macOS, in the same eight areas. Checks an agent could not read are left out, never counted as passed; a computer with too few readable checks is not scored. Each computer\'s failed checks and how to fix them are on its asset page.', 7.5, C.muted)
+    // Per RMiT requirement, weakest first: which requirement the organisation meets least
+    if ((sb.by_group ?? []).length) {
+      table([
+        { label: 'RMiT requirement', w: 80, get: r => r.title, bold: true, color: () => C.ink },
+        { label: 'RMiT paragraphs', w: 50, get: r => r.paras },
+        { label: 'Checks passed', w: 30, align: 'right', get: r => (r.percent == null ? '-' : `${r.percent}%`), color: r => tone(r.percent, sb.target), bold: true },
+        { label: 'Of', w: 20, align: 'right', get: r => `${r.passed} / ${r.judged}` },
+      ], [...sb.by_group].sort((a, b) => (a.percent ?? 101) - (b.percent ?? 101)))
+    }
+    paragraph('Each check is mapped to the BNM RMiT (Risk Management in Technology) requirement it supports; the settings come from the CIS Benchmarks (Level 1) and the percentage is UMEagleEye\'s (checks passed of those judged), not a measure of RMiT compliance. RMiT binds BNM-regulated financial institutions and is used here as the reference framework. The same number of checks for Windows, Linux and macOS; checks an agent could not read are left out, never counted as passed. Each computer\'s failed checks and how to fix them are on its asset page.', 7.5, C.muted)
     y += 2
   }
 

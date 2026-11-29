@@ -88,9 +88,9 @@ export function extractAsset(r: Row): GraphDelta {
     r.mac_address ? `MAC ${r.mac_address}.` : '',
     os ? `Operating system: ${os}.` : 'Operating system unknown.',
     `Criticality ${r.criticality_score} out of 10.`,
-    // computers: the security baseline (30 CIS-based checks); phones: their own four checks
+    // computers: the security baseline (checks aligned with BNM RMiT, settings from CIS); phones: their own four checks
     r.security_baseline_percent != null
-      ? `Security baseline: ${Number(r.security_baseline_percent)}% of checks passed (target ${r.security_baseline_target ?? 95}%).`
+      ? `Security baseline (aligned with BNM RMiT): ${Number(r.security_baseline_percent)}% of checks passed (target ${r.security_baseline_target ?? 95}%).`
       : r.device_type === 'mobile' && r.posture_score != null ? `Phone security checks score ${r.posture_score} out of 100.`
         : 'Security settings not assessed.',
     internetFacing ? 'Internet-facing.' : 'Not internet-facing.',

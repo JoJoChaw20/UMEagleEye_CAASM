@@ -1,5 +1,5 @@
-// The tenant's security-baseline target (backend lib/baseline.ts): the % of the 30 CIS-based checks a
-// computer must pass. Below it, the computer gets one "Below Security Baseline" alert. Default 95%;
+// The tenant's security-baseline target (backend lib/baseline.ts): the % of the 30 checks (aligned with
+// BNM RMiT, settings from the CIS Benchmarks) a computer must pass. Below it, the computer gets one "Below Security Baseline" alert. Default 95%;
 // the Tenant Superadmin may change it (50-100%), and every computer's alert follows at once.
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Check, RotateCcw, ShieldCheck } from 'lucide-react'
@@ -47,8 +47,9 @@ export default function BaselineTargetCard({ tenantId }) {
           Security-baseline target
         </h2>
         <p className="text-xs text-dark-400 mt-0.5 max-w-2xl">
-          Each computer with an agent is checked against 30 settings after the CIS Benchmarks (the same number on Windows and
-          Linux). A computer passing fewer than this share of them gets a "Below Security Baseline" alert, high under 80%.
+          Each computer with an agent is checked against 30 settings (the same number on Windows, Linux and macOS), each mapped
+          to the BNM RMiT requirement it supports, with the settings from the CIS Benchmarks. This target is your organisation's
+          own bar, not an RMiT figure. A computer passing fewer than this share gets a "Below Security Baseline" alert, high under 80%.
           Checks the agent could not read are left out, never counted as passed.
           {!state.can_edit && ' Only the Tenant Superadmin can change the target.'}
         </p>

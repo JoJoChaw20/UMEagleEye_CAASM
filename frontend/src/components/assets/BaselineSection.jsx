@@ -1,15 +1,27 @@
-// The computer's security baseline (GET /assets/:id baseline, workers/src/lib/baseline.ts): 30 checks
-// after the CIS Benchmarks, as many for Windows, Linux and macOS, against the tenant's target.
-// Failed checks first, each with what passes, what the agent found, how to fix it and the CIS reference.
+// The computer's security baseline (GET /assets/:id baseline, workers/src/lib/baseline.ts), aligned with
+// BNM RMiT: the checks grouped by the RMiT requirement they are evidence for (lib/rmitMap.ts, sent with the
+// baseline), against the tenant's target. RMiT says what must be controlled, the CIS Benchmarks give each
+// check's setting, UMEagleEye gives the score. Failed checks first, each with what passes, what the agent
+// found, how to fix it, its RMiT paragraphs (an NCII tag on the Appendix 12 ones) and the CIS setting.
 import { useEffect, useState } from 'react'
 import { CheckCircle2, ChevronRight, HelpCircle, Lock, MinusCircle, ShieldCheck, XCircle } from 'lucide-react'
 import { Section, Empty } from './DetailParts'
+import { Badge } from '../threatintel/tiParts'
 import { osLabel } from '../../utils/osLabel'
 
-const AREAS = {
-  updates: 'Updates', accounts: 'Accounts and passwords', firewall: 'Firewall', disk: 'Disk and boot',
-  remote: 'Remote access and network', hardening: 'System hardening', integrity: 'Malware and integrity', logging: 'Logging and time',
+// An RMiT reference: direct (the paragraph names the control) or supports (one way to meet it); NCII:
+// Appendix 12, binding only institutions designated National Critical Information Infrastructure
+function RmitRef({ r }) {
+  if (r.ncii) {
+    return <Badge cls="border-amber-500/40 bg-amber-500/10 text-amber-300"
+      title={`${r.link === 'direct' ? 'Named by' : 'Supports'} the NACSA Code of Practice in RMiT Appendix 12, which binds only institutions designated National Critical Information Infrastructure`}>
+      NCII · {r.para}</Badge>
+  }
+  return r.link === 'direct'
+    ? <Badge cls="border-eagle-500/40 bg-eagle-600/15 text-eagle-300" title="RMiT names this control">RMiT {r.para}</Badge>
+    : <Badge title="One way to meet this RMiT paragraph">supports RMiT {r.para}</Badge>
 }
+
 const STATE = {
   fail: { icon: XCircle, cls: 'text-red-400', text: 'Failed' },
   pass: { icon: CheckCircle2, cls: 'text-green-400', text: 'Passed' },
@@ -41,7 +53,11 @@ function Check({ c }) {
         <dl className="ml-6 mt-1 space-y-1 text-[11px]">
           <div><dt className="inline text-dark-500">Passes when: </dt><dd className="inline text-dark-300">{c.expected}</dd></div>
           {c.state !== 'pass' && c.state !== 'na' && <div><dt className="inline text-dark-500">How to fix: </dt><dd className="inline text-dark-300 break-words">{c.fix}</dd></div>}
-          <div><dt className="inline text-dark-500">CIS Benchmark: </dt><dd className="inline text-dark-400">{c.cis}</dd></div>
+          {(c.rmit ?? []).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1"><dt className="text-dark-500">Evidence for:</dt>
+              {c.rmit.map((r) => <dd key={r.para}><RmitRef r={r} /></dd>)}</div>
+          )}
+          <div><dt className="inline text-dark-500">Setting from: </dt><dd className="inline text-dark-400">CIS Benchmark, {c.cis}</dd></div>
         </dl>
       )}
     </li>
@@ -108,21 +124,26 @@ export default function BaselineSection({ baseline }) {
   }, [])
   if (!baseline) {
     return (
-      <Section icon={ShieldCheck} title="Security baseline" className="xl:col-span-3">
+      <Section icon={ShieldCheck} title="Security baseline (BNM RMiT)" className="xl:col-span-3">
         <Empty>Not reported. The agent sends these checks from the build of 23 November 2026: update it from the Agents page.</Empty>
       </Section>
     )
   }
-  const { percent, target, passed, judged, readable, total, assessed, checks, os } = baseline
+  const { percent, target, passed, judged, readable, total, assessed, checks, os, rmit } = baseline
+  const groups = rmit?.groups ?? {}
   const below = assessed && target != null && percent < target
   const pctCls = !assessed ? 'text-dark-400' : below ? (percent < 80 ? 'text-red-400' : 'text-amber-400') : 'text-green-400'
   const shown = checks.filter((c) => showPassed || c.state !== 'pass').sort((a, b) => ORDER[a.state] - ORDER[b.state])
-  const byArea = Object.keys(AREAS).map((a) => [a, shown.filter((c) => c.area === a)]).filter(([, l]) => l.length)
+  // In the RMiT groups' order (hardening, the general paragraph, last); each with its passed / judged
+  const byGroup = Object.keys(groups).map((g) => {
+    const all = checks.filter((c) => c.group === g)
+    return { g, list: shown.filter((c) => c.group === g), passed: all.filter((c) => c.state === 'pass').length, judged: all.filter((c) => c.state === 'pass' || c.state === 'fail').length }
+  }).filter((x) => x.list.length)
   const passedCount = checks.filter((c) => c.state === 'pass').length
 
   return (
     <section id="security-baseline" className="xl:col-span-3 scroll-mt-4">
-      <Section icon={ShieldCheck} title="Security baseline"
+      <Section icon={ShieldCheck} title="Security baseline (BNM RMiT)"
         right={
           <span className="text-xs text-right">
             <span className={`font-semibold ${pctCls}`}>{assessed ? `${percent}%` : 'Not assessed'}</span>
@@ -139,18 +160,24 @@ export default function BaselineSection({ baseline }) {
         )}
         <p className="text-[11px] text-dark-400 mb-2">
           {osLabel(os)}: {passed} of {judged} judged checks passed; {readable} of {total} could be read.
-          {' '}Checks after the CIS Benchmarks (Level 1): 30 each for Windows, Linux and macOS, in the same eight areas. Unreadable checks are left out, never counted as passed.
+          {' '}Each check is mapped to the BNM RMiT requirement it supports; the settings come from the CIS Benchmarks (Level 1), and the
+          percentage is UMEagleEye's, not a measure of RMiT compliance. Unreadable checks are left out, never counted as passed.
           {!assessed && ' Too few checks could be read for a score: run the agent as Administrator / root (its service does).'}
         </p>
-        {/* full width: the areas in two columns */}
+        {/* full width: the RMiT requirements in two columns */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-3 items-start">
-          {byArea.map(([area, list]) => (
-            <div key={area}>
-              <p className="text-[11px] uppercase tracking-wide text-dark-500 mb-0.5">{AREAS[area]}</p>
+          {byGroup.map(({ g, list, passed: p, judged: j }) => (
+            <div key={g}>
+              <div className="mb-0.5 flex items-baseline justify-between gap-2" title={groups[g]?.about}>
+                <p className="text-[11px] uppercase tracking-wide text-dark-500">{groups[g]?.title ?? g}
+                  <span className="ml-1.5 normal-case tracking-normal text-dark-600">RMiT {groups[g]?.paras}</span></p>
+                {j > 0 && <span className={`whitespace-nowrap text-[11px] tabular-nums ${p < j ? 'text-amber-400' : 'text-green-400'}`}>{p} of {j}</span>}
+              </div>
               <ul className="divide-y divide-dark-700/40">{list.map((c) => <Check key={c.id} c={c} />)}</ul>
             </div>
           ))}
         </div>
+        {rmit?.issue && <p className="mt-3 text-[11px] text-dark-500">Mapped to {rmit.issue}. RMiT binds BNM-regulated financial institutions and is used here as the reference framework.</p>}
         {passedCount > 0 && (
           <button type="button" onClick={() => setShowPassed((s) => !s)} className="mt-3 text-xs text-eagle-400 hover:underline">
             {showPassed ? 'Hide passed checks' : `Show passed checks (${passedCount})`}

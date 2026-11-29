@@ -4,12 +4,18 @@ import PanelHeading from '../ui/PanelHeading'
 import { osLabel } from '../../utils/osLabel'
 
 // The organisation's security baseline (workers/src/services/securityBaseline.ts baselineSummary): all
-// passed checks over all judged checks of the scored computers, and how many reach the target.
+// passed checks over all judged checks of the scored computers, how many reach the target, and the share
+// passed per BNM RMiT requirement (by_group, weakest first). RMiT says what to control, CIS gives the
+// settings, the % is UMEagleEye's (never "% RMiT compliant").
+const toneOf = (p, target) => (p == null ? 'text-dark-300' : target != null && p >= target ? 'text-emerald-400' : p >= 80 ? 'text-amber-400' : 'text-red-400')
+const barOf = (p, target) => (p == null ? 'bg-dark-600' : target != null && p >= target ? 'bg-emerald-500/70' : p >= 80 ? 'bg-amber-500/70' : 'bg-red-500/70')
+
 export default function BaselineCard({ baseline: b, loading, tenantId }) {
   const below = b && b.percent != null && b.target != null && b.percent < b.target
   const cls = !b || b.percent == null ? 'text-dark-300' : below ? (b.percent < 80 ? 'text-red-400' : 'text-amber-400') : 'text-emerald-400'
+  const groups = [...(b?.by_group ?? [])].sort((x, y) => (x.percent ?? 101) - (y.percent ?? 101))
   return <div className="glass-card p-5 lg:p-6">
-    <PanelHeading title="Security baseline" detail="Computers' settings against 30 CIS-based checks, as many for Windows, Linux and macOS." />
+    <PanelHeading title="Security baseline (BNM RMiT)" detail="Computers' settings, each check mapped to the BNM RMiT requirement it supports (settings from the CIS Benchmarks)." />
     {loading ? <div className="h-20 animate-pulse rounded-lg bg-dark-700/35" />
       : !b || b.computers === 0 ? <p className="py-6 text-center text-sm text-dark-400">No computer has reported its baseline yet. Agents send it from the build of 23 November 2026.</p>
       : <>
@@ -30,6 +36,18 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
             <span className="text-[11px] text-dark-500">{v.at_target} of {v.assessed} at target</span>
           </div>)}
         </div>
+        {groups.length > 0 && <div className="mt-3">
+          <p className="mb-1 text-xs font-medium text-dark-300">By RMiT requirement <span className="font-normal text-dark-500">· weakest first</span></p>
+          <ul className="space-y-1.5 text-xs">
+            {groups.map((g) => <li key={g.group} title={`RMiT ${g.paras}: ${g.passed} of ${g.judged} judged checks passed`}>
+              <div className="flex justify-between gap-2">
+                <span className="truncate text-dark-200">{g.title}</span>
+                <span className={`tabular-nums ${toneOf(g.percent, b.target)}`}>{g.percent == null ? '—' : `${g.percent}%`}</span>
+              </div>
+              <div className="mt-0.5 h-1 rounded-full bg-dark-700/60"><div className={`h-1 rounded-full ${barOf(g.percent, b.target)}`} style={{ width: `${g.percent ?? 0}%` }} /></div>
+            </li>)}
+          </ul>
+        </div>}
         {b.lowest.length > 0 && <div className="mt-3">
           <p className="mb-1 text-xs font-medium text-dark-300">Lowest</p>
           <ul className="space-y-1 text-xs">

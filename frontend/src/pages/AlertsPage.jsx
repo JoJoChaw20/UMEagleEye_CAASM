@@ -913,7 +913,7 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
                     <span key={c.id} className="block">{c.label}{c.found && <span className="text-dark-400"> · found: {c.found}</span>}</span>
                   ))}
                 </span>],
-                e.event_type === 'security_baseline' && (e.asset_id ?? e.asset?.asset_id) && ['How to fix', <Link to={`/inventory/${e.asset_id ?? e.asset?.asset_id}#security-baseline`} className="text-accent-cyan hover:underline">Each check's fix and CIS reference on the asset page</Link>],
+                e.event_type === 'security_baseline' && (e.asset_id ?? e.asset?.asset_id) && ['How to fix', <Link to={`/inventory/${e.asset_id ?? e.asset?.asset_id}#security-baseline`} className="text-accent-cyan hover:underline">Each check's fix and its RMiT requirement on the asset page</Link>],
                 e.event_type === 'vulnerable_service' && ['Service', `${d.vendor ? `${d.vendor} ` : ''}${d.product ?? '—'}${d.version ? ` ${d.version}` : ''} on port ${d.port}`],
                 e.event_type === 'vulnerable_service' && d.seen && ['Banner', d.seen],
                 e.event_type === 'vulnerable_service' && ['Confidence', d.distro ? `Version from the network banner; ${d.distro} may have backported the fixes` : 'Version from the network banner'],
