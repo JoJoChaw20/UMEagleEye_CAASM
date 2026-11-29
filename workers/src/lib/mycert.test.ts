@@ -199,12 +199,14 @@ test('harvest: the feed\'s advisories not stored yet, oldest first; a page trimm
 
 function memoryKv() {
   const m = new Map<string, string>()
+  const ttls = new Map<string, number | undefined>()
+  const deleted: string[] = []
   return {
-    m,
+    m, ttls, deleted,
     async get(k: string, type?: string) { const v = m.get(k) ?? null; return v !== null && type === 'json' ? JSON.parse(v) : v },
-    async put(k: string, v: string) { m.set(k, v) },
-    async delete(k: string) { m.delete(k) },
-  } as unknown as KVNamespace & { m: Map<string, string> }
+    async put(k: string, v: string, o?: { expirationTtl?: number }) { m.set(k, v); ttls.set(k, o?.expirationTtl) },
+    async delete(k: string) { deleted.push(k); m.delete(k) },
+  } as unknown as KVNamespace & { m: Map<string, string>; ttls: Map<string, number | undefined>; deleted: string[] }
 }
 
 test('harvest end to end: a request from Malaysia fetches the feed and new pages; the nightly reader uses them, then says when it went stale', async () => {
@@ -223,7 +225,11 @@ test('harvest end to end: a request from Malaysia fetches the feed and new pages
   assert.equal(fetched.length, 0)
   assert.equal(await maybeHarvestMycert(kv, 'MY', { now, fetchText: mycert, force: true }), true)
   assert.deepEqual(fetched, [MYCERT_RSS_URL, 'https://www.mycert.org.my/portal/details?id=a'])   // not the stored MA-1515
-  assert.equal(kv.m.has('mycert:harvest_lock'), false)
+  // the lock is left to lapse (KV allows 1,000 deletes a day), and a look when no harvest is due deletes nothing
+  assert.equal(kv.ttls.get('mycert:harvest_lock'), 300)
+  assert.equal(await maybeHarvestMycert(kv, 'MY', { now: now + 20 * 60_000, fetchText: mycert }), false)
+  assert.equal(fetched.length, 2)
+  assert.deepEqual(kv.deleted, [])
   // the nightly step reads the harvest, without asking MyCERT
   const read = mycertSourceOf(kv, now + 3600_000)
   assert.equal(await read(MYCERT_RSS_URL), rss)

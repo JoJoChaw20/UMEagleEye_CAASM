@@ -71,6 +71,8 @@ export async function maybeHarvestMycert(kv: KVNamespace, country: string | null
     const last = Number(await kv.get(HARVEST_AT_KEY)) || null
     if (!shouldHarvest(country, last, now, opts.force)) return false
     if (!opts.force && await kv.get(HARVEST_LOCK_KEY)) return false     // another request is harvesting
+    // Never deleted: it lapses after 5 minutes (a harvest is due only every 3 hours), so a failed harvest
+    // also waits that long. Deleting it on every look used up KV's 1,000 deletes a day (28 Nov 2026).
     await kv.put(HARVEST_LOCK_KEY, '1', { expirationTtl: 300 })
     const get = opts.fetchText ?? fetchMycertDirect
     const ttl = { expirationTtl: Math.round(HARVEST_STALE_MS / 1000) }
@@ -91,8 +93,6 @@ export async function maybeHarvestMycert(kv: KVNamespace, country: string | null
   } catch (err) {
     console.error(`[MyCERT] harvest during a request from ${country} failed:`, err instanceof Error ? err.message : String(err))
     return false
-  } finally {
-    await kv.delete(HARVEST_LOCK_KEY).catch(() => {})
   }
 }
 
