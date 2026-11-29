@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher icon: the EagleEye emblem (the dashboard's and the computers' agent's mark) on white.
+     The foreground PNGs come from tools/make_icons.py. No monochrome layer: a one-colour silhouette
+     would lose the circuit lines, so themed icons show it in colour. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/white" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>

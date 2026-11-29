@@ -14,7 +14,7 @@ import AdoptMatchModal from '../components/assets/AdoptMatchModal'
 import { DEVICE_TYPE_META, SOURCE_META, assetName, buildMatchIndex } from '../components/assets/assetMeta'
 import { Section, Field, Empty, fmtDateTime } from '../components/assets/DetailParts'
 import {
-  AgentOsFields, HardwareSection, InterfacesSection, ListeningSection, PatchesSection, SecuritySection, SoftwareSection,
+  AgentOsFields, HardwareSection, InterfacesSection, ListeningSection, PatchesSection, SecuritySection, SoftwareSection, isPhone,
 } from '../components/assets/EndpointSections'
 import { RISKY_PORTS, SevBadge, StatusBadge, alertLabel, renderDetail, timeAgo } from '../components/common/alertMeta'
 import { formatSeen } from '../utils/time'
@@ -331,8 +331,11 @@ export default function AssetDetailPage() {
       }) : [])
   const osRows = OS_FIELDS.filter(([k]) => os[k] != null && os[k] !== '' && !(Array.isArray(os[k]) && os[k].length === 0))
   const inv = asset.endpointInventory || null
-  // The EagleEye app on a phone reports its inventory only (no SBOM).
-  const phone = inv?.platform === 'android'
+  // The EagleEye app on a phone reports its inventory only (no SBOM, ports, listening services, MAC or
+  // serial): its page shows only the cards and rows it fills, unless a network scan found more.
+  const phone = isPhone(inv)
+  const machine = phone ? 'phone' : 'computer'
+  const phoneHides = (v) => phone && (v == null || v === '')
   const baseline = asset.baselineState
   const backHref = asset.inMyAssets ? '/inventory' : '/inventory?scope=discovered'
   const neighbors = graph ? graph.nodes.filter((n) => n.asset_id !== assetId) : []
@@ -399,7 +402,7 @@ export default function AssetDetailPage() {
             )}
             {can('asset.inventory.collect') && inv && (
               <button onClick={handleCollectInventory} disabled={invActive} className="btn-secondary text-sm flex items-center gap-2"
-                title={invActive ? 'Waiting for the agent on this computer to send its inventory' : 'Ask the EagleEye agent on this computer for a fresh inventory now'}>
+                title={invActive ? `Waiting for the agent on this ${machine} to send its inventory` : `Ask the EagleEye agent on this ${machine} for a fresh inventory now`}>
                 <ClipboardList className={`w-4 h-4 ${invActive ? 'animate-pulse' : ''}`} /> {invActive ? 'Collecting inventory…' : 'Collect inventory'}
               </button>
             )}
@@ -437,8 +440,10 @@ export default function AssetDetailPage() {
         <div className={`glass-card px-4 py-2.5 flex items-center gap-2 text-sm ${invJob.status === 'failed' ? 'border-red-500/30' : 'border-eagle-500/30'}`} role="status">
           <ClipboardList className={`w-4 h-4 ${invJob.status === 'failed' ? 'text-red-400' : 'text-eagle-400'}`} />
           <span className="text-dark-100">
-            {invJob.status === 'running' ? 'The agent is collecting the inventory of this computer…'
-              : (invJob.message || 'Inventory requested: the agent sends it within a minute.')}
+            {invJob.status === 'running' ? `The agent is collecting the inventory of this ${machine}…`
+              : (invJob.message || (phone   // a job still waiting when the page was opened: the server's message is not here
+                ? 'Inventory requested. The phone sends it within 15 minutes, at its next check-in, or within 30 seconds while its EagleEye app is open.'
+                : 'Inventory requested: the agent sends it within a minute.'))}
           </span>
           {!invActive && <button onClick={() => setInvJob(null)} className="ml-auto text-xs text-dark-400 hover:text-dark-100">Dismiss</button>}
         </div>
@@ -476,12 +481,12 @@ export default function AssetDetailPage() {
           <dl>
             <Field label="Hostname">{asset.hostname}</Field>
             <Field label="IP address"><span className="font-mono">{asset.ipAddress}</span></Field>
-            <Field label="MAC address">
+            {!phoneHides(asset.macAddress) && <Field label="MAC address">
               {asset.macAddress
                 ? <span className="font-mono lowercase">{asset.macAddress}{isLocallyAdministeredMac(asset.macAddress) && <span className="block text-[11px] text-dark-400 normal-case">Private (randomized)</span>}</span>
                 : null}
-            </Field>
-            <Field label="Vendor">{asset.hardwareVendor}</Field>
+            </Field>}
+            {!phoneHides(asset.hardwareVendor) && <Field label="Vendor">{asset.hardwareVendor}</Field>}
             <NetworkLocationField location={asset.networkLocation} />
             <Field label="Device type">
               {!canEditAsset
@@ -491,7 +496,7 @@ export default function AssetDetailPage() {
               <TypeSuggestion asset={asset} canConfirm={canEditAsset} onConfirm={handleConfirmType} />
             </Field>
             <Field label="Owner">{asset.owner}</Field>
-            <Field label="Host key">{asset.hostKey}</Field>
+            {!phoneHides(asset.hostKey) && <Field label="Host key">{asset.hostKey}</Field>}
             <Field label="Internet-facing">
               {asset.isInternetFacing ? 'Yes' : 'No'}
               {asset.internetFacingOverride != null && <span className="block text-[11px] text-dark-400">Confirmed by an analyst</span>}
@@ -538,8 +543,8 @@ export default function AssetDetailPage() {
         {inv && BASELINE_PLATFORMS.includes(inv.platform) && <BaselineSection baseline={asset.baseline} />}
         {inv?.openscap && <OpenScapSection result={inv.openscap} />}
 
-        {/* Services */}
-        <Section icon={Network} title="Open ports & services" className="xl:col-span-2"
+        {/* Services (a phone: only when a network scan found some, the app never lists ports) */}
+        {(!phone || services.length > 0) && <Section icon={Network} title="Open ports & services" className="xl:col-span-2"
           right={<span className="text-xs text-dark-400">{services.length} open</span>}>
           {services.length ? (
             <div className="overflow-x-auto">
@@ -565,12 +570,12 @@ export default function AssetDetailPage() {
               : asset.source === 'scan_network' ? 'The network agent reads addresses from the routers and switches, not ports. Run an active scan to list services.'
               : 'No open ports recorded.'}</Empty>
           )}
-        </Section>
+        </Section>}
 
         {/* Software */}
-        <SoftwareSection software={software} sbom={sbom} inventoryAt={asset.inventoryCollectedAt} />
+        <SoftwareSection software={software} sbom={sbom} inventoryAt={asset.inventoryCollectedAt} phone={phone} />
 
-        {inv && <ListeningSection inv={inv} className="xl:col-span-2" />}
+        {inv && !phone && <ListeningSection inv={inv} className="xl:col-span-2" />}
         {inv && <InterfacesSection inv={inv} />}
 
         {/* Alerts: only with alert.view */}
@@ -603,7 +608,7 @@ export default function AssetDetailPage() {
             <dl>
               <Field label="Captured">{fmtDateTime(baseline.captured_at)}</Field>
               <Field label="Set">{baseline.auto_set ? 'Automatically, on first scan' : baseline.captured_from === 'manual' ? 'At creation' : 'By hand'}</Field>
-              <Field label="Ports">{baseline.ports_known === false ? 'Not known (passive)' : (baseline.ports?.length ? baseline.ports.join(', ') : 'None')}</Field>
+              {!(phone && !baseline.ports?.length) && <Field label="Ports">{baseline.ports_known === false ? 'Not known (passive)' : (baseline.ports?.length ? baseline.ports.join(', ') : 'None')}</Field>}
               <Field label="Packages">{baseline.packages_known ? Object.keys(baseline.packages || {}).length : 'Not known yet'}</Field>
               <Field label="OS version">{baseline.os_version}</Field>
             </dl>

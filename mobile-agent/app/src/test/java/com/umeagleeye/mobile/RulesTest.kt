@@ -38,6 +38,15 @@ class RulesTest {
     }
 
     @Test
+    fun patchStateMatchesTheServer() {
+        assertEquals(Check.UNKNOWN, Rules.patchState(null))
+        assertEquals(Check.GOOD, Rules.patchState(90))
+        assertEquals(Check.WARN, Rules.patchState(91))
+        assertEquals(Check.WARN, Rules.patchState(180))
+        assertEquals(Check.BAD, Rules.patchState(181))
+    }
+
+    @Test
     fun rootSignals() {
         assertTrue(Rules.rootSignals("release-keys", { false }, { false }).isEmpty())
         assertEquals(listOf("test-keys build", "su binary (/system/xbin/su)", "root app (com.topjohnwu.magisk)"),

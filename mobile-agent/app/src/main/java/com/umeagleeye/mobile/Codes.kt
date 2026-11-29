@@ -49,6 +49,9 @@ object Codes {
     }
 }
 
+/** How one of the phone's checks looks on the app's screen (the server scores them, not the app). */
+enum class Check { GOOD, WARN, BAD, UNKNOWN, INFO }
+
 /** Pure rules the inventory uses (unit-tested without a phone). */
 object Rules {
     /** Days since the security patch level ("2026-10-05"), or null when it cannot be read. */
@@ -79,6 +82,15 @@ object Rules {
         if (androidId.isNullOrBlank()) return null
         val digest = MessageDigest.getInstance("SHA-256").digest("android:${androidId.trim().lowercase()}".toByteArray())
         return digest.joinToString("") { "%02x".format(it) }.substring(0, 32)
+    }
+
+    /** The app's own view of the patch level, the same limits as the server's phone check
+     *  (workers/src/lib/endpointPosture.ts): review after 90 days, at risk after 180. */
+    fun patchState(days: Long?): Check = when {
+        days == null -> Check.UNKNOWN
+        days > 180 -> Check.BAD
+        days > 90 -> Check.WARN
+        else -> Check.GOOD
     }
 
     /** A tablet has a smallest screen width of 600 dp or more. */

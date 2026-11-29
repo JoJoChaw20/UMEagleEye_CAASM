@@ -7,11 +7,17 @@ import { Section, Field, Empty, fmtDate, fmtDateTime, fmtBytes } from './DetailP
 import { RISKY_PORTS } from '../common/alertMeta'
 import SbomRunNote from '../common/SbomRunNote'
 
-const FORM_FACTOR = { laptop: 'Laptop', desktop: 'Desktop', server: 'Server', virtual: 'Virtual machine', unknown: 'Unknown' }
+const FORM_FACTOR = { laptop: 'Laptop', desktop: 'Desktop', server: 'Server', virtual: 'Virtual machine', phone: 'Phone', tablet: 'Tablet', unknown: 'Unknown' }
 const ROLE = { workstation: 'Workstation', server: 'Server', domain_controller: 'Domain controller' }
+
+// The EagleEye app on a phone (mobile-agent/Inventory.kt) never reports a serial number, hardware ID,
+// BIOS, domain, install date, update count or pending restart: a phone's cards leave those rows out
+// instead of showing a dash for something nobody collects.
+export const isPhone = (inv) => inv?.platform === 'android'
 
 // ── Hardware ──
 export function HardwareSection({ inv }) {
+  const phone = isPhone(inv)
   const hw = inv.hardware || {}
   const cpu = (hw.cpus || [])[0]
   const disks = hw.disks || []
@@ -21,15 +27,15 @@ export function HardwareSection({ inv }) {
         <Field label="Manufacturer">{hw.manufacturer}</Field>
         <Field label="Model">{hw.model}</Field>
         <Field label="Form factor">{FORM_FACTOR[hw.form_factor] ?? hw.form_factor}</Field>
-        <Field label="Serial number">{inv.identity?.serial_number}</Field>
+        {!phone && <Field label="Serial number">{inv.identity?.serial_number}</Field>}
         {/* SMBIOS system UUID (macOS: the platform UUID); on an Azure VM it is the VM's id */}
-        <Field label="Hardware ID">
+        {!phone && <Field label="Hardware ID">
           {inv.identity?.smbios_uuid ?? inv.identity?.hardware_uuid
             ? <span className="font-mono text-xs lowercase">{inv.identity?.smbios_uuid ?? inv.identity?.hardware_uuid}</span>
             : null}
-        </Field>
+        </Field>}
         <Field label="Processor">
-          {cpu ? <>{cpu.name}<span className="block text-[11px] text-dark-400">{cpu.cores} cores, {cpu.threads} threads{(hw.cpus || []).length > 1 ? ` × ${hw.cpus.length}` : ''}</span></> : null}
+          {cpu ? <>{cpu.name}<span className="block text-[11px] text-dark-400">{phone ? `${cpu.cores} cores` : `${cpu.cores} cores, ${cpu.threads} threads`}{(hw.cpus || []).length > 1 ? ` × ${hw.cpus.length}` : ''}</span></> : null}
         </Field>
         <Field label="Memory">{fmtBytes(hw.memory_bytes)}</Field>
         <Field label="Storage">
@@ -37,7 +43,7 @@ export function HardwareSection({ inv }) {
             <span key={i} className="block">{fmtBytes(d.size_bytes)} {d.media && d.media !== 'Unspecified' ? d.media : ''} <span className="text-[11px] text-dark-400">{d.model}</span></span>
           )) : null}
         </Field>
-        <Field label="BIOS">{hw.bios ? `${hw.bios.vendor ?? ''} ${hw.bios.version ?? ''}`.trim() || null : null}</Field>
+        {!phone && <Field label="BIOS">{hw.bios ? `${hw.bios.vendor ?? ''} ${hw.bios.version ?? ''}`.trim() || null : null}</Field>}
       </dl>
     </Section>
   )
@@ -45,17 +51,20 @@ export function HardwareSection({ inv }) {
 
 // ── OS (agent view) ──
 export function AgentOsFields({ inv }) {
+  const phone = isPhone(inv)
   const os = inv.os || {}
   const id = inv.identity || {}
+  // "Android 15" already carries its version: no "Android 15 15"
+  const version = os.display_version && !String(os.name ?? '').endsWith(os.display_version) ? ` ${os.display_version}` : ''
   return (
     <>
       <Field label="Operating system">
-        {os.name}{os.display_version ? ` ${os.display_version}` : ''}
+        {os.name}{version}
         {os.build && <span className="block text-[11px] text-dark-400">Build {os.build}{os.architecture ? ` · ${os.architecture}` : ''}</span>}
       </Field>
-      <Field label="Role">{ROLE[os.role] ?? os.role}</Field>
-      <Field label="Domain">{id.part_of_domain ? id.domain : (id.workgroup ? `Workgroup ${id.workgroup}` : null)}</Field>
-      <Field label="Installed">{os.install_date ? fmtDate(os.install_date) : null}</Field>
+      {!phone && <Field label="Role">{ROLE[os.role] ?? os.role}</Field>}
+      {!phone && <Field label="Domain">{id.part_of_domain ? id.domain : (id.workgroup ? `Workgroup ${id.workgroup}` : null)}</Field>}
+      {!phone && <Field label="Installed">{os.install_date ? fmtDate(os.install_date) : null}</Field>}
       <Field label="Last boot">{os.last_boot ? fmtDateTime(os.last_boot) : null}</Field>
     </>
   )
@@ -63,28 +72,42 @@ export function AgentOsFields({ inv }) {
 
 // ── Patches ──
 // The "Updates" posture check (server side, lib/endpointPosture.ts) decides the colour,
-// so this panel and the posture score agree.
+// so this panel and the posture score agree. A phone reports one thing here: its security patch level.
 export function PatchesSection({ inv, checks }) {
+  const phone = isPhone(inv)
   const p = inv.patches || {}
   const updates = (checks || []).find((c) => c.id === 'updates')
   const stale = updates?.state === 'warn' || updates?.state === 'bad'
   const late = updates?.state === 'bad'
+  const age = p.days_since_last_patch != null ? `${p.days_since_last_patch} day${p.days_since_last_patch === 1 ? '' : 's'}` : null
   return (
     <Section icon={Wrench} title="Patches">
       <dl>
-        <Field label="Last update">
-          {p.last_patch_id
-            ? <span className={stale ? 'text-amber-400' : ''}>{p.last_patch_id}
-                <span className="block text-[11px] text-dark-400">{fmtDate(p.last_patch_date)} · {p.days_since_last_patch} day{p.days_since_last_patch === 1 ? '' : 's'} ago</span>
-              </span>
-            : null}
-        </Field>
-        <Field label="Updates installed">{p.hotfix_count ?? null}</Field>
-        <Field label="Restart pending">
-          {p.pending_reboot == null ? null : p.pending_reboot ? <span className="text-amber-400">Yes</span> : 'No'}
-        </Field>
+        {phone ? (
+          <Field label="Security patch level">
+            {p.last_patch_date
+              ? <span className={stale ? 'text-amber-400' : ''}>{fmtDate(p.last_patch_date)}
+                  {age && <span className="block text-[11px] text-dark-400">{age} old</span>}
+                </span>
+              : null}
+          </Field>
+        ) : (
+          <>
+            <Field label="Last update">
+              {p.last_patch_id
+                ? <span className={stale ? 'text-amber-400' : ''}>{p.last_patch_id}
+                    <span className="block text-[11px] text-dark-400">{fmtDate(p.last_patch_date)} · {age} ago</span>
+                  </span>
+                : null}
+            </Field>
+            <Field label="Updates installed">{p.hotfix_count ?? null}</Field>
+            <Field label="Restart pending">
+              {p.pending_reboot == null ? null : p.pending_reboot ? <span className="text-amber-400">Yes</span> : 'No'}
+            </Field>
+          </>
+        )}
       </dl>
-      {stale && <p className={`mt-3 text-xs ${late ? 'text-red-400' : 'text-amber-400'}`}>{updates.detail ? `${updates.detail[0].toUpperCase()}${updates.detail.slice(1)}. ` : ''}Check the updates on this machine.</p>}
+      {stale && <p className={`mt-3 text-xs ${late ? 'text-red-400' : 'text-amber-400'}`}>{updates.detail ? `${updates.detail[0].toUpperCase()}${updates.detail.slice(1)}. ` : ''}{phone ? 'Look for a system update in the phone\'s Settings; if none comes, its maker may have stopped updating it.' : 'Check the updates on this machine.'}</p>}
     </Section>
   )
 }
@@ -123,7 +146,7 @@ export function SecuritySection({ inv, checks, score, title = 'Phone security ch
         </span>
       }>
       <p className="text-[11px] text-dark-400 mb-2">
-        How well this machine is protected, from {checks.length - unread} of {checks.length} checks the agent could read.
+        How well this {isPhone(inv) ? 'phone' : 'machine'} is protected, from {checks.length - unread} of {checks.length} checks the agent could read.
         {' '}Unread checks are left out, not counted as passed. This does not change the criticality.
       </p>
       <ul className="divide-y divide-dark-700/40">
@@ -144,7 +167,8 @@ export function SecuritySection({ inv, checks, score, title = 'Phone security ch
           )
         })}
       </ul>
-      {(inv.unavailable || []).length > 0 && (
+      {/* only for a check that needs it: a phone lists "mac" as unavailable, which no Administrator changes */}
+      {checks.some((c) => c.state === 'admin') && (
         <p className="mt-3 text-[11px] text-dark-400">Run the agent as Administrator to read the checks marked "Needs Administrator".</p>
       )}
     </Section>
@@ -208,7 +232,7 @@ export function InterfacesSection({ inv }) {
                 <span className="text-sm text-dark-100">{n.name}</span>
                 <span className={`text-[11px] ${n.status === 'Up' ? 'text-green-400' : 'text-dark-400'}`}>{n.status}</span>
               </div>
-              <div className="font-mono text-xs text-dark-300 lowercase">{n.mac}</div>
+              {n.mac && <div className="font-mono text-xs text-dark-300 lowercase">{n.mac}</div>}
               {(n.ipv4 || []).length > 0 && <div className="font-mono text-xs text-accent-cyan">{n.ipv4.join(', ')}</div>}
               {n.description && <div className="text-[11px] text-dark-500">{n.description}</div>}
             </li>
@@ -220,7 +244,9 @@ export function InterfacesSection({ inv }) {
 }
 
 // ── Software (agent inventory, with the SBOM summary as fallback) ──
-export function SoftwareSection({ software, sbom, inventoryAt, className = '' }) {
+// A phone: its apps (no publisher, every one installed by the user), sent only when the phones' setting
+// "Send the list of installed apps" is on.
+export function SoftwareSection({ software, sbom, inventoryAt, phone = false, className = '' }) {
   const [q, setQ] = useState('')
   const items = software?.items || []
   const filtered = useMemo(() => {
@@ -228,13 +254,16 @@ export function SoftwareSection({ software, sbom, inventoryAt, className = '' })
     if (!term) return items
     return items.filter((s) => `${s.name} ${s.publisher || ''} ${s.version || ''}`.toLowerCase().includes(term))
   }, [items, q])
+  const title = phone ? 'Installed apps' : 'Installed software'
 
-  if (software === undefined) return <Section icon={Package} title="Installed software" className={className}><Empty>Loading…</Empty></Section>
+  if (software === undefined) return <Section icon={Package} title={title} className={className}><Empty>Loading…</Empty></Section>
 
   if (!items.length) {
     return (
-      <Section icon={Package} title="Installed software" className={className}>
-        {sbom ? (
+      <Section icon={Package} title={title} className={className}>
+        {phone ? (
+          <Empty>Not sent. The apps on a phone are personal, so the app lists them only when "Send the list of installed apps" is on in the phones' settings on the Agents page.</Empty>
+        ) : sbom ? (
           <dl>
             <Field label="SBOM packages">{sbom.component_count ?? '—'}</Field>
             <Field label="Collected">{fmtDateTime(sbom.generated_at)}</Field>
@@ -248,30 +277,30 @@ export function SoftwareSection({ software, sbom, inventoryAt, className = '' })
   }
 
   return (
-    <Section icon={Package} title="Installed software" className={className}
-      right={<span className="text-xs text-dark-400">{items.length} application{items.length === 1 ? '' : 's'}{inventoryAt ? ` · ${fmtDate(inventoryAt)}` : ''}</span>}>
+    <Section icon={Package} title={title} className={className}
+      right={<span className="text-xs text-dark-400">{items.length} {phone ? 'app' : 'application'}{items.length === 1 ? '' : 's'}{inventoryAt ? ` · ${fmtDate(inventoryAt)}` : ''}</span>}>
       <div className="relative mb-3">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-dark-400" />
-        <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by name, publisher or version"
-          className="input-field pl-10 text-sm w-full" aria-label="Filter installed software" />
+        <input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={phone ? 'Filter by name or version' : 'Filter by name, publisher or version'}
+          className="input-field pl-10 text-sm w-full" aria-label={`Filter ${title.toLowerCase()}`} />
       </div>
       <div className="overflow-x-auto max-h-96 overflow-y-auto">
         <table className="data-table">
-          <thead><tr><th>Name</th><th>Version</th><th>Publisher</th><th>Installed</th></tr></thead>
+          <thead><tr><th>Name</th><th>Version</th>{!phone && <th>Publisher</th>}<th>Installed</th></tr></thead>
           <tbody>
             {filtered.map((s) => (
               <tr key={s.softwareId}>
-                <td className="text-sm text-dark-100">{s.name}{s.scope === 'user' && <span className="ml-1.5 text-[11px] text-dark-400">(user)</span>}</td>
+                <td className="text-sm text-dark-100">{s.name}{!phone && s.scope === 'user' && <span className="ml-1.5 text-[11px] text-dark-400">(user)</span>}</td>
                 <td className="font-mono text-xs text-dark-300">{s.version || '—'}</td>
-                <td className="text-sm text-dark-300">{s.publisher || '—'}</td>
+                {!phone && <td className="text-sm text-dark-300">{s.publisher || '—'}</td>}
                 <td className="text-xs text-dark-400 whitespace-nowrap">{s.installDate || '—'}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {!filtered.length && <Empty>No software matches “{q}”.</Empty>}
+        {!filtered.length && <Empty>No {phone ? 'app' : 'software'} matches “{q}”.</Empty>}
       </div>
-      <SbomRunNote run={sbom?.run} compact />
+      {!phone && <SbomRunNote run={sbom?.run} compact />}
     </Section>
   )
 }

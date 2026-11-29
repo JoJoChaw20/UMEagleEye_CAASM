@@ -675,8 +675,10 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
     })
     return c.json({
       ...asset, agents_here: agentsHere, personal_data_reasons: personalDataReasonsHere,
-      // USB storage on this computer, from its agent's facts (lib/removableMedia.ts; PDP Standard 4.1(9), 6.1(7))
-      removable_media: asset.endpointInventory ? removableMediaState(asset.endpointInventory) : null,
+      // USB storage on this computer, from its agent's facts (lib/removableMedia.ts; PDP Standard 4.1(9), 6.1(7));
+      // none for a phone, whose app does not report it (the PDPA tab counts computers only, too)
+      removable_media: asset.endpointInventory && (asset.endpointInventory as { platform?: string }).platform !== 'android'
+        ? removableMediaState(asset.endpointInventory) : null,
       baseline: baseline && { ...baseline, target: baselineTarget, rmit: { issue: RMIT_ISSUE, groups: RMIT_GROUPS } },
     })
   } catch (err) {
@@ -1722,8 +1724,8 @@ app.post('/:assetId/collect-inventory', authMiddleware, requireAction('asset.inv
       status:  'pending',
       message: agent.kind === 'mobile'
         ? (agentLiveness(agent.lastHeartbeat, agent.kind) === 'offline'
-          ? 'Inventory requested. The phone has not checked in for over 6 hours: open the EagleEye app on it and press Check now (the job waits 2 hours).'
-          : 'Inventory requested. The phone sends it at its next check-in (every 15 minutes), or at once if you press Check now in its EagleEye app.')
+          ? 'Inventory requested. The phone has not checked in for over 6 hours: open the EagleEye app on it (the job waits 2 hours).'
+          : 'Inventory requested. The phone sends it within 15 minutes, at its next check-in, or within 30 seconds while its EagleEye app is open.')
         : agentLiveness(agent.lastHeartbeat, agent.kind) === 'online'
           ? 'Inventory requested. The agent on this device sends it within a minute.'
           : 'The agent on this device is offline. It collects the inventory if it reconnects within 30 minutes.',

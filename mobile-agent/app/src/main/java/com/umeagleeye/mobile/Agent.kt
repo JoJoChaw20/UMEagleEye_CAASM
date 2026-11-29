@@ -57,10 +57,10 @@ object Agent {
         wifi?.gateway?.let { beat.put("default_gateway", it) }
         store.policyVersion?.let { beat.put("policy_version", it) }
         val reply = try {
-            api.post("/agents/$id/heartbeat", beat, 20_000)
+            retryQuickFailures { api.post("/agents/$id/heartbeat", beat, 20_000) }
         } catch (e: IOException) {
             store.lastHeartbeatOk = false
-            return remember(store, "Could not reach the EagleEye server (${e.javaClass.simpleName}). It tries again in 15 minutes.")
+            return remember(store, "Could not reach the EagleEye server: ${why(e)}. It tries again in 15 minutes.")
         }
         store.lastHeartbeatAt = now
         store.lastHeartbeatOk = reply.ok
@@ -102,7 +102,7 @@ object Agent {
         val sent = try {
             api.post("/agents/$id/inventory", inventory, 60_000)
         } catch (e: IOException) {
-            return remember(store, "Could not send the inventory (${e.javaClass.simpleName}). It tries again in 15 minutes.")
+            return remember(store, "Could not send the inventory: ${why(e)}. It tries again in 15 minutes.")
         }
         if (!sent.ok) {
             val hint = if (wifi == null) " Connect to the Wi-Fi of your organisation for the first inventory." else ""
@@ -119,6 +119,33 @@ object Agent {
         if (managed.has("inventory_interval")) store.inventoryInterval = managed.optLong("inventory_interval", Store.DEFAULT_INVENTORY_INTERVAL)
         if (managed.has("inventory_user_software")) store.sendApps = managed.optBoolean("inventory_user_software", false)
         policy.optString("version").takeIf { it.isNotBlank() }?.let { store.policyVersion = it }
+    }
+
+    /** The first request after the app comes back to the screen can fail at once to look up or reach the
+     *  server while Android still holds the app's network back (Galaxy A14, Android 15: the check on
+     *  opening failed, the next one 30 seconds later went through). Such quick failures are tried twice
+     *  more, 2 and 4 seconds apart; a timeout is not (it already waited 20 seconds). */
+    private fun <T> retryQuickFailures(block: () -> T): T {
+        var wait = 2_000L
+        repeat(2) {
+            try {
+                return block()
+            } catch (e: IOException) {
+                if (e !is java.net.UnknownHostException && e !is java.net.ConnectException) throw e
+            }
+            Thread.sleep(wait)
+            wait *= 2
+        }
+        return block()
+    }
+
+    /** A network failure in words a phone's owner can act on. */
+    private fun why(e: IOException): String = when (e) {
+        is java.net.UnknownHostException -> "no internet connection (the server's name could not be looked up)"
+        is java.net.SocketTimeoutException -> "the server did not answer in time"
+        is java.net.ConnectException -> "the connection was refused"
+        is javax.net.ssl.SSLException -> "the secure connection failed (check the phone's date and time)"
+        else -> "network error (${e.javaClass.simpleName})"
     }
 
     private fun remember(store: Store, message: String): String {
