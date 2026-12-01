@@ -159,7 +159,8 @@ export default function InventoryPage() {
 
   const [expandedId, setExpandedId] = useState(null)
   const [showAdd, setShowAdd] = useState(false)
-  const [showImport, setShowImport] = useState(false)
+  // ?import=1 (the Integrations page's "Upload a new version") opens the asset list import
+  const [showImport, setShowImport] = useState(() => searchParams.get('import') === '1')
   const [editingAsset, setEditingAsset] = useState(null)
   const [adoptTarget, setAdoptTarget] = useState(null)   // { asset, matches, reasons }
   const [showDuplicates, setShowDuplicates] = useState(false)
@@ -410,7 +411,7 @@ export default function InventoryPage() {
           {(canCreate || canImport) && (
             <MenuButton primary label="Add asset" icon={Plus} items={[
               canCreate && { label: 'Add manually', icon: Plus, hint: 'Goes to My Assets', onClick: () => setShowAdd(true) },
-              canImport && { label: 'Import CSV', icon: Upload, hint: 'Goes to My Assets', onClick: () => setShowImport(true) },
+              canImport && { label: 'Import your asset list', icon: Upload, hint: 'A CSV from Excel; a new version shows what changed', onClick: () => setShowImport(true) },
             ].filter(Boolean)} />
           )}
         </div>
@@ -503,7 +504,9 @@ export default function InventoryPage() {
               {assets.map((a) => {
                 const deviceMeta = DEVICE_TYPE_META[a.deviceType] ?? DEVICE_TYPE_META.unknown
                 // our sensors here; connected tools have their own chips below (with their status)
-                const seen = (a.seenBy ?? []).filter((s) => s.kind !== 'integration')
+                // our sensors and hand entries here; connected tools and spreadsheets have their own chips
+                // below (one per tool or list, with its status), so they are not shown twice
+                const seen = (a.seenBy ?? []).filter((s) => s.kind !== 'integration' && s.kind !== 'spreadsheet')
                 const matches = a.inMyAssets ? [] : myAssetMatches(a.assetId)
                 const first = formatSeen(a.createdAt)
                 const last = formatSeen(a.lastSeen, { nullText: 'Not seen yet' })
@@ -589,7 +592,7 @@ export default function InventoryPage() {
                               return (
                                 <span key={s.integration_id} title={`${s.name}${s.status_label ? `: ${s.status_label}` : ''}`}
                                   className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border ${retired ? 'bg-amber-500/10 text-amber-300 border-amber-500/40' : 'bg-accent-cyan/10 text-accent-cyan border-accent-cyan/30'}`}>
-                                  <m.icon className="w-3 h-3" />{m.label}{retired ? ` · ${s.status_label || s.status}` : ''}
+                                  <m.icon className="w-3 h-3" />{s.kind === 'spreadsheet' ? s.name : m.label}{retired ? ` · ${s.status_label || s.status}` : ''}
                                 </span>
                               )
                             })}
@@ -675,7 +678,10 @@ export default function InventoryPage() {
       </>)}
 
       {showAdd && <AddAssetModal onClose={() => setShowAdd(false)} onSave={handleAddAsset} />}
-      {showImport && <ImportModal onClose={() => setShowImport(false)} onImport={refreshAll} tenantId={tenantFilter || undefined} />}
+      {showImport && <ImportModal onClose={() => {
+        setShowImport(false)
+        if (searchParams.get('import')) { const next = new URLSearchParams(searchParams); next.delete('import'); setSearchParams(next, { replace: true }) }
+      }} onImport={refreshAll} />}
       {editingAsset && <EditAssetModal asset={editingAsset} onClose={() => setEditingAsset(null)} onSave={handleEditSave} />}
       {showDuplicates && (
         <DuplicatesPanel

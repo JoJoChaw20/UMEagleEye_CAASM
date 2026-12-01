@@ -34,7 +34,7 @@ export async function seenByOf(db: Db, assetIds: readonly string[]): Promise<Map
     name: sql<string | null>`COALESCE(${agents.name}, ${integrations.name})`,
   }).from(assetSources)
     .leftJoin(agents, and(eq(assetSources.sourceKind, 'agent'), sql`${agents.agentId}::text = ${assetSources.sourceRef}`))
-    .leftJoin(integrations, and(eq(assetSources.sourceKind, 'integration'), sql`${integrations.integrationId}::text = ${assetSources.sourceRef}`))
+    .leftJoin(integrations, and(inArray(assetSources.sourceKind, ['integration', 'spreadsheet']), sql`${integrations.integrationId}::text = ${assetSources.sourceRef}`))
     .where(inArray(assetSources.assetId, [...assetIds]))
   const sensor = (k: string) => ((SENSOR_KINDS as readonly string[]).includes(k) ? 0 : 1)
   for (const r of rows) {

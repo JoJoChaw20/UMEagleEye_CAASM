@@ -5,7 +5,7 @@
 // UMEagleEye's token issuer) and Snipe-IT (API token, stored encrypted, never shown again). Read-only.
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Archive, Check, Cloud, Copy, Database, FlaskConical, Link2, ListX, Pause, Pencil, Play, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Archive, Check, Cloud, Copy, Database, FileSpreadsheet, FlaskConical, Link2, ListX, Pause, Pencil, Play, Plug, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import client from '../api/client'
 import { ConfirmDialog, RowMenu, SidePanel, Spinner, StatTile, Toast, ago, useToast } from '../components/common/PageParts'
 import { EmptyState, FilterBar, FilterChip, ListTotal, PanelList, plural } from '../components/common/ListParts'
@@ -15,10 +15,13 @@ import { matchedByText } from '../components/assets/ListedOnly'
 const KINDS = {
   azure: { label: 'Azure virtual machines', short: 'Azure', icon: Cloud, hint: 'Your cloud servers, from Azure Resource Graph' },
   snipeit: { label: 'Snipe-IT asset register', short: 'Snipe-IT', icon: Archive, hint: 'Your asset register: tags, owners, status' },
+  // made by uploading a list on Inventory (Add asset → Import your asset list), not connected here
+  spreadsheet: { label: 'Spreadsheet', short: 'Spreadsheet', icon: FileSpreadsheet, hint: 'Your own asset list, uploaded from Excel', uploaded: true },
 }
 const kindOf = (k) => KINDS[k] ?? { label: k, short: k, icon: Plug }
 const errText = (err, fallback) => err?.response?.data?.detail || fallback
-const where = (i) => (i.kind === 'azure' ? `Subscription ${i.settings?.subscription_id ?? '—'}` : i.settings?.url ?? '—')
+const where = (i) => (i.kind === 'azure' ? `Subscription ${i.settings?.subscription_id ?? '—'}`
+  : i.kind === 'spreadsheet' ? `Uploaded file${i.settings?.file_name ? ` ${i.settings.file_name}` : ''}` : i.settings?.url ?? '—')
 
 const STATUS = {
   ok:      { label: 'Synced', cls: 'border-green-500/40 bg-green-500/10 text-green-300' },
@@ -151,7 +154,7 @@ function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
       {!existing && (
         <Section title="Tool">
           <div className="grid gap-2 sm:grid-cols-2">
-            {Object.entries(KINDS).map(([k, m]) => (
+            {Object.entries(KINDS).filter(([, m]) => !m.uploaded).map(([k, m]) => (
               <button key={k} type="button" onClick={() => setForm({ ...form, kind: k, settings: {}, secret: '' })} aria-pressed={form.kind === k}
                 className={`rounded-lg border p-3 text-left transition-colors ${form.kind === k ? 'border-eagle-500/50 bg-eagle-600/10' : 'border-dark-700 hover:border-dark-500'}`}>
                 <span className="flex items-center gap-2 text-sm font-medium text-dark-100"><m.icon className="h-4 w-4 text-accent-cyan" />{m.label}</span>
@@ -220,7 +223,12 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
 
   return (
     <SidePanel title={i.name} subtitle={meta.label} onClose={onClose} width="sm:w-[760px]"
-      footer={
+      footer={meta.uploaded ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/inventory?import=1" className="btn-primary inline-flex items-center gap-1.5 text-sm"><Upload className="h-3.5 w-3.5" />Upload a new version</Link>
+          <button type="button" onClick={onRemove} className="ml-auto inline-flex items-center gap-1.5 text-sm text-red-400 hover:text-red-300"><Trash2 className="h-3.5 w-3.5" />Remove</button>
+        </div>
+      ) : (
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => actions.run('sync', i)} disabled={!!actions.busy} className="btn-primary inline-flex items-center gap-1.5 text-sm disabled:opacity-50">
             <RefreshCw className={`h-3.5 w-3.5 ${busy('sync') ? 'animate-spin' : ''}`} />Sync now
@@ -234,7 +242,7 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
           </button>
           <button type="button" onClick={onRemove} className="ml-auto inline-flex items-center gap-1.5 text-sm text-red-400 hover:text-red-300"><Trash2 className="h-3.5 w-3.5" />Remove</button>
         </div>
-      }>
+      )}>
       <div className="flex flex-wrap items-center gap-2">
         <Badge cls={st.cls}>{st.label}</Badge>
         {i.last_sync_at && <span className="text-xs text-dark-400" title={new Date(i.last_sync_at).toLocaleString()}>{ago(i.last_sync_at)}</span>}
@@ -243,7 +251,12 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
         <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{i.last_error}</p>
       )}
       <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1.5 text-sm">
-        {i.kind === 'azure' ? (
+        {i.kind === 'spreadsheet' ? (
+          <>
+            <dt className="text-dark-400">File</dt><dd className="break-all text-dark-100">{i.settings?.file_name ?? 'Not uploaded yet'}</dd>
+            <dt className="text-dark-400">Updated by</dt><dd className="text-dark-100">Uploading a new version on Inventory (Add asset, Import your asset list)</dd>
+          </>
+        ) : i.kind === 'azure' ? (
           <>
             <dt className="text-dark-400">Subscription</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.subscription_id}</dd>
             <dt className="text-dark-400">Directory (tenant)</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.directory_id}</dd>
@@ -396,6 +409,14 @@ export default function IntegrationsPage() {
                         <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.matched ?? 0).toLocaleString() : '—'}
                           <div className="text-[11px] text-dark-500 font-normal">{i.create_assets ? 'adds its devices' : 'cross-checks only'}</div></td>
                         <td className="actions-col" onClick={(e) => e.stopPropagation()}>
+                          {meta.uploaded ? (
+                            // a spreadsheet changes when a new version of the file is uploaded
+                            <div className="flex items-center justify-end gap-1">
+                              <button type="button" onClick={() => navigate('/inventory?import=1')}
+                                className="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"><Upload className="h-3.5 w-3.5" />Upload a new version</button>
+                              <RowMenu items={[{ label: 'Remove', icon: Trash2, danger: true, onClick: () => setRemoving(i) }]} />
+                            </div>
+                          ) : (
                           <div className="flex items-center justify-end gap-1">
                             <button type="button" onClick={() => actions.run('sync', i)} disabled={!!actions.busy}
                               className="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs disabled:opacity-50">
@@ -409,6 +430,7 @@ export default function IntegrationsPage() {
                               { label: 'Remove', icon: Trash2, danger: true, onClick: () => setRemoving(i) },
                             ]} />
                           </div>
+                          )}
                         </td>
                       </tr>
                     )

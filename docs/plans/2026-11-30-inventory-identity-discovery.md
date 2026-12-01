@@ -634,7 +634,11 @@ inventory", existing connections off, new ones on; connector registry lib/integr
 matches become assets with no IP, keys kept as identifiers with source 'integration'; retired and lost records make
 none; matched assets get owner, location, asset tag, serial, model and a register's status through the trust order;
 scan rule 1-listed for a register's MAC, below every sensor rule; merge moves the records; Retired but active for
-assets retired by hand moves to 4c with the coverage findings.)
+assets retired by hand moves to 4c with the coverage findings. 4b built 1 Dec on staging, no migration: a spreadsheet
+is a connector of kind 'spreadsheet' whose records arrive by upload (lib/spreadsheet.ts, routes/spreadsheets.ts,
+action asset.import); preview then apply; a new version shows new, changed and gone rows; rows may also match the one
+device holding their IP; a record keeps the asset it is linked to when its keys match nothing (no duplicate every
+sync); the old POST /assets/import is kept but no longer used by the page.)
 - Connector registry (`lib/integrations/registry.ts`); one queue message per connection sync; re-match when an agent
   registers or assets merge.
 - D1: devices from registers, MDM and cloud become assets in My Assets ("Listed, not seen yet", not scored until

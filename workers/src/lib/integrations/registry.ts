@@ -20,12 +20,21 @@ export interface ConnectorInfo {
   /** Whether its record status says where the asset is in its life (a register's "Deployed", "Archived",
    *  "Lost/Stolen"), rather than only whether a server is switched on (a cloud's power state). */
   statusIsLifecycle: boolean
+  /** Whose word its values are, for the trust order (lib/fieldTrust.ts) and "Seen by" (lib/assetSources.ts) */
+  fieldSource: 'integration' | 'spreadsheet'
+  /** Its records arrive by upload (a spreadsheet), not from an API: no nightly sync */
+  uploaded: boolean
 }
 
 export const CONNECTORS: Record<IntegrationKind, ConnectorInfo> = {
-  snipeit: { kind: 'snipeit', label: 'Snipe-IT', category: 'register', hasSecret: true, statusIsLifecycle: true },
-  azure: { kind: 'azure', label: 'Microsoft Azure', category: 'cloud', hasSecret: false, statusIsLifecycle: false },
+  snipeit: { kind: 'snipeit', label: 'Snipe-IT', category: 'register', hasSecret: true, statusIsLifecycle: true, fieldSource: 'integration', uploaded: false },
+  azure: { kind: 'azure', label: 'Microsoft Azure', category: 'cloud', hasSecret: false, statusIsLifecycle: false, fieldSource: 'integration', uploaded: false },
+  // The organisation's own list in Excel: a register like Snipe-IT, but trusted below a connected tool
+  spreadsheet: { kind: 'spreadsheet', label: 'Spreadsheet', category: 'register', hasSecret: false, statusIsLifecycle: true, fieldSource: 'spreadsheet', uploaded: true },
 }
+
+/** Whose word a connector's values are ('integration' for an unknown kind). */
+export const fieldSourceOf = (kind: string): 'integration' | 'spreadsheet' => connectorOf(kind)?.fieldSource ?? 'integration'
 
 export const connectorOf = (kind: string): ConnectorInfo | null => CONNECTORS[kind as IntegrationKind] ?? null
 

@@ -4,7 +4,7 @@
 // with counted chips and the total, the table with Previous / Next, and a row opening the side panel.
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Archive, Cloud, ExternalLink, ListX, Plug } from 'lucide-react'
+import { Archive, Cloud, ExternalLink, FileSpreadsheet, ListX, Plug } from 'lucide-react'
 import client from '../../api/client'
 import { SidePanel, Spinner, ago } from '../common/PageParts'
 import { ChipDivider, ClearFilters, EmptyState, FilterBar, FilterChip, ListPager, ListTotal, pageWithin } from '../common/ListParts'
@@ -13,11 +13,12 @@ import { Badge, SearchBox, useSettled } from '../threatintel/tiParts'
 export const TOOL_META = {
   azure: { label: 'Azure', icon: Cloud },
   snipeit: { label: 'Snipe-IT', icon: Archive },
+  spreadsheet: { label: 'Spreadsheet', icon: FileSpreadsheet },
 }
 export const toolMeta = (kind) => TOOL_META[kind] ?? { label: kind, icon: Plug }
 
 // How a tool's record was tied to its asset (source_records.matched_by), in words
-const MATCHED_BY = { hardware_uuid: 'matched by hardware ID', serial: 'matched by serial number', mac: 'matched by MAC address', created: 'added to the inventory from this record' }
+const MATCHED_BY = { hardware_uuid: 'matched by hardware ID', serial: 'matched by serial number', mac: 'matched by MAC address', ip: 'matched by IP address', asset_tag: 'matched by asset tag', created: 'added to the inventory from this record' }
 export const matchedByText = (v) => (v ? MATCHED_BY[v] ?? `matched by ${String(v).replaceAll('_', ' ')}` : '')
 
 const STATUS_BADGE = {

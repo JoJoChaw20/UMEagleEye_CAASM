@@ -338,240 +338,212 @@ export function EditAssetModal({ asset, onClose, onSave }) {
   )
 }
 
-// ── CSV Import Modal ──────────────────────────────────────────────
-const TEMPLATE_HEADERS = [
-  'ip_address', 'hostname', 'mac_address', 'owner',
-  'device_type', 'is_internet_facing',
-  'hardware_vendor', 'os_name', 'os_version', 'open_ports',
-]
-const TEMPLATE_SAMPLE = [
-  ['192.168.1.1', 'router-01', 'AA:BB:CC:11:22:33', 'Network Team / netops@corp.com',
-   'network', 'true', 'Cisco', 'IOS XE', '16.9', '22/tcp 23/tcp 443/tcp'],
-  ['192.168.1.10', 'server-01', 'AA:BB:CC:44:55:66', 'IT Dept / admin@corp.com',
-   'server', 'false', 'Dell', 'Ubuntu', '22.04', '22/tcp 80/tcp 443/tcp 3306/tcp'],
-  ['192.168.1.50', 'workstation-01', '', 'HR Dept / alice@corp.com',
-   'workstation', 'false', 'HP', 'Windows', '11', '3389/tcp'],
-]
-
-function parseCSVLine(line) {
-  const result = []
-  let current = ''
-  let inQuotes = false
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') { current += '"'; i++ }
-      else { inQuotes = !inQuotes }
-    } else if (ch === ',' && !inQuotes) {
-      result.push(current.trim()); current = ''
-    } else {
-      current += ch
-    }
-  }
-  result.push(current.trim())
-  return result
+// ── Spreadsheet import (decision D2) ──────────────────────────────
+// The organisation's own list, kept as a spreadsheet source (workers/src/routes/spreadsheets.ts): the
+// first upload adds its devices or matches the ones UMEagleEye knows; a later version of the same file is
+// compared with the last one (new, changed, gone) and shown before it is applied.
+const TEMPLATE = [
+  'Name,Asset tag,Serial number,IP address,MAC address,Device type,Manufacturer,Model,Owner,Department,Location,Status,Tags,OS,OS version',
+  'FIN-LT-07,UM-0042,5CG1234XYZ,,00:0d:3a:12:34:56,Laptop,HP,EliteBook 840 G8,aina@example.com,Finance,KL office level 3,In use,"payroll, staff",Windows 11,23H2',
+  'SRV-DB-01,UM-0007,,192.168.1.10,,Server,Dell,PowerEdge R250,IT team,IT,Server room,In use,,Ubuntu,22.04',
+  'SPARE-03,UM-0103,PF3ABC12,,,Laptop,Lenovo,ThinkPad E14,,IT,Store room,In stock,,,',
+].join('\r\n')
+const FIELD_LABEL = {
+  name: 'Name', ip: 'IP address', mac: 'MAC address', serial: 'Serial number', asset_tag: 'Asset tag', model: 'Model',
+  manufacturer: 'Manufacturer', owner: 'Owner', location: 'Location', department: 'Department', status: 'Status',
+  device_type: 'Device type', os: 'OS', os_version: 'OS version', tags: 'Tags',
 }
 
-export function ImportModal({ onClose, onImport, tenantId }) {
+export function ImportModal({ onClose, onImport }) {
+  const [sheets, setSheets] = useState(null)
+  const [choice, setChoice] = useState('new')
+  const [newName, setNewName] = useState('Asset list')
   const [file, setFile] = useState(null)
-  const [headers, setHeaders] = useState([])
-  const [preview, setPreview] = useState([])
-  const [importing, setImporting] = useState(false)
+  const [text, setText] = useState('')
+  const [sheetId, setSheetId] = useState(null)        // the spreadsheet the preview ran against
+  const [createdId, setCreatedId] = useState(null)    // one made for this preview (removed on Cancel)
+  const [preview, setPreview] = useState(null)        // { parse, summary }
   const [result, setResult] = useState(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [parseInfo, setParseInfo] = useState(null)    // the file's problems when nothing could be read
+
+  useEffect(() => {
+    client.get('/spreadsheets').then((r) => {
+      const list = r.data.spreadsheets ?? []
+      setSheets(list)
+      if (list.length) setChoice(list[0].spreadsheet_id)
+    }).catch(() => setSheets([]))
+  }, [])
 
   const downloadTemplate = () => {
-    const escape = (v) => (v.includes(',') || v.includes(' ') ? `"${v}"` : v)
-    const rows = [TEMPLATE_HEADERS, ...TEMPLATE_SAMPLE].map(r => r.map(escape).join(','))
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv' })
-    const url = URL.createObjectURL(blob)
+    const url = URL.createObjectURL(new Blob([TEMPLATE], { type: 'text/csv' }))
     const a = document.createElement('a')
-    a.href = url; a.download = 'assets_import_template.csv'
+    a.href = url; a.download = 'umeagleeye-asset-list.csv'
     document.body.appendChild(a); a.click()
     document.body.removeChild(a); URL.revokeObjectURL(url)
   }
 
+  const reset = () => { setPreview(null); setResult(null); setError(null); setParseInfo(null) }
   const handleFileChange = (e) => {
     const f = e.target.files?.[0]
     if (!f) return
-    setFile(f); setResult(null); setError(null)
+    reset(); setFile(f)
     const reader = new FileReader()
-    reader.onload = (ev) => {
-      const lines = ev.target.result.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
-      if (lines.length < 2) { setError('File must have a header row and at least one data row'); return }
-      const hdrs = parseCSVLine(lines[0]).map(h => h.toLowerCase().replace(/\s+/g, '_'))
-      const rows = lines.slice(1, 6).map(line => {
-        const cols = parseCSVLine(line)
-        const row = {}
-        hdrs.forEach((h, i) => { row[h] = cols[i] ?? '' })
-        return row
-      })
-      setHeaders(hdrs); setPreview(rows)
-    }
+    reader.onload = (ev) => setText(String(ev.target.result ?? ''))
     reader.readAsText(f)
   }
 
-  const handleImport = async () => {
-    if (!file) return
-    setImporting(true); setError(null)
+  const upload = async (id, apply) => (await client.post(`/spreadsheets/${id}/upload`, { csv: text, file_name: file?.name, apply })).data
+
+  const handleCheck = async () => {
+    if (!text) return
+    setBusy(true); reset()
     try {
-      const formData = new FormData()
-      formData.append('file', file)
-      const url = tenantId ? `/assets/import?tenant_id=${tenantId}` : '/assets/import'
-      const res = await client.post(url, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      })
-      setResult(res.data)
-      await onImport()
+      let id = choice
+      if (choice === 'new') {
+        const made = createdId ? { spreadsheet_id: createdId, existing: false }
+          : (await client.post('/spreadsheets', { name: newName.trim() || 'Asset list' })).data
+        id = made.spreadsheet_id
+        // only a list made for this preview is removed again on Cancel, never an existing one
+        if (!made.existing) setCreatedId(id)
+      }
+      setSheetId(id)
+      setPreview(await upload(id, false))
     } catch (err) {
-      setError(err?.response?.data?.detail || 'Import failed')
-    } finally {
-      setImporting(false)
-    }
+      setError(err?.response?.data?.detail || 'The file could not be checked')
+      setParseInfo(err?.response?.data?.parse ?? null)
+    } finally { setBusy(false) }
   }
 
-  const DISPLAY_COLS = ['ip_address', 'hostname', 'device_type', 'owner', 'os_name', 'open_ports']
-  const visibleHeaders = headers.filter(h => DISPLAY_COLS.includes(h))
+  const handleApply = async () => {
+    setBusy(true); setError(null)
+    try {
+      setResult(await upload(sheetId, true))
+      setCreatedId(null)                 // applied: it stays
+      await onImport()
+    } catch (err) {
+      setError(err?.response?.data?.detail || 'The file could not be applied')
+    } finally { setBusy(false) }
+  }
+
+  const handleClose = async () => {
+    if (createdId && !result) await client.delete(`/spreadsheets/${createdId}`).catch(() => {})
+    onClose()
+  }
+
+  const shown = result ?? preview
+  const s = shown?.summary
+  const p = shown?.parse ?? parseInfo
+  // a "new" list whose name is already used is that list (the server does the same)
+  const sameName = choice === 'new' ? (sheets ?? []).find((x) => x.name.trim().toLowerCase() === newName.trim().toLowerCase()) : null
+  const target = sameName ? sameName.spreadsheet_id : choice
+  const isNew = target === 'new' || !(sheets ?? []).find((x) => x.spreadsheet_id === target)?.last_upload_at
+
+  const Count = ({ n, label, tone = 'text-dark-50' }) => (
+    <div className="rounded-xl border border-dark-700/50 bg-dark-800/40 p-3 text-center">
+      <p className={`text-2xl font-semibold tabular-nums ${tone}`}>{(n ?? 0).toLocaleString()}</p>
+      <p className="mt-0.5 text-[11px] text-dark-400">{label}</p>
+    </div>
+  )
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-dark-950/70 p-4">
-      <div className="glass-card w-full max-w-3xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
+      <div className="glass-card w-full max-w-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+        <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold text-dark-50">Import Assets via CSV</h2>
+            <h2 id="sheet-title" className="text-lg font-semibold text-dark-50">Import your asset list</h2>
             <p className="text-xs text-dark-400 mt-0.5">
-              {tenantId ? <span>Importing into <span className="text-eagle-400">selected tenant</span></span> : 'Bulk import assets with OS, port and criticality data'}
+              Upload the list your organisation keeps in Excel (saved as CSV). UMEagleEye keeps it as a source: the devices it
+              lists join your inventory, and a new version later shows what changed before anything is applied.
             </p>
           </div>
-          <button onClick={onClose} className="text-dark-400 hover:text-dark-50 transition-colors">
-            <X className="w-5 h-5" />
-          </button>
+          <button onClick={handleClose} aria-label="Close" className="text-dark-400 hover:text-dark-50 transition-colors"><X className="w-5 h-5" /></button>
         </div>
 
-        {/* Template download */}
-        <div className="flex items-center justify-between p-3 bg-dark-800/60 border border-dark-700/40 rounded-xl">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-dark-700/40 bg-dark-800/60 p-3">
           <div className="flex items-center gap-3">
             <FileText className="w-5 h-5 text-eagle-400 flex-shrink-0" />
+            <p className="text-xs text-dark-300">Any column names work (Name, Serial number, Asset tag, IP address, Owner, Location…). The IP is optional;
+              each row needs a name, serial number, asset tag, MAC or IP.</p>
+          </div>
+          <button onClick={downloadTemplate} className="btn-secondary text-sm flex items-center gap-2 shrink-0"><Download className="w-4 h-4" />Template</button>
+        </div>
+
+        {!result && (
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <p className="text-sm text-dark-50 font-medium">Download CSV Template</p>
-              <p className="text-xs text-dark-400">Includes sample rows with all supported columns</p>
+              <label className="block text-xs text-dark-400 mb-1" htmlFor="sheet-choice">This file is</label>
+              <select id="sheet-choice" value={choice} onChange={(e) => { setChoice(e.target.value); reset() }} className="input-field w-full text-sm" disabled={sheets == null}>
+                {(sheets ?? []).map((x) => (
+                  <option key={x.spreadsheet_id} value={x.spreadsheet_id}>
+                    A new version of “{x.name}”{x.last_upload_at ? ` (last uploaded ${new Date(x.last_upload_at).toLocaleDateString()})` : ' (not applied yet)'}
+                  </option>
+                ))}
+                <option value="new">A new list</option>
+              </select>
             </div>
-          </div>
-          <button onClick={downloadTemplate} className="btn-secondary text-sm flex items-center gap-2">
-            <Download className="w-4 h-4" />
-            Template
-          </button>
-        </div>
-
-        {/* Supported columns hint */}
-        <div className="p-3 bg-dark-800/40 rounded-xl border border-dark-700/30">
-          <p className="text-xs text-dark-400 mb-1.5 font-medium">Supported columns</p>
-          <div className="flex flex-wrap gap-1.5">
-            {TEMPLATE_HEADERS.map(h => (
-              <span key={h} className={`text-xs px-2 py-0.5 rounded font-mono ${h === 'ip_address' ? 'bg-eagle-500/20 text-eagle-400 border border-eagle-500/30' : 'bg-dark-700/60 text-dark-300'}`}>
-                {h}{h === 'ip_address' && ' *'}
-              </span>
-            ))}
-          </div>
-          <p className="text-xs text-dark-500 mt-2">
-            <span className="text-eagle-400">open_ports</span>: space or comma-separated (e.g. <code className="font-mono">22/tcp 80/tcp 443/tcp</code>)
-          </p>
-        </div>
-
-        {/* File input */}
-        <div>
-          <label className="block text-xs text-dark-400 mb-2">Select CSV File</label>
-          <input
-            type="file"
-            accept=".csv,text/csv"
-            onChange={handleFileChange}
-            className="block w-full text-sm text-dark-300
-              file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0
-              file:text-sm file:font-medium file:bg-eagle-500/20 file:text-eagle-400
-              hover:file:bg-eagle-500/30 cursor-pointer"
-          />
-        </div>
-
-        {/* Preview table */}
-        {preview.length > 0 && !result && (
-          <div>
-            <p className="text-xs text-dark-400 mb-2">Preview — first {preview.length} row(s)</p>
-            <div className="overflow-x-auto rounded-xl border border-dark-700/40">
-              <table className="w-full text-xs">
-                <thead className="bg-dark-800/80">
-                  <tr>
-                    {visibleHeaders.map(h => (
-                      <th key={h} className="px-3 py-2 text-left text-dark-400 font-medium whitespace-nowrap">
-                        {h.replace(/_/g, ' ')}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.map((row, i) => (
-                    <tr key={i} className="border-t border-dark-700/30">
-                      {visibleHeaders.map(h => (
-                        <td key={h} className="px-3 py-2 text-dark-300 max-w-[150px] truncate" title={row[h]}>
-                          {row[h] || <span className="text-dark-600">—</span>}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {choice === 'new' && (
+              <div>
+                <label className="block text-xs text-dark-400 mb-1" htmlFor="sheet-name">Name of the list</label>
+                <input id="sheet-name" value={newName} onChange={(e) => {
+                  setNewName(e.target.value); reset()
+                  // a list made for a preview under the old name goes; the next Check makes the right one
+                  if (createdId) { client.delete(`/spreadsheets/${createdId}`).catch(() => {}); setCreatedId(null) }
+                }} className="input-field w-full text-sm" maxLength={100} />
+                {sameName && <p className="mt-1 text-[11px] text-amber-300">A list called “{sameName.name}” exists: this file will be a new version of it.</p>}
+              </div>
+            )}
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-dark-400 mb-1" htmlFor="sheet-file">CSV file</label>
+              <input id="sheet-file" type="file" accept=".csv,text/csv" onChange={handleFileChange}
+                className="block w-full text-sm text-dark-300 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-eagle-500/20 file:text-eagle-400 hover:file:bg-eagle-500/30 cursor-pointer" />
             </div>
           </div>
         )}
 
-        {/* Error */}
-        {error && (
-          <p className="text-red-400 text-sm bg-red-500/10 border border-red-500/30 rounded-lg p-3">{error}</p>
-        )}
+        {error && <p className="text-red-400 text-sm bg-red-500/10 border border-red-500/30 rounded-lg p-3">{error}</p>}
 
-        {/* Result */}
-        {result && (
+        {s && (
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="p-4 bg-green-500/10 border border-green-500/30 rounded-xl text-center">
-                <p className="text-3xl font-bold text-green-400">{result.imported}</p>
-                <p className="text-xs text-dark-400 mt-1">New assets created</p>
-              </div>
-              <div className="p-4 bg-eagle-500/10 border border-eagle-500/30 rounded-xl text-center">
-                <p className="text-3xl font-bold text-eagle-400">{result.updated}</p>
-                <p className="text-xs text-dark-400 mt-1">Existing assets updated</p>
-              </div>
+            <p className="text-sm text-dark-200">
+              {result ? 'Applied.' : 'Nothing has changed yet. Applying this file will:'}
+              <span className="text-dark-400"> {p?.read?.toLocaleString()} of {p?.rows?.toLocaleString()} rows read.</span>
+            </p>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <Count n={s.assets_created} label="devices added to My Assets" tone="text-green-400" />
+              <Count n={s.matched} label="matched to devices UMEagleEye has seen" tone="text-eagle-400" />
+              {!isNew && <Count n={s.changed} label="rows changed since the last version" />}
+              {!isNew && <Count n={s.removed} label="rows gone from the list" tone={s.removed ? 'text-amber-400' : 'text-dark-50'} />}
             </div>
-            {result.errors?.length > 0 && (
-              <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl">
-                <p className="text-xs font-medium text-red-400 mb-2">{result.errors.length} row(s) skipped:</p>
-                <div className="space-y-0.5 max-h-32 overflow-y-auto">
-                  {result.errors.map((e, i) => (
-                    <p key={i} className="text-xs text-dark-400 font-mono">{e}</p>
-                  ))}
-                </div>
-              </div>
+            {!isNew && s.removed > 0 && !result && (
+              <p className="text-[11px] text-dark-400">Rows gone from the list are kept for 30 days, then forgotten. Their devices stay in the inventory.</p>
             )}
           </div>
         )}
 
-        {/* Buttons */}
+        {p && (Object.keys(p.columns ?? {}).length > 0 || (p.ignored ?? []).length > 0) && (
+          <div className="rounded-xl border border-dark-700/30 bg-dark-800/40 p-3 text-xs">
+            <p className="text-dark-400">Columns read: <span className="text-dark-200">{Object.entries(p.columns ?? {}).map(([f, h]) => `${h} (${FIELD_LABEL[f] ?? f})`).join(', ') || 'none'}</span></p>
+            {(p.ignored ?? []).length > 0 && <p className="mt-1 text-dark-500">Not used: {p.ignored.join(', ')}</p>}
+          </div>
+        )}
+        {(p?.error_count ?? 0) > 0 && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+            <p className="text-xs font-medium text-amber-300 mb-1">{p.error_count} {p.error_count === 1 ? 'note' : 'notes'} about the file</p>
+            <div className="max-h-32 space-y-0.5 overflow-y-auto">{p.errors.map((e, i) => <p key={i} className="text-xs text-dark-300">{e}</p>)}</div>
+          </div>
+        )}
+
         <div className="flex gap-3 pt-1">
-          <button type="button" onClick={onClose} className="btn-secondary flex-1 text-sm">
-            {result ? 'Done' : 'Cancel'}
-          </button>
-          {!result && (
-            <button
-              onClick={handleImport}
-              disabled={!file || importing}
-              className="btn-primary flex-1 text-sm flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {importing
-                ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                : <Upload className="w-4 h-4" />
-              }
-              {importing ? 'Importing…' : 'Import Assets'}
-            </button>
-          )}
+          <button type="button" onClick={handleClose} className="btn-secondary flex-1 text-sm">{result ? 'Done' : 'Cancel'}</button>
+          {!result && (preview
+            ? <button onClick={handleApply} disabled={busy} className="btn-primary flex-1 text-sm flex items-center justify-center gap-2 disabled:opacity-50">
+                {busy ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Upload className="w-4 h-4" />}Apply this file
+              </button>
+            : <button onClick={handleCheck} disabled={!text || busy || sheets == null} className="btn-primary flex-1 text-sm flex items-center justify-center gap-2 disabled:opacity-50">
+                {busy ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <FileText className="w-4 h-4" />}Check the file
+              </button>)}
         </div>
       </div>
     </div>

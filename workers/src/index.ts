@@ -28,6 +28,7 @@ import dashboardRoutes from './routes/dashboard'
 import sbomRoutes from './routes/sbom'
 import sightingRoutes from './routes/sightings'
 import integrationRoutes from './routes/integrations'
+import spreadsheetRoutes from './routes/spreadsheets'
 import sourceRoutes from './routes/sources'
 import frameworkRoutes from './routes/frameworks'
 import breachRoutes from './routes/breaches'
@@ -115,6 +116,7 @@ api.route('/mcp', mcpRoutes)
 api.route('/sboms', sbomRoutes)
 api.route('/sightings', sightingRoutes)
 api.route('/integrations', integrationRoutes)
+api.route('/spreadsheets', spreadsheetRoutes)
 api.route('/sources', sourceRoutes)
 api.route('/frameworks', frameworkRoutes)
 api.route('/breaches', breachRoutes)

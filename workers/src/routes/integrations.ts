@@ -72,7 +72,7 @@ router.get('/', async (c) => {
 })
 
 const createSchema = z.object({
-  kind: z.enum(INTEGRATION_KINDS as [IntegrationKind, ...IntegrationKind[]]),
+  kind: z.enum(INTEGRATION_KINDS),
   name: z.string().trim().min(1).max(100),
   settings: z.record(z.unknown()),
   // Snipe-IT's personal access tokens are JWTs of about 1,000 characters
@@ -121,7 +121,8 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
   if (body.enabled !== undefined) set.enabled = body.enabled
   // Turning it off keeps the assets it already made (they may have been seen since); it only stops new ones
   if (body.create_assets !== undefined) set.createAssets = body.create_assets
-  if (body.settings) {
+  // a spreadsheet has no connection settings (its file name is kept by an upload)
+  if (body.settings && !connectorOf(row.kind)?.uploaded) {
     const cleaned = cleanSettings(row.kind as IntegrationKind, body.settings)
     if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
     set.settings = cleaned.settings

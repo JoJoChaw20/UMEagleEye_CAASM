@@ -5,10 +5,11 @@
 //   gone from the tool    → removed_at set; deleted 30 days later
 //   back in the tool      → removed_at cleared
 // An unchanged record is not written at all, so a quiet nightly sync costs reads only.
-import { and, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import type { Env } from '../types'
-import { assetIdentifiers, assets, integrations, sourceRecords } from '../db/schema'
+import { assetAddresses, assetIdentifiers, assets, integrations, sourceRecords } from '../db/schema'
+import { connectorOf, fieldSourceOf } from '../lib/integrations/registry'
 import { AZURE_AUDIENCE, signAssertion, tenantSubject } from '../lib/oidcIssuer'
 import { openSecret } from '../lib/secretBox'
 import { addToIndex, emptyIndex, matchRecord, type MatchIndex } from '../lib/sourceMatch'
@@ -41,6 +42,7 @@ export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number
       if (!row.secret) return { ok: false, error: 'No API token stored' }
       return await fetchSnipe(row.settings as SnipeSettings, await openSecret(row.secret, env.INTEGRATION_KEY), limit)
     }
+    if (connectorOf(row.kind)?.uploaded) return { ok: false, error: 'A spreadsheet has nothing to sign in to: upload a new version of the file to update it' }
     return { ok: false, error: `Unknown integration kind ${row.kind}` }
   } catch (err) {
     return { ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 300) }
@@ -56,13 +58,14 @@ export async function loadMatchIndex(db: DB, tenantId: string): Promise<MatchInd
     .where(and(eq(assetIdentifiers.tenantId, tenantId), inArray(assetIdentifiers.kind, ['hardware_uuid', 'serial', 'mac'])))
   for (const r of ids) addToIndex(index, r.kind as 'hardware_uuid' | 'serial' | 'mac', r.value, r.assetId)
   const rows = await db.select({
-    assetId: assets.assetId, mac: assets.macAddress, serialNumber: assets.serialNumber,
+    assetId: assets.assetId, mac: assets.macAddress, serialNumber: assets.serialNumber, assetTag: assets.assetTag,
     serial: sql<string | null>`${assets.endpointInventory} #>> '{identity,serial_number}'`,
   }).from(assets).where(eq(assets.tenantId, tenantId))
   for (const r of rows) {
     if (r.mac) addToIndex(index, 'mac', r.mac, r.assetId)
     if (r.serial) addToIndex(index, 'serial', r.serial, r.assetId)
     if (r.serialNumber) addToIndex(index, 'serial', r.serialNumber, r.assetId)   // a person's or register's
+    if (r.assetTag) addToIndex(index, 'asset_tag', r.assetTag, r.assetId)       // the organisation's own number
   }
   return index
 }
@@ -82,6 +85,7 @@ async function enrichLinkedAssets(db: DB, kind: string, linked: { assetId: strin
     const rows = await db.select({
       assetId: assets.assetId, owner: assets.owner, location: assets.location, assetTag: assets.assetTag,
       serialNumber: assets.serialNumber, model: assets.model, lifecycle: assets.lifecycle, fieldOrigin: assets.fieldOrigin,
+      department: assets.department, tags: assets.tags,
     }).from(assets).where(inArray(assets.assetId, ids.slice(i, i + 1000)))
     for (const r of rows) byId.set(r.assetId, r)
   }
@@ -118,18 +122,30 @@ export interface SyncSummary {
   ok: boolean; error?: string; records: number; matched: number; added: number; changed: number; removed: number; purged: number
   /** assets this sync made from records nothing matched (D1), and matched assets it filled in */
   assets_created?: number; assets_updated?: number
+  /** a preview's rows tied to an asset no sensor has seen yet (one added before from this list) */
+  listed_matched?: number
   alerts?: RetiredAlertCounts
 }
 
-export async function syncIntegration(env: Env, db: DB, integrationId: string): Promise<SyncSummary> {
+/**
+ * One sync. A connected tool's records are fetched from its API; a spreadsheet's come from the file just
+ * uploaded (`opts.records`). With `opts.dryRun` nothing is written: the summary says what applying would do
+ * (the spreadsheet's preview: new, changed, removed, devices it would add).
+ */
+export async function syncIntegration(env: Env, db: DB, integrationId: string,
+  opts: { records?: SourceRecord[]; dryRun?: boolean } = {}): Promise<SyncSummary> {
   const empty = { records: 0, matched: 0, added: 0, changed: 0, removed: 0, purged: 0 }
   const [row] = await db.select().from(integrations).where(eq(integrations.integrationId, integrationId)).limit(1)
   if (!row) return { ok: false, error: 'Integration not found', ...empty }
+  const uploaded = connectorOf(row.kind)?.uploaded ?? false
+  if (uploaded && !opts.records) return { ok: false, error: 'A spreadsheet is updated by uploading a new version of the file', ...empty }
   const lockKey = `integration-sync:${integrationId}`
-  if (await env.KV_CACHE.get(lockKey)) return { ok: false, error: 'A sync of this integration is already running', ...empty }
-  await env.KV_CACHE.put(lockKey, '1', { expirationTtl: LOCK_SECONDS })
+  if (!opts.dryRun) {
+    if (await env.KV_CACHE.get(lockKey)) return { ok: false, error: 'A sync of this integration is already running', ...empty }
+    await env.KV_CACHE.put(lockKey, '1', { expirationTtl: LOCK_SECONDS })
+  }
   try {
-    const fetched = await fetchRecords(env, row)
+    const fetched: FetchResult = opts.records ? { ok: true, records: opts.records } : await fetchRecords(env, row)
     const now = new Date()
     if (!fetched.ok) {
       await db.update(integrations).set({ lastSyncAt: now, lastSyncOk: false, lastError: fetched.error, updatedAt: now })
@@ -140,6 +156,13 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
     const records = new Map<string, SourceRecord>()
     for (const r of fetched.records) if (!records.has(r.external_id)) records.set(r.external_id, canonical(r))
     const index = await loadMatchIndex(db, row.tenantId)
+    // A spreadsheet often has nothing but a name and an IP: its rows may also match the one device that
+    // holds that address now (weak, lib/sourceMatch.ts)
+    if (uploaded) {
+      const held = await db.select({ ip: assetAddresses.ipAddress, assetId: assetAddresses.assetId }).from(assetAddresses)
+        .where(and(eq(assetAddresses.tenantId, row.tenantId), isNull(assetAddresses.endedAt)))
+      for (const h of held) addToIndex(index, 'ip', h.ip, h.assetId)
+    }
     const stored = await db.select({
       recordId: sourceRecords.recordId, externalId: sourceRecords.externalId, hash: sourceRecords.hash,
       assetId: sourceRecords.assetId, matchedBy: sourceRecords.matchedBy, removedAt: sourceRecords.removedAt,
@@ -156,19 +179,24 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
     let changed = 0
     for (const [externalId, rec] of records) {
       const hash = await sha256(JSON.stringify(rec))
+      const old = byExternal.get(externalId)
       let m: { assetId: string; matchedBy: string } | null = matchRecord(rec, index)
+      // Nothing matches by its keys, but the record already points at an asset (one it added, or one its
+      // keys matched before): it stays with it. Without this, a record with no strong key (a row with a
+      // name only) would add the same device again at every sync.
+      if (!m && old?.assetId) m = { assetId: old.assetId, matchedBy: old.matchedBy ?? 'created' }
       if (!m && row.createAssets && makesAsset(rec) && created.length < MAX_CREATE) {
         const assetId = crypto.randomUUID()
         const plan = listedAsset(rec, row.kind, now)
         for (const i of plan.identifiers) addToIndex(index, i.kind, i.value, assetId)
+        if (plan.values.assetTag) addToIndex(index, 'asset_tag', plan.values.assetTag, assetId)
         created.push({ assetId, plan })
         m = { assetId, matchedBy: 'created' }
       }
       if (m) {
         listedIds.add(m.assetId)
-        if (m.matchedBy !== 'created') linked.push({ assetId: m.assetId, rec })
+        if (m.matchedBy !== 'created' || old) linked.push({ assetId: m.assetId, rec })
       }
-      const old = byExternal.get(externalId)
       if (!old) {
         inserts.push({ integrationId, tenantId: row.tenantId, externalId, data: rec, hash, assetId: m?.assetId ?? null, matchedBy: m?.matchedBy ?? null })
         continue
@@ -182,6 +210,19 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
       if (Object.keys(set).length) updates.push({ recordId: old.recordId, set })
     }
     const goneIds = stored.filter((s) => !s.removedAt && !records.has(s.externalId)).map((s) => s.recordId)
+    // The preview of an upload: what applying would do, nothing written
+    if (opts.dryRun) {
+      // "matched" as applying will count it (RECORD_MATCHED): tied to a device UMEagleEye has seen
+      const ids = [...new Set(linked.map((l) => l.assetId))]
+      const seen = new Set<string>()
+      for (let i = 0; i < ids.length; i += 1000) {
+        const rows = await db.select({ id: assets.assetId }).from(assets).where(and(inArray(assets.assetId, ids.slice(i, i + 1000)),
+          sql`(${assets.lastScanned} IS NOT NULL OR ${assets.inventoryCollectedAt} IS NOT NULL)`))
+        for (const r of rows) seen.add(r.id)
+      }
+      return { ok: true, records: records.size, matched: linked.filter((l) => seen.has(l.assetId)).length, added: inserts.length, changed,
+        removed: goneIds.length, purged: 0, assets_created: created.length, assets_updated: 0, listed_matched: linked.filter((l) => !seen.has(l.assetId)).length }
+    }
 
     // The assets records made, before the records point at them
     const model = ACTIVE_MODEL
@@ -219,7 +260,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
     // "Seen by": the tool lists these assets (a listing, not a sighting: Last seen does not move)
     const listed = [...listedIds]
     for (let i = 0; i < listed.length; i += 500) {
-      await recordSources(db, listed.slice(i, i + 500).map((assetId) => ({ assetId, tenantId: row.tenantId, kind: 'integration', ref: integrationId, at: now })))
+      await recordSources(db, listed.slice(i, i + 500).map((assetId) => ({ assetId, tenantId: row.tenantId, kind: fieldSourceOf(row.kind), ref: integrationId, at: now })))
     }
 
     // "matched" as the page counts it: tied to a device UMEagleEye has seen (an asset a record only added
@@ -239,9 +280,10 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
 
 /** The nightly step: every enabled integration, one after another. */
 export async function syncAllIntegrations(env: Env, db: DB): Promise<{ synced: number; failed: number }> {
-  const rows = await db.select({ id: integrations.integrationId }).from(integrations).where(eq(integrations.enabled, true))
+  const rows = await db.select({ id: integrations.integrationId, kind: integrations.kind }).from(integrations).where(eq(integrations.enabled, true))
   let synced = 0, failed = 0
   for (const r of rows) {
+    if (connectorOf(r.kind)?.uploaded) continue   // a spreadsheet changes when a new version is uploaded
     const s = await syncIntegration(env, db, r.id)
     if (s.ok) synced++; else failed++
   }

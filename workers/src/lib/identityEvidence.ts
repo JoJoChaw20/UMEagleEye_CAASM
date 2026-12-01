@@ -24,7 +24,7 @@ import { differentHardware, normalizeOsInstallId } from './machineIdentity'
 export type Strength = 'strong' | 'medium' | 'weak'
 export type EvidenceKind =
   | 'hardware_uuid' | 'serial' | 'os_install_id'
-  | 'mac' | 'external_id'
+  | 'mac' | 'asset_tag' | 'external_id'
   | 'private_mac' | 'host_key' | 'hostname' | 'ip'
 
 /** Each key, its strength and the words the dashboard uses for it. */
@@ -33,6 +33,9 @@ export const EVIDENCE: Record<EvidenceKind, { strength: Strength; label: string 
   serial:        { strength: 'strong', label: 'serial number' },
   os_install_id: { strength: 'strong', label: 'OS installation ID' },
   mac:           { strength: 'medium', label: 'network card address (MAC)' },
+  // the organisation's own number for a device (a register, a spreadsheet, a person): one device each,
+  // but typed by people, so medium (a different serial still keeps two devices apart)
+  asset_tag:     { strength: 'medium', label: 'asset tag' },
   external_id:   { strength: 'medium', label: 'record in a connected tool' },
   private_mac:   { strength: 'weak',   label: 'private network address (changes over time)' },
   host_key:      { strength: 'weak',   label: 'computer name on the same network' },
@@ -47,6 +50,13 @@ const JUNK_SERIALS = new Set([
   'NOT SPECIFIED', 'NOT APPLICABLE', 'NONE', 'N/A', 'NA', 'NULL', 'INVALID', 'UNKNOWN', 'OEM', 'O.E.M.',
   '123456789', '0123456789', '1234567890', 'SERIAL', 'SN', 'XXXXXXXX',
 ])
+
+/** An asset tag as a key: trimmed, any case ("um-0042" is "UM-0042"); empty or over 64 characters: null. */
+export function normalizeAssetTag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const v = raw.trim().toLowerCase().replace(/\s+/g, ' ')
+  return v && v.length <= 64 ? v : null
+}
 
 /** Upper-case, trimmed, placeholders and too-short values dropped; else null. Max 64 characters
  *  (asset_identifiers.value). */

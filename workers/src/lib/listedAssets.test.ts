@@ -6,6 +6,7 @@ import { listedAsset, makesAsset, recordUpdate } from './listedAssets'
 import { lifecycleOfStatus, registerKinds } from './integrations/registry'
 import { matchAsset } from './identity'
 import { findDuplicateGroups } from './duplicates'
+import { addToIndex, emptyIndex, matchRecord } from './sourceMatch'
 import { emptyRecord, type SourceRecord } from './integrations/types'
 
 const now = new Date('2026-12-01T00:00:00Z')
@@ -34,7 +35,7 @@ test('retired or lost records make no asset; a cloud power state is not a lifecy
   assert.equal(lifecycleOfStatus('snipeit', 'inactive'), 'in_stock')
   assert.equal(lifecycleOfStatus('azure', 'inactive'), null)          // a deallocated VM is not "in stock"
   assert.equal(listedAsset(rec({ status: 'inactive' }), 'azure', now).values.lifecycle, 'in_use')
-  assert.deepEqual(registerKinds(), ['snipeit'])
+  assert.deepEqual(registerKinds(), ['snipeit', 'spreadsheet'])
 })
 
 test('a matched record fills what the organisation knows, never over a person', () => {
@@ -68,6 +69,29 @@ test('duplicate review names a listed MAC as the tool\'s, not the agent\'s', () 
   assert.equal(groups.length, 1)
   assert.equal(groups[0]!.confidence, 'safe')
   assert.deepEqual(groups[0]!.reasons, ['MAC 00:0d:3a:12:34:56 listed by a connected tool for this device'])
+})
+
+test('the asset tag matches a second list\'s row to the device the first list added, in any case', () => {
+  const index = emptyIndex()
+  addToIndex(index, 'asset_tag', 'UM-0007', 'srv')
+  assert.deepEqual(matchRecord(rec({ asset_tag: ' um-0007 ', ips: ['192.168.1.10'] }), index), { assetId: 'srv', matchedBy: 'asset_tag' })
+  // two assets with one tag: ambiguous, no match
+  addToIndex(index, 'asset_tag', 'um-0007', 'other')
+  assert.equal(matchRecord(rec({ asset_tag: 'UM-0007' }), index), null)
+  // a different serial on the asset keeps a typo'd tag from joining another device
+  const i2 = emptyIndex()
+  addToIndex(i2, 'asset_tag', 'UM-0042', 'laptop')
+  addToIndex(i2, 'serial', '5CG1234XYZ', 'laptop')
+  assert.equal(matchRecord(rec({ asset_tag: 'UM-0042', serial: 'PF3ABC12' }), i2), null)
+})
+
+test('duplicate review flags two assets with one asset tag', () => {
+  const a = (id: string) => ({ assetId: id, hostname: null, ipAddress: null, macAddress: null, source: 'manual', inMyAssets: true, deviceType: 'server', lastScanned: null, createdAt: null })
+  const groups = findDuplicateGroups([a('x'), a('y')], [], undefined,
+    [{ assetId: 'x', kind: 'asset_tag', value: 'UM-0007' }, { assetId: 'y', kind: 'asset_tag', value: 'um-0007' }])
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0]!.confidence, 'safe')
+  assert.deepEqual(groups[0]!.reasons, ['same asset tag UM-0007'])
 })
 
 test('0055 adds the switch, on for new connections and off for existing ones', () => {

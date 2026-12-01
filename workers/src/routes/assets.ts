@@ -419,10 +419,12 @@ async function tenantIdentifiers(db: ReturnType<typeof getDb>, assetIds: string[
   const [reported, typed] = await Promise.all([
     db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value, source: assetIdentifiers.source })
       .from(assetIdentifiers).where(inArray(assetIdentifiers.assetId, assetIds)),
-    db.select({ assetId: assets.assetId, value: assets.serialNumber })
-      .from(assets).where(and(inArray(assets.assetId, assetIds), sql`${assets.serialNumber} IS NOT NULL`)),
+    db.select({ assetId: assets.assetId, serial: assets.serialNumber, tag: assets.assetTag })
+      .from(assets).where(and(inArray(assets.assetId, assetIds), sql`(${assets.serialNumber} IS NOT NULL OR ${assets.assetTag} IS NOT NULL)`)),
   ])
-  return [...reported, ...typed.map((t) => ({ assetId: t.assetId, kind: 'serial', value: t.value! }))]
+  return [...reported,
+    ...typed.filter((t) => t.serial).map((t) => ({ assetId: t.assetId, kind: 'serial', value: t.serial! })),
+    ...typed.filter((t) => t.tag).map((t) => ({ assetId: t.assetId, kind: 'asset_tag', value: t.tag! }))]
 }
 
 // "Not a duplicate" decisions in scope (tenant, or all for a superadmin without one).

@@ -1,8 +1,10 @@
 // The one shape every connector turns its tool's records into (stored as source_records.data).
 // Values a tool does not have are null / empty, never guessed.
 
-export type IntegrationKind = 'azure' | 'snipeit'
-export const INTEGRATION_KINDS: readonly IntegrationKind[] = ['azure', 'snipeit']
+// 'spreadsheet': the organisation's own list, uploaded as a file (lib/spreadsheet.ts) instead of read from an API
+export type IntegrationKind = 'azure' | 'snipeit' | 'spreadsheet'
+/** The kinds a person connects on the Integrations page (a spreadsheet is created by uploading one). */
+export const INTEGRATION_KINDS = ['azure', 'snipeit'] as const satisfies readonly IntegrationKind[]
 
 export type RecordStatus = 'active' | 'inactive' | 'retired' | 'lost'
 export type RecordDeviceType = 'server' | 'workstation' | 'mobile' | 'network' | 'iot' | 'unknown'
@@ -27,6 +29,9 @@ export interface SourceRecord {
   status_label: string | null
   asset_tag: string | null
   location: string | null
+  /** Only a spreadsheet has these so far */
+  department?: string | null
+  tags?: string[]
   cloud: { provider: 'azure'; subscription: string; resource_group: string; region: string; size: string | null } | null
   /** When the tool last heard from or changed the device, ISO 8601 */
   last_seen_external: string | null

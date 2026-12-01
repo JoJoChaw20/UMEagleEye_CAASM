@@ -14,7 +14,7 @@
  */
 import { classifyMac, isSharedVirtualMac } from './identity'
 import { normalizeHardwareUuid } from './machineIdentity'
-import { identityConflict, mayOverride, normalizeSerial, type IdentityFacts, type Strength } from './identityEvidence'
+import { identityConflict, mayOverride, normalizeAssetTag, normalizeSerial, type IdentityFacts, type Strength } from './identityEvidence'
 import { isGenericHostname } from './hostnames'
 
 // A hostname is evidence only when someone chose it. Platform defaults ("Android",
@@ -260,7 +260,8 @@ export function findDuplicateGroups(
       // Hardware UUIDs group in their byte-order independent form (older rows are raw); serials
       // in their cleaned form, placeholders never.
       const value = kind === 'hardware_uuid' ? normalizeHardwareUuid(raw.value) ?? raw.value.toLowerCase()
-        : kind === 'serial' ? normalizeSerial(raw.value) : raw.value
+        : kind === 'serial' ? normalizeSerial(raw.value)
+        : kind === 'asset_tag' ? normalizeAssetTag(raw.value) : raw.value
       if (!value) continue
       const i = { ...raw, value }
       const a = byAsset.get(i.assetId) ?? []; if (!a.includes(i.value)) a.push(i.value); byAsset.set(i.assetId, a)
@@ -284,6 +285,11 @@ export function findDuplicateGroups(
   // cloned VM with a copied serial apart by its hardware UUID).
   for (const [value, ids] of serial.byValue) {
     pairs(ids, (x, y) => { link({ a: x, b: y, confidence: 'safe', reason: `same serial number ${value}` }, 'strong') })
+  }
+  // Same asset tag: the organisation numbered them as one device (a register, a spreadsheet, a person).
+  // Medium, so a different serial or hardware UUID still keeps them apart for review.
+  for (const [value, ids] of idsOf('asset_tag').byValue) {
+    pairs(ids, (x, y) => { link({ a: x, b: y, confidence: 'safe', reason: `same asset tag ${value.toUpperCase()}` }, 'medium') })
   }
   // Same OS installation: the same machine, unless the hardware differs (cloned VM).
   for (const [value, ids] of os.byValue) {

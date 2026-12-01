@@ -2,18 +2,21 @@
 //   1. hardware UUID (SMBIOS UUID, or the Azure VM id, which is the same value seen from inside), byte-order
 //      independent (lib/machineIdentity.ts normalizeHardwareUuid);
 //   2. serial number, with firmware placeholders ("To be filled by O.E.M.", "0") ignored;
-//   3. physical MAC (random / locally administered and shared virtual MACs ignored).
+//   3. asset tag (the organisation's own number for the device, any case);
+//   4. physical MAC (random / locally administered and shared virtual MACs ignored).
 // A key that points at two or more assets matches nothing (ambiguous). A hostname never matches on
 // its own. The keys and their cleaning are the shared standard (lib/identityEvidence.ts). Tested in
 // sourceMatch.test.ts and identityEvidence.test.ts.
 import { classifyMac } from './identity'
 import { normalizeHardwareUuid } from './machineIdentity'
-import { EVIDENCE, identityConflict, mayOverride, normalizeSerial } from './identityEvidence'
+import { EVIDENCE, identityConflict, mayOverride, normalizeAssetTag, normalizeSerial } from './identityEvidence'
 import type { SourceRecord } from './integrations/types'
 
 export { normalizeSerial }
 
-export type MatchKey = 'hardware_uuid' | 'serial' | 'mac'
+// 'ip': only for a spreadsheet (a person's list often has nothing else), weak, and only when exactly one
+// device holds that address now (MatchIndex.ip, built for an upload only)
+export type MatchKey = 'hardware_uuid' | 'serial' | 'asset_tag' | 'mac' | 'ip'
 
 export function recordMacs(macs: readonly string[]): string[] {
   const out = new Set<string>()
@@ -29,22 +32,27 @@ export function recordMacs(macs: readonly string[]): string[] {
 export interface MatchIndex {
   hardware_uuid: Map<string, Set<string>>
   serial: Map<string, Set<string>>
+  asset_tag: Map<string, Set<string>>
   mac: Map<string, Set<string>>
+  /** current addresses; empty unless the caller matches by IP (a spreadsheet upload) */
+  ip: Map<string, Set<string>>
   strong: Map<string, { hardwareUuids: string[]; serials: string[] }>
 }
 
-export const emptyIndex = (): MatchIndex => ({ hardware_uuid: new Map(), serial: new Map(), mac: new Map(), strong: new Map() })
+export const emptyIndex = (): MatchIndex => ({ hardware_uuid: new Map(), serial: new Map(), asset_tag: new Map(), mac: new Map(), ip: new Map(), strong: new Map() })
 
 export function addToIndex(index: MatchIndex, key: MatchKey, rawValue: unknown, assetId: string): void {
   const value = key === 'hardware_uuid' ? normalizeHardwareUuid(rawValue)
     : key === 'serial' ? normalizeSerial(rawValue)
+    : key === 'asset_tag' ? normalizeAssetTag(rawValue)
+    : key === 'ip' ? (typeof rawValue === 'string' && rawValue.trim() ? rawValue.trim() : null)
     : recordMacs([String(rawValue ?? '')])[0] ?? null
   if (!value) return
   const map = index[key]
   const set = map.get(value) ?? new Set<string>()
   set.add(assetId)
   map.set(value, set)
-  if (key !== 'mac') {
+  if (key === 'hardware_uuid' || key === 'serial') {
     const s = index.strong.get(assetId) ?? { hardwareUuids: [], serials: [] }
     const list = key === 'hardware_uuid' ? s.hardwareUuids : s.serials
     if (!list.includes(value)) list.push(value)
@@ -71,5 +79,8 @@ export function matchRecord(record: SourceRecord, index: MatchIndex): MatchResul
   }
   return one('hardware_uuid', [hw])
     ?? one('serial', [serial])
+    ?? one('asset_tag', [normalizeAssetTag(record.asset_tag)])
     ?? one('mac', recordMacs(record.macs))
+    // a row that names a MAC no asset has is another device at that address, not the one holding it now
+    ?? (index.ip.size && !recordMacs(record.macs).length ? one('ip', record.ips) : null)
 }
