@@ -386,6 +386,13 @@
       "when": 1796102065752,
       "tag": "0054_asset_ip_optional",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796103180878,
+      "tag": "0055_integration_create_assets",
+      "breakpoints": true
     }
   ]
 }

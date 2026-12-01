@@ -10,6 +10,7 @@ import client from '../api/client'
 import { ConfirmDialog, RowMenu, SidePanel, Spinner, StatTile, Toast, ago, useToast } from '../components/common/PageParts'
 import { EmptyState, FilterBar, FilterChip, ListTotal, PanelList, plural } from '../components/common/ListParts'
 import { Badge } from '../components/threatintel/tiParts'
+import { matchedByText } from '../components/assets/ListedOnly'
 
 const KINDS = {
   azure: { label: 'Azure virtual machines', short: 'Azure', icon: Cloud, hint: 'Your cloud servers, from Azure Resource Graph' },
@@ -42,9 +43,16 @@ function useActions(showToast, onChanged) {
         const { data } = await client.post(`/integrations/${i.integration_id}/sync`)
         const alerts = data.alerts && (data.alerts.opened || data.alerts.resolved)
           ? ` Alerts: ${data.alerts.opened} opened, ${data.alerts.resolved} resolved.` : ''
+        const made = data.assets_created ? ` ${plural(data.assets_created, 'device')} added to the inventory.` : ''
         showToast(data.ok
-          ? `${i.name} synced: ${plural(data.records, 'record')}, ${data.matched} matched to an asset, ${data.added} new, ${data.changed} changed, ${data.removed} removed.${alerts}`
+          ? `${i.name} synced: ${plural(data.records, 'record')}, ${data.matched} matched to an asset, ${data.added} new, ${data.changed} changed, ${data.removed} removed.${made}${alerts}`
           : `${i.name}: ${data.error}`, data.ok ? 'success' : 'error')
+        onChanged()
+      } else if (what === 'inventory') {
+        // D1: its devices become assets in My Assets ("listed, not seen yet"), at the next sync
+        if (!i.create_assets && !confirm(`Add ${i.name}'s devices to the inventory?\n\nAt each sync, a device it lists that matches no asset is added to My Assets as "listed, not seen yet": no IP address, not scored until an agent or scan sees it. Retired and lost devices are not added. Turning this off later keeps the assets already added.`)) return
+        await client.patch(`/integrations/${i.integration_id}`, { create_assets: !i.create_assets })
+        showToast(i.create_assets ? `${i.name} no longer adds devices; the ones it added stay.` : `${i.name} adds its devices to the inventory from the next sync. Press Sync now to start.`, 'info')
         onChanged()
       } else if (what === 'toggle') {
         await client.patch(`/integrations/${i.integration_id}`, { enabled: !i.enabled })
@@ -282,7 +290,7 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
                     <td className="text-xs">{r.asset_id
                       ? <Link to={`/inventory/${r.asset_id}`} className="text-eagle-400 hover:underline">{r.asset_hostname || r.asset_ip}</Link>
                       : <span className="text-dark-500">{r.removed_at ? `removed ${ago(r.removed_at)}` : '—'}</span>}
-                      {r.matched_by && <div className="text-[11px] text-dark-500">by {r.matched_by.replace('_', ' ')}</div>}</td>
+                      {r.matched_by && <div className="text-[11px] text-dark-500">{matchedByText(r.matched_by)}</div>}</td>
                   </tr>
                 )
               }} />
@@ -352,7 +360,10 @@ export default function IntegrationsPage() {
             ? `${Math.floor((1000 * matched) / records) / 10}% of records${summary ? ` · on ${plural(summary.confirmed, 'asset')}` : ''}`
             : ' '} />
         <StatTile label="Listed only" icon={ListX} tone={summary?.listed_only?.total ? 'warning' : 'muted'}
-          value={summary ? summary.listed_only.total.toLocaleString() : '—'} sub="not seen by UMEagleEye: open on Inventory"
+          value={summary ? summary.listed_only.total.toLocaleString() : '—'}
+          sub={summary?.listed_only?.in_inventory
+            ? `not seen by UMEagleEye · ${summary.listed_only.in_inventory.toLocaleString()} already in My Assets`
+            : 'not seen by UMEagleEye: open on Inventory'}
           onClick={() => navigate('/inventory?scope=listed')} />
       </div>
 
@@ -382,7 +393,8 @@ export default function IntegrationsPage() {
                         <td><Badge cls={st.cls} title={i.last_sync_ok === false ? i.last_error ?? '' : undefined}>{st.label}</Badge>
                           {i.last_sync_at && <div className="mt-0.5 text-[11px] text-dark-500">{ago(i.last_sync_at)}</div>}</td>
                         <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.records ?? 0).toLocaleString() : '—'}</td>
-                        <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.matched ?? 0).toLocaleString() : '—'}</td>
+                        <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.matched ?? 0).toLocaleString() : '—'}
+                          <div className="text-[11px] text-dark-500 font-normal">{i.create_assets ? 'adds its devices' : 'cross-checks only'}</div></td>
                         <td className="actions-col" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-end gap-1">
                             <button type="button" onClick={() => actions.run('sync', i)} disabled={!!actions.busy}
@@ -392,6 +404,7 @@ export default function IntegrationsPage() {
                             <RowMenu items={[
                               { label: 'Test', icon: FlaskConical, onClick: () => actions.run('test', i), disabled: !!actions.busy },
                               { label: 'Edit', icon: Pencil, onClick: () => setPanel({ form: i }) },
+                              { label: i.create_assets ? 'Stop adding its devices' : 'Add its devices to the inventory', icon: Plus, onClick: () => actions.run('inventory', i), disabled: !!actions.busy },
                               { label: i.enabled ? 'Pause' : 'Resume', icon: i.enabled ? Pause : Play, onClick: () => actions.run('toggle', i) },
                               { label: 'Remove', icon: Trash2, danger: true, onClick: () => setRemoving(i) },
                             ]} />

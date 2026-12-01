@@ -21,8 +21,9 @@ const ACTIVE = ` AND COALESCE(sr.data->>'status', 'active') = 'active'`
 /** A WHERE fragment on assets for one check. */
 export function sourceCheckSql(check: SourceCheck): SQL {
   switch (check) {
+    // seen by UMEagleEye AND listed by a tool (an asset a record only added is not confirmed yet)
     case 'confirmed':
-      return RECORD()
+      return sql`${RECORD()} AND ${LAST_SEEN} IS NOT NULL`
     case 'retired_active':
       return sql`${RECORD(` AND sr.data->>'status' IN (${RETIRED_STATUSES.map((s) => `'${s}'`).join(', ')})`)}
         AND ${LAST_SEEN} >= now() - make_interval(days => ${SEEN_RECENT_DAYS})`
@@ -39,7 +40,16 @@ export function sourceCheckSql(check: SourceCheck): SQL {
 
 // Listed only: records no asset matches, still in the tool. Of those, "not seen" = in use per the tool;
 // "no agent" = in use and a computer.
-const LISTED = sql`${sourceRecords.removedAt} IS NULL AND ${sourceRecords.assetId} IS NULL`
+// A tool's record is "matched" when it is tied to a device UMEagleEye has seen (an agent's inventory, a scan,
+// listening or the network agent), and "listed only" while it is not: no asset at all, or an asset the
+// record itself added to the inventory (D1) that no sensor has seen yet. When an agent or scan finds that
+// device, its record becomes matched by itself. One definition for the Integrations page, its sync
+// summary and the Inventory's Listed only view.
+const SEEN_ASSET = sql.raw(`EXISTS (SELECT 1 FROM assets sa WHERE sa.asset_id = "source_records"."asset_id"
+  AND (sa.last_scanned IS NOT NULL OR sa.inventory_collected_at IS NOT NULL))`)
+export const RECORD_MATCHED = sql`${sourceRecords.removedAt} IS NULL AND ${SEEN_ASSET}`
+export const RECORD_LISTED_ONLY = sql`${sourceRecords.removedAt} IS NULL AND NOT ${SEEN_ASSET}`
+const LISTED = RECORD_LISTED_ONLY
 const LISTED_ACTIVE = sql`COALESCE(${sourceRecords.data}->>'status', 'active') = 'active'`
 const LISTED_COMPUTER = sql`${sourceRecords.data}->>'device_type' IN (${list(COMPUTER_TYPES)})`
 
@@ -50,13 +60,14 @@ export interface SourceSummary {
   confirmed: number
   confirmed_percent: number | null
   checks: Record<Exclude<SourceCheck, 'confirmed'>, number>
-  listed_only: { total: number; not_seen: number; no_agent: number }
+  /** records no UMEagleEye sensor has seen; in_inventory: of those, the ones already added as assets */
+  listed_only: { total: number; not_seen: number; no_agent: number; in_inventory: number }
 }
 
 const NO_TOOLS: SourceSummary = {
   integrations: 0, assets: 0, confirmed: 0, confirmed_percent: null,
   checks: { not_seen: 0, not_in_register: 0, retired_active: 0, no_agent: 0 },
-  listed_only: { total: 0, not_seen: 0, no_agent: 0 },
+  listed_only: { total: 0, not_seen: 0, no_agent: 0, in_inventory: 0 },
 }
 
 export async function sourceSummary(db: DB, tenantId: string | undefined): Promise<SourceSummary> {
@@ -81,6 +92,8 @@ export async function sourceSummary(db: DB, tenantId: string | undefined): Promi
       total: sql<number>`count(*)::int`,
       not_seen: sql<number>`count(*) filter (where ${LISTED_ACTIVE})::int`,
       no_agent: sql<number>`count(*) filter (where ${LISTED_ACTIVE} AND ${LISTED_COMPUTER})::int`,
+      // already added to the inventory from their record (D1), "listed, not seen yet" in My Assets
+      in_inventory: sql<number>`count(*) filter (where ${sourceRecords.assetId} IS NOT NULL)::int`,
     }).from(sourceRecords).where(and(LISTED, recScope)),
     db.select({ n: sql<number>`count(*)::int` }).from(integrations).where(tenantId ? eq(integrations.tenantId, tenantId) : undefined),
   ])
@@ -90,7 +103,7 @@ export async function sourceSummary(db: DB, tenantId: string | undefined): Promi
     confirmed: a?.confirmed ?? 0,
     confirmed_percent: confirmedPercent(a?.confirmed ?? 0, a?.total ?? 0),
     checks: { not_seen: a?.not_seen ?? 0, not_in_register: a?.not_in_register ?? 0, retired_active: a?.retired_active ?? 0, no_agent: a?.no_agent ?? 0 },
-    listed_only: { total: l?.total ?? 0, not_seen: l?.not_seen ?? 0, no_agent: l?.no_agent ?? 0 },
+    listed_only: { total: l?.total ?? 0, not_seen: l?.not_seen ?? 0, no_agent: l?.no_agent ?? 0, in_inventory: l?.in_inventory ?? 0 },
   }
 }
 
@@ -149,6 +162,8 @@ export async function listedOnly(db: DB, tenantId: string | undefined, opts: {
       record_id: sourceRecords.recordId, external_id: sourceRecords.externalId, data: sourceRecords.data,
       first_seen: sourceRecords.firstSeen, changed_at: sourceRecords.changedAt,
       integration_id: integrations.integrationId, integration_name: integrations.name, kind: integrations.kind,
+      // set when the record already added its device to the inventory (D1)
+      asset_id: sourceRecords.assetId,
     }).from(sourceRecords).innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
       .where(where).orderBy(integrations.name, sql`${sourceRecords.data}->>'name' NULLS LAST`, sourceRecords.externalId)
       .limit(opts.limit).offset((opts.page - 1) * opts.limit),

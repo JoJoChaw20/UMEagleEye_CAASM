@@ -9,11 +9,12 @@
 //                        last SEEN_RECENT_DAYS: the only check that raises an alert (high)
 //   No agent             a computer a tool lists as in use, with no UMEagleEye agent reporting from it
 // Tested in sourceChecks.test.ts.
+import { registerKinds } from './integrations/registry'
 
 export const NOT_SEEN_DAYS = 30
 export const SEEN_RECENT_DAYS = 7
 /** Tools that list everything a company owns, so absence from them means something. */
-export const REGISTER_KINDS = ['snipeit'] as const
+export const REGISTER_KINDS: readonly string[] = registerKinds()   // lib/integrations/registry.ts
 export const REGISTER_DEVICE_TYPES = ['server', 'workstation', 'mobile'] as const
 export const COMPUTER_TYPES = ['server', 'workstation'] as const
 export const RETIRED_STATUSES = ['retired', 'lost'] as const

@@ -5,7 +5,7 @@
 //   gone from the tool    → removed_at set; deleted 30 days later
 //   back in the tool      → removed_at cleared
 // An unchanged record is not written at all, so a quiet nightly sync costs reads only.
-import { and, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import type { Env } from '../types'
 import { assetIdentifiers, assets, integrations, sourceRecords } from '../db/schema'
@@ -15,8 +15,12 @@ import { addToIndex, emptyIndex, matchRecord, type MatchIndex } from '../lib/sou
 import { fetchAzure, type AzureSettings } from '../lib/integrations/azure'
 import { fetchSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
-import { syncRetiredAlerts, type RetiredAlertCounts } from './sourceChecks'
+import { RECORD_LISTED_ONLY, RECORD_MATCHED, syncRetiredAlerts, type RetiredAlertCounts } from './sourceChecks'
 import { recordSources } from './assetSources'
+import { closeOutOfServiceAlerts } from './alertHygiene'
+import { listedAsset, makesAsset, recordUpdate, type AssetKnown, type ListedAssetPlan } from '../lib/listedAssets'
+import { inServiceValue } from '../lib/assetLifecycle'
+import { ACTIVE_MODEL, scoreAsset } from '../lib/rescore'
 
 export const REMOVED_KEEP_DAYS = 30
 const LOCK_SECONDS = 300
@@ -63,6 +67,45 @@ export async function loadMatchIndex(db: DB, tenantId: string): Promise<MatchInd
   return index
 }
 
+/** At most this many assets made by one sync (the rest follow at the next one), so a first sync of a
+ *  large register stays inside one Worker run. */
+const MAX_CREATE = 5000
+
+/** Fills what the organisation knows on the assets records matched (lib/listedAssets.ts recordUpdate):
+ *  only changed fields are written, never over a person's value. An asset the register now calls retired
+ *  or lost leaves the counts, and its open alerts close (Retired but active follows in the same sync). */
+async function enrichLinkedAssets(db: DB, kind: string, linked: { assetId: string; rec: SourceRecord }[], now: Date): Promise<number> {
+  if (!linked.length) return 0
+  const ids = [...new Set(linked.map((l) => l.assetId))]
+  const byId = new Map<string, AssetKnown>()
+  for (let i = 0; i < ids.length; i += 1000) {
+    const rows = await db.select({
+      assetId: assets.assetId, owner: assets.owner, location: assets.location, assetTag: assets.assetTag,
+      serialNumber: assets.serialNumber, model: assets.model, lifecycle: assets.lifecycle, fieldOrigin: assets.fieldOrigin,
+    }).from(assets).where(inArray(assets.assetId, ids.slice(i, i + 1000)))
+    for (const r of rows) byId.set(r.assetId, r)
+  }
+  const stmts: unknown[] = []
+  const outOfService: string[] = []
+  for (const { assetId, rec } of linked) {
+    const a = byId.get(assetId)
+    if (!a) continue
+    const u = recordUpdate(rec, kind, a, now)
+    if (!Object.keys(u.set).length) continue
+    stmts.push(db.update(assets).set({ ...u.set, fieldOrigin: sql`${assets.fieldOrigin} || ${JSON.stringify(u.origin)}::jsonb`, updatedAt: now })
+      .where(eq(assets.assetId, assetId)))
+    // a second record of the same asset in this sync compares with what was just set
+    byId.set(assetId, { ...a, ...(u.set as Partial<AssetKnown>), fieldOrigin: { ...(a.fieldOrigin as object), ...u.origin } })
+    if (typeof u.set.lifecycle === 'string' && !inServiceValue(u.set.lifecycle)) outOfService.push(assetId)
+  }
+  for (let i = 0; i < stmts.length; i += 50) {
+    const chunk = stmts.slice(i, i + 50)
+    await db.batch(chunk as unknown as Parameters<typeof db.batch>[0])
+  }
+  if (outOfService.length) await closeOutOfServiceAlerts(db, { assetIds: outOfService })
+  return stmts.length
+}
+
 async function sha256(text: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
   return [...d].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -73,6 +116,8 @@ const canonical = (r: SourceRecord): SourceRecord => ({ ...r, macs: [...r.macs].
 
 export interface SyncSummary {
   ok: boolean; error?: string; records: number; matched: number; added: number; changed: number; removed: number; purged: number
+  /** assets this sync made from records nothing matched (D1), and matched assets it filled in */
+  assets_created?: number; assets_updated?: number
   alerts?: RetiredAlertCounts
 }
 
@@ -103,11 +148,26 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
 
     const inserts: (typeof sourceRecords.$inferInsert)[] = []
     const updates: { recordId: string; set: Partial<typeof sourceRecords.$inferInsert> }[] = []
-    let matched = 0, changed = 0
+    // D1 (lib/listedAssets.ts): a record nothing matches becomes an asset, "listed, not seen yet". Its
+    // keys go into the index at once, so a second record of the same device in this sync joins it.
+    const created: { assetId: string; plan: ListedAssetPlan }[] = []
+    const linked: { assetId: string; rec: SourceRecord }[] = []   // matched an existing asset
+    const listedIds = new Set<string>()
+    let changed = 0
     for (const [externalId, rec] of records) {
       const hash = await sha256(JSON.stringify(rec))
-      const m = matchRecord(rec, index)
-      if (m) matched++
+      let m: { assetId: string; matchedBy: string } | null = matchRecord(rec, index)
+      if (!m && row.createAssets && makesAsset(rec) && created.length < MAX_CREATE) {
+        const assetId = crypto.randomUUID()
+        const plan = listedAsset(rec, row.kind, now)
+        for (const i of plan.identifiers) addToIndex(index, i.kind, i.value, assetId)
+        created.push({ assetId, plan })
+        m = { assetId, matchedBy: 'created' }
+      }
+      if (m) {
+        listedIds.add(m.assetId)
+        if (m.matchedBy !== 'created') linked.push({ assetId: m.assetId, rec })
+      }
       const old = byExternal.get(externalId)
       if (!old) {
         inserts.push({ integrationId, tenantId: row.tenantId, externalId, data: rec, hash, assetId: m?.assetId ?? null, matchedBy: m?.matchedBy ?? null })
@@ -123,6 +183,26 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
     }
     const goneIds = stored.filter((s) => !s.removedAt && !records.has(s.externalId)).map((s) => s.recordId)
 
+    // The assets records made, before the records point at them
+    const model = ACTIVE_MODEL
+    for (let i = 0; i < created.length; i += 100) {
+      const chunk = created.slice(i, i + 100)
+      const stmts = [
+        db.insert(assets).values(chunk.map(({ assetId, plan: { values: v } }) => ({
+          assetId, tenantId: row.tenantId, ipAddress: null, ...v,
+          deviceTypeSource: 'auto', source: 'manual' as const, inMyAssets: true,
+          criticalityScore: scoreAsset({ deviceType: v.deviceType, deviceTypeSource: 'auto', isInternetFacing: false, hostname: v.hostname, owner: v.owner, osInfo: {} }, model),
+          criticalityModel: model, lifecycleAt: now, createdAt: now, updatedAt: now,
+        }))),
+        ...(chunk.some((c) => c.plan.identifiers.length) ? [db.insert(assetIdentifiers).values(chunk.flatMap(({ assetId, plan }) =>
+          plan.identifiers.map((i) => ({ assetId, tenantId: row.tenantId, kind: i.kind, value: i.value, source: 'integration', firstSeen: now, lastSeen: now }))))
+          .onConflictDoNothing()] : []),
+      ]
+      await db.batch(stmts as [typeof stmts[number], ...typeof stmts])
+    }
+    // On the assets records matched: what the organisation knows, by the trust order (lib/fieldTrust.ts)
+    const enriched = await enrichLinkedAssets(db, row.kind, linked, now)
+
     for (let i = 0; i < inserts.length; i += 200) await db.insert(sourceRecords).values(inserts.slice(i, i + 200))
     for (let i = 0; i < updates.length; i += 50) {
       const chunk = updates.slice(i, i + 50).map((u) => db.update(sourceRecords).set(u.set).where(eq(sourceRecords.recordId, u.recordId)))
@@ -137,12 +217,16 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
       .returning({ id: sourceRecords.recordId })
 
     // "Seen by": the tool lists these assets (a listing, not a sighting: Last seen does not move)
-    const listed = [...new Set([...records.keys()].map((ext) => matchRecord(records.get(ext)!, index)?.assetId).filter((id): id is string => !!id))]
+    const listed = [...listedIds]
     for (let i = 0; i < listed.length; i += 500) {
       await recordSources(db, listed.slice(i, i + 500).map((assetId) => ({ assetId, tenantId: row.tenantId, kind: 'integration', ref: integrationId, at: now })))
     }
 
-    const counts = { records: records.size, matched, added: inserts.length, changed, removed: goneIds.length }
+    // "matched" as the page counts it: tied to a device UMEagleEye has seen (an asset a record only added
+    // to the inventory is listed only until a sensor sees it)
+    const [seen] = await db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords)
+      .where(and(eq(sourceRecords.integrationId, integrationId), RECORD_MATCHED))
+    const counts = { records: records.size, matched: seen?.n ?? 0, added: inserts.length, changed, removed: goneIds.length, assets_created: created.length, assets_updated: enriched }
     await db.update(integrations).set({ lastSyncAt: now, lastSyncOk: true, lastError: null, lastCounts: counts, updatedAt: now })
       .where(eq(integrations.integrationId, integrationId))
     // A record now says retired / lost (or no longer does): the device's alert follows at once.
@@ -164,10 +248,11 @@ export async function syncAllIntegrations(env: Env, db: DB): Promise<{ synced: n
   return { synced, failed }
 }
 
-/** Records of one integration that no longer match anything because their asset was deleted keep a NULL
- *  asset_id (FK set null); they are re-matched on the next sync. Kept here for the list query's filters. */
+/** The list query's filters (services/sourceChecks.ts): matched = tied to a device UMEagleEye has seen;
+ *  unmatched ("Listed only") = not seen yet, whether or not the record added it to the inventory. Records
+ *  whose asset was deleted keep a NULL asset_id (FK set null) and are re-matched on the next sync. */
 export const recordState = {
-  matched: and(isNull(sourceRecords.removedAt), isNotNull(sourceRecords.assetId)),
-  unmatched: and(isNull(sourceRecords.removedAt), isNull(sourceRecords.assetId)),
+  matched: RECORD_MATCHED,
+  unmatched: RECORD_LISTED_ONLY,
   removed: isNotNull(sourceRecords.removedAt),
 }

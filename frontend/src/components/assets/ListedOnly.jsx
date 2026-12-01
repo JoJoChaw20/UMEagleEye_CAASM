@@ -3,6 +3,7 @@
 // assets, so they are in no score or total. Built like the Threat Intelligence lists: one filter bar
 // with counted chips and the total, the table with Previous / Next, and a row opening the side panel.
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Archive, Cloud, ExternalLink, ListX, Plug } from 'lucide-react'
 import client from '../../api/client'
 import { SidePanel, Spinner, ago } from '../common/PageParts'
@@ -14,6 +15,10 @@ export const TOOL_META = {
   snipeit: { label: 'Snipe-IT', icon: Archive },
 }
 export const toolMeta = (kind) => TOOL_META[kind] ?? { label: kind, icon: Plug }
+
+// How a tool's record was tied to its asset (source_records.matched_by), in words
+const MATCHED_BY = { hardware_uuid: 'matched by hardware ID', serial: 'matched by serial number', mac: 'matched by MAC address', created: 'added to the inventory from this record' }
+export const matchedByText = (v) => (v ? MATCHED_BY[v] ?? `matched by ${String(v).replaceAll('_', ' ')}` : '')
 
 const STATUS_BADGE = {
   active:   { label: 'In use', cls: 'border-green-500/40 bg-green-500/10 text-green-300' },
@@ -125,7 +130,12 @@ export default function ListedOnly({ tenantId }) {
                       <tr key={r.record_id} tabIndex={0} className="cursor-pointer hover:bg-dark-700/30" onClick={() => setOpen(r)}
                         onKeyDown={(e) => { if (e.key === 'Enter') setOpen(r) }}>
                         <td className="text-sm font-medium text-dark-100">{nameOf(r)}
-                          <div className="text-[11px] font-normal text-dark-500">{[d.asset_tag && d.name ? d.asset_tag : null, d.model, d.device_type].filter(Boolean).join(' · ')}</div></td>
+                          <div className="text-[11px] font-normal text-dark-500">{[d.asset_tag && d.name ? d.asset_tag : null, d.model, d.device_type].filter(Boolean).join(' · ')}</div>
+                          {r.asset_id && (
+                            <Link to={`/inventory/${r.asset_id}`} onClick={(e) => e.stopPropagation()}
+                              className="mt-0.5 inline-block text-[11px] font-normal text-eagle-400 hover:underline"
+                              title="Added to the inventory from this record; it moves to matched once an agent or scan sees the device">In My Assets</Link>
+                          )}</td>
                         <td className="whitespace-nowrap text-xs text-dark-300"><span className="inline-flex items-center gap-1.5"><meta.icon className="h-3.5 w-3.5 text-accent-cyan" />{r.integration_name}</span></td>
                         <td>{st ? <Badge cls={st.cls} title={d.status_label ?? ''}>{st.label}</Badge> : <span className="text-xs text-dark-500">—</span>}
                           {d.status_label && <div className="mt-0.5 text-[11px] text-dark-500">{d.status_label}</div>}</td>

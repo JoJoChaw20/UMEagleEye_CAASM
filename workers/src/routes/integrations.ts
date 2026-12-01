@@ -15,6 +15,7 @@ import { sealSecret, secretHint } from '../lib/secretBox'
 import { azureSettingsError } from '../lib/integrations/azure'
 import { snipeBase, snipeUrlError } from '../lib/integrations/snipeit'
 import { INTEGRATION_KINDS, type IntegrationKind } from '../lib/integrations/types'
+import { CONNECTORS, connectorOf } from '../lib/integrations/registry'
 import { fetchRecords, recordState, syncIntegration } from '../services/integrationSync'
 import { syncRetiredAlerts } from '../services/sourceChecks'
 
@@ -25,7 +26,8 @@ type Row = typeof integrations.$inferSelect
 
 const out = (r: Row) => ({
   integration_id: r.integrationId, kind: r.kind, name: r.name, settings: r.settings,
-  has_secret: !!r.secret, secret_hint: r.secretHint, enabled: r.enabled,
+  has_secret: !!r.secret, secret_hint: r.secretHint, enabled: r.enabled, create_assets: r.createAssets,
+  category: connectorOf(r.kind)?.category ?? null,
   last_sync_at: r.lastSyncAt, last_sync_ok: r.lastSyncOk, last_error: r.lastError, last_counts: r.lastCounts,
   created_at: r.createdAt, updated_at: r.updatedAt,
 })
@@ -75,7 +77,12 @@ const createSchema = z.object({
   settings: z.record(z.unknown()),
   // Snipe-IT's personal access tokens are JWTs of about 1,000 characters
   secret: z.string().trim().min(8).max(4096).optional(),
+  // add its devices to the inventory (D1); on unless turned off
+  create_assets: z.boolean().optional(),
 })
+
+// What each connector is (lib/integrations/registry.ts), for the page's form and labels
+router.get('/kinds', (c) => c.json({ kinds: Object.values(CONNECTORS).map((k) => ({ kind: k.kind, label: k.label, category: k.category, has_secret: k.hasSecret })) }))
 
 router.post('/', zValidator('json', createSchema), async (c) => {
   const user = c.get('user')
@@ -89,9 +96,10 @@ router.post('/', zValidator('json', createSchema), async (c) => {
   const [row] = await db.insert(integrations).values({
     tenantId: user.tenantId!, kind: body.kind, name: body.name, settings: cleaned.settings,
     secret, secretHint: secret && body.secret ? secretHint(body.secret) : null, createdBy: user.userId,
+    createAssets: body.create_assets ?? true,
   }).returning()
   await audit(db, c, { userId: user.userId, tenantId: user.tenantId!, actionType: 'integration.create', targetEntity: row!.integrationId,
-    newState: { kind: body.kind, name: body.name, settings: cleaned.settings } })
+    newState: { kind: body.kind, name: body.name, settings: cleaned.settings, create_assets: row!.createAssets } })
   return c.json(out(row!), 201)
 })
 
@@ -100,6 +108,7 @@ const patchSchema = z.object({
   settings: z.record(z.unknown()).optional(),
   secret: z.string().trim().min(8).max(4096).optional(),
   enabled: z.boolean().optional(),
+  create_assets: z.boolean().optional(),
 })
 
 router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchema), async (c) => {
@@ -110,6 +119,8 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
   const set: Partial<typeof integrations.$inferInsert> = { updatedAt: new Date() }
   if (body.name !== undefined) set.name = body.name
   if (body.enabled !== undefined) set.enabled = body.enabled
+  // Turning it off keeps the assets it already made (they may have been seen since); it only stops new ones
+  if (body.create_assets !== undefined) set.createAssets = body.create_assets
   if (body.settings) {
     const cleaned = cleanSettings(row.kind as IntegrationKind, body.settings)
     if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
@@ -122,8 +133,8 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
   const db = getDb(c.env.DATABASE_URL)
   const [updated] = await db.update(integrations).set(set).where(eq(integrations.integrationId, row.integrationId)).returning()
   await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.update', targetEntity: row.integrationId,
-    previousState: { name: row.name, settings: row.settings, enabled: row.enabled },
-    newState: { name: updated!.name, settings: updated!.settings, enabled: updated!.enabled, secret_changed: !!body.secret } })
+    previousState: { name: row.name, settings: row.settings, enabled: row.enabled, create_assets: row.createAssets },
+    newState: { name: updated!.name, settings: updated!.settings, enabled: updated!.enabled, create_assets: updated!.createAssets, secret_changed: !!body.secret } })
   return c.json(out(updated!))
 })
 
@@ -185,8 +196,8 @@ router.get('/:id/records', zValidator('param', idParam), zValidator('query', lis
       .where(where).orderBy(desc(sourceRecords.changedAt)).limit(page_size).offset((page - 1) * page_size),
     db.select({ n: count() }).from(sourceRecords).where(where),
     db.select({
-      matched: sql<number>`count(*) filter (where removed_at is null and asset_id is not null)::int`,
-      unmatched: sql<number>`count(*) filter (where removed_at is null and asset_id is null)::int`,
+      matched: sql<number>`count(*) filter (where ${recordState.matched})::int`,
+      unmatched: sql<number>`count(*) filter (where ${recordState.unmatched})::int`,
       removed: sql<number>`count(*) filter (where removed_at is not null)::int`,
     }).from(sourceRecords).where(eq(sourceRecords.integrationId, row.integrationId)),
   ])

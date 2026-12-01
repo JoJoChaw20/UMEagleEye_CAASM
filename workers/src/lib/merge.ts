@@ -96,6 +96,9 @@ export type MergeOp =
   | { k: 'moveAgentBinding'; loserIds: string[]; survivorId: string }
   // "Seen by" rows: the survivor keeps every source, with the earliest first and latest last sighting
   | { k: 'moveSources'; loserIds: string[]; survivorId: string }
+  // Connected tools' records: they now describe the survivor (left unlinked, the next sync would see a
+  // record nothing matches and, with "add its devices" on, make the device again)
+  | { k: 'moveSourceRecords'; loserIds: string[]; survivorId: string }
   | { k: 'deleteRelationships'; ids: string[] }
   | { k: 'updateRelationship'; id: string; sourceAssetId: string; targetAssetId: string }
   | { k: 'deleteTopologyNodes'; ids: string[] }
@@ -285,6 +288,7 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     ops.push({ k: 'keepSoftware', keepAssetId, dropAssetIds: all.map(a => a.assetId).filter(id => id !== keepAssetId), survivorId })
     ops.push({ k: 'moveIdentifiers', loserIds, survivorId })
     ops.push({ k: 'moveSources', loserIds, survivorId })
+    ops.push({ k: 'moveSourceRecords', loserIds, survivorId })
     ops.push({ k: 'moveAgentBinding', loserIds, survivorId })
   }
 

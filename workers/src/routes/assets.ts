@@ -8,6 +8,7 @@ import { getDb } from '../db/client'
 import { agentLiveness } from '../lib/agentLiveness'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
+import { sourceRecords } from '../db/schema'
 import { assets, assetAddresses, assetIdentifiers, assetSoftware, assetSources, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema'
 import { closeReviewedNewDevices, closeOutOfServiceAlerts } from '../services/alertHygiene'
 import { refreshCveAlertScores } from '../services/alertScores'
@@ -62,6 +63,9 @@ function mergeOpToStmts(db: ReturnType<typeof getDb>, op: MergeOp, ctx: { userId
       ...(op.keepAssetId !== op.survivorId
         ? [db.update(assetSoftware).set({ assetId: op.survivorId }).where(eq(assetSoftware.assetId, op.keepAssetId))]
         : []),
+    ]
+    case 'moveSourceRecords': return [
+      db.update(sourceRecords).set({ assetId: op.survivorId }).where(inArray(sourceRecords.assetId, op.loserIds)),
     ]
     // "Seen by": the survivor keeps every source of the copies. A source both have takes the earliest
     // first and latest last sighting; the copies' duplicate rows go, the rest move over.
@@ -413,7 +417,7 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
 // person or register put on the asset (the same evidence agent binding uses, lib/identityEvidence.ts).
 async function tenantIdentifiers(db: ReturnType<typeof getDb>, assetIds: string[]): Promise<DupIdentifier[]> {
   const [reported, typed] = await Promise.all([
-    db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value })
+    db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value, source: assetIdentifiers.source })
       .from(assetIdentifiers).where(inArray(assetIdentifiers.assetId, assetIds)),
     db.select({ assetId: assets.assetId, value: assets.serialNumber })
       .from(assets).where(and(inArray(assets.assetId, assetIds), sql`${assets.serialNumber} IS NOT NULL`)),

@@ -58,6 +58,8 @@ export interface IdentityPrefetch {
   assets: PrefetchAsset[]
   /** MACs agents reported for their own machines (rule 1-agent), preferred first. */
   agentMacs?: { mac: string; assetId: string }[]
+  /** MACs a connected tool lists for a device (asset_identifiers source 'integration'): rule 1-listed. */
+  listedMacs?: { mac: string; assetId: string }[]
   /** ENDED addresses with a MAC in the batch (rule 1-past). Never current: kept out of
    *  `addresses`, and their assets are in `assets`. */
   pastMacAddresses?: PrefetchAddress[]
@@ -254,6 +256,10 @@ export function planIngest(
       ? [...new Set((prefetch.agentMacs ?? []).filter(m => m.mac === mac).map(m => m.assetId))].filter(id => assetState.has(id))
       : []
 
+    const listedMacAssetIds = (macClass === 'global' && mac)
+      ? [...new Set((prefetch.listedMacs ?? []).filter(m => m.mac === mac).map(m => m.assetId))].filter(id => assetState.has(id))
+      : []
+
     const pastMacAddresses = (macClass === 'global' && mac)
       ? (prefetch.pastMacAddresses ?? [])
           .filter(p => p.macAddress === mac && assetState.has(p.assetId))
@@ -274,7 +280,7 @@ export function planIngest(
 
     const decision = matchAsset(
       { macClass, mac, ip: host.ip, hostKey, networkKey },
-      { macAddresses, hostKeyAssetIds, netIpAddresses, agentMacAssetIds, pastMacAddresses, nameAddresses },
+      { macAddresses, hostKeyAssetIds, netIpAddresses, agentMacAssetIds, pastMacAddresses, nameAddresses, listedMacAssetIds },
     )
 
     let assetId: string

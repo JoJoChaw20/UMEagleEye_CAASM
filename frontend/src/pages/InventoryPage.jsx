@@ -575,7 +575,10 @@ export default function InventoryPage() {
                               <span key={`${s.kind}|${s.ref}`} title={`${m.label}${s.name ? ` (${s.name})` : ''}: last ${formatSeen(s.lastSeen).text}`}
                                 className={`text-[11px] px-1.5 py-0.5 rounded border font-medium ${m.cls}`}>{m.label}</span>
                             )
-                          }) : <span className="text-dark-500 text-xs">—</span>}
+                          }) : (a.seenBy ?? []).length
+                            ? <span className="text-[11px] px-1.5 py-0.5 rounded border bg-amber-500/10 text-amber-300 border-amber-500/30"
+                                title="Listed by your organisation (a connected tool, a spreadsheet or by hand); no agent or scan has seen it yet">Listed, not seen yet</span>
+                            : <span className="text-dark-500 text-xs">—</span>}
                         </div>
                         {/* Connected tools listing it too; amber when one says retired or lost */}
                         {(a.sources ?? []).length > 0 && (

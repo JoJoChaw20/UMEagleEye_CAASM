@@ -55,6 +55,8 @@ export interface DupIdentifier {
   assetId: string
   kind: string     // hardware_uuid | os_install_id | serial | mac
   value: string
+  /** who reported it: the machine's agent (default), or a connected tool ('integration') */
+  source?: string
 }
 export interface DuplicateGroupAsset {
   assetId: string
@@ -250,11 +252,11 @@ export function findDuplicateGroups(
   }
 
   // ── Machine identifiers reported by agents ──
-  const idsOf = (kind: string) => {
+  const idsOf = (kind: string, keep: (i: DupIdentifier) => boolean = () => true) => {
     const byAsset = new Map<string, string[]>()
     const byValue = new Map<string, string[]>()
     for (const raw of identifiers) {
-      if (raw.kind !== kind || !assetById.has(raw.assetId)) continue
+      if (raw.kind !== kind || !assetById.has(raw.assetId) || !keep(raw)) continue
       // Hardware UUIDs group in their byte-order independent form (older rows are raw); serials
       // in their cleaned form, placeholders never.
       const value = kind === 'hardware_uuid' ? normalizeHardwareUuid(raw.value) ?? raw.value.toLowerCase()
@@ -292,14 +294,18 @@ export function findDuplicateGroups(
     })
   }
   // A MAC the agent reported for its own NIC, seen on another asset by a scan or agent.
-  const agentMacs = idsOf('mac')
-  for (const [mac, owners] of agentMacs.byValue) {
-    if (isSharedVirtualMac(mac)) continue
-    const others = new Set<string>([...(byMac.get(mac)?.entries.map(e => e.assetId) ?? []), ...owners])
-    for (const owner of owners) {
-      for (const other of others) {
-        if (other === owner || (owners.includes(other) && other < owner)) continue
-        link({ a: owner, b: other, confidence: 'safe', reason: `MAC ${mac} reported by the agent on this machine` }, 'medium')
+  // A MAC a connected tool lists for a device (source 'integration') says the same, in the tool's words.
+  const reportedMacs = idsOf('mac', (i) => i.source !== 'integration')
+  const toolMacs = idsOf('mac', (i) => i.source === 'integration')
+  for (const [macs, reason] of [[reportedMacs, 'reported by the agent on this machine'], [toolMacs, 'listed by a connected tool for this device']] as const) {
+    for (const [mac, owners] of macs.byValue) {
+      if (isSharedVirtualMac(mac)) continue
+      const others = new Set<string>([...(byMac.get(mac)?.entries.map(e => e.assetId) ?? []), ...owners])
+      for (const owner of owners) {
+        for (const other of others) {
+          if (other === owner || (owners.includes(other) && other < owner)) continue
+          link({ a: owner, b: other, confidence: 'safe', reason: `MAC ${mac} ${reason}` }, 'medium')
+        }
       }
     }
   }

@@ -109,7 +109,7 @@ export function deriveNetworkKey(input: { ip: string; isManualSource?: boolean }
 }
 
 // ── Pure matcher ─────────────────────────────────────────────────
-export type MatchRuleLabel = 1 | '1-agent' | '1-past' | 2 | '2-name' | 3 | 4 | 5 | 6 | '1-possible-duplicate'
+export type MatchRuleLabel = 1 | '1-agent' | '1-past' | '1-listed' | 2 | '2-name' | 3 | 4 | 5 | 6 | '1-possible-duplicate'
 
 export interface MatcherInput {
   macClass: MacClass
@@ -145,6 +145,10 @@ export interface MatcherCandidates {
    *  (non-generic) name, whose own MAC is another private one not seen for ROTATION_GAP_MS
    *  and not in this upload. The caller applies those conditions (ingest-plan.ts). */
   nameAddresses?: CandidateAddress[]
+  /** Rule 1-listed: assets a connected tool lists with input.mac (asset_identifiers source
+   *  'integration'), a device no sensor has seen yet. Weaker than an agent's word, so only used when
+   *  no address, agent or past address has the MAC, and only when exactly one asset is listed with it. */
+  listedMacAssetIds?: string[]
 }
 
 /** A private MAC's old address must have gone quiet this long before a new private MAC with
@@ -156,6 +160,7 @@ export type MatchDecision =
   | { rule: 1; assetId: string; matchedAddressId: string }
   | { rule: '1-agent'; assetId: string; matchedAddressId: null }
   | { rule: '1-past'; assetId: string; matchedAddressId: null }
+  | { rule: '1-listed'; assetId: string; matchedAddressId: null }
   | { rule: '1-possible-duplicate'; assetId: null; possibleDuplicateOf: string }
   | { rule: 2; assetId: string; matchedAddressId: string }
   | { rule: '2-name'; assetId: string; matchedAddressId: string }
@@ -220,6 +225,14 @@ export function matchAsset(input: MatcherInput, cand: MatcherCandidates): MatchD
       return { rule: '1-possible-duplicate', assetId: null, possibleDuplicateOf: hit.assetId }
     }
     return { rule: '1-past', assetId: hit.assetId, matchedAddressId: null }
+  }
+
+  // Rule 1-listed — a global MAC a connected tool (a register, a device manager) lists for exactly one
+  // device that no sensor has seen with it: the first sighting of a listed laptop joins its asset
+  // instead of making a second one. Below every sensor rule, so a register typo cannot pull a device
+  // our scans or an agent already know into another asset.
+  if (input.macClass === 'global' && cand.listedMacAssetIds?.length === 1) {
+    return { rule: '1-listed', assetId: cand.listedMacAssetIds[0]!, matchedAddressId: null }
   }
 
   // Rule 2 — local MAC + same network. An unscoped address (network_key NULL) is
@@ -448,13 +461,16 @@ export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise
     ? manualIpCandidates(netIpRows as CandidateAddress[], input.ip, usableMac ? mac : null)
     : netIpRows as CandidateAddress[]
 
-  // Candidate set 4 — assets whose agent reported this (global) MAC.
+  // Candidate set 4 — assets whose agent reported this (global) MAC, and (rule 1-listed) assets a
+  // connected tool lists with it.
   let agentMacAssetIds: string[] = []
+  let listedMacAssetIds: string[] = []
   if (macClass === 'global' && mac && input.tenantId) {
-    const rows = await db.select({ assetId: assetIdentifiers.assetId }).from(assetIdentifiers)
+    const rows = await db.select({ assetId: assetIdentifiers.assetId, source: assetIdentifiers.source }).from(assetIdentifiers)
       .where(and(eq(assetIdentifiers.tenantId, input.tenantId), eq(assetIdentifiers.kind, 'mac'), eq(assetIdentifiers.value, mac)))
       .orderBy(desc(assetIdentifiers.lastSeen), asc(assetIdentifiers.assetId))
-    agentMacAssetIds = [...new Set(rows.map(r => r.assetId))]
+    agentMacAssetIds = [...new Set(rows.filter(r => r.source !== 'integration').map(r => r.assetId))]
+    listedMacAssetIds = [...new Set(rows.filter(r => r.source === 'integration').map(r => r.assetId))]
   }
 
   // Candidate set 5 — ended addresses with this global MAC (rule 1-past), only needed
@@ -480,7 +496,7 @@ export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise
 
   const decision = matchAsset(
     { macClass, mac, ip: input.ip, hostKey, networkKey },
-    { macAddresses, hostKeyAssetIds, netIpAddresses, agentMacAssetIds, pastMacAddresses },
+    { macAddresses, hostKeyAssetIds, netIpAddresses, agentMacAssetIds, pastMacAddresses, listedMacAssetIds },
   )
 
   // For an UPDATE match, find the asset's current address on THIS network so the
@@ -632,21 +648,23 @@ export async function prefetchIdentity(
       .where(and(tCondAsset, inArray(assets.hostKey, hostKeys)))
     for (const r of rows) absorb(r as Record<string, unknown>)
   }
-  // MACs an agent reported for its own machine (rule 1-agent), with those assets'
-  // current addresses so the planner can update them. Agents always have a tenant.
+  // MACs an agent reported for its own machine (rule 1-agent), and MACs a connected tool lists for a device
+  // (rule 1-listed, only when nothing else has the MAC), with those assets' current addresses so the planner
+  // can update them; an asset a tool listed has none yet, so the join is a left join. Agents always have a tenant.
   const agentMacs: { mac: string; assetId: string }[] = []
+  const listedMacs: { mac: string; assetId: string }[] = []
   if (macs.length > 0 && tenantId) {
-    const idRows = await db.select({ mac: assetIdentifiers.value, assetId: assetIdentifiers.assetId })
+    const idRows = await db.select({ mac: assetIdentifiers.value, assetId: assetIdentifiers.assetId, source: assetIdentifiers.source })
       .from(assetIdentifiers)
       .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'mac'), inArray(assetIdentifiers.value, macs)))
       .orderBy(desc(assetIdentifiers.lastSeen), asc(assetIdentifiers.assetId))
-    agentMacs.push(...idRows)
+    for (const r of idRows) (r.source === 'integration' ? listedMacs : agentMacs).push({ mac: r.mac, assetId: r.assetId })
     const missing = [...new Set(idRows.map(r => r.assetId))].filter(id => !assetById.has(id))
     if (missing.length > 0) {
-      const rows = await db.select(sel).from(assets)
-        .innerJoin(assetAddresses, and(eq(assetAddresses.assetId, assets.assetId), isNull(assetAddresses.endedAt)))
+      const rows = await db.select({ ...sel, assetId: assets.assetId }).from(assets)
+        .leftJoin(assetAddresses, and(eq(assetAddresses.assetId, assets.assetId), isNull(assetAddresses.endedAt)))
         .where(and(tCondAsset, inArray(assets.assetId, missing)))
-      for (const r of rows) absorb(r as Record<string, unknown>)
+      for (const r of rows) absorb(r as Record<string, unknown>, r.addressId != null)
     }
   }
 
@@ -672,5 +690,5 @@ export async function prefetchIdentity(
     }
   }
 
-  return { addresses: [...addrById.values()], assets: [...assetById.values()], agentMacs, pastMacAddresses }
+  return { addresses: [...addrById.values()], assets: [...assetById.values()], agentMacs, listedMacs, pastMacAddresses }
 }

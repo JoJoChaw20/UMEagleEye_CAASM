@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { Link2 } from 'lucide-react'
 import client from '../../api/client'
 import { Section } from './DetailParts'
-import { toolMeta } from './ListedOnly'
+import { matchedByText, toolMeta } from './ListedOnly'
 import { formatSeen } from '../../utils/time'
 
 const STATUS_STYLE = { active: 'text-green-400', inactive: 'text-dark-400', retired: 'text-amber-400', lost: 'text-red-400' }
@@ -77,7 +77,7 @@ export default function SourcesSection({ asset, inv }) {
                   <th key={s.record_id} className="py-2 pr-4 font-medium text-dark-200">
                     <span className="inline-flex items-center gap-1.5"><m.icon className="w-3.5 h-3.5 text-accent-cyan" />
                       {s.data?.url ? <a href={s.data.url} target="_blank" rel="noreferrer" className="hover:text-eagle-400">{s.integration_name}</a> : s.integration_name}</span>
-                    <span className="block text-[11px] text-dark-500 font-normal">matched by {String(s.matched_by ?? '').replace('_', ' ')}</span>
+                    <span className="block text-[11px] text-dark-500 font-normal">{matchedByText(s.matched_by)}</span>
                   </th>
                 )
               })}

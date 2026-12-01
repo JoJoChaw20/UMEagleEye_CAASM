@@ -628,7 +628,13 @@ the spreadsheet source of step 4.)
   public addresses, reports, assistant, lists) and shows "No address yet" where needed.
 - Done as its own step because it is the widest change in the plan.
 
-**Step 4: The organisation's own list** (migration; needs D1 and D2)
+**Step 4: The organisation's own list** (D1 and D2 both chosen 1 Dec; split into 4a D1, 4b D2 spreadsheet, 4c bulk
+edit and coverage findings. 4a built 1 Dec on staging, migration 0055: per-connection "Add its devices to the
+inventory", existing connections off, new ones on; connector registry lib/integrations/registry.ts; records nothing
+matches become assets with no IP, keys kept as identifiers with source 'integration'; retired and lost records make
+none; matched assets get owner, location, asset tag, serial, model and a register's status through the trust order;
+scan rule 1-listed for a register's MAC, below every sensor rule; merge moves the records; Retired but active for
+assets retired by hand moves to 4c with the coverage findings.)
 - Connector registry (`lib/integrations/registry.ts`); one queue message per connection sync; re-match when an agent
   registers or assets merge.
 - D1: devices from registers, MDM and cloud become assets in My Assets ("Listed, not seen yet", not scored until

@@ -833,6 +833,9 @@ export const integrations = pgTable('integrations', {
   secret: text('secret'),
   secretHint: varchar('secret_hint', { length: 8 }),            // last 4 characters, for the page
   enabled: boolean('enabled').notNull().default(true),
+  // Add its devices to the inventory (D1): a record no asset matches becomes an asset in My Assets,
+  // "listed, not seen yet" (no IP, not scored until a sensor sees it). Off: records only cross-check.
+  createAssets: boolean('create_assets').notNull().default(true),
   lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
   lastSyncOk: boolean('last_sync_ok'),
   lastError: text('last_error'),
