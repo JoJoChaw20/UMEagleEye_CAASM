@@ -400,6 +400,13 @@
       "when": 1796122007797,
       "tag": "0056_asset_merges",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796123926512,
+      "tag": "0057_asset_archive",
+      "breakpoints": true
     }
   ]
 }

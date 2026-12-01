@@ -65,7 +65,10 @@ export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[
           GROUP BY 1) x) AS by_type,
       (SELECT count(*) FROM "assets" a WHERE a.tenant_id = ${tenantId}::uuid AND a.created_at < w.e
         -- an asset retired, lost or disposed before that week ended no longer counts (lib/assetLifecycle.ts)
-        AND NOT (a.lifecycle IN ('retired', 'lost', 'disposed') AND COALESCE(a.lifecycle_at, a.updated_at) < w.e))::int AS assets_total,
+        AND NOT (a.lifecycle IN ('retired', 'lost', 'disposed') AND COALESCE(a.lifecycle_at, a.updated_at) < w.e)
+        -- nor one archived before then and not seen since
+        AND NOT (a.archived_at IS NOT NULL AND a.archived_at < w.e
+          AND COALESCE(GREATEST(a.last_scanned, a.inventory_collected_at), '-infinity'::timestamptz) <= a.archived_at))::int AS assets_total,
       (SELECT count(*) FROM "assets" a WHERE a.tenant_id = ${tenantId}::uuid AND a.created_at >= w.s AND a.created_at < w.e)::int AS assets_added,
       (SELECT p.overall_score FROM posture_metrics p WHERE p.tenant_id = ${tenantId}::uuid AND p.timestamp >= w.s AND p.timestamp < w.e
         ORDER BY p.timestamp DESC LIMIT 1) AS posture_score,

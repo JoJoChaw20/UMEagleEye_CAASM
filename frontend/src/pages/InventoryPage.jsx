@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, Fragment } from 'rea
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Server, Plus, Upload, Filter, X, Pencil,
-  Bookmark, MinusCircle, CheckCircle, Trash2, Link2, Layers, ChevronDown,
+  Bookmark, MinusCircle, CheckCircle, Trash2, Link2, Layers, ChevronDown, Archive, ArchiveRestore,
 } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
@@ -260,11 +260,12 @@ export default function InventoryPage() {
   const loadScopeCounts = useCallback(async () => {
     const base = { page: 1, limit: 1, ...(tenantFilter ? { tenant_id: tenantFilter } : {}) }
     try {
-      const [mine, disc] = await Promise.all([
+      const [mine, disc, archived] = await Promise.all([
         client.get('/assets', { params: { ...base, in_my_assets: 'true' } }),
         client.get('/assets', { params: { ...base, in_my_assets: 'false' } }),
+        client.get('/assets', { params: { ...base, in_my_assets: 'false', lifecycle: 'archived' } }),
       ])
-      setScopeCounts({ mine: mine.data.total ?? 0, discovered: disc.data.total ?? 0 })
+      setScopeCounts({ mine: mine.data.total ?? 0, discovered: disc.data.total ?? 0, archived: archived.data.total ?? 0 })
     } catch { /* counts are cosmetic */ }
     try {
       const s = await client.get('/sources/summary', { params: tenantFilter ? { tenant_id: tenantFilter } : {} })
@@ -318,6 +319,17 @@ export default function InventoryPage() {
       '• You can adopt it again at any time.'
     )) return
     try { await setMembership(asset, false) } catch (err) { alert(err?.response?.data?.detail || 'Failed to remove asset from My Assets') }
+  }
+
+  // An archived Discovered device (not seen for 30 days) shown again, and kept 30 more days
+  const handleRestore = async (asset) => {
+    try {
+      await client.patch(`/assets/${asset.assetId}`, { restore: true })
+      setNotice({ text: `${assetName(asset)} restored to Discovered.` })
+      await refreshAll()
+    } catch (err) {
+      alert(err?.response?.data?.detail || 'Failed to restore the asset')
+    }
   }
 
   const handleDelete = async (asset) => {
@@ -384,7 +396,8 @@ export default function InventoryPage() {
   const activeFilterBits = []
   if (deviceTypeFilter) activeFilterBits.push(`type ${DEVICE_TYPE_META[deviceTypeFilter]?.label ?? deviceTypeFilter}`)
   if (sourceFilter) activeFilterBits.push(`seen by ${SEEN_BY_META[sourceFilter]?.label ?? sourceFilter}`)
-  if (lifecycleFilter) activeFilterBits.push(LIFECYCLE_META[lifecycleFilter]?.label ?? (lifecycleFilter === 'all' ? 'any status' : 'retired, lost or disposed'))
+  if (lifecycleFilter) activeFilterBits.push(LIFECYCLE_META[lifecycleFilter]?.label
+    ?? (lifecycleFilter === 'all' ? 'any status' : lifecycleFilter === 'archived' ? 'archived' : 'retired, lost or disposed'))
   const filterSummary = activeFilterBits.join(', ')
   const hasFilters = !!(search || deviceTypeFilter || sourceFilter || lifecycleFilter)
 
@@ -482,6 +495,14 @@ export default function InventoryPage() {
           </span>
         </div>
       ) : null}
+      {/* Discovered devices not seen for 30 days are archived (backend services/assetArchive.ts) */}
+      {scope === 'discovered' && !linkFilter && lifecycleFilter !== 'archived' && (scopeCounts.archived ?? 0) > 0 && (
+        <p className="flex flex-wrap items-center gap-1.5 text-xs text-dark-400">
+          <Archive className="h-3.5 w-3.5" />
+          {scopeCounts.archived} {scopeCounts.archived === 1 ? 'device' : 'devices'} not seen for 30 days {scopeCounts.archived === 1 ? 'is' : 'are'} archived: hidden here and from every count, deleted after 90 more days unless seen again.
+          <button type="button" onClick={() => { setLifecycleFilter('archived'); setPage(1) }} className="text-eagle-400 hover:underline">Show them</button>
+        </p>
+      )}
 
       {/* One filter bar, as on the Threat Intelligence pages: search, type chips, the source, the checks
           against connected tools (chips, only once a tool is connected), Clear and the total */}
@@ -500,6 +521,7 @@ export default function InventoryPage() {
           <option value="">In service</option>
           {Object.entries(LIFECYCLE_META).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
           <option value="out_of_service">Retired, lost or disposed</option>
+          <option value="archived">Archived (not seen for 30 days)</option>
           <option value="all">Any status</option>
         </select>
         {(hasFilters || linkFilter) && <ClearFilters onClick={clearFilters} />}
@@ -590,6 +612,10 @@ export default function InventoryPage() {
                           ? <div className="font-mono text-xs text-accent-cyan">{a.ipAddress}</div>
                           : <div className="text-xs text-dark-400" title="Listed by your organisation; no scan or agent has seen it on a network yet">No address yet</div>}
                         <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                          {a.archived && (
+                            <span className="text-[11px] px-1.5 py-0.5 rounded border bg-dark-600/40 text-dark-300 border-dark-500/30"
+                              title="Not seen for 30 days: hidden from the lists and counts, deleted after 90 more days unless it is seen again or restored">Archived</span>
+                          )}
                           {lifecycle && a.lifecycle !== 'in_use' && (
                             <span className={`text-[11px] px-1.5 py-0.5 rounded border ${lifecycle.inService ? 'bg-dark-600/40 text-dark-300 border-dark-500/30' : 'bg-red-500/10 text-red-300 border-red-500/30'}`}>{lifecycle.label}</span>
                           )}
@@ -677,6 +703,11 @@ export default function InventoryPage() {
                                   <MinusCircle className="w-4 h-4" />
                                 </button>
                               </>
+                            )}
+                            {canEditAsset && a.archived && (
+                              <button onClick={stop(() => handleRestore(a))} className="px-2 py-1 hover:bg-eagle-500/10 rounded text-eagle-400 transition-colors flex items-center gap-1 text-xs font-medium" title="Show it in Discovered again and keep it for 30 more days" aria-label="Restore">
+                                <ArchiveRestore className="w-4 h-4" /> Restore
+                              </button>
                             )}
                             {canEditAsset && !a.inMyAssets && (
                               <button onClick={stop(() => handleAdopt(a))} className="px-2 py-1 hover:bg-green-500/10 rounded text-green-400 transition-colors flex items-center gap-1 text-xs font-medium" title="Adopt into My Assets" aria-label="Adopt into My Assets">

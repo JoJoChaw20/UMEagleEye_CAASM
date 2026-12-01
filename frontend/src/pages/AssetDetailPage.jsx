@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, Pencil, Bookmark, MinusCircle, CheckCircle, Trash2, Zap,
-  Server, Cpu, Network, Bell, GitBranch, History, Link2, ShieldAlert, Eraser, Package, ClipboardList,
+  Server, Cpu, Network, Bell, GitBranch, History, Link2, ShieldAlert, Eraser, Package, ClipboardList, Archive, ArchiveRestore,
 } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
@@ -264,6 +264,17 @@ export default function AssetDetailPage() {
     }
   }
 
+  // Archived (not seen for 30 days in Discovered): shown again, and kept 30 more days
+  const handleRestore = async () => {
+    try {
+      await client.patch(`/assets/${assetId}`, { restore: true })
+      setNotice('Restored to Discovered.')
+      await loadAsset()
+    } catch (err) {
+      alert(err?.response?.data?.detail || 'Failed to restore the asset')
+    }
+  }
+
   const handleBaseline = async () => {
     if (!confirm('Set the baseline to this asset\'s current state?\n\nThis replaces the current baseline (ports, packages, hostname, MAC, exposure and device type).')) return
     try {
@@ -458,6 +469,22 @@ export default function AssetDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Archived: a Discovered device not seen for 30 days (backend services/assetArchive.ts) */}
+      {asset.archived && (
+        <div className="glass-card flex flex-wrap items-center gap-2 border-dark-500/40 px-4 py-2.5 text-sm" role="status">
+          <Archive className="h-4 w-4 shrink-0 text-dark-300" />
+          <span className="text-dark-200">
+            Archived: not seen for 30 days, so it is hidden from the lists and counts.
+            {asset.archive_deletes_at && <> It is deleted on {new Date(asset.archive_deletes_at).toLocaleDateString()} unless it is seen again.</>}
+          </span>
+          {canEditAsset && (
+            <button type="button" onClick={handleRestore} className="btn-secondary ml-auto flex items-center gap-1.5 py-1 text-xs">
+              <ArchiveRestore className="h-3.5 w-3.5" /> Restore
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Merges into this asset, undoable for 30 days */}
       <MergeHistory key={asset.assetId} assetId={asset.assetId} canUndo={can('asset.merge')}

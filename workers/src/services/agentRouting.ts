@@ -53,6 +53,8 @@ export async function unmanagedHostIps(db: Db, tenantId: string): Promise<string
     WHERE a.tenant_id = ${tenantId} AND a.device_type IN ('server', 'workstation')
       AND a.inventory_collected_at IS NULL
       AND a.lifecycle NOT IN ('retired', 'lost', 'disposed')
+      -- not archived (lib/assetLifecycle.ts archivedSql)
+      AND NOT (a.archived_at IS NOT NULL AND COALESCE(GREATEST(a.last_scanned, a.inventory_collected_at), '-infinity'::timestamptz) <= a.archived_at)
       AND NOT EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = a.asset_id AND g.retired_at IS NULL)`)
   return (rows.rows as { ip: string | null }[]).map((r) => r.ip).filter((ip): ip is string => !!ip)
 }

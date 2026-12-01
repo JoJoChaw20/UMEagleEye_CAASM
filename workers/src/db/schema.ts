@@ -312,6 +312,10 @@ export const assets = pgTable('assets', {
   // (lib/networkTopology.ts).
   networkLocation: jsonb('network_location'),
   lastScanned: timestamp('last_scanned', { withTimezone: true }),
+  // A Discovered device nothing saw for ARCHIVE_DAYS is archived (lib/assetLifecycle.ts): hidden from the
+  // lists and counts while no sensor has seen it since this time, deleted ARCHIVE_KEEP_DAYS later. A
+  // sighting after it brings the device back by itself; Restore or Add to My Assets clears it.
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
   // When an active scan last checked this device's ports. Only it can open or close a port
   // alert: a passive upload also moves last_scanned but sees no ports (services/drift.ts).
   portsSeenAt: timestamp('ports_seen_at', { withTimezone: true }),

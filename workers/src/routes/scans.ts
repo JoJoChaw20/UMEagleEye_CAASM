@@ -17,6 +17,7 @@ import { chunkPlan, observedBy, planIngest, resolveIngestDeviceType, type Ingest
 import { buildBaseline, runDriftAudit } from '../services/drift'
 import { reopenReturnedNewDevices, runAlertHygiene } from '../services/alertHygiene'
 import { syncRetiredAlerts } from '../services/sourceChecks'
+import { archiveStaleDiscovered } from '../services/assetArchive'
 import { isIPv4, resolveInternetFacing } from '../lib/exposure'
 import { inferDeviceType, isNetworkBySnmp, type NmapPort } from '../lib/deviceClassify'
 import { PASSIVE_FOLD_MINUTES, mergePassiveHosts, resolveHostAssets, type HostAssetCandidate } from '../lib/scanLog'
@@ -203,6 +204,8 @@ app.post('/drift-audit', authMiddleware, requireAction('scan.drift.run'), async 
     const closed = await runAlertHygiene(db, { tenantId })
     // and the nightly Retired but active run (a device marked retired and seen since)
     if (tenantId) await syncRetiredAlerts(db, tenantId)
+    // and the nightly archive of Discovered devices unseen for 30 days (every tenant: it is one statement)
+    await archiveStaleDiscovered(db)
     return c.json({
       message: 'Drift audit complete', drift_events_generated: count,
       cve_alerts_closed: closed.cve, new_device_alerts_closed: closed.newDevices,

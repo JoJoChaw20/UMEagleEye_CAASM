@@ -10,6 +10,7 @@ import { rescoreAssets } from '../lib/rescore'
 import { refreshTenantBaselines } from '../services/securityBaseline'
 import { syncAllIntegrations } from '../services/integrationSync'
 import { syncRetiredAlerts } from '../services/sourceChecks'
+import { archiveStaleDiscovered } from '../services/assetArchive'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { runKgSyncJob, signalKgSyncSafe } from '../kg/sync'
 import { kgQuery } from '../kg/store'
@@ -117,6 +118,12 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
         await step(env, 'integration-sync', async () => {
           const r = await syncAllIntegrations(env, db)
           return `${r.synced} integration(s) synced, ${r.failed} failed`
+        })
+        // Discovered devices unseen for 30 days archived, archived ones unseen 90 days more deleted
+        // (services/assetArchive.ts); after the syncs, so a register that lists one keeps it
+        await step(env, 'asset-archive', async () => {
+          const r = await archiveStaleDiscovered(db)
+          return `${r.archived} Discovered device(s) archived, ${r.deleted} archived device(s) deleted`
         })
         // Retired but active for every tenant, after the syncs: devices a person marked retired, lost or
         // disposed and seen since (services/sourceChecks.ts; a register's own are also done by its sync)

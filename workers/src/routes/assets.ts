@@ -15,7 +15,7 @@ import { refreshCveAlertScores } from '../services/alertScores'
 import { ACTIVE_MODEL, agentRoleOf, rescoreAssets, scoreAsset, scoreDetail, scoreInputOf } from '../lib/rescore'
 import { matchedRowFields } from '../lib/csvImport'
 import { originPatch, type TrackedField } from '../lib/fieldTrust'
-import { LIFECYCLES, STALE_DAYS, inService, inServiceValue, isLifecycle, lastSeenExpr } from '../lib/assetLifecycle'
+import { ARCHIVE_KEEP_DAYS, LIFECYCLES, STALE_DAYS, archivedSql, inService, inServiceValue, isArchived, isLifecycle, lastSeenExpr, outOfService } from '../lib/assetLifecycle'
 import { isSourceKind } from '../lib/assetSources'
 import { normalizeSerial } from '../lib/identityEvidence'
 import { recordSources, seenByOf } from '../services/assetSources'
@@ -335,11 +335,13 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     if (isSourceKind(seenBy)) {
       conditions.push(sql`EXISTS (SELECT 1 FROM ${assetSources} s WHERE s.asset_id = ${assets.assetId} AND s.source_kind = ${seenBy})`)
     }
-    // Lifecycle: retired, lost and disposed assets are hidden unless asked for (lib/assetLifecycle.ts);
-    // a deep link to one asset always finds it.
+    // Lifecycle: retired, lost and disposed assets, and archived ones, are hidden unless asked for
+    // (lib/assetLifecycle.ts); a deep link to one asset always finds it.
     const lifecycleParam = c.req.query('lifecycle')
-    if (isLifecycle(lifecycleParam)) conditions.push(eq(assets.lifecycle, lifecycleParam))
-    else if (lifecycleParam === 'out_of_service') conditions.push(sql`NOT (${inService()})`)
+    if (isLifecycle(lifecycleParam)) conditions.push(and(eq(assets.lifecycle, lifecycleParam), sql`NOT ${archivedSql()}`)!)
+    else if (lifecycleParam === 'out_of_service') conditions.push(outOfService())
+    // Discovered devices not seen for 30 days (lib/assetLifecycle.ts), until a sighting brings them back
+    else if (lifecycleParam === 'archived') conditions.push(archivedSql())
     else if (lifecycleParam !== 'all' && !assetIdParam && !aboutOutOfService) conditions.push(inService())
 
     const whereClause = and(...conditions, typeCond, checkCond)
@@ -394,9 +396,9 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
       const seenBy = seen.get(r.assetId) ?? []
       if (search) {
         const { matches, matchedAddressCount } = computeMatches(r as MatchAsset, rowsForAsset, search)
-        return { ...r, addressCount, matches, matchedAddressCount, sources, seenBy }
+        return { ...r, addressCount, matches, matchedAddressCount, sources, seenBy, archived: isArchived(r) }
       }
-      return { ...r, addressCount, matches: [], matchedAddressCount: 0, sources, seenBy }
+      return { ...r, addressCount, matches: [], matchedAddressCount: 0, sources, seenBy, archived: isArchived(r) }
     })
 
     // Within the returned page, current-field matches before history-only (ties keep
@@ -845,6 +847,9 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
     return c.json({
       ...asset, agents_here: agentsHere, personal_data_reasons: personalDataReasonsHere,
       seenBy, lastSeen: times.length ? new Date(Math.max(...times)).toISOString() : null,
+      // archived (not seen for 30 days in Discovered) and when it would be deleted
+      archived: isArchived(asset),
+      archive_deletes_at: isArchived(asset) ? new Date(new Date(asset.archivedAt!).getTime() + ARCHIVE_KEEP_DAYS * 86400_000).toISOString() : null,
       // USB storage on this computer, from its agent's facts (lib/removableMedia.ts; PDP Standard 4.1(9), 6.1(7));
       // none for a phone, whose app does not report it (the PDPA tab counts computers only, too)
       removable_media: asset.endpointInventory && (asset.endpointInventory as { platform?: string }).platform !== 'android'
@@ -1211,6 +1216,9 @@ const updateAssetSchema = z.object({
   internet_facing_override: z.boolean().nullable().optional(),
   source: z.enum(['manual', 'scan_active', 'scan_passive']).optional(),
   in_my_assets: z.boolean().optional(),
+  // Restore an archived Discovered device (lib/assetLifecycle.ts): shown again, and not archived for
+  // another ARCHIVE_DAYS (the job skips a device changed that recently)
+  restore: z.literal(true).optional(),
   // When true, merge the edited drift-tracked fields into the existing baseline in
   // the same update, so the edit is not flagged as drift at the next audit.
   update_baseline: z.boolean().optional(),
@@ -1346,6 +1354,8 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
     }
     if (body.source !== undefined) updateData.source = body.source
     if (body.in_my_assets !== undefined) updateData.inMyAssets = body.in_my_assets
+    // Restored, or added to My Assets (which are never archived): no longer archived
+    if (body.restore || body.in_my_assets === true) updateData.archivedAt = null
     // What the organisation knows, set by a person: marked 'manual' in field_origin so no sensor or
     // tool overwrites it; a field emptied by a person goes back to whoever reports it next.
     {
@@ -1448,6 +1458,13 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
       }
       // Retired but active: back in service closes it; marked retired opens it only once seen after now
       if (existing.tenantId) await syncRetiredAlerts(db, existing.tenantId).catch((err) => console.error('assets PATCH: Retired but active failed:', err))
+    }
+
+    if (body.restore && existing.archivedAt) {
+      await db.insert(auditLogs).values({
+        userId: user.userId, tenantId: existing.tenantId, actionType: 'asset.restore', targetEntity: assetId,
+        previousState: { archived_at: existing.archivedAt }, newState: { archived_at: null },
+      })
     }
 
     // Audit My Assets add/remove (one row, only when the flag actually changes).
