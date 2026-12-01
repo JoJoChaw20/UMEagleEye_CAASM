@@ -737,9 +737,11 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
     // subquery's own asset_id column and make the condition always true.
     const hardwareUuids = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
       WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'hardware_uuid')::text[]`
+    const osInstallIds = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
+      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'os_install_id')::text[]`
     const candidates = (where: SQL | undefined): Promise<BindingCandidate[]> =>
       where
-        ? db.select({ assetId: assets.assetId, inMyAssets: assets.inMyAssets, lastScanned: assets.lastScanned, hasMac, hardwareUuids })
+        ? db.select({ assetId: assets.assetId, inMyAssets: assets.inMyAssets, lastScanned: assets.lastScanned, hasMac, hardwareUuids, osInstallIds })
             .from(assets).where(and(eq(assets.tenantId, tenantId), where))
         : Promise.resolve([])
     // Hardware UUIDs are looked up in both byte orders (rows stored before normalisation).
@@ -767,7 +769,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
 
     const binding = bindMachine({
       boundAssetId: bound[0]?.assetId ?? null, boundHardwareUuids: bound[0]?.hardwareUuids ?? [],
-      hardwareUuid, hardwareUuidMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches,
+      hardwareUuid, osInstallId, hardwareUuidMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches,
     })
     const decision = binding.decision
     if (binding.differentHardware.length > 0) {
@@ -799,6 +801,10 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
         }, criticalityModel),
         criticalityModel,
       }
+      // An agent is installed by IT, so its computer is a managed device: binding to an asset
+      // in Discovered adds it to My Assets. Only when the agent binds to it for the first time,
+      // so a person who later moves it back to Discovered is not overruled on every upload.
+      if (agent.hostAssetId !== assetId) set.inMyAssets = true
       // An automatic baseline still holding the old type moves with it (not drift).
       const baseline = cur.baselineState as Record<string, unknown> | null
       if (dt.changed && baseline?.['auto_set'] === true && baseline['device_type'] === cur.deviceType) {
@@ -832,7 +838,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       }
       statements.push(db.update(assets).set(set).where(eq(assets.assetId, assetId)))
     } else {
-      // ── No match: create the asset in Discovered ──
+      // ── No match: create the asset in My Assets ──
       if (!ip) return c.json({ detail: 'Inventory has no IPv4 address to identify this machine' }, 400)
       assetId = crypto.randomUUID()
       created = true
@@ -854,13 +860,13 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
             hostname, owner: null, osInfo: {}, agentRole,
           }, criticalityModel),
           criticalityModel,
-          source: 'agent', inMyAssets: false, lastScanned: now, createdAt: now, updatedAt: now,
+          source: 'agent', inMyAssets: true, lastScanned: now, createdAt: now, updatedAt: now,
         }),
         db.insert(assetAddresses).values({
           assetId, tenantId, networkKey, ipAddress: ip, macAddress: mac, firstSeen: now, lastSeen: now,
         }),
-        // No new_device alert: an agent is installed by IT, so its computer is a managed
-        // device by definition. New devices are what network scans find.
+        // No new_device alert and straight into My Assets: an agent is installed by IT, so
+        // its computer is a managed device by definition. New devices are what network scans find.
       )
     }
 

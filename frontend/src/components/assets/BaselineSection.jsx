@@ -141,6 +141,9 @@ export default function BaselineSection({ baseline }) {
     return { g, list: shown.filter((c) => c.group === g), passed: all.filter((c) => c.state === 'pass').length, judged: all.filter((c) => c.state === 'pass' || c.state === 'fail').length }
   }).filter((x) => x.list.length)
   const passedCount = checks.filter((c) => c.state === 'pass').length
+  // The summary must add up on screen: passed of scored, plus the ones that do not apply, = read
+  const na = readable - judged
+  const unread = total - readable
 
   return (
     <section id="security-baseline" className="xl:col-span-3 scroll-mt-4">
@@ -160,9 +163,11 @@ export default function BaselineSection({ baseline }) {
           </div>
         )}
         <p className="text-[11px] text-dark-400 mb-2">
-          {osLabel(os)}: {passed} of {judged} judged checks passed; {readable} of {total} could be read.
+          {osLabel(os)}: {passed} of {judged} checks passed
+          {na > 0 && ` (${na} more ${na === 1 ? 'does' : 'do'} not apply to this computer)`}
+          {unread > 0 ? `; ${unread} could not be read and ${unread === 1 ? 'is' : 'are'} left out, never counted as passed.` : `; all ${total} could be read.`}
           {' '}Each check is mapped to the BNM RMiT requirement it supports; the settings come from the CIS Benchmarks (Level 1), and the
-          percentage is UMEagleEye's, not a measure of RMiT compliance. Unreadable checks are left out, never counted as passed.
+          percentage is UMEagleEye's, not a measure of RMiT compliance.
           {!assessed && ' Too few checks could be read for a score: run the agent as Administrator / root (its service does).'}
         </p>
         {/* full width: the RMiT requirements in two columns */}

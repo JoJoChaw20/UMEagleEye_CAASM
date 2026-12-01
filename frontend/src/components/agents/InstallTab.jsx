@@ -271,8 +271,8 @@ function AndroidGuide({ pkg }) {
       </ol>
       <p className="text-xs text-dark-400">
         It sends the phone's name and model, Android version and security patch level, screen lock, storage encryption,
-        signs of root and USB debugging, and its address on the Wi-Fi. Installed apps only when <strong>Include software users installed for themselves</strong> is
-        on for it. Never accounts, messages, contacts, photos, files or location; it does not scan or listen to the network.
+        signs of root and USB debugging, and its address on the Wi-Fi. Installed apps only when <strong>Send the list of installed apps</strong> is
+        on for it (off unless set). Never accounts, messages, contacts, photos, files or location; it does not scan or listen to the network.
       </p>
     </div>
   )

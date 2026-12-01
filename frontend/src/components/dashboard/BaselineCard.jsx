@@ -39,7 +39,7 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
         {groups.length > 0 && <div className="mt-3">
           <p className="mb-1 text-xs font-medium text-dark-300">By RMiT requirement <span className="font-normal text-dark-500">· weakest first</span></p>
           <ul className="space-y-1.5 text-xs">
-            {groups.map((g) => <li key={g.group} title={`RMiT ${g.paras}: ${g.passed} of ${g.judged} judged checks passed`}>
+            {groups.map((g) => <li key={g.group} title={`RMiT ${g.paras}: ${g.passed} of ${g.judged} checks passed (checks that do not apply or could not be read are left out)`}>
               <div className="flex justify-between gap-2">
                 <span className="truncate text-dark-200">{g.title}</span>
                 <span className={`tabular-nums ${toneOf(g.percent, b.target)}`}>{g.percent == null ? '—' : `${g.percent}%`}</span>

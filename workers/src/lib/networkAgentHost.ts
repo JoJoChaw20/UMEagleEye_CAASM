@@ -6,6 +6,7 @@
 // asset: a network agent in a container reports the container's address, which matches nothing.
 
 import { normalizeMac } from './mac'
+import { identityMac } from './identity'
 
 export interface AgentSelf { ip: string | null; mac: string | null; hostname: string | null }
 
@@ -40,4 +41,16 @@ export function pickHostAsset(self: AgentSelf, candidates: HostCandidate[]): str
   }
   if (self.ip) return only(usable.filter((c) => c.ip === self.ip).map((c) => c.assetId))
   return null
+}
+
+/**
+ * The MAC to keep as the agent's own identifier, or null. Only a global (maker-assigned) MAC:
+ * a network agent in Docker reports its container's locally administered MAC (02:42:…), and a
+ * shared virtual one (VRRP, HSRP, VMware host-only) is on many machines. Stored as an agent
+ * identifier, either made scan ingest (rule 1-agent) and duplicate review treat other devices
+ * as this machine.
+ */
+export function selfIdentifierMac(self: AgentSelf): string | null {
+  const { mac, macClass } = identityMac(self.mac)
+  return macClass === 'global' ? mac : null
 }

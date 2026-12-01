@@ -24,7 +24,7 @@ import { PUBLIC_ADDRESS_STATUSES, publicIpOf } from '../lib/publicAddress'
 import { checkTenantAddresses, listPublicAddresses } from '../services/publicAddresses'
 import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from '../services/agentPolicy'
-import { cleanSelf, pickHostAsset } from '../lib/networkAgentHost'
+import { cleanSelf, pickHostAsset, selfIdentifierMac } from '../lib/networkAgentHost'
 import { closeReviewedNewDevices } from '../services/alertHygiene'
 import { MAP_DAYS, loadMapNetworks, loadNetworkMap } from '../services/networkMap'
 import { normalizeMac } from '../lib/mac'
@@ -86,8 +86,8 @@ async function assetRefs(db: Db, tenantId: string, ips: string[], macs: string[]
 
 /**
  * Links a network agent to the asset it runs on (lib/networkAgentHost.ts), from what its crawl
- * upload said about itself. Its MAC is kept as the agent's own identifier (scan ingest rule 1-agent
- * then knows the machine by it) and its name fills an empty hostname; an agent's machine is a
+ * upload said about itself. Its MAC, when maker-assigned, is kept as the agent's own identifier
+ * (scan ingest rule 1-agent then knows the machine by it) and its name fills an empty hostname; an agent's machine is a
  * managed device, so its new-device alert closes.
  */
 async function bindOwnMachine(db: Db, agent: typeof agents.$inferSelect, tenantId: string, raw: unknown, now: Date): Promise<void> {
@@ -100,12 +100,13 @@ async function bindOwnMachine(db: Db, agent: typeof agents.$inferSelect, tenantI
     .where(and(inArray(assets.assetId, ids), sql`${assets.networkDevice} IS NOT NULL`))).map((r) => r.assetId))
   const assetId = pickHostAsset(self, refs.map((r) => ({ ...r, networkDevice: polled.has(r.assetId) })))
   if (!assetId) return
+  const ownMac = selfIdentifierMac(self)
   const statements = [
     ...(assetId !== agent.hostAssetId ? [db.update(agents).set({ hostAssetId: assetId }).where(eq(agents.agentId, agent.agentId))] : []),
     ...(self.hostname ? [db.update(assets).set({ hostname: self.hostname })
       .where(and(eq(assets.assetId, assetId), sql`NULLIF(trim(${assets.hostname}), '') IS NULL`))] : []),
-    ...(self.mac ? [db.insert(assetIdentifiers)
-      .values({ assetId, tenantId, kind: 'mac', value: self.mac, source: 'agent', firstSeen: now, lastSeen: now })
+    ...(ownMac ? [db.insert(assetIdentifiers)
+      .values({ assetId, tenantId, kind: 'mac', value: ownMac, source: 'agent', firstSeen: now, lastSeen: now })
       .onConflictDoUpdate({ target: [assetIdentifiers.assetId, assetIdentifiers.kind, assetIdentifiers.value], set: { lastSeen: now } })] : []),
   ]
   if (statements.length) await db.batch(statements as [typeof statements[0], ...typeof statements])

@@ -529,12 +529,14 @@ const LINUX_RULES: Rule[] = [
       const mode = num(m['mode']) ?? 0o777
       return passIf((mode & 0o137) === 0 && m['uid'] === 0, `mode ${octal(mode)}`)
     } },
-  // RMiT App 5 A.4(d): endpoint protection on every endpoint. The CIS Benchmarks for Linux have no such
-  // recommendation, so this check's setting is RMiT's own (the card says so).
+  // RMiT App 5 A.4(d): endpoint protection on every endpoint. It names no product or setting, and the CIS
+  // Benchmarks for Linux have no such recommendation, so what passes is UMEagleEye's own rule (the card
+  // says so). The fix covers both package families the agent supports; the agent detects clamav-daemon,
+  // clamd@scan and clamd, and clamav-freshclam (collectors/linux.py).
   { id: 'linux.endpoint_protection', area: 'integrity', label: 'Antivirus or endpoint protection running',
     expected: 'an endpoint protection service running (Defender for Endpoint, CrowdStrike, SentinelOne, Sophos, Trend Micro, ESET, Trellix), or ClamAV with its signature updates',
-    cis: 'Not in the CIS Benchmarks for Linux: endpoint protection is required by RMiT App 5 A.4(d)',
-    fix: 'Install your organisation\'s endpoint protection, or ClamAV: sudo apt install clamav-daemon clamav-freshclam && sudo systemctl enable --now clamav-daemon clamav-freshclam',
+    cis: 'Not in the CIS Benchmarks for Linux. RMiT App 5 A.4(d) requires endpoint protection but names no product or setting, so what passes is UMEagleEye\'s own rule',
+    fix: 'Install your organisation\'s endpoint protection, or ClamAV. Debian / Ubuntu: sudo apt install clamav-daemon clamav-freshclam && sudo systemctl enable --now clamav-daemon clamav-freshclam. RHEL / Rocky / Fedora (EPEL on RHEL and Rocky): sudo dnf install clamav clamd clamav-update, set LocalSocket in /etc/clamd.d/scan.conf, then sudo systemctl enable --now clamd@scan clamav-freshclam',
     judge: c => {
       if (!('endpoint_protection_listed' in c.facts)) return unread(c, false)         // an agent older than this check
       const av = list(c.sec['antivirus'])

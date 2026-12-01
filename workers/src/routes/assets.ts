@@ -12,6 +12,7 @@ import { assets, assetAddresses, assetIdentifiers, assetSoftware, scanResults, a
 import { closeReviewedNewDevices } from '../services/alertHygiene'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { ACTIVE_MODEL, agentRoleOf, rescoreAssets, scoreAsset, scoreDetail, scoreInputOf } from '../lib/rescore'
+import { matchedRowFields } from '../lib/csvImport'
 import { postureColumns } from '../lib/endpointPosture'
 import { baselineColumns, evaluateBaseline } from '../lib/baseline'
 import { tenantTarget } from '../services/securityBaseline'
@@ -28,7 +29,7 @@ import { computeMatches, matchRank, looksMacFragment, type AddrRow, type MatchAs
 import { classifyMac, matchAsset, prefetchIdentity, resolveAssetIdentity, type CandidateAddress } from '../lib/identity'
 import { findDuplicateGroups, pairKey, type DupAsset, type DupAddress, type DupDismissal, type DupIdentifier } from '../lib/duplicates'
 import { planMerge, type MergeAsset, type MergeOp, type MergeRelated } from '../lib/merge'
-import { buildBaseline, buildManualBaseline, extractPorts, extractOsVersion, mergeBaselineFields, type AssetBaseline } from '../services/drift'
+import { buildBaseline, buildManualBaseline, extractPorts, extractOsVersion, mergeBaselineFields, portsKnownFor, type AssetBaseline } from '../services/drift'
 import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from '../services/agentPolicy'
 import { SOURCE_CHECKS, type SourceCheck } from '../lib/sourceChecks'
@@ -1222,6 +1223,7 @@ app.post('/:assetId/baseline', authMiddleware, requireAction('asset.edit'), asyn
       isInternetFacing: existing.isInternetFacing,
       deviceType:       existing.deviceType,
       autoSet:          false,
+      portsKnown:       portsKnownFor(existing),
     })
 
     const [updated] = await db
@@ -1391,10 +1393,14 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
       macAddress?: string
       owner?: string
       deviceType: 'server' | 'workstation' | 'network' | 'iot' | 'mobile' | 'unknown'
+      /** The row named a valid device type (an empty or unknown cell leaves the asset's own). */
+      deviceTypeGiven: boolean
       hardwareVendor?: string
       osInfo: Record<string, unknown>
       criticalityScore: number
       isInternetFacing: boolean
+      /** The is_internet_facing cell was filled in (an empty cell leaves the asset's own). */
+      internetFacingGiven: boolean
     }
 
     const parsed: ParsedRow[] = []
@@ -1411,9 +1417,11 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
         continue
       }
 
-      const deviceTypeRaw = row['device_type']?.toLowerCase()
-      const deviceType = (VALID_DEVICE_TYPES.has(deviceTypeRaw ?? '') ? deviceTypeRaw : 'unknown') as ParsedRow['deviceType']
-      const isInternetFacing = row['is_internet_facing']?.toLowerCase() === 'true'
+      const deviceTypeRaw = row['device_type']?.trim().toLowerCase()
+      const deviceTypeGiven = VALID_DEVICE_TYPES.has(deviceTypeRaw ?? '') && deviceTypeRaw !== 'unknown'
+      const deviceType = (deviceTypeGiven ? deviceTypeRaw : 'unknown') as ParsedRow['deviceType']
+      const internetFacingGiven = (row['is_internet_facing'] ?? '').trim() !== ''
+      const isInternetFacing = row['is_internet_facing']?.trim().toLowerCase() === 'true'
 
       const osInfo: Record<string, unknown> = {}
       if (row['os_name']) osInfo.name = row['os_name']
@@ -1437,7 +1445,7 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
 
       const criticalityScore = scoreAsset({
         deviceType,
-        deviceTypeSource: 'manual',
+        deviceTypeSource: deviceTypeGiven ? 'manual' : 'auto',
         isInternetFacing,
         hostname: row['hostname'] || undefined,
         osInfo,
@@ -1451,10 +1459,12 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
         macAddress,
         owner: row['owner'] || undefined,
         deviceType,
+        deviceTypeGiven,
         hardwareVendor: row['hardware_vendor'] || undefined,
         osInfo,
         criticalityScore,
         isInternetFacing,
+        internetFacingGiven,
       })
     }
 
@@ -1483,7 +1493,7 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
     }
 
     // Build per-row statement groups against the in-memory working store.
-    const perRow: { row: typeof parsed[number]; kind: 'insert' | 'update'; stmts: unknown[] }[] = []
+    const perRow: { row: typeof parsed[number]; kind: 'insert' | 'update'; assetId: string; stmts: unknown[] }[] = []
     for (const r of parsed) {
       const now = new Date()
       const { mac, macClass } = classifyMac(r.macAddress ?? null)
@@ -1494,16 +1504,8 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
       const stmts: unknown[] = []
       if (decision.assetId) {
         stmts.push(db.update(assets).set({
-          ...(r.hostname ? { hostname: r.hostname } : {}),
-          ...(r.macAddress ? { macAddress: r.macAddress } : {}),
-          ...(r.owner ? { owner: r.owner } : {}),
-          deviceType: r.deviceType,
-          deviceTypeSource: 'manual' as const,
-          ...(r.hardwareVendor ? { hardwareVendor: r.hardwareVendor } : {}),
-          ...(Object.keys(r.osInfo).length > 0 ? { osInfo: r.osInfo } : {}),
-          criticalityScore: r.criticalityScore,
-          criticalityModel: csvModel,
-          isInternetFacing: r.isInternetFacing,
+          // Empty cells never overwrite; criticality is recomputed after the batch (lib/csvImport.ts)
+          ...matchedRowFields(r),
           inMyAssets: true,          // adopt the matched asset; leave source alone
           // Seed a baseline only if the adopted asset has none — never overwrite.
           ...(assetHasBaseline.get(decision.assetId) ? {} : { baselineState: buildManualBaseline({ hostname: r.hostname, macAddress: r.macAddress, deviceType: r.deviceType, isInternetFacing: r.isInternetFacing, osVersion: extractOsVersion(r.osInfo) }) }),
@@ -1522,18 +1524,18 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
           stmts.push(db.insert(assetAddresses).values({ addressId: nid, assetId: decision.assetId, tenantId: targetTenantId, networkKey: null, ipAddress: r.ipAddress, macAddress: r.macAddress ?? null, firstSeen: now, lastSeen: now }))
           workAddrs.unshift({ addressId: nid, assetId: decision.assetId, networkKey: null, ipAddress: r.ipAddress, macAddress: r.macAddress ?? null, assetDeviceType: r.deviceType, ended: false })
         }
-        perRow.push({ row: r, kind: 'update', stmts })
+        perRow.push({ row: r, kind: 'update', assetId: decision.assetId, stmts })
       } else {
         const newAssetId = crypto.randomUUID()
         if (decision.rule === 5) {
           stmts.push(db.update(assetAddresses).set({ endedAt: now }).where(eq(assetAddresses.addressId, decision.endAddressId)))
           const w = workAddrs.find(x => !x.ended && x.addressId === decision.endAddressId); if (w) w.ended = true
         }
-        stmts.push(db.insert(assets).values({ assetId: newAssetId, ipAddress: r.ipAddress, hostname: r.hostname ?? null, macAddress: r.macAddress ?? null, owner: r.owner, deviceType: r.deviceType, deviceTypeSource: 'manual' as const, hardwareVendor: r.hardwareVendor, osInfo: Object.keys(r.osInfo).length > 0 ? r.osInfo : {}, criticalityScore: r.criticalityScore, criticalityModel: csvModel, isInternetFacing: r.isInternetFacing, baselineState: buildManualBaseline({ hostname: r.hostname, macAddress: r.macAddress, deviceType: r.deviceType, isInternetFacing: r.isInternetFacing, osVersion: extractOsVersion(r.osInfo) }), source: 'manual' as const, inMyAssets: true, tenantId: targetTenantId }))
+        stmts.push(db.insert(assets).values({ assetId: newAssetId, ipAddress: r.ipAddress, hostname: r.hostname ?? null, macAddress: r.macAddress ?? null, owner: r.owner, deviceType: r.deviceType, deviceTypeSource: r.deviceTypeGiven ? 'manual' as const : 'auto' as const, hardwareVendor: r.hardwareVendor, osInfo: Object.keys(r.osInfo).length > 0 ? r.osInfo : {}, criticalityScore: r.criticalityScore, criticalityModel: csvModel, isInternetFacing: r.isInternetFacing, baselineState: buildManualBaseline({ hostname: r.hostname, macAddress: r.macAddress, deviceType: r.deviceType, isInternetFacing: r.isInternetFacing, osVersion: extractOsVersion(r.osInfo) }), source: 'manual' as const, inMyAssets: true, tenantId: targetTenantId }))
         const nid = crypto.randomUUID()
         stmts.push(db.insert(assetAddresses).values({ addressId: nid, assetId: newAssetId, tenantId: targetTenantId, networkKey: null, ipAddress: r.ipAddress, macAddress: r.macAddress ?? null, firstSeen: now, lastSeen: now }))
         workAddrs.unshift({ addressId: nid, assetId: newAssetId, networkKey: null, ipAddress: r.ipAddress, macAddress: r.macAddress ?? null, assetDeviceType: r.deviceType, ended: false })
-        perRow.push({ row: r, kind: 'insert', stmts })
+        perRow.push({ row: r, kind: 'insert', assetId: newAssetId, stmts })
       }
     }
 
@@ -1564,6 +1566,9 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
     }
     await flush(curGroups)
 
+    // Matched assets: criticality from their own facts with the row's changes applied
+    const matchedIds = [...new Set(perRow.filter(g => g.kind === 'update').map(g => g.assetId))]
+    if (matchedIds.length > 0) await rescoreAssets(db, targetTenantId, matchedIds)
     if (imported > 0) refreshRelationshipsLater(c, targetTenantId)
     return c.json({ imported, updated, errors })
   } catch (err) {

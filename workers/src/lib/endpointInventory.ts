@@ -87,6 +87,8 @@ export interface BindingCandidate {
   hasMac: boolean
   /** Hardware UUIDs an agent reported for this asset (none for agentless assets). */
   hardwareUuids?: string[]
+  /** OS install ids an agent reported for this asset (MachineGuid, machine-id, phone id hash). */
+  osInstallIds?: string[]
 }
 export interface BindingInput {
   /** Asset the agent was bound to last time, if it still exists in the tenant. */
@@ -95,6 +97,8 @@ export interface BindingInput {
   boundHardwareUuids?: string[]
   /** This machine's hardware UUID (placeholders already dropped), if known. */
   hardwareUuid?: string | null
+  /** This machine's OS install id, if known. */
+  osInstallId?: string | null
   hardwareUuidMatches?: BindingCandidate[]
   osInstallIdMatches?: BindingCandidate[]
   macMatches: BindingCandidate[]
@@ -135,6 +139,11 @@ const uniq = (cands: BindingCandidate[]) => [...new Map(cands.map(c => [c.assetI
  * machine's is a different machine, whatever else matches (a clone keeps the OS
  * install id, hostname and often the MACs). That includes the bound asset: an agent
  * copied along with its VM must not keep writing into the original's asset.
+ * OS-install guard: a hostname or IP match (weak evidence) never wins over a different
+ * recorded OS install id. A phone has no MAC or hardware UUID to send, and its default
+ * name is "Manufacturer Model", so without this a second phone of the same model (or one
+ * reset) would be written into the first phone's asset. MAC matches are not guarded: a
+ * reinstalled OS on the same computer keeps its MACs.
  * decision null = no match: the caller creates a new asset.
  */
 export function chooseBinding(input: BindingInput): BindingDecision | null {
@@ -163,9 +172,11 @@ export function bindMachine(input: BindingInput): BindingResult {
   if (byOs.length > 0) return result({ assetId: best(byOs).assetId, matchedBy: 'os_install_id' })
   const mac = sameMachine(input.macMatches)
   if (mac.length > 0) return result({ assetId: best(mac).assetId, matchedBy: 'mac' })
-  const host = sameMachine(input.hostKeyMatches)
+  const os = input.osInstallId ?? null
+  const sameInstall = (c: BindingCandidate) => !os || !c.osInstallIds?.length || c.osInstallIds.includes(os)
+  const host = sameMachine(input.hostKeyMatches).filter(sameInstall)
   if (host.length === 1) return result({ assetId: host[0]!.assetId, matchedBy: 'hostname' })
-  const ip = sameMachine(input.ipMatches).filter(c => !c.hasMac)
+  const ip = sameMachine(input.ipMatches).filter(c => !c.hasMac && sameInstall(c))
   if (ip.length === 1) return result({ assetId: ip[0]!.assetId, matchedBy: 'ip' })
   return result(null)
 }

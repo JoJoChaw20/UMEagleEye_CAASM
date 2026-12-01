@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanSelf, pickHostAsset } from './networkAgentHost'
+import { cleanSelf, pickHostAsset, selfIdentifierMac } from './networkAgentHost'
 
 test('a heartbeat self report is cleaned; one with no address or MAC says nothing', () => {
   assert.deepEqual(cleanSelf({ ip: '10.99.0.20', mac: '00:0C:29:AA:BB:CC', hostname: ' gns3-netagent ' }),
@@ -32,4 +32,12 @@ test('two assets with the address and no MAC to tell them apart: no link', () =>
     { assetId: 'a', ip: '10.99.0.20', mac: null, networkDevice: false },
     { assetId: 'a', ip: '10.99.0.20', mac: null, networkDevice: false },
   ]), 'a')
+})
+
+test('only a maker-assigned MAC is kept as the agent\'s own identifier', () => {
+  const self = (mac: string | null) => ({ ip: '10.99.0.20', mac, hostname: null })
+  assert.equal(selfIdentifierMac(self('00:0c:29:aa:bb:cc')), '00:0c:29:aa:bb:cc')   // VMware guest NIC: global
+  assert.equal(selfIdentifierMac(self('02:42:ac:11:00:02')), null)                  // Docker container: local
+  assert.equal(selfIdentifierMac(self('00:00:5e:00:01:0a')), null)                  // VRRP virtual router MAC
+  assert.equal(selfIdentifierMac(self(null)), null)
 })

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import { useGoogleLogin } from '@react-oauth/google'
 import { Users, Shield, Clock, Eye, EyeOff, Lock, Check, LifeBuoy, Link2, Languages } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
@@ -392,16 +393,12 @@ export default function SettingsPage() {
         </div>
         <div className="grid grid-cols-2 gap-4 text-sm">
           <div>
-            <p className="text-dark-400 mb-1">Drift Audit Cycle</p>
-            <p className="text-dark-50 font-mono">Every 15 minutes</p>
+            <p className="text-dark-400 mb-1">Drift check</p>
+            <p className="text-dark-50 font-mono">Every 6 hours, and after each scan and agent upload</p>
           </div>
           <div>
-            <p className="text-dark-400 mb-1">SLA Monitor Cycle</p>
-            <p className="text-dark-50 font-mono">Every 30 minutes</p>
-          </div>
-          <div>
-            <p className="text-dark-400 mb-1">SLA Breach Threshold</p>
-            <p className="text-dark-50 font-mono">72 hours</p>
+            <p className="text-dark-400 mb-1">Fix-time targets</p>
+            <p className="text-dark-50 font-mono">Per alert tier, set on <Link to="/alerts/rules" className="text-eagle-400 hover:underline">Alert rules</Link></p>
           </div>
           <div>
             <p className="text-dark-400 mb-1">CTI Ingestion</p>

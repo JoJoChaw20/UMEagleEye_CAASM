@@ -299,5 +299,8 @@ test('Linux endpoint protection: none, an EDR, ClamAV with and without signature
   assert.equal(linuxCheck([{ name: 'CrowdStrike Falcon', enabled: false, up_to_date: null }], true).found, 'CrowdStrike Falcon installed but not running')
   assert.equal(linuxCheck([], false).state, 'unknown')                                        // no systemd: not looked for
   assert.equal(linuxCheck([], undefined).state, 'unknown')                                    // an older agent
-  assert.equal(linuxCheck([], true).cis.startsWith('Not in the CIS'), true)                   // its setting is RMiT's own
+  assert.equal(linuxCheck([], true).cis.startsWith('Not in the CIS'), true)                   // no CIS setting
+  assert.match(linuxCheck([], true).cis, /UMEagleEye's own rule/)                             // RMiT names no product
+  assert.match(linuxCheck([], true).fix, /apt install/)                                       // both package families
+  assert.match(linuxCheck([], true).fix, /dnf install/)
 })

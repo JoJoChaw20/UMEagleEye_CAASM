@@ -150,6 +150,16 @@ export function planPackageBaselineCompletion(
   return { packages: pkgMap, packages_known: true }
 }
 
+/** Whether an asset's port list is real for the "Set baseline" button: an active scan has
+ *  checked its ports (ports_seen_at), or its baseline already said so. Otherwise the list is
+ *  empty because nothing looked, and storing it as known made the first active scan raise
+ *  one alert per open port. Unknown ports are filled in by that scan instead (no alerts). */
+export function portsKnownFor(asset: { portsSeenAt?: Date | string | null; baselineState?: unknown }): boolean {
+  if (asset.portsSeenAt) return true
+  const b = asset.baselineState as { ports_known?: unknown; ports?: unknown } | null | undefined
+  return b?.ports_known === true && Array.isArray(b.ports)
+}
+
 // ── Build a canonical baseline snapshot from asset state ──────────
 // Used both by the manual POST /assets/:id/baseline endpoint and by
 // auto-baselining on first scan ingest.
