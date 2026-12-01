@@ -1,12 +1,13 @@
 import { ALWAYS_EXPOSED_PORTS } from '../lib/exposureRules'
 import type { DB } from '../db/client'
-import { assets, assetIdentifiers, events } from '../db/schema'
+import { assetDrift, assets, assetIdentifiers, events } from '../db/schema'
 import { isNotNull, and, eq, inArray, sql } from 'drizzle-orm'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { compareVersions, newPortSeverity } from '../lib/exposure'
 import { normalizeMac } from '../lib/mac'
 import { isGenericHostname } from '../lib/hostnames'
 import { NEW_DEVICE_UNSEEN_DAYS, UNSEEN_NOTE } from './alertHygiene'
+import { agentListeningPorts, agentPortAlerts, driftField, driftValues, localAdminsOf } from '../lib/driftFacts'
 
 // ── Baseline shape stored in assets.baseline_state ────────────────
 export interface AssetBaseline {
@@ -27,6 +28,11 @@ export interface AssetBaseline {
   // packages as "new". Mirrors ports_known. See buildBaseline / detectDrift.
   packages_known?:    boolean
   captured_from?:     string               // 'manual' when seeded at hand/CSV creation
+  // From the agent on this computer (lib/driftFacts.ts). Absent until its first inventory after the
+  // release, which fills them without alerts ("learned first"); then a new one is drift.
+  agent_ports?:       number[]             // TCP ports it listens on from the network
+  local_admins?:      string[]             // administrator names (only when the agent may send them)
+  local_admin_count?: number               // how many administrators (names or not)
   // Version of the detection rule each attribute was captured under (see RULE_VERSIONS).
   // Absent = version 1.
   rule_versions?:     Record<string, number>
@@ -172,6 +178,8 @@ export function buildBaseline(params: {
   deviceType:       string
   autoSet?:         boolean
   portsKnown?:      boolean
+  /** the agent's inventory (assets.endpoint_inventory): its listening ports and administrators */
+  inventory?:       unknown
 }): AssetBaseline {
   // Only treat packages as known when the asset actually has package data (an SBOM
   // has landed in os_info). Active/passive scans don't collect packages, so this is
@@ -194,7 +202,19 @@ export function buildBaseline(params: {
     packages_known:    hasPkgs,
   }
   if (hasPkgs) b.packages = pkgs
+  Object.assign(b, agentBaseline(params.inventory))
   return b
+}
+
+/** The baseline keys the agent's inventory gives (none without one). */
+export function agentBaseline(inventory: unknown): Pick<AssetBaseline, 'agent_ports' | 'local_admins' | 'local_admin_count'> {
+  const out: Pick<AssetBaseline, 'agent_ports' | 'local_admins' | 'local_admin_count'> = {}
+  const ports = agentListeningPorts(inventory)
+  if (ports) out.agent_ports = ports
+  const admins = localAdminsOf(inventory)
+  if (admins?.names) out.local_admins = admins.names
+  if (admins?.count != null) out.local_admin_count = admins.count
+  return out
 }
 
 // ── Manual-creation baseline (POST /assets + CSV import) ──────────
@@ -224,6 +244,33 @@ export function buildManualBaseline(params: {
   }
   if (params.osVersion) b.os_version = params.osVersion
   return b
+}
+
+// ── What "Set drift baseline" accepts ─────────────────────────────
+// Each compared field where the new snapshot differs from the current baseline, in words for the
+// confirmation and the drift history (field names as asset_drift.field). Pure.
+export function baselineDiff(old: AssetBaseline | null | undefined, next: AssetBaseline): RecordedChange[] {
+  const b = old ?? {}
+  const out: RecordedChange[] = []
+  const str = (v: unknown) => (v == null || v === '' ? null : String(v))
+  const list = (field: string, a: number[] | string[] | undefined, n: number[] | string[] | undefined) => {
+    if (!n) return
+    const was = new Set((a ?? []).map(String)), now = new Set(n.map(String))
+    const added = [...now].filter((x) => !was.has(x)), removed = [...was].filter((x) => !now.has(x))
+    if (added.length || removed.length) out.push({ field, from: removed.join(', ') || null, to: added.join(', ') || null })
+  }
+  if (next.ports_known !== false) list('port', b.ports_known === false ? [] : b.ports, next.ports)
+  list('agent_port', b.agent_ports, next.agent_ports)
+  for (const [field, key] of [['os_version', 'os_version'], ['hostname', 'hostname'], ['mac_address', 'mac_address'],
+    ['internet_facing', 'is_internet_facing'], ['device_type', 'device_type'], ['firmware', 'snmp_sysdescr']] as const) {
+    const was = str(b[key]), now = str(next[key])
+    if (was !== now && !(key === 'snmp_sysdescr' && now == null)) out.push({ field, from: was?.slice(0, 200) ?? null, to: now?.slice(0, 200) ?? null })
+  }
+  if (next.local_admins) list('local_admins', b.local_admins, next.local_admins)
+  else if (next.local_admin_count != null && next.local_admin_count !== b.local_admin_count) {
+    out.push({ field: 'local_admins', from: str(b.local_admin_count), to: str(next.local_admin_count) })
+  }
+  return out
 }
 
 // ── Partial baseline merge (used by PATCH update_baseline) ────────
@@ -291,6 +338,36 @@ export function detectDrift(
           details:  { port: p, protocol: 'tcp' },
         })
       }
+    }
+  }
+
+  // ── Ports the agent's own computer listens on ──────────────────
+  // Same alert as a scanned port (one per port: a port both see is one alert), marked as reported by
+  // the agent. Compared only once learned (baseline.agent_ports, filled by the first inventory).
+  const agentPorts = agentListeningPorts(asset.endpointInventory)
+  if (baseline.agent_ports && agentPorts) {
+    const known = new Set(baseline.agent_ports)
+    for (const p of agentPorts) {
+      // an app's random port is recorded only (baselineMoves), not alerted
+      if (!known.has(p) && !ALWAYS_EXPOSED_PORTS.has(p) && agentPortAlerts(p)) {
+        drifts.push({ type: 'port_opened', severity: newPortSeverity(p, asset.isInternetFacing), details: { port: p, protocol: 'tcp', source: 'agent' } })
+      }
+    }
+  }
+
+  // ── New local administrators (the agent) ───────────────────────
+  // By name when the agent may send names, else by number. A removed one is not drift (the baseline
+  // follows it down, baselineMoves), so adding it back alerts again.
+  const admins = localAdminsOf(asset.endpointInventory)
+  if (admins) {
+    const added = baseline.local_admins && admins.names ? admins.names.filter((n) => !baseline.local_admins!.includes(n)) : []
+    if (added.length) {
+      drifts.push({ type: 'config_change', severity: 'medium', details: {
+        changed_attribute: 'local_admins', added, from: baseline.local_admins, to: admins.names, count: admins.count } })
+    } else if (!(baseline.local_admins && admins.names) && baseline.local_admin_count != null && admins.count != null
+               && admins.count > baseline.local_admin_count) {
+      drifts.push({ type: 'config_change', severity: 'medium', details: {
+        changed_attribute: 'local_admins', from: baseline.local_admin_count, to: admins.count } })
     }
   }
 
@@ -430,6 +507,8 @@ const DRIFT_TYPES: EventType[] = [
 // An alert auto-resolved this recently is reopened when its condition returns, rather
 // than raising a new one, so a condition that flaps between scans stays one alert.
 const REOPEN_WITHIN_DAYS = 14
+// A change closed as a false positive stays quiet this long; if it is still there after, it alerts again.
+export const FALSE_POSITIVE_DAYS = 180
 
 // Run statements in ~100-statement chunks (one db.batch = one subrequest).
 async function runBatched(db: DB, stmts: unknown[]): Promise<void> {
@@ -449,11 +528,17 @@ export function isUnseen(observed: Date | null, createdAt: Date | string | null 
 
 /** When the device was last seen in a way that says something about this alert. A port alert
  *  only by an active scan (ports_seen_at): a passive upload also moves last_scanned but sees no
- *  ports, so it must not refresh or reopen one. Anything else by any scan or the agent's inventory. */
+ *  ports, so it must not refresh or reopen one; a port the agent reported, by its inventory.
+ *  Anything else by any scan or the agent's inventory. */
 export function sightingFor(
   type: string,
   asset: { lastScanned?: Date | string | null; inventoryCollectedAt?: Date | string | null; portsSeenAt?: Date | string | null },
+  details?: Record<string, unknown>,
 ): Date | null {
+  if ((type === 'port_opened' || type === 'port_closed') && details?.['source'] === 'agent') {
+    const t = asset.inventoryCollectedAt ? new Date(asset.inventoryCollectedAt) : null
+    return t && !Number.isNaN(t.getTime()) ? t : null
+  }
   if (type === 'port_opened' || type === 'port_closed') {
     const t = asset.portsSeenAt ? new Date(asset.portsSeenAt) : null
     return t && !Number.isNaN(t.getTime()) ? t : null
@@ -476,23 +561,72 @@ export function shouldReopen(observed: Date | null, resolvedAt: Date | string | 
   return !!observed && !!resolvedAt && observed.getTime() > new Date(resolvedAt).getTime()
 }
 
-/** Baseline moves that are not drift: an OS upgrade, a real name replacing a generic one,
- *  and attributes captured under an older detection rule. Returns the jsonb patch (or
- *  null) and the attributes refreshed because their rule changed. Pure. */
+/** A change the drift history records without an alert. */
+export interface RecordedChange { field: string; from: string | null; to: string | null }
+
+/** Baseline moves that are not drift: an OS upgrade, a real name replacing a generic one, the agent's
+ *  ports and administrators learned from its first inventory, an administrator removed, and attributes
+ *  captured under an older detection rule. Returns the jsonb patch (or null), the attributes refreshed
+ *  because their rule changed, and the changes to record in the drift history (learning is not a
+ *  change, nor is a rule change). Pure. */
 export function baselineMoves(baseline: AssetBaseline, asset: typeof assets.$inferSelect, osUpgradeTo: string | null):
-    { patch: Partial<AssetBaseline> | null; ruleRefreshed: string[] } {
+    { patch: Partial<AssetBaseline> | null; ruleRefreshed: string[]; recorded: RecordedChange[] } {
   const patch: Partial<AssetBaseline> = {}
-  if (osUpgradeTo) patch.os_version = osUpgradeTo
+  const recorded: RecordedChange[] = []
+  if (osUpgradeTo) {
+    patch.os_version = osUpgradeTo
+    recorded.push({ field: 'os_version', from: baseline.os_version ?? null, to: osUpgradeTo })
+  }
   if (baseline.hostname && asset.hostname && baseline.hostname !== asset.hostname
       && isGenericHostname(baseline.hostname) && !isGenericHostname(asset.hostname)) {
     patch.hostname = asset.hostname
+    recorded.push({ field: 'hostname', from: baseline.hostname, to: asset.hostname })
+  }
+  // The agent: learned first (no alert on the day this arrives), then followed down when one goes
+  const agentPorts = agentListeningPorts(asset.endpointInventory)
+  if (agentPorts && !baseline.agent_ports) patch.agent_ports = agentPorts
+  else if (agentPorts && baseline.agent_ports) {
+    // ports that do not alert (an app's random port) follow the computer: new ones recorded, gone ones
+    // dropped, so the baseline does not grow with every restart; alerting ones stay until accepted
+    const known = new Set(baseline.agent_ports)
+    const opened = agentPorts.filter((p) => !known.has(p) && !agentPortAlerts(p))
+    const next = [...new Set([...baseline.agent_ports.filter((p) => agentPortAlerts(p) || agentPorts.includes(p)), ...opened])].sort((a, b) => a - b)
+    if (next.join(',') !== baseline.agent_ports.join(',')) patch.agent_ports = next
+    if (opened.length) recorded.push({ field: 'agent_port', from: null, to: opened.join(', ') })
+  }
+  const admins = localAdminsOf(asset.endpointInventory)
+  if (admins?.names) {
+    if (!baseline.local_admins) patch.local_admins = admins.names
+    else {
+      const removed = baseline.local_admins.filter((n) => !admins.names!.includes(n))
+      if (removed.length) {
+        patch.local_admins = baseline.local_admins.filter((n) => admins.names!.includes(n))
+        recorded.push({ field: 'local_admins', from: removed.join(', '), to: null })
+      }
+    }
+  }
+  if (admins?.count != null) {
+    if (baseline.local_admin_count == null) patch.local_admin_count = admins.count
+    else if (admins.count < baseline.local_admin_count) {
+      patch.local_admin_count = admins.count
+      if (!admins.names) recorded.push({ field: 'local_admins', from: String(baseline.local_admin_count), to: String(admins.count) })
+    }
   }
   const ruleRefreshed = outdatedRuleAttributes(baseline)
   if (ruleRefreshed.length) {
     if (ruleRefreshed.includes('internet_facing')) patch.is_internet_facing = asset.isInternetFacing
     patch.rule_versions = { ...(baseline.rule_versions ?? {}), ...Object.fromEntries(ruleRefreshed.map(a => [a, RULE_VERSIONS[a]!])) }
   }
-  return { patch: Object.keys(patch).length ? patch : null, ruleRefreshed }
+  return { patch: Object.keys(patch).length ? patch : null, ruleRefreshed, recorded }
+}
+
+/** Who saw a change: the agent for its own facts, else whichever looked last. */
+export function changeSource(field: string, asset: { lastScanned?: Date | string | null; inventoryCollectedAt?: Date | string | null }): string {
+  if (field === 'agent_port' || field === 'local_admins' || field === 'software') return 'agent'
+  // an inventory upload also moves last_scanned (to the server's time), so within the hour is the agent
+  const inv = asset.inventoryCollectedAt ? new Date(asset.inventoryCollectedAt).getTime() : -Infinity
+  const scan = asset.lastScanned ? new Date(asset.lastScanned).getTime() : -Infinity
+  return inv > -Infinity && inv >= scan - 3_600_000 ? 'agent' : 'scan'
 }
 
 // The drift alert an attribute refreshed by a rule change belongs to.
@@ -536,7 +670,10 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
       .where(and(
         inArray(events.assetId, ids),
         inArray(events.eventType, DRIFT_TYPES),
-        sql`(${events.status} IN ('open', 'in_progress', 'false_positive')
+        // a false positive keeps the change quiet for FALSE_POSITIVE_DAYS, then it may alert again
+        sql`(${events.status} IN ('open', 'in_progress')
+          OR (${events.status} = 'false_positive'
+              AND COALESCE(${events.resolvedAt}, ${events.updatedAt}) > now() - make_interval(days => ${FALSE_POSITIVE_DAYS}))
           OR (${events.status} = 'resolved' AND ${events.resolutionNote} LIKE 'Auto-resolved%'
               AND ${events.resolvedAt} > now() - make_interval(days => ${REOPEN_WITHIN_DAYS})))`,
       )),
@@ -559,6 +696,14 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
   //    alerts; a device not observed for DRIFT_UNSEEN_DAYS raises nothing.
   const candidates: { assetId: string; type: EventType; severity: DriftEvent['severity']; details: Record<string, unknown> }[] = []
   const stmts: unknown[] = []   // every write, run in db.batch chunks (one subrequest each)
+  const history: (typeof assetDrift.$inferInsert)[] = []   // the drift history (asset_drift), written last
+  const historyOf = (assetId: string, type: EventType, details: Record<string, unknown>, outcome: string, eventId: string) => {
+    const a = assetById.get(assetId)
+    const field = driftField(type, details)
+    const v = driftValues(type, details)
+    history.push({ assetId, tenantId: a?.tenantId ?? null, field, fromValue: v.from, toValue: v.to,
+      source: a ? changeSource(field, a) : 'scan', outcome, eventId, at: now })
+  }
   const frozenPorts = new Set<string>()
   const unseenAssets = new Set<string>()
   const ruleRefreshedKeys = new Set<string>()
@@ -570,7 +715,11 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     assetById.set(asset.assetId, asset)
     const drifts = detectDrift(baseline, asset, { agentMacs: agentMacs.get(asset.assetId) })
     const upgrade = drifts.find(d => d.type === 'version_upgrade' && d.details.changed_attribute === 'os_version')
-    const { patch, ruleRefreshed } = baselineMoves(baseline, asset, upgrade ? String(upgrade.details.to) : null)
+    const { patch, ruleRefreshed, recorded } = baselineMoves(baseline, asset, upgrade ? String(upgrade.details.to) : null)
+    for (const r of recorded) {
+      history.push({ assetId: asset.assetId, tenantId: asset.tenantId, field: r.field, fromValue: r.from, toValue: r.to,
+        source: changeSource(r.field, asset), outcome: 'recorded', at: now })
+    }
     if (patch) {
       stmts.push(db.update(assets)
         .set({ baselineState: sql`${assets.baselineState} || ${JSON.stringify(patch)}::jsonb`, updatedAt: now })
@@ -614,7 +763,7 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     currentKeys.add(key)
     if (suppressed.has(key)) continue
     const row = assetById.get(c.assetId)
-    const observed = row ? sightingFor(c.type, row) : null
+    const observed = row ? sightingFor(c.type, row, c.details) : null
 
     const open = openByKey.get(key)
     if (open) {
@@ -642,11 +791,14 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
             severity: c.severity, details: c.details, updatedAt: now,
           })
           .where(eq(events.eventId, recent.id)))
+        historyOf(c.assetId, c.type, c.details, 'alerted', recent.id)
       }
       continue   // not observed since it was resolved: the same data must not reopen it
     }
 
+    const eventId = crypto.randomUUID()
     stmts.push(db.insert(events).values({
+      eventId,
       assetId:   c.assetId,
       eventType: c.type,
       severity:  c.severity,
@@ -654,6 +806,7 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
       firstSeen: now,
       lastSeen:  observed ?? now,
     }))
+    historyOf(c.assetId, c.type, c.details, 'alerted', eventId)
     driftCount++
   }
 
@@ -675,7 +828,10 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     if (currentKeys.has(key)) continue
     if (frozenPorts.has(e.assetId) && frozenOnUnreliablePorts(e.type)) continue   // left as it is
     if (ruleRefreshedKeys.has(key)) ruleChanged.push(e.id)
-    else gone.push(e.id)
+    else {
+      gone.push(e.id)
+      historyOf(e.assetId, e.type, (e.details ?? {}) as Record<string, unknown>, 'reverted', e.id)   // it changed back
+    }
   }
   const closes: [string[], string][] = [
     [unseen, UNSEEN_NOTE],
@@ -688,6 +844,9 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
       .set({ status: 'resolved', resolvedAt: now, resolutionNote: note, updatedAt: now })
       .where(inArray(events.eventId, closeIds)))
   }
+
+  // the drift history, after the alerts it points at
+  for (let i = 0; i < history.length; i += 200) stmts.push(db.insert(assetDrift).values(history.slice(i, i + 200)))
 
   await runBatched(db, stmts)
   return driftCount

@@ -57,7 +57,8 @@ const EN: StoryText = {
   retiredActive: (tool, status) => `Find out why a device ${tool} lists as ${status} is still on the network, then update the register or remove the device`,
   retiredMarked: (status) => `Find out why a device marked ${status.toLowerCase()} in the Inventory is still on the network, then set its status back or remove the device`,
   downgrade: (attr, from, to) => `Check the downgrade of ${attr}${from ? ` from ${from} to ${to}` : ''}`,
-  configChange: (attr) => `Review the configuration change${attr ? ` (${attr})` : ''}`,
+  configChange: (attr) => attr === 'local_admins' ? 'Confirm who added the new local administrator, and remove it if it is not needed'
+    : `Review the configuration change${attr ? ` (${String(attr).replaceAll('_', ' ')})` : ''}`,
   review: (type) => `Review the ${type.replace(/_/g, ' ')} alert`,
   why: {
     kev: 'exploited in the wild (CISA KEV)', intel: 'named by threat intelligence', patchExploited: 'missing fixes include exploited CVEs',
@@ -91,7 +92,8 @@ const MS: StoryText = {
   retiredActive: (tool, status) => `Ketahui sebab peranti yang disenaraikan oleh ${tool} sebagai ${status} masih berada dalam rangkaian, kemudian kemas kini daftar atau keluarkan peranti itu`,
   retiredMarked: (status) => `Ketahui sebab peranti yang ditandakan ${MS_STATUS[status] ?? status.toLowerCase()} dalam Inventori masih berada dalam rangkaian, kemudian kembalikan statusnya atau keluarkan peranti itu`,
   downgrade: (attr, from, to) => `Semak penurunan versi ${attr}${from ? ` daripada ${from} kepada ${to}` : ''}`,
-  configChange: (attr) => `Semak perubahan konfigurasi${attr ? ` (${attr})` : ''}`,
+  configChange: (attr) => attr === 'local_admins' ? 'Sahkan siapa yang menambah pentadbir tempatan baharu itu, dan buangnya jika tidak diperlukan'
+    : `Semak perubahan konfigurasi${attr ? ` (${String(attr).replaceAll('_', ' ')})` : ''}`,
   review: (type) => `Semak amaran ${type.replace(/_/g, ' ')}`,
   why: {
     kev: 'dieksploitasi secara aktif (CISA KEV)', intel: 'dinamakan oleh perisikan ancaman', patchExploited: 'kemas kini yang tertinggal termasuk CVE yang dieksploitasi',

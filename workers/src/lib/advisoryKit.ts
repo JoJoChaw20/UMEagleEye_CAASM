@@ -215,15 +215,17 @@ export function ruleBasedDraft(f: AdvisoryFacts): AdvisoryDraft {
     case 'port_opened': {
       const ports = (f.other.port ? [f.other.port] : a.ports).slice(0, 4).join(', ')
       const svc = typeof f.other.service_on_port === 'string' && !/^not identified/.test(f.other.service_on_port) ? f.other.service_on_port : null
+      // seen by a network scan, or reported by the EagleEye agent on the computer itself (services/drift.ts)
+      const byAgent = f.other.source === 'agent'
       return {
-        summary: `A new network port${ports ? ` (${ports}${f.other.protocol ? `/${f.other.protocol}` : ''})` : ''}${svc ? ` running ${svc}` : ''} appeared on ${where}${a.os ? ` (${a.os})` : ''}. If nobody opened it on purpose, it widens the attack surface.${reach}`,
+        summary: `A new network port${ports ? ` (${ports}${f.other.protocol ? `/${f.other.protocol}` : ''})` : ''}${svc ? ` running ${svc}` : ''} ${byAgent ? 'is listening, as reported by the EagleEye agent on' : 'appeared on'} ${where}${a.os ? ` (${a.os})` : ''}. If nobody opened it on purpose, it widens the attack surface.${reach}`,
         steps: [
           'Identify the process listening on the port (netstat -ano on Windows, ss -tulpn on Linux).',
           'If the service is expected, document it and accept the change; if not, stop and remove it.',
           a.internetFacing ? 'The host is internet-facing: block the port at the firewall unless it must be public.' : 'Restrict the port to trusted subnets with a host or network firewall rule.',
         ],
-        whyNow, verify: 'Rescan the asset and confirm the port is closed or accepted.', rollback: null,
-        confidence: { level: 'Medium', reason: 'based on scan data only' },
+        whyNow, verify: byAgent ? 'Check the next agent inventory, or the asset page, to confirm the port is closed or accepted.' : 'Rescan the asset and confirm the port is closed or accepted.', rollback: null,
+        confidence: { level: 'Medium', reason: byAgent ? 'based on the agent\'s report of its own computer' : 'based on scan data only' },
       }
     }
     case 'new_device':

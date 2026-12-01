@@ -11,6 +11,7 @@ import CriticalityBadge from '../components/common/CriticalityBadge'
 import { AddressCellInfo, AddressTimelineRow } from '../components/common/AssetAddressInfo'
 import { AddAssetModal, BulkEditModal, EditAssetModal, ImportModal } from '../components/assets/AssetModals'
 import { FINDING_KEYS, FINDING_META, findingHref } from '../components/assets/findingsMeta'
+import { SetDriftBaselineModal } from '../components/assets/DriftSection'
 import { DEVICE_TYPE_META, LIFECYCLE_META, SEEN_BY_META, SCOPES, assetName, buildMatchIndex } from '../components/assets/assetMeta'
 import AdoptMatchModal from '../components/assets/AdoptMatchModal'
 import DeviceTypePicker from '../components/assets/DeviceTypePicker'
@@ -159,6 +160,7 @@ export default function InventoryPage() {
   // Rows ticked for bulk edit (this page's assets, by id)
   const [selected, setSelected] = useState(() => new Map())
   const [showBulk, setShowBulk] = useState(false)
+  const [baselineAsset, setBaselineAsset] = useState(null)   // Set drift baseline dialog
 
   const [expandedId, setExpandedId] = useState(null)
   const [showAdd, setShowAdd] = useState(false)
@@ -357,16 +359,8 @@ export default function InventoryPage() {
     await loadAssets()
   }
 
-  const handleBaseline = async (asset) => {
-    if (!confirm('Set the baseline to this asset\'s current state?\n\nThis replaces the current baseline (ports, packages, hostname, MAC, exposure and device type).')) return
-    try {
-      await client.post(`/assets/${asset.assetId}/baseline`, { confirm: true })
-      setNotice({ text: `Baseline set for ${assetName(asset)}.` })
-      await loadAssets()
-    } catch (err) {
-      alert(err?.response?.data?.detail || 'Failed to set baseline')
-    }
-  }
+  // Set drift baseline: a dialog lists what it accepts first (components/assets/DriftSection.jsx)
+  const handleBaseline = (asset) => setBaselineAsset(asset)
 
   const clearFilters = () => {
     setSearch(''); setDeviceTypeFilter(''); setSourceFilter(''); setLifecycleFilter(''); setPage(1)
@@ -696,7 +690,7 @@ export default function InventoryPage() {
                                 <button onClick={stop(() => setEditingAsset(a))} className="p-1.5 hover:bg-eagle-500/10 rounded text-dark-400 hover:text-eagle-400 transition-colors" title="Edit asset" aria-label="Edit asset">
                                   <Pencil className="w-4 h-4" />
                                 </button>
-                                <button onClick={stop(() => handleBaseline(a))} className={`p-1.5 rounded transition-colors ${a.baselineState ? 'text-eagle-400 hover:bg-eagle-500/10' : 'text-dark-400 hover:bg-dark-700'}`} title="Set baseline to the asset's current state" aria-label="Set baseline to the asset's current state">
+                                <button onClick={stop(() => handleBaseline(a))} className={`p-1.5 rounded transition-colors ${a.baselineState ? 'text-eagle-400 hover:bg-eagle-500/10' : 'text-dark-400 hover:bg-dark-700'}`} title="Set drift baseline: its current state becomes what drift is compared against" aria-label="Set drift baseline">
                                   <Bookmark className="w-4 h-4" />
                                 </button>
                                 <button onClick={stop(() => handleRemove(a))} className="p-1.5 hover:bg-amber-500/10 rounded text-dark-400 hover:text-amber-400 transition-colors" title="Move to Discovered" aria-label="Move to Discovered">
@@ -771,6 +765,10 @@ export default function InventoryPage() {
         if (searchParams.get('import')) { const next = new URLSearchParams(searchParams); next.delete('import'); setSearchParams(next, { replace: true }) }
       }} onImport={refreshAll} />}
       {editingAsset && <EditAssetModal asset={editingAsset} onClose={() => setEditingAsset(null)} onSave={handleEditSave} />}
+      {baselineAsset && (
+        <SetDriftBaselineModal assetId={baselineAsset.assetId} name={assetName(baselineAsset)} onClose={() => setBaselineAsset(null)}
+          onDone={(n) => { setNotice({ text: `Drift baseline set for ${assetName(baselineAsset)}${n ? `: ${n} ${n === 1 ? 'change' : 'changes'} accepted` : ''}.` }); loadAssets() }} />
+      )}
       {showBulk && selected.size > 0 && <BulkEditModal assets={[...selected.values()]} onClose={() => setShowBulk(false)} onSaved={handleBulkSaved} />}
       {showDuplicates && (
         <DuplicatesPanel

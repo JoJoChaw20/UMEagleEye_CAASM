@@ -12,7 +12,7 @@ const KEV_NOW = (n) => tr(
   `${n} of them ${n === 1 ? 'is' : 'are'} on CISA's Known Exploited Vulnerabilities list: attackers are using ${n === 1 ? 'it' : 'them'} now`,
   `${n} daripadanya tersenarai dalam Known Exploited Vulnerabilities CISA: penyerang sedang menggunakannya sekarang`)
 const NAMED_IN = (t) => tr(`Named in threat-intel event "${t}"`, `Dinamakan dalam peristiwa perisikan ancaman "${t}"`)
-const DRIFT_RULE = () => tr('Drift · The asset differs from its accepted baseline', 'Perubahan · Aset berbeza daripada garis dasar yang diterima')
+const DRIFT_RULE = () => tr('Drift · The asset differs from its drift baseline', 'Hanyutan · Aset berbeza daripada garis dasar hanyutannya')
 
 function chain(e) {
   const d = e.details ?? {}
@@ -228,8 +228,23 @@ function chain(e) {
       const opened = e.event_type === 'port_opened'
       const svc = RISKY_PORTS[d.port] ? ` (${RISKY_PORTS[d.port]})` : ''
       return {
-        evidence: tr(`A scan of ${where} found port ${d.port} ${opened ? 'open' : 'closed'}${svc}`, `Imbasan ${where} mendapati port ${d.port} ${opened ? 'terbuka' : 'tertutup'}${svc}`),
-        knowledge: [tr(`The asset's baseline had it ${opened ? 'closed' : 'open'}`, `Garis dasar aset merekodkannya ${opened ? 'tertutup' : 'terbuka'}`)],
+        evidence: d.source === 'agent'
+          ? tr(`The EagleEye agent on ${where} reports a program listening on port ${d.port} from the network${svc}`, `Ejen EagleEye pada ${where} melaporkan program yang mendengar pada port ${d.port} dari rangkaian${svc}`)
+          : tr(`A scan of ${where} found port ${d.port} ${opened ? 'open' : 'closed'}${svc}`, `Imbasan ${where} mendapati port ${d.port} ${opened ? 'terbuka' : 'tertutup'}${svc}`),
+        knowledge: [tr(`The asset's drift baseline had it ${opened ? 'closed' : 'open'}`, `Garis dasar hanyutan aset merekodkannya ${opened ? 'tertutup' : 'terbuka'}`)],
+        rule: DRIFT_RULE(),
+      }
+    }
+    case 'config_change': {
+      if (d.changed_attribute !== 'local_admins') return driftDefault(d, where)
+      const names = Array.isArray(d.added)
+      return {
+        evidence: names
+          ? tr(`The EagleEye agent on ${where} reports new local administrators: ${d.added.join(', ')}`, `Ejen EagleEye pada ${where} melaporkan pentadbir tempatan baharu: ${d.added.join(', ')}`)
+          : tr(`The EagleEye agent on ${where} reports ${d.to} local administrators`, `Ejen EagleEye pada ${where} melaporkan ${d.to} pentadbir tempatan`),
+        knowledge: [names
+          ? tr(`The drift baseline had ${Array.isArray(d.from) && d.from.length ? d.from.join(', ') : 'none'}`, `Garis dasar hanyutan merekodkan ${Array.isArray(d.from) && d.from.length ? d.from.join(', ') : 'tiada'}`)
+          : tr(`The drift baseline had ${d.from} (names are not collected: the agent's privacy setting)`, `Garis dasar hanyutan merekodkan ${d.from} (nama tidak dikumpul: tetapan privasi ejen)`)],
         rule: DRIFT_RULE(),
       }
     }
@@ -244,15 +259,18 @@ function chain(e) {
       }
     }
     default:
-      if (d.from != null || d.to != null) {
-        const what = d.changed_attribute ?? d.package ?? tr('a change', 'perubahan')
-        return {
-          evidence: tr(`${where} now reports ${what}: ${String(d.to ?? '—')}`, `${where} kini melaporkan ${what}: ${String(d.to ?? '—')}`),
-          knowledge: [tr(`The asset's baseline had ${String(d.from ?? '—')}`, `Garis dasar aset merekodkan ${String(d.from ?? '—')}`)],
-          rule: DRIFT_RULE(),
-        }
-      }
-      return null
+      return driftDefault(d, where)
+  }
+}
+
+// Any other drift change: what the device reports now against its drift baseline
+function driftDefault(d, where) {
+  if (d.from == null && d.to == null) return null
+  const what = d.changed_attribute ?? d.package ?? tr('a change', 'perubahan')
+  return {
+    evidence: tr(`${where} now reports ${what}: ${String(d.to ?? '—')}`, `${where} kini melaporkan ${what}: ${String(d.to ?? '—')}`),
+    knowledge: [tr(`The asset's drift baseline had ${String(d.from ?? '—')}`, `Garis dasar hanyutan aset merekodkan ${String(d.from ?? '—')}`)],
+    rule: DRIFT_RULE(),
   }
 }
 

@@ -15,7 +15,8 @@ import { getDb } from '../db/client'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
 import { networkTargetErrors } from '../services/scanTargets'
-import { agents, assets, assetAddresses, assetIdentifiers, assetSoftware, auditLogs, scanResults, tenants } from '../db/schema'
+import { agents, assets, assetAddresses, assetDrift, assetIdentifiers, assetSoftware, auditLogs, scanResults, tenants } from '../db/schema'
+import { softwareChanges } from '../lib/driftFacts'
 import { matchIocs } from '../services/iocMatch'
 import { generateApiKey } from '../lib/auth'
 import { isIPv4 } from '../lib/exposure'
@@ -940,6 +941,14 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       statements.push(db.delete(assetSoftware).where(inArray(assetSoftware.softwareId, diff.deleteIds.slice(i, i + 500))))
     }
     statements.push(db.update(assetSoftware).set({ lastSeen: now }).where(eq(assetSoftware.assetId, assetId)))
+    // Drift history: software installed, removed or updated since the last inventory (history only,
+    // no alert: a watchlist or exploited CVE alerts on its own). Not on the first inventory.
+    const softwareHistory = softwareChanges(existingSoftware, inv.software)
+    if (softwareHistory.length) {
+      statements.push(db.insert(assetDrift).values(softwareHistory.map(ch => ({
+        assetId, tenantId, field: 'software', fromValue: ch.from, toValue: ch.to, source: 'agent', outcome: 'recorded', at: now,
+      }))))
+    }
     for (let i = 0; i < diff.insert.length; i += 100) {
       statements.push(db.insert(assetSoftware).values(diff.insert.slice(i, i + 100).map(s => ({
         assetId, name: s.name, version: s.version ?? null, publisher: s.publisher ?? null,

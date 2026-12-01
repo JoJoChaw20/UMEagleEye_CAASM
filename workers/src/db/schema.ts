@@ -735,6 +735,30 @@ export const duplicateDismissals = pgTable('duplicate_dismissals', {
   index('idx_dismissal_tenant').on(t.tenantId),
 ])
 
+// ─── Drift history ───────────────────────────────────────────────
+// Every change the drift check saw on an asset (services/drift.ts), with what happened to it: alerted (a
+// drift alert opened or reopened), recorded (history only: an OS upgrade, software installed or removed,
+// an administrator removed), accepted (a person moved the drift baseline), reverted (it changed back and
+// its alert closed). Written only when something changes. Kept DRIFT_HISTORY_DAYS (services/retention.ts).
+export const assetDrift = pgTable('asset_drift', {
+  driftId: uuid('drift_id').primaryKey().default(newUuid()),
+  assetId: uuid('asset_id').notNull().references(() => assets.assetId, { onDelete: 'cascade' }),
+  tenantId: uuid('tenant_id').references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  // port, agent_port, os_version, hostname, mac_address, internet_facing, device_type, firmware, local_admins, software
+  field: varchar('field', { length: 24 }).notNull(),
+  fromValue: text('from_value'),
+  toValue: text('to_value'),
+  // who saw it: scan, agent, network_agent, person
+  source: varchar('source', { length: 16 }).notNull(),
+  outcome: varchar('outcome', { length: 12 }).notNull(),
+  eventId: uuid('event_id').references(() => events.eventId, { onDelete: 'set null' }),
+  userId: uuid('user_id').references(() => users.userId, { onDelete: 'set null' }),
+  at: timestamp('at', { withTimezone: true }).notNull().default(now()),
+}, (t) => [
+  index('idx_drift_asset_at').on(t.assetId, t.at),
+  index('idx_drift_tenant_at').on(t.tenantId, t.at),
+])
+
 // ─── Asset merges (Undo merge) ───────────────────────────────────
 // One row per merge, kept MERGE_UNDO_DAYS (lib/mergeUndo.ts) so it can be undone: the merged copies'
 // rows as they were (to_jsonb), every row the merge moved with the asset it came from, the rows it

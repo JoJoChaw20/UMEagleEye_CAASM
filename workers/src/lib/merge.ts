@@ -116,6 +116,8 @@ export type MergeOp =
   // (on delete they would only lose the link)
   | { k: 'moveNetworkLinks'; loserIds: string[]; survivorId: string }
   | { k: 'moveBreaches'; loserIds: string[]; survivorId: string }
+  // The drift history describes the device, so it follows it
+  | { k: 'moveDrift'; loserIds: string[]; survivorId: string }
   | { k: 'deleteRelationships'; ids: string[] }
   | { k: 'updateRelationship'; id: string; sourceAssetId: string; targetAssetId: string }
   | { k: 'deleteTopologyNodes'; ids: string[] }
@@ -340,6 +342,7 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     ops.push({ k: 'moveSourceRecords', loserIds, survivorId })
     ops.push({ k: 'moveNetworkLinks', loserIds, survivorId })
     ops.push({ k: 'moveBreaches', loserIds, survivorId })
+    ops.push({ k: 'moveDrift', loserIds, survivorId })
     ops.push({ k: 'moveAgentBinding', loserIds, survivorId })
   }
 

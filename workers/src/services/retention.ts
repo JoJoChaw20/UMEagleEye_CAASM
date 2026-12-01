@@ -134,6 +134,17 @@ async function purgeOldMerges(db: DB): Promise<number> {
   return res.rows.length
 }
 
+/** Delete drift history (asset_drift) older than HISTORY_MAX_AGE_DAYS, like the address history. */
+async function purgeOldDrift(db: DB): Promise<number> {
+  const res = await db.execute(sql`
+    DELETE FROM asset_drift WHERE drift_id IN (
+      SELECT drift_id FROM asset_drift WHERE at < now() - make_interval(days => ${HISTORY_MAX_AGE_DAYS}) LIMIT ${BATCH_SIZE}
+    )
+    RETURNING 1
+  `)
+  return res.rows.length
+}
+
 /** Run a batched purge until a batch comes back short or MAX_BATCHES is reached. */
 export async function drain(purge: (db: DB) => Promise<number>, db: DB): Promise<number> {
   let total = 0
@@ -145,7 +156,7 @@ export async function drain(purge: (db: DB) => Promise<number>, db: DB): Promise
   return total
 }
 
-export async function purgeOldData(db: DB): Promise<{ cti: number; events: number; scans: number; findings: number; publicAddresses: number; addresses: number; identifiers: number; merges: number }> {
+export async function purgeOldData(db: DB): Promise<{ cti: number; events: number; scans: number; findings: number; publicAddresses: number; addresses: number; identifiers: number; merges: number; drift: number }> {
   const cti = await drain(purgeStaleCti, db)
   const events = await drain(purgeClosedEvents, db)
   const scans = await drain(purgeOldScans, db)
@@ -154,5 +165,6 @@ export async function purgeOldData(db: DB): Promise<{ cti: number; events: numbe
   const addresses = await drain(purgeOldAddresses, db)
   const identifiers = await drain(purgeOldIdentifiers, db)
   const merges = await drain(purgeOldMerges, db)
-  return { cti, events, scans, findings, publicAddresses, addresses, identifiers, merges }
+  const drift = await drain(purgeOldDrift, db)
+  return { cti, events, scans, findings, publicAddresses, addresses, identifiers, merges, drift }
 }

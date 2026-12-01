@@ -407,6 +407,13 @@
       "when": 1796123926512,
       "tag": "0057_asset_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796125574589,
+      "tag": "0058_asset_drift",
+      "breakpoints": true
     }
   ]
 }

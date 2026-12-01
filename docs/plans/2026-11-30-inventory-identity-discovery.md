@@ -674,7 +674,14 @@ archiving; one audit row per tenant and run.)
 - Manual merge without shared evidence needs a typed reason (audit-logged).
 - Discovered devices unseen for 30 days archived, restorable for 90 days (D9).
 
-**Step 6: Drift** (migration: `asset_drift`)
+**Step 6: Drift** (migration: `asset_drift`; built 1 Dec on staging, migration 0058. lib/driftFacts.ts, history written by
+the drift check (alerted, recorded, reverted), Accept and Set drift baseline (accepted, person) and the agent upload
+(software, recorded); agent ports = TCP from the network below 32768, learned first; a new one alerts only when it is a
+service port (below 1024, risky, or a common web / remote-admin port), an app's random port is recorded only and
+follows the computer (found on staging: 21617, 23182, 5468-5476); administrators by name when sent, else by number;
+false positives quiet 180 days; Set drift baseline previews its changes and is audit-logged; Drift baseline and Drift
+history on the asset page; merge and undo carry the history; kept 365 days. Staging run: 0 alerts, ports and
+administrators learned on 4 computers.)
 - Drift history per asset; agent listening ports (learned first, no alerts on release) and new local admins;
   software changes in the history only (D6).
 - "Drift baseline" wording on screen; accept text per field; *Set drift baseline* lists what it accepts and is

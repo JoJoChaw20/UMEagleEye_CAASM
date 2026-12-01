@@ -17,9 +17,10 @@ import { assignableUsers, canBeAssignedAlerts } from '../lib/accountRows'
 import { getDb, type DB } from '../db/client'
 import {
   events, assets, advisories, users, auditLogs, tenants,
-  assetRelationships, eventCtiIndicators, ctiIndicators, tiEvents, cveFindings, breachRegister,
+  assetRelationships, eventCtiIndicators, ctiIndicators, tiEvents, cveFindings, breachRegister, assetDrift,
 } from '../db/schema'
-import { buildBaseline, baselinePackagesKnown, extractPorts, type AssetBaseline } from '../services/drift'
+import { agentBaseline, buildBaseline, baselinePackagesKnown, extractPorts, type AssetBaseline } from '../services/drift'
+import { driftField, driftValues } from '../lib/driftFacts'
 import { OPEN_STATUSES, CLOSED_STATUSES, isOpenEvent, type EventStatus } from '../lib/eventStatus'
 import { dueAtExpr, dueStatusExpr, effortHoursExpr, effortKeyExpr, priorityExpr, rankScoreExpr, slaHoursExpr, tierExpr } from '../lib/priority'
 import { expectedTimeToResolve } from '../services/fixTime'
@@ -649,13 +650,13 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
 // ── Accept one drift change into the baseline ────────────────────
 // Only the field this alert is about is re-baselined, so accepting "port 22
 // opened" does not silently accept an unrelated port or MAC change as well.
-async function acceptIntoBaseline(db: DB, event: typeof events.$inferSelect, asset: typeof assets.$inferSelect) {
+async function acceptIntoBaseline(db: DB, event: typeof events.$inferSelect, asset: typeof assets.$inferSelect, userId: string | null) {
   const osInfo = (asset.osInfo ?? {}) as Record<string, unknown>
   const baseline: AssetBaseline = asset.baselineState
     ? { ...(asset.baselineState as AssetBaseline) }
     : buildBaseline({
         ports: extractPorts(osInfo), osInfo, hostname: asset.hostname, macAddress: asset.macAddress,
-        isInternetFacing: asset.isInternetFacing, deviceType: asset.deviceType,
+        isInternetFacing: asset.isInternetFacing, deviceType: asset.deviceType, inventory: asset.endpointInventory,
       })
   const d = (event.details ?? {}) as Record<string, unknown>
   const ports = new Set(baseline.ports ?? [])
@@ -667,7 +668,11 @@ async function acceptIntoBaseline(db: DB, event: typeof events.$inferSelect, ass
   const pkgKnown = baselinePackagesKnown(baseline)
 
   switch (event.eventType) {
-    case 'port_opened': ports.add(Number(d.port)); break
+    // one port, whoever reported it: it becomes known to the scans and to the agent alike
+    case 'port_opened':
+      ports.add(Number(d.port))
+      if (baseline.agent_ports) baseline.agent_ports = [...new Set([...baseline.agent_ports, Number(d.port)])].sort((a, b) => a - b)
+      break
     case 'port_closed': ports.delete(Number(d.port)); break
     case 'new_package': if (!pkgKnown) return; if (d.package) packages[String(d.package)] = String(d.version ?? ''); break
     case 'removed_package': if (!pkgKnown) return; if (d.package) delete packages[String(d.package)]; break
@@ -684,6 +689,8 @@ async function acceptIntoBaseline(db: DB, event: typeof events.$inferSelect, ass
         case 'device_type':     baseline.device_type = String(d.to); break
         // details.to is truncated for display; baseline the full current value
         case 'firmware':        baseline.snmp_sysdescr = (osInfo.snmp_sysdescr as string | undefined) ?? null; break
+        // today's administrators become the approved ones
+        case 'local_admins':    Object.assign(baseline, agentBaseline(asset.endpointInventory)); break
       }
       break
     default:
@@ -696,7 +703,13 @@ async function acceptIntoBaseline(db: DB, event: typeof events.$inferSelect, ass
   if (pkgKnown) baseline.packages = packages
   baseline.captured_at = new Date().toISOString()
   baseline.auto_set = false
-  await db.update(assets).set({ baselineState: baseline, updatedAt: new Date() }).where(eq(assets.assetId, asset.assetId))
+  const v = driftValues(event.eventType, d)
+  await db.batch([
+    db.update(assets).set({ baselineState: baseline, updatedAt: new Date() }).where(eq(assets.assetId, asset.assetId)),
+    // the drift history: a person accepted this change into the drift baseline
+    db.insert(assetDrift).values({ assetId: asset.assetId, tenantId: asset.tenantId, field: driftField(event.eventType, d),
+      fromValue: v.from, toValue: v.to, source: 'person', outcome: 'accepted', eventId: event.eventId, userId }),
+  ])
 }
 
 // ── Apply a triage update to one event (shared by PATCH and bulk) ─
@@ -738,7 +751,7 @@ async function applyUpdate(
   if (body.status === 'in_progress' && !assignedTo) assignedTo = user.userId
 
   if (body.status === 'accepted_risk' && DRIFT_TYPES.has(event.eventType)) {
-    await acceptIntoBaseline(db, event, asset)
+    await acceptIntoBaseline(db, event, asset, user.userId)
   }
 
   const set: Partial<typeof events.$inferInsert> = { assignedTo, updatedAt: now }
@@ -792,7 +805,7 @@ export async function applyUpdateMany(
     }
   }
   if (body.status === 'accepted_risk') {
-    for (const r of rows) if (DRIFT_TYPES.has(r.event.eventType)) await acceptIntoBaseline(db, r.event, r.asset)
+    for (const r of rows) if (DRIFT_TYPES.has(r.event.eventType)) await acceptIntoBaseline(db, r.event, r.asset, user.userId)
   }
 
   const assigneeOf = (current: string | null) =>

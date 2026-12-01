@@ -656,6 +656,7 @@ export default function AlertsPage() {
         <CloseDialog
           count={action.count ?? action.ids.length}
           status={action.status}
+          alerts={events.filter((e) => action.ids?.includes(e.event_id))}
           onCancel={() => setAction(null)}
           onConfirm={async (note) => {
             const ok = await runUpdate(action.ids, { status: action.status, note })
@@ -678,7 +679,22 @@ function AssignSelect({ assignees, value, onChange, placeholder = 'Unassigned' }
   )
 }
 
-function CloseDialog({ count, status, onCancel, onConfirm }) {
+// What accepting a drift alert moves into the drift baseline: only its own field (backend routes/events.ts
+// acceptIntoBaseline), named for one alert
+const DRIFT_ACCEPT_TYPES = new Set(['port_opened', 'port_closed', 'version_downgrade', 'version_upgrade', 'config_change'])
+const ATTRIBUTE_WORDS = { hostname: 'The hostname', mac_address: 'The MAC address', internet_facing: 'Its exposure to the internet',
+  device_type: 'The device type', firmware: 'The firmware', local_admins: 'Today\'s local administrators', os_version: 'The OS version' }
+function acceptText(alerts) {
+  const drift = alerts.filter((e) => DRIFT_ACCEPT_TYPES.has(e.event_type))
+  if (!drift.length) return 'Accepting a risk is recorded in the audit log with your reason.'
+  if (drift.length > 1) return `Each drift alert moves only its own change into its asset's drift baseline (${drift.length} alerts), so it stops alerting. Recorded in the audit log and the drift history.`
+  const d = drift[0].details ?? {}
+  const what = drift[0].event_type === 'port_opened' ? `Port ${d.port}`
+    : ATTRIBUTE_WORDS[d.changed_attribute] ?? (drift[0].event_type.startsWith('version_') ? 'The OS version' : 'This change')
+  return `${what} becomes part of the drift baseline, so it stops alerting; nothing else is accepted. Recorded in the audit log and the drift history.`
+}
+
+function CloseDialog({ count, status, alerts = [], onCancel, onConfirm }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const hints = {
@@ -692,7 +708,7 @@ function CloseDialog({ count, status, onCancel, onConfirm }) {
         <h3 className="text-dark-50 font-semibold mb-1">{ACTION_LABELS[status]}{count > 1 ? ` — ${count} alerts` : ''}</h3>
         <p className="text-xs text-dark-400 mb-3">
           {status === 'accepted_risk'
-            ? 'The current state becomes the approved baseline for drift alerts. This is recorded in the audit log.'
+            ? acceptText(alerts)
             : 'A note is required and is recorded in the audit log.'}
         </p>
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={4} autoFocus

@@ -48,6 +48,7 @@ const MOVED = {
   identifiers: ['asset_identifiers', 'identifier_id', 'asset_id'],
   software: ['asset_software', 'software_id', 'asset_id'],
   topology: ['topology_nodes', 'node_id', 'asset_id'],
+  drift: ['asset_drift', 'drift_id', 'asset_id'],
 } as const
 type MovedTable = keyof typeof MOVED
 
@@ -93,6 +94,7 @@ export async function readJournal(db: Db, survivorId: string, loserIds: string[]
     ${m('identifiers', sql`t.asset_id IN ${L} AND NOT ${identifierDup}`)} AS identifiers,
     ${m('software', keepSoftwareOf === survivorId ? sql`false` : sql`t.asset_id = ${keepSoftwareOf}::uuid`)} AS software,
     ${m('topology', sql`t.asset_id IN ${L}`)} AS topology,
+    ${m('drift', sql`t.asset_id IN ${L}`)} AS drift,
     ${rows('cve_findings', sql`t.asset_id IN ${L} AND ${findingDup}`)} AS d_findings,
     ${rows('asset_identifiers', sql`t.asset_id IN ${L} AND ${identifierDup}`)} AS d_identifiers,
     ${rows('asset_sources', sql`t.asset_id IN ${L}`)} AS d_sources,

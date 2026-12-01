@@ -79,7 +79,7 @@ const TYPE_GROUPS_TEXT = [
   { label: ['Exposure', 'Pendedahan'], types: {
     exposure:           ['A risky setup a scan saw now: Telnet, a database without a password, RDP from the internet…',
                          'Tetapan berisiko yang dilihat oleh imbasan sekarang: Telnet, pangkalan data tanpa kata laluan, RDP dari Internet…'],
-    port_opened:        ['A port open that was not in the device\'s baseline', 'Port terbuka yang tiada dalam garis dasar peranti'],
+    port_opened:        ['A port open that was not in the device\'s drift baseline, seen by a scan or reported by its agent', 'Port terbuka yang tiada dalam garis dasar hanyutan peranti, dilihat oleh imbasan atau dilaporkan oleh ejennya'],
     security_baseline:  ['A computer passing fewer of its security-baseline checks (aligned with BNM RMiT) than the organisation\'s target',
                          'Komputer yang lulus semakan garis dasar keselamatan (selaras dengan BNM RMiT) kurang daripada sasaran organisasi'],
   } },
@@ -110,7 +110,9 @@ const CONFIG_CHANGE_LABELS = bilingualMap({
   os_version:      'OS Version Changed',
   package_version: 'Package Updated',
   firmware:        'Firmware Changed',
+  local_admins:    'New Local Administrator',
 }, {
+  local_admins:    'Pentadbir Tempatan Baharu',
   hostname:        'Nama Hos Berubah',
   mac_address:     'Alamat MAC Berubah',
   internet_facing: 'Pendedahan Berubah',
@@ -153,11 +155,14 @@ export function renderDetail(e) {
     if (d.changed_attribute === 'internet_facing') {
       return `${d.from ? 'Internet-facing' : 'Internal'} → ${d.to ? 'Internet-facing' : 'Internal'}`
     }
+    if (d.changed_attribute === 'local_admins') {
+      return Array.isArray(d.added) ? `Added: ${d.added.join(', ')}` : `${d.from} → ${d.to} administrators`
+    }
     return d.from != null && d.to != null ? `${d.from} → ${d.to}` : (d.changed_attribute ?? '—')
   }
   if (e.event_type === 'port_opened' || e.event_type === 'port_closed') {
     const svc = RISKY_PORTS[d.port]
-    return `Port ${d.port}${d.protocol ? `/${d.protocol}` : ''}${svc ? ` (${svc})` : ''}`
+    return `Port ${d.port}${d.protocol ? `/${d.protocol}` : ''}${svc ? ` (${svc})` : ''}${d.source === 'agent' ? ', reported by the agent' : ''}`
   }
   if (e.event_type === 'version_downgrade' || e.event_type === 'version_upgrade') {
     const target = d.package ?? 'OS'
@@ -572,6 +577,10 @@ function basePlaybook(e) {
           return { urgency: '≤3d', text: tr('Network device firmware changed. Match against a change ticket and confirm the image is vendor-signed.', 'Perisian tegar peranti rangkaian berubah. Padankan dengan tiket perubahan dan sahkan imej itu ditandatangani oleh vendor.') }
         case 'hostname':
           return { urgency: 'Review', text: tr('Confirm the rename with the asset owner, then accept the change.', 'Sahkan penukaran nama dengan pemilik aset, kemudian terima perubahan itu.') }
+        case 'local_admins':
+          return { urgency: '≤24h', text: tr(
+            `${Array.isArray(d.added) ? `${d.added.join(', ')} ${d.added.length === 1 ? 'is' : 'are'} now` : 'Another account is now'} a local administrator of this computer. Confirm who added it and why; an unexpected administrator is a common step after a break-in. If it is not needed, remove it; if it is, accept the change.`,
+            `${Array.isArray(d.added) ? `${d.added.join(', ')} kini` : 'Satu lagi akaun kini'} pentadbir tempatan komputer ini. Sahkan siapa yang menambahnya dan sebabnya; pentadbir yang tidak dijangka ialah langkah biasa selepas pencerobohan. Jika tidak diperlukan, buangnya; jika diperlukan, terima perubahan itu.`) }
         default:
           return { urgency: 'Review', text: tr('Confirm the change was planned, then accept it or investigate.', 'Sahkan perubahan itu dirancang, kemudian terimanya atau siasat.') }
       }

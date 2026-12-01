@@ -8,7 +8,7 @@ import { getDb } from '../db/client'
 import { agentLiveness } from '../lib/agentLiveness'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
-import { assetMerges, breachRegister, networkLinks, sourceRecords } from '../db/schema'
+import { assetDrift, assetMerges, breachRegister, networkLinks, sourceRecords } from '../db/schema'
 import { assets, assetAddresses, assetIdentifiers, assetSoftware, assetSources, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema'
 import { closeReviewedNewDevices, closeOutOfServiceAlerts } from '../services/alertHygiene'
 import { refreshCveAlertScores } from '../services/alertScores'
@@ -35,7 +35,7 @@ import { computeMatches, matchRank, looksMacFragment, type AddrRow, type MatchAs
 import { classifyMac, identityMac, manualAddressTarget, manualIpCandidates, matchAsset, prefetchIdentity, resolveAssetIdentity, type CandidateAddress } from '../lib/identity'
 import { findDuplicateGroups, pairKey, type DupAsset, type DupAddress, type DupDismissal, type DupIdentifier } from '../lib/duplicates'
 import { planMerge, type MergeAsset, type MergeOp, type MergeRelated } from '../lib/merge'
-import { buildBaseline, buildManualBaseline, extractPorts, extractOsVersion, mergeBaselineFields, portsKnownFor, type AssetBaseline } from '../services/drift'
+import { baselineDiff, buildBaseline, buildManualBaseline, extractPorts, extractOsVersion, mergeBaselineFields, portsKnownFor, type AssetBaseline } from '../services/drift'
 import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from '../services/agentPolicy'
 import { SOURCE_CHECKS, type SourceCheck } from '../lib/sourceChecks'
@@ -107,11 +107,14 @@ function mergeOpToStmts(db: ReturnType<typeof getDb>, op: MergeOp, ctx: { userId
     case 'moveBreaches': return [
       db.update(breachRegister).set({ assetId: op.survivorId }).where(inArray(breachRegister.assetId, op.loserIds)),
     ]
+    case 'moveDrift': return [
+      db.update(assetDrift).set({ assetId: op.survivorId }).where(inArray(assetDrift.assetId, op.loserIds)),
+    ]
     default: return [mergeOpToStmt(db, op, ctx)]
   }
 }
 
-function mergeOpToStmt(db: ReturnType<typeof getDb>, op: Exclude<MergeOp, { k: 'keepSoftware' | 'moveIdentifiers' | 'moveAgentBinding' | 'moveSourceRecords' | 'moveSources' | 'moveNetworkLinks' | 'moveBreaches' }>, ctx: { userId: string; tenantId: string | null }): unknown {
+function mergeOpToStmt(db: ReturnType<typeof getDb>, op: Exclude<MergeOp, { k: 'keepSoftware' | 'moveIdentifiers' | 'moveAgentBinding' | 'moveSourceRecords' | 'moveSources' | 'moveNetworkLinks' | 'moveBreaches' | 'moveDrift' }>, ctx: { userId: string; tenantId: string | null }): unknown {
   switch (op.k) {
     case 'endAddress':        return db.update(assetAddresses).set({ endedAt: new Date() }).where(eq(assetAddresses.addressId, op.addressId))
     case 'endAddressAt':      return db.update(assetAddresses).set({ endedAt: new Date(op.endedAt) }).where(eq(assetAddresses.addressId, op.addressId))
@@ -781,6 +784,27 @@ app.post('/merges/:mergeId/undo', authMiddleware, requireAction('asset.merge'), 
   } catch (err) {
     console.error('assets POST /merges/:mergeId/undo error:', err)
     return c.json({ detail: 'Failed to undo the merge' }, 500)
+  }
+})
+
+// ── GET /:assetId/drift ─── the drift history (services/drift.ts): every change seen, newest first ──
+app.get('/:assetId/drift', authMiddleware, requireAction('asset.view'), async (c) => {
+  try {
+    const user = c.get('user')
+    const db = getDb(c.env.DATABASE_URL)
+    const assetId = c.req.param('assetId')
+    if (!z.string().uuid().safeParse(assetId).success) return c.json({ items: [] })
+    const limit = Math.min(200, Math.max(1, parseInt(c.req.query('limit') ?? '50')))
+    const rows = await db.select({
+      drift_id: assetDrift.driftId, field: assetDrift.field, from: assetDrift.fromValue, to: assetDrift.toValue,
+      source: assetDrift.source, outcome: assetDrift.outcome, event_id: assetDrift.eventId, at: assetDrift.at, by: users.username,
+    }).from(assetDrift).leftJoin(users, eq(users.userId, assetDrift.userId))
+      .where(and(eq(assetDrift.assetId, assetId), user.role === 'superadmin' ? undefined : eq(assetDrift.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
+      .orderBy(desc(assetDrift.at)).limit(limit)
+    return c.json({ items: rows })
+  } catch (err) {
+    console.error('assets GET /:assetId/drift error:', err)
+    return c.json({ detail: 'Failed to load the drift history' }, 500)
   }
 })
 
@@ -1588,15 +1612,27 @@ app.post('/:assetId/baseline', authMiddleware, requireAction('asset.edit'), asyn
       deviceType:       existing.deviceType,
       autoSet:          false,
       portsKnown:       portsKnownFor(existing),
+      inventory:        existing.endpointInventory,
     })
+    // What it accepts, listed before the person confirms (?dry_run=1 / { dry_run: true })
+    const changes = baselineDiff(existing.baselineState as AssetBaseline | null, snapshot)
+    const body = await c.req.json().catch(() => ({})) as { dry_run?: boolean }
+    if (body.dry_run || c.req.query('dry_run') === '1') return c.json({ dry_run: true, changes, had_baseline: !!existing.baselineState })
 
-    const [updated] = await db
-      .update(assets)
-      .set({ baselineState: snapshot, updatedAt: new Date() })
-      .where(eq(assets.assetId, assetId))
-      .returning()
+    const now = new Date()
+    const [[updated]] = await db.batch([
+      db.update(assets).set({ baselineState: snapshot, updatedAt: now }).where(eq(assets.assetId, assetId)).returning(),
+      db.insert(auditLogs).values({
+        userId: user.userId, tenantId: existing.tenantId, actionType: 'asset.drift_baseline', targetEntity: assetId,
+        previousState: existing.baselineState as Record<string, unknown> | null, newState: { changes },
+      }),
+      ...(changes.length ? [db.insert(assetDrift).values(changes.map((ch) => ({
+        assetId, tenantId: existing.tenantId, field: ch.field, fromValue: ch.from, toValue: ch.to,
+        source: 'person', outcome: 'accepted', userId: user.userId, at: now,
+      })))] : []),
+    ] as unknown as Parameters<typeof db.batch>[0]) as unknown as [[typeof assets.$inferSelect | undefined]]
 
-    return c.json({ message: 'Baseline set', baseline_state: updated?.baselineState ?? null })
+    return c.json({ message: 'Drift baseline set', baseline_state: updated?.baselineState ?? null, changes })
   } catch (err) {
     console.error('assets POST baseline error:', err)
     return c.json({ detail: 'Failed to set baseline' }, 500)

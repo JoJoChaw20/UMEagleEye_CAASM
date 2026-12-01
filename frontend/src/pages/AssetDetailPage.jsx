@@ -24,6 +24,7 @@ import { NetworkDeviceSection, NetworkLocationField } from '../components/assets
 import BaselineSection, { OpenScapSection } from '../components/assets/BaselineSection'
 import SourcesSection from '../components/assets/SourcesSection'
 import MergeHistory from '../components/assets/MergeHistory'
+import DriftSection, { SetDriftBaselineModal } from '../components/assets/DriftSection'
 import PersonalDataField, { UsbStorageField } from '../components/assets/PersonalDataField'
 import { BASELINE_PLATFORMS } from '../utils/osLabel'
 
@@ -117,6 +118,7 @@ export default function AssetDetailPage() {
   const [editing, setEditing] = useState(false)
   const [showBlast, setShowBlast] = useState(false)
   const [showDuplicates, setShowDuplicates] = useState(false)
+  const [settingBaseline, setSettingBaseline] = useState(false)
   const [adoptTarget, setAdoptTarget] = useState(null)
   const [sbomScan, setSbomScan] = useState(null)    // { status, message } of an SBOM scan started here
   const [invJob, setInvJob] = useState(null)        // { status, message } of a "Collect inventory" job
@@ -275,16 +277,8 @@ export default function AssetDetailPage() {
     }
   }
 
-  const handleBaseline = async () => {
-    if (!confirm('Set the baseline to this asset\'s current state?\n\nThis replaces the current baseline (ports, packages, hostname, MAC, exposure and device type).')) return
-    try {
-      await client.post(`/assets/${assetId}/baseline`, { confirm: true })
-      setNotice('Baseline set.')
-      await loadAsset()
-    } catch (err) {
-      alert(err?.response?.data?.detail || 'Failed to set baseline')
-    }
-  }
+  // Set drift baseline: a dialog lists what it accepts first (components/assets/DriftSection.jsx)
+  const handleBaseline = () => setSettingBaseline(true)
 
   const handleClearInventory = async () => {
     if (!confirm(
@@ -437,7 +431,7 @@ export default function AssetDetailPage() {
             {canEditAsset && asset.inMyAssets && (
               <>
                 <button onClick={() => setEditing(true)} className="btn-secondary text-sm flex items-center gap-2"><Pencil className="w-4 h-4" /> Edit</button>
-                <button onClick={handleBaseline} className="btn-secondary text-sm flex items-center gap-2"><Bookmark className="w-4 h-4" /> Set baseline</button>
+                <button onClick={handleBaseline} className="btn-secondary text-sm flex items-center gap-2"><Bookmark className="w-4 h-4" /> Set drift baseline</button>
                 <button onClick={handleRemove} className="btn-secondary text-sm flex items-center gap-2"><MinusCircle className="w-4 h-4" /> Move to Discovered</button>
               </>
             )}
@@ -677,18 +671,8 @@ export default function AssetDetailPage() {
           ) : <Empty>No open alerts for this asset.</Empty>}
         </Section>}
 
-        {/* Baseline */}
-        <Section icon={Bookmark} title="Baseline">
-          {baseline ? (
-            <dl>
-              <Field label="Captured">{fmtDateTime(baseline.captured_at)}</Field>
-              <Field label="Set">{baseline.auto_set ? 'Automatically, on first scan' : baseline.captured_from === 'manual' ? 'At creation' : 'By hand'}</Field>
-              {!(phone && !baseline.ports?.length) && <Field label="Ports">{baseline.ports_known === false ? 'Not known (passive)' : (baseline.ports?.length ? baseline.ports.join(', ') : 'None')}</Field>}
-              <Field label="Packages">{baseline.packages_known ? Object.keys(baseline.packages || {}).length : 'Not known yet'}</Field>
-              <Field label="OS version">{baseline.os_version}</Field>
-            </dl>
-          ) : <Empty>No baseline yet. Drift is tracked once a baseline is set.</Empty>}
-        </Section>
+        {/* Drift baseline and drift history (not the Security baseline above) */}
+        <DriftSection assetId={asset.assetId} baseline={baseline} phone={phone} version={asset.updatedAt} />
 
         {/* Relationships */}
         {canViewGraph && (
@@ -754,6 +738,10 @@ export default function AssetDetailPage() {
         />
       )}
       {showBlast && <BlastRadiusModal assetId={assetId} onClose={() => setShowBlast(false)} />}
+      {settingBaseline && (
+        <SetDriftBaselineModal assetId={asset.assetId} name={assetName(asset)} onClose={() => setSettingBaseline(false)}
+          onDone={(n) => { setNotice(n ? `Drift baseline set: ${n} ${n === 1 ? 'change' : 'changes'} accepted.` : 'Drift baseline set.'); loadAsset() }} />
+      )}
       {showDuplicates && (
         <DuplicatesPanel
           tenantId={asset.tenantId ?? ''}
