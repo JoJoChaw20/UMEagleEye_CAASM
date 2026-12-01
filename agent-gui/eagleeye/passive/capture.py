@@ -329,6 +329,22 @@ def attach_filter(sock: Any, program: list[tuple[int, int, int, int]]) -> None:
     sock.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER, fprog)
 
 
+SOL_PACKET, PACKET_ADD_MEMBERSHIP, PACKET_MR_MULTICAST = 263, 1, 0
+# LLDP's and CDP's multicast MACs: the adapter passes them up only when asked (no promiscuous mode)
+LINK_MULTICAST = (b"\x01\x80\xc2\x00\x00\x0e", frames.CDP_MAC)
+
+
+def join_link_multicast(sock: Any, name: str) -> None:  # pragma: no cover - needs Linux and root
+    """Receive LLDP and CDP frames on this adapter (struct packet_mreq). Best effort."""
+    try:
+        index = socket.if_nametoindex(name)
+        for mac in LINK_MULTICAST:
+            sock.setsockopt(SOL_PACKET, PACKET_ADD_MEMBERSHIP,
+                            struct.pack("iHH8s", index, PACKET_MR_MULTICAST, len(mac), mac))
+    except OSError as exc:
+        log.debug("LLDP/CDP multicast not joined on %s: %s", name, exc)
+
+
 class PacketSocketSource:
     """AF_PACKET socket on the selected adapter, re-opened when the adapter changes."""
 
@@ -337,6 +353,8 @@ class PacketSocketSource:
     def __init__(self, make_socket: Optional[Callable[[], Any]] = None,
                  program: Optional[list[tuple[int, int, int, int]]] = None) -> None:
         self.error: Optional[str] = None
+        # the discovery capture (not threat sightings' DNS one) also takes LLDP and CDP frames
+        self._link_multicast = program is None
         self._program = program if program is not None else frames.kernel_filter()
         self._make = make_socket or self._socket
         self._deliver: Optional[Callable[[bytes], None]] = None
@@ -373,6 +391,8 @@ class PacketSocketSource:
             sock = self._make()
             if name != ANY:                 # unbound: every adapter
                 sock.bind((name, 0))
+                if self._make == self._socket and self._link_multicast:
+                    join_link_multicast(sock, name)
         except OSError as exc:
             log.warning("Cannot listen on %s (%s); trying again", name, exc)
             return

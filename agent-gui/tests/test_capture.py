@@ -141,7 +141,7 @@ def test_the_kernel_filter_is_valid_classic_bpf():
     program = frames.kernel_filter()
     assert len(program) < 64
     for i, (code, jt, jf, k) in enumerate(program):
-        assert code in (frames.LD_H_ABS, frames.LD_B_ABS, frames.LD_H_IND, frames.LDX_B_MSH,
+        assert code in (frames.LD_W_ABS, frames.LD_H_ABS, frames.LD_B_ABS, frames.LD_H_IND, frames.LDX_B_MSH,
                         frames.JEQ, frames.JSET, frames.RET)
         if code in (frames.JEQ, frames.JSET):
             assert i + 1 + max(jt, jf) < len(program)                # every jump lands inside

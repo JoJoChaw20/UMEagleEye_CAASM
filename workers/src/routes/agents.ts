@@ -11,6 +11,7 @@ import { POLICY_SPECS, ROLE_KEYS, adoptLocal, applyChange, cleanReport, kindKeys
 import { agentPolicy, policyOf, reportedOf, tenantPolicies } from '../services/agentPolicy'
 import { discoveryRoles, refreshSensors, sensorNetworksOf } from '../services/discoverySensor'
 import { hasQueuedJobs, pendingJobsFor } from '../services/pendingJobs'
+import { withScanSecrets } from '../services/scanSecrets'
 import { agentLiveness } from '../lib/agentLiveness'
 import { getDb } from '../db/client'
 import { audit } from '../services/audit'
@@ -675,7 +676,9 @@ router.post(
         console.error('heartbeat: agent hub remember failed:', err)
       }
     }
-    return c.json({ ...answer, ...(jobs ? { scans: jobs } : {}) })
+    // An active scan job carries the tenant's SNMP v2c communities (never stored on the job)
+    const sent = jobs ? await withScanSecrets(db, c.env.INTEGRATION_KEY, agent.tenantId, jobs) : undefined
+    return c.json({ ...answer, ...(sent ? { scans: sent } : {}) })
   }
 )
 

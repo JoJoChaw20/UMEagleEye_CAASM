@@ -188,11 +188,11 @@ class AgentService:
         self._sbom_full_ok_at: Optional[float] = None         # when a full SBOM last succeeded
 
     # ── pipelines ──
-    def _active_pipeline(self, subnet: str) -> Pipeline:
+    def _active_pipeline(self, subnet: str, communities: Optional[list[str]] = None) -> Pipeline:
         # Routers and switches are read by the network agent (netagent/), not here. When this
         # computer also listens, what it heard (names, services, DHCP and UPnP details) is added
         # to the scan's hosts: a phone with no open port is otherwise only an address and a MAC.
-        stages: list[Any] = [active_scan_stage(subnet, self.settings)]
+        stages: list[Any] = [active_scan_stage(subnet, self.settings, communities=communities)]
         if self.suite is not None:
             stages.append(PassiveEnrichStage(self.suite, after_active=True))
         stages.append(UploadStage(self.client, "active"))
@@ -211,12 +211,14 @@ class AgentService:
             pipeline, trigger, target, result.status, result.hosts, result.seconds, result.error, datetime.now(),
         ))
 
-    def run_active(self, scan_id: Optional[str], subnet: str, trigger: str = "dashboard") -> PipelineResult:
+    def run_active(self, scan_id: Optional[str], subnet: str, trigger: str = "dashboard",
+                   communities: Optional[list[str]] = None) -> PipelineResult:
         # Active scans cannot be cancelled from the dashboard, so there is nothing to poll.
+        # `communities`: SNMP v2c communities the job brought (the dashboard's; never saved here).
         ctx = PipelineContext("active", scan_id=scan_id, subnet=subnet, scan_type="active")
         self.current = f"Scanning {subnet}"
         try:
-            result = self._active_pipeline(subnet).run(ctx)
+            result = self._active_pipeline(subnet, communities).run(ctx)
         finally:
             self.current = None
         self._finish(scan_id, result)
@@ -613,8 +615,10 @@ class AgentService:
                      " (investigating a new device)" if new_device else "")
             if scan_id:
                 self.client.mark_scan_running(scan_id)
+            raw = scan.get("snmp_communities")
+            communities = [str(c) for c in raw if isinstance(c, str) and c][:4] if isinstance(raw, list) else []
             self._active_future = self._active_pool.submit(
-                self.run_active, scan_id, subnet, "new_device" if new_device else "dashboard")
+                self.run_active, scan_id, subnet, "new_device" if new_device else "dashboard", communities)
         elif scan_type == "sbom":
             if not self.settings.sbom:
                 self._decline(scan_id, "SBOM is switched off on this computer (agent Privacy page).")

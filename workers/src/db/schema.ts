@@ -93,6 +93,11 @@ export const tenants = pgTable('tenants', {
   // made before migration 0060 until an admin switches them on (Settings), as with 0055.
   discoverySensor: boolean('discovery_sensor').notNull().default(true),
   weeklyNetworkScan: boolean('weekly_network_scan').notNull().default(true),
+  // SNMP v2c communities (JSON array, at most 4) the discovery sensor tries on the devices it scans:
+  // sysDescr, sysObjectID and sysName only. AES-GCM sealed (lib/secretBox.ts), never sent back to the
+  // browser; added to an active scan job when it is handed to the agent (services/scanSecrets.ts).
+  // Null = none: no SNMP v2c is sent.
+  snmpCommunities: text('snmp_communities'),
   // Unused since 2.6 (every scan starts from the dashboard; scans POST /agent-start refuses).
   allowLocalScans: boolean('allow_local_scans').notNull().default(false),
   // Default agent settings of this tenant, per kind of agent ({host|network|mobile: {setting:

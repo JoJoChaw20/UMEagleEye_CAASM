@@ -35,14 +35,17 @@ class OwnScanStage(Stage):
     name = "scan"
     label = "Discover and fingerprint hosts"
 
-    def __init__(self, subnet: str, tier: str = "base") -> None:
+    def __init__(self, subnet: str, tier: str = "base", communities: Optional[list[str]] = None) -> None:
         self.subnet = subnet
         self.tier = tier
+        # SNMP v2c communities the administrator set (from the scan job; kept only for this scan)
+        self.communities = list(communities or [])
 
     def run(self, ctx: PipelineContext) -> None:
         target = validate_target(self.subnet, max_hosts=OWN_MAX_HOSTS)
-        ctx.progress(f"Scanning {target} with the own engine ({self.tier} ports)")
-        hosts, stats = run_own_scan(target, self.tier, ctx.progress, ctx.cancelled)
+        ctx.progress(f"Scanning {target} with the own engine ({self.tier} ports"
+                     f"{', SNMP v2c with the dashboard community' if self.communities else ''})")
+        hosts, stats = run_own_scan(target, self.tier, ctx.progress, ctx.cancelled, communities=self.communities)
         fill_own_host(hosts)
         ctx.hosts = hosts
         ctx.summary["scanner"] = "own"
@@ -246,7 +249,8 @@ class CompareScanStage(Stage):
         log.info("Engine comparison written to %s", path)
 
 
-def active_scan_stage(subnet: str, settings: Any, truth: Optional[Path] = None) -> Stage:
+def active_scan_stage(subnet: str, settings: Any, truth: Optional[Path] = None,
+                      communities: Optional[list[str]] = None) -> Stage:
     """The scan stage Settings.scan_engine asks for (`truth`: a ground-truth CSV for compare).
     The agent's own engine unless the command line asks for Nmap (2.6: nmap and compare are
     evaluation tools, `eagleeye scan --engine nmap|compare`)."""
@@ -256,4 +260,4 @@ def active_scan_stage(subnet: str, settings: Any, truth: Optional[Path] = None) 
         return NmapScanStage(subnet)
     if engine == "compare":
         return CompareScanStage(subnet, tier, truth=truth)
-    return OwnScanStage(subnet, tier)
+    return OwnScanStage(subnet, tier, communities)

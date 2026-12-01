@@ -43,6 +43,8 @@ export type TenantPatch = {
   // discovery (lib/discoverySensor.ts): one sensor per network, and its weekly full scan
   discovery_sensor?: boolean
   weekly_network_scan?: boolean
+  // SNMP v2c communities the discovery sensor tries on the devices it scans ([] = none, off)
+  snmp_communities?: string[]
 }
 export type PatchRefusal = { status: 403; detail: string; missing_action?: ActionKey }
 
@@ -53,7 +55,7 @@ export type PatchRefusal = { status: 403; detail: string; missing_action?: Actio
  */
 export function tenantPatchRefusal(user: Caller, tenantId: string, patch: TenantPatch): PatchRefusal | null {
   const touchesScanPolicy = patch.auto_investigate_new_devices !== undefined || patch.allow_local_scans !== undefined
-    || patch.discovery_sensor !== undefined || patch.weekly_network_scan !== undefined
+    || patch.discovery_sensor !== undefined || patch.weekly_network_scan !== undefined || patch.snmp_communities !== undefined
   if (user.role === 'superadmin') {
     if (touchesScanPolicy) return { status: 403, detail: refusalMessage('superadmin_read_only', 'settings.scan_policy.edit') }
     // A rename has no action of its own; the read-only refusal is the same for every key.

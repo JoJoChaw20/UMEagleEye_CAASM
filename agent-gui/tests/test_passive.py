@@ -248,7 +248,9 @@ def test_enrichment_falls_back_to_the_mac_and_adds_services(mdns, dhcp):
              HostRecord(ip="192.168.100.235", mac=PHONE_MAC, hostname=None, os={"name": "kept"})]
     ipad, phone = enrich_passive_hosts(hosts, suite)
     assert ipad.hostname == "Jojos-iPad"
-    assert ipad.os == {"mdns_services": ["_companion-link._tcp"], "mdns_name": "Jojos-iPad"}
+    # the IPv6 address its mDNS came from goes with it (kept per MAC)
+    assert ipad.os == {"mdns_services": ["_companion-link._tcp"], "mdns_name": "Jojos-iPad",
+                       "ipv6_addresses": ["fe80::10ac:16e0:5fe2:520d"]}
     assert phone.os == {"name": "kept", "dhcp_vendor_class": "android-dhcp-13", "dhcp_device_hint": "Android"}
 
 

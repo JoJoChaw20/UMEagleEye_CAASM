@@ -29,6 +29,7 @@ import { scanSourceKind } from '../lib/assetSources'
 import { recordSources } from '../services/assetSources'
 import { resolveNetworkScope } from '../lib/networkScope'
 import { expireStaleActiveScans, pendingJobsFor } from '../services/pendingJobs'
+import { withScanSecrets } from '../services/scanSecrets'
 import { agentNetworks, chooseAgent, countIn, coverageOf, withLeft } from '../lib/agentRouting'
 import { chooseSensor, refreshSensors, sensorsOf } from '../services/discoverySensor'
 import { bodyLimit } from 'hono/body-limit'
@@ -635,7 +636,7 @@ app.get('/pending', async (c) => {
       .where(eq(agents.agentId, agentId))
 
     const pending = await pendingJobsFor(db, agentId)
-    return c.json({ scans: pending })
+    return c.json({ scans: await withScanSecrets(db, c.env.INTEGRATION_KEY, agent.tenantId, pending) })
   } catch (err) {
     console.error('scans GET /pending error:', err)
     return c.json({ detail: 'Failed to fetch pending scans' }, 500)
@@ -1100,6 +1101,7 @@ Rules for consistent, accurate output:
 - If "hostname" contains words like "router", "switch", "ap", "printer", "cam" → strong device-type signal.
 - "os.mdns_services" lists mDNS services the device announced OR only looked for; "os.mdns_offered" lists the ones it announces itself. Only offered services say what the device IS: a phone or computer with a music or video app open looks for _airplay, _raop, _googlecast and _spotify-connect, so those in mdns_services but not in mdns_offered mean a device that streams TO a speaker or TV, never a media device itself.
 - "os.netbios_name" / "os.netbios_workgroup" come from a Windows PC or Samba server; "os.snmp_engine.vendor" names the maker of a device that runs SNMP (usually network equipment, printers or servers); "os.os_hint" is an operating system a service named in its banner (e.g. "Ubuntu").
+- What the device said about itself when asked: "os.upnp" is its UPnP description (manufacturer, model_name, device_type, friendly_name); "os.wsd_types" are its WS-Discovery types (Computer = a Windows PC, PrintDeviceType = a printer, NetworkVideoTransmitter = an IP camera, with "os.onvif_hardware" its model); "os.lldp" is what it announced on the cable (LLDP/CDP: system_name, model, capabilities such as bridge, router, telephone, wlan_ap); "snmp_sysdescr" / "os.snmp_sysname" are its SNMP description and name. These name the maker and model directly: prefer them to guesses from the MAC vendor.
 - A hostname that is a UUID, or "Android_" followed by 8 random characters, is a random privacy name, not a device name: do not describe the device from it.
 - If "existing_device_type" is "network", lean toward "Accept - Corporate Device".
 - If "is_gateway" is true, the host is this network's router/gateway: network infrastructure — use "Accept - Corporate Device".

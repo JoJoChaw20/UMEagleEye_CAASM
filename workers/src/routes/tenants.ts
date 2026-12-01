@@ -31,6 +31,7 @@ import { DEFAULT_TARGET } from '../lib/baseline'
 import { LANGUAGES, langOf } from '../lib/language'
 import { syncBaselineAlerts } from '../services/securityBaseline'
 import { refreshSensors } from '../services/discoverySensor'
+import { cleanCommunities, communityCount, MAX_COMMUNITIES, MAX_COMMUNITY_LENGTH, sealCommunities } from '../services/scanSecrets'
 
 const USERNAME_TAKEN = { detail: 'That username is already taken. Choose another one.' }
 import { networkTargetErrors } from '../services/scanTargets'
@@ -138,6 +139,8 @@ router.get('/:tenantId', authMiddleware, requireAction('settings.view'), require
     allow_local_scans: tenant.allowLocalScans,
     discovery_sensor: tenant.discoverySensor,
     weekly_network_scan: tenant.weeklyNetworkScan,
+    // how many SNMP v2c communities are set (the values never leave the server)
+    snmp_communities: await communityCount(tenant.snmpCommunities, c.env.INTEGRATION_KEY),
     user_count: Number(userCountRow?.value ?? 0),
     asset_count: Number(assetCountRow?.value ?? 0),
   })
@@ -159,6 +162,10 @@ router.patch(
     allow_local_scans: z.boolean().optional(),
     discovery_sensor: z.boolean().optional(),
     weekly_network_scan: z.boolean().optional(),
+    // replaces the list; [] removes them (no SNMP v2c is sent)
+    snmp_communities: z.array(z.string().trim().min(1).max(MAX_COMMUNITY_LENGTH)
+      .regex(/^[\x21-\x7e]+$/, 'A community is printable characters without spaces'))
+      .max(MAX_COMMUNITIES).optional(),
   }).strict()),
   async (c) => {
     const db = getDb(c.env.DATABASE_URL)
@@ -190,11 +197,23 @@ router.patch(
     if (updates.weekly_network_scan !== undefined && updates.weekly_network_scan !== existing.weeklyNetworkScan) {
       updateData.weeklyNetworkScan = policy.weekly_network_scan = updates.weekly_network_scan
     }
+    const communitiesBefore = await communityCount(existing.snmpCommunities, c.env.INTEGRATION_KEY)
+    let communitiesAfter = communitiesBefore
+    if (updates.snmp_communities !== undefined) {
+      try {
+        updateData.snmpCommunities = await sealCommunities(updates.snmp_communities, c.env.INTEGRATION_KEY)
+      } catch (err) {
+        console.error('SNMP communities could not be sealed:', err)
+        return c.json({ detail: 'The communities could not be stored safely (the server has no encryption key).' }, 500)
+      }
+      communitiesAfter = cleanCommunities(updates.snmp_communities).length
+    }
     if (Object.keys(updateData).length === 0) {
       return c.json({
         tenant_id: existing.tenantId, name: existing.name, slug: existing.slug, is_active: existing.isActive,
         auto_investigate_new_devices: existing.autoInvestigateNewDevices, allow_local_scans: existing.allowLocalScans,
         discovery_sensor: existing.discoverySensor, weekly_network_scan: existing.weeklyNetworkScan,
+        snmp_communities: communitiesBefore,
       })
     }
 
@@ -210,6 +229,13 @@ router.patch(
         newState: policy,
       }).catch(err => console.error('tenant scan policy audit failed:', err))
     }
+    if (updates.snmp_communities !== undefined) {
+      // the number only, never the values
+      await db.insert(auditLogs).values({
+        userId: user.userId, tenantId, actionType: 'tenant.snmp_communities', targetEntity: tenantId,
+        previousState: { count: communitiesBefore }, newState: { count: communitiesAfter },
+      }).catch(err => console.error('tenant SNMP communities audit failed:', err))
+    }
     // Discovery switched on or off: the sensors are chosen (or cleared) now, and the agents told
     if (policy.discovery_sensor !== undefined) {
       await refreshSensors(db, c.env, tenantId).catch(err => console.error('discovery refresh failed:', err))
@@ -224,6 +250,7 @@ router.patch(
       allow_local_scans: updated.allowLocalScans,
       discovery_sensor: updated.discoverySensor,
       weekly_network_scan: updated.weeklyNetworkScan,
+      snmp_communities: communitiesAfter,
     })
   }
 )

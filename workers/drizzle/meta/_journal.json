@@ -428,6 +428,13 @@
       "when": 1796129212957,
       "tag": "0060_discovery_sensor",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796137300652,
+      "tag": "0061_snmp_communities",
+      "breakpoints": true
     }
   ]
 }

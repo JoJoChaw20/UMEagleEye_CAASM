@@ -96,6 +96,75 @@ export default function ScanPolicyCard({ tenantId, canEdit }) {
           </div>
         )
       })}
+      {'snmp_communities' in tenant && (
+        <SnmpCommunities tenant={tenant} canEdit={canEdit} onSaved={load} />
+      )}
+    </div>
+  )
+}
+
+// The SNMP v2c communities the discovery sensor tries (tenants.snmp_communities): stored encrypted,
+// shown only as a count; a new list replaces the old one.
+function SnmpCommunities({ tenant, canEdit, onSaved }) {
+  const count = tenant.snmp_communities ?? 0
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const save = async (communities) => {
+    setSaving(true); setError(null)
+    try {
+      await client.patch(`/tenants/${tenant.tenant_id}`, { snmp_communities: communities })
+      setEditing(false); setText('')
+      await onSaved()
+    } catch (err) {
+      const d = err?.response?.data
+      setError(d?.detail || d?.error?.issues?.[0]?.message || 'Failed to save the communities')
+    } finally { setSaving(false) }
+  }
+  const words = text.split(/\s+/).filter(Boolean)
+  return (
+    <div className="border-t border-dark-700/60 pt-4 space-y-2">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm text-dark-50">SNMP community for identifying devices</p>
+          <p className="text-xs text-dark-400 mt-0.5">
+            A read-only SNMP v2c community the discovery sensor tries on every device its network scans find, to read the
+            device's description, maker and name (printers, switches, UPS, NAS and cameras often answer). Off until set.
+            SNMP v2c sends the community unencrypted to each device in the scanned range, so use a read-only one. Stored
+            encrypted and never shown again; up to 4, separated by spaces.
+          </p>
+        </div>
+        <span className={`flex-shrink-0 text-sm ${count ? 'text-accent-green' : 'text-dark-400'}`}>
+          {count ? `${count} set` : 'Not set'}
+        </span>
+      </div>
+      {error && <p className="text-xs text-red-400">{error}</p>}
+      {canEdit && !editing && (
+        <div className="flex gap-3 text-xs">
+          <button type="button" className="text-accent-cyan hover:underline" onClick={() => setEditing(true)}>
+            {count ? 'Replace' : 'Set a community'}
+          </button>
+          {count > 0 && (
+            <button type="button" className="text-red-400 hover:underline disabled:opacity-50" disabled={saving}
+              onClick={() => save([])}>Remove</button>
+          )}
+        </div>
+      )}
+      {canEdit && editing && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="password" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)}
+            placeholder="community" aria-label="SNMP communities"
+            className="input-field text-sm flex-1 min-w-[12rem]" />
+          <button type="button" className="btn-primary text-sm disabled:opacity-50" disabled={saving || !words.length || words.length > 4}
+            onClick={() => save(words)}>
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+          <button type="button" className="text-sm text-dark-400 hover:text-dark-200" onClick={() => { setEditing(false); setText(''); setError(null) }}>
+            Cancel
+          </button>
+        </div>
+      )}
     </div>
   )
 }

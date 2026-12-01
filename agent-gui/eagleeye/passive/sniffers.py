@@ -1,6 +1,7 @@
 """Passive network observation: ARP and broadcast/multicast senders (host discovery),
-mDNS/NetBIOS-NS (hostnames and announced services), DHCP (device fingerprints) and
-SSDP/UPnP (what smart TVs, media boxes, printers and routers say they are).
+mDNS/NetBIOS-NS (hostnames, announced services, IPv6 addresses), DHCP (device fingerprints),
+SSDP/UPnP (what smart TVs, media boxes, printers and routers say they are) and LLDP/CDP
+(what the switch, access point or IP phone on the cable says it is).
 
 ARP handling is ported from the original agent. The mDNS, NetBIOS and DHCP parsers were
 rewritten in Phase C because the originals extracted nothing from real traffic: mDNS
@@ -53,6 +54,7 @@ _PRUNE_EVERY_SECONDS = 600
 # A host already uploaded with the same MAC goes up again at most this often (ArpSniffer.has_news)
 UPLOAD_REFRESH = 30 * 60
 _LINK_LOCAL = ipaddress.ip_network("169.254.0.0/16")
+_MAX_IPV6 = 8                # IPv6 addresses kept per device (privacy addresses change daily)
 
 
 def _norm_mac(mac: Optional[str]) -> Optional[str]:
@@ -624,6 +626,10 @@ class MdnsNetbiosSniffer(_Sniffer):
         offered: set[str] = set()          # in the device's own answers: it provides them
         is_answer = bool(getattr(dns, "qr", 0))
         with self._lock:
+            if mac and src_ip6:                                    # the IPv6 address it speaks from
+                known6 = self._mac_entry(mac).setdefault("ipv6", set())
+                if len(known6) < _MAX_IPV6:
+                    known6.add(src_ip6)
             for rr in records:
                 rtype = getattr(rr, "type", None)
                 rrname = _text(rr.rrname)
@@ -773,11 +779,13 @@ class MdnsNetbiosSniffer(_Sniffer):
             entry = self._by_mac.get(mac.lower())
             if not entry or self._clock() - entry.get("_t", 0) >= _MAC_TTL_SECONDS:
                 return {}
-            out: dict[str, Any] = {k: v for k, v in entry.items() if k not in ("services", "offered", "_t")}
+            out: dict[str, Any] = {k: v for k, v in entry.items() if k not in ("services", "offered", "ipv6", "_t")}
             if entry["services"]:
                 out["mdns_services"] = sorted(entry["services"])
             if entry.get("offered"):
                 out["mdns_offered"] = sorted(entry["offered"])
+            if entry.get("ipv6"):
+                out["ipv6_addresses"] = sorted(entry["ipv6"])
         name = out.get("mdns_name") or out.get("netbios_name")
         if name:
             out["hostname"] = name
@@ -1134,6 +1142,76 @@ class SsdpSniffer(_Sniffer):
         return self.get_mac_info(mac)
 
 
+# ── LLDP / CDP: what the switch, access point or phone next to this computer says ──
+
+class LinkNeighbourSniffer(_Sniffer):
+    """Learns what network equipment is from LLDP and CDP frames, which switches, routers,
+    access points and IP phones send every 30-60 seconds to the device plugged into them:
+    its name, model, software, capabilities (bridge, router, telephone...) and management
+    address. Kept per sender MAC as one `lldp` fact (protocol lldp or cdp). Heard only on a
+    cable (Wi-Fi carries neither), and only where the adapter passes them up."""
+
+    bpf = "ether proto 0x88cc or ether dst 01:00:0c:cc:cc:cc"
+    wants = staticmethod(frames.lldp_or_cdp)
+    thread_name = "lldp-sniffer"
+    label = "LLDP/CDP listener"
+
+    def __init__(self, interface: Optional[str] = None, chooser: Optional[InterfaceChooser] = None) -> None:
+        super().__init__(interface, chooser)
+        self._by_mac: dict[str, dict[str, Any]] = {}
+
+    def _record(self, mac: str, link: Optional[tuple[str, bytes]]) -> None:
+        if link is None:
+            return
+        facts = decode.lldp(link[1]) if link[0] == "lldp" else decode.cdp(link[1])
+        if not facts:
+            return
+        with self._lock:
+            self._by_mac[mac.lower()] = {**facts, "_t": self._clock()}
+            self._maybe_prune()
+
+    def _prune(self, now: float) -> None:
+        self._by_mac = {m: e for m, e in self._by_mac.items() if now - e.get("_t", now) < _MAC_TTL_SECONDS}
+
+    def _make_handler(self) -> Any:
+        def handle(pkt: Any) -> None:
+            try:
+                f = decode.frame(bytes(pkt))
+                if f is not None and not self._own(f.src_mac):
+                    self._record(f.src_mac, f.link)
+            except Exception as exc:  # noqa: BLE001 - one bad frame never stops the sniffer
+                log.debug("LLDP/CDP frame skipped: %s", exc)
+
+        return handle
+
+    def _make_frame_handler(self) -> Callable[[Frame], None]:
+        def handle(f: Frame) -> None:
+            try:
+                if not self._own(f.src_mac):
+                    self._record(f.src_mac, f.link)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("LLDP/CDP frame skipped: %s", exc)
+
+        return handle
+
+    def get_mac_info(self, mac: Optional[str]) -> dict[str, Any]:
+        """{lldp: {...}} heard from this MAC."""
+        if not mac:
+            return {}
+        with self._lock:
+            entry = self._by_mac.get(mac.lower())
+            if not entry or self._clock() - entry.get("_t", 0) >= _MAC_TTL_SECONDS:
+                return {}
+            return {"lldp": {k: v for k, v in entry.items() if k != "_t"}}
+
+    def get_info(self, ip: str) -> dict[str, Any]:
+        """By the management address it announced (a switch's frames come from a port MAC)."""
+        with self._lock:
+            mac = next((m for m, e in self._by_mac.items()
+                        if e.get("mgmt_ip") == ip and self._clock() - e.get("_t", 0) < _MAC_TTL_SECONDS), None)
+        return self.get_mac_info(mac)
+
+
 # ── Reverse DNS: the last resort for a name ──────────────────────────────────
 
 _RDNS_TTL_SECONDS = 3600
@@ -1238,6 +1316,7 @@ class PassiveSuite:
         self.mdns: Optional[MdnsNetbiosSniffer] = None
         self.dhcp: Optional[DhcpSniffer] = None
         self.ssdp: Optional[SsdpSniffer] = None
+        self.neighbours: Optional[LinkNeighbourSniffer] = None
         self.rdns = ReverseDnsCache()
 
     def start(self) -> bool:
@@ -1277,12 +1356,18 @@ class PassiveSuite:
             self.ssdp = ssdp
         else:
             log.warning("SSDP sniffer could not start - UPnP device details disabled")
-        if self.hub is not None and not any((self.arp, self.mdns, self.dhcp, self.ssdp)):
+
+        neighbours = LinkNeighbourSniffer(self.interface, self.chooser)
+        if started(neighbours):
+            self.neighbours = neighbours
+        else:
+            log.warning("LLDP/CDP listener could not start - switch and phone details disabled")
+        if self.hub is not None and not any((self.arp, self.mdns, self.dhcp, self.ssdp, self.neighbours)):
             self.hub.stop()                     # nothing to feed (e.g. no scapy): don't keep capturing
         return self.arp is not None
 
     def stop(self) -> None:
-        for sniffer in (self.arp, self.mdns, self.dhcp, self.ssdp):
+        for sniffer in (self.arp, self.mdns, self.dhcp, self.ssdp, self.neighbours):
             if sniffer:
                 sniffer.stop()
         if self.hub is not None:
@@ -1304,7 +1389,7 @@ class PassiveSuite:
         out = []
         if self.hub is not None and self.hub.error:
             out.append(f"{self.hub.label}: {self.hub.error}")
-        for sniffer in (self.arp, self.mdns, self.dhcp, self.ssdp):
+        for sniffer in (self.arp, self.mdns, self.dhcp, self.ssdp, self.neighbours):
             if sniffer and sniffer.error:
                 out.append(f"{sniffer.label}: {sniffer.error}")
         return out

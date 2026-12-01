@@ -78,8 +78,40 @@ const SSDP_SERVERS: Array<[RegExp, HintType, string]> = [
   [/\bIpBridge\b/i, 'iot', 'Philips Hue bridge'],
 ]
 
+// WS-Discovery types a device answered the sensor's probe with (os_info.wsd_types, agent engine/discover.py)
+const WSD_TYPES: Array<[RegExp, HintType, string]> = [
+  [/^NetworkVideoTransmitter$/, 'iot', 'IP camera (ONVIF)'],
+  [/^PrintDeviceType$/, 'iot', 'Network printer'],
+  [/^ScanDeviceType$/, 'iot', 'Network scanner'],
+  [/^Computer$/, 'workstation', 'Windows computer'],
+]
+// SNMP sysDescr (os_info.snmp_sysdescr: the network agent, or a scan with the tenant's v2c community)
+// of devices that are not network equipment (that one is deviceClassify.ts isNetworkBySnmp)
+const SNMP_DESCRIPTIONS: Array<[RegExp, HintType, string]> = [
+  [/\b(JETDIRECT|LaserJet|HP ETHERNET MULTI-ENVIRONMENT|Brother NC-|EPSON|Canon iR|KYOCERA|RICOH|Xerox|Lexmark)\b/i, 'iot', 'Network printer'],
+  [/\b(APC Web\/SNMP|Smart-UPS|Network Management Card|Eaton|CyberPower)\b/i, 'iot', 'UPS'],
+  [/\b(Synology|QNAP|ReadyNAS|TrueNAS)\b/i, 'server', 'NAS'],
+]
+// LLDP/CDP capabilities a device announced on the cable (os_info.lldp, agent passive/decode.py)
+const LINK_CAPABILITIES: Array<[string, HintType, string]> = [
+  ['telephone', 'iot', 'IP phone'],
+  ['wlan_ap', 'network', 'Wi-Fi access point'],
+  ['router', 'network', 'Router'],
+  ['bridge', 'network', 'Switch'],
+]
+
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : [])
+const obj = (v: unknown): Record<string, unknown> | null =>
+  (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
+
+/** "Samsung Electronics UA55NU7400" from a UPnP description, an LLDP-MED inventory or a CDP platform. */
+function makerModel(o: Record<string, unknown> | null, model = 'model_name'): string {
+  if (!o) return ''
+  const maker = str(o['manufacturer'])
+  const m = str(o[model])
+  return m.toLowerCase().startsWith(maker.toLowerCase()) ? m : [maker, m].filter(Boolean).join(' ')
+}
 
 /** Type named in the LLM's free-text description (os_info.ai_description). The same
  *  keyword mapping the ingest used before Phase C, plus phones; an unverified guess. */
@@ -122,13 +154,18 @@ export function deviceTypeHint(input: HintInput): DeviceTypeHint | null {
   if (/^Apple (iPhone|iPad)$/.test(dhcpHint)) return hint('mobile', dhcpHint, 'dhcp_vendor_class', 'high', `DHCP vendor class "${vendorClass}"`)
 
   // ── SSDP/UPnP: what the device provides (high for an Internet gateway, else medium) ──
-  const ssdpTypes = strList(os['ssdp_types'])
+  // Its description's device type counts too (the scan read it), and names its maker and model
+  const upnp = obj(os['upnp'])
+  const upnpType = str(upnp?.['device_type']).replace(/^urn:schemas-upnp-org:/i, '')
+  const ssdpTypes = [...strList(os['ssdp_types']), ...(upnpType ? [upnpType] : [])]
   const ssdpServer = str(os['ssdp_server'])
+  const upnpModel = makerModel(upnp)
   let ssdpMedium: DeviceTypeHint | null = null
   for (const [re, type, label, confidence] of SSDP_TYPES) {
     const t = ssdpTypes.find(x => re.test(x))
     if (!t) continue
-    const h = hint(type, label, 'ssdp_device_type', confidence, `SSDP ${t}${ssdpServer ? ` (server "${ssdpServer}")` : ''}`)
+    const h = hint(type, upnpModel ? `${label} (${upnpModel})` : label, 'ssdp_device_type', confidence,
+      `SSDP ${t}${ssdpServer ? ` (server "${ssdpServer}")` : ''}`)
     if (confidence === 'high') return h
     ssdpMedium ??= h
   }
@@ -139,6 +176,27 @@ export function deviceTypeHint(input: HintInput): DeviceTypeHint | null {
     return hint('mobile', fingerbank, 'dhcp_fingerprint', 'medium', `Fingerbank "${fingerbank}" (score ${os['fingerbank_score'] ?? '?'})`)
   }
   if (ssdpMedium) return ssdpMedium
+  // What the device said on the cable (LLDP/CDP); an IP phone announces bridge and telephone
+  const link = obj(os['lldp'])
+  const linkCaps = strList(link?.['capabilities'])
+  for (const [cap, type, label] of LINK_CAPABILITIES) {
+    if (!linkCaps.includes(cap)) continue
+    const model = makerModel(link, 'model')
+    return hint(type, model ? `${label} (${model})` : label, 'link_capability', 'medium',
+      `${str(link?.['protocol']).toUpperCase() || 'LLDP'} capability ${cap}${link?.['system_name'] ? ` from "${str(link['system_name'])}"` : ''}`)
+  }
+  const wsdTypes = strList(os['wsd_types'])
+  for (const [re, type, label] of WSD_TYPES) {
+    const t = wsdTypes.find(x => re.test(x))
+    if (!t) continue
+    const camera = str(os['onvif_hardware'])
+    return hint(type, camera && type === 'iot' ? `${label}, ${camera}` : label, 'wsd_type', 'medium', `WS-Discovery type ${t}`)
+  }
+  const sysDescr = str(os['snmp_sysdescr'])
+  for (const [re, type, label] of SNMP_DESCRIPTIONS) {
+    const m = sysDescr.match(re)
+    if (m) return hint(type, label, 'snmp_sysdescr', 'medium', `SNMP description names ${m[0]}`)
+  }
   for (const [re, type, label] of SSDP_SERVERS) {
     if (re.test(ssdpServer)) return hint(type, label, 'ssdp_server', 'medium', `SSDP server "${ssdpServer}"`)
   }

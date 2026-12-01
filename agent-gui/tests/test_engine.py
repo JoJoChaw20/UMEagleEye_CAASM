@@ -110,12 +110,22 @@ def test_format_mac_refuses_empty_and_broadcast():
 
 # ── the engine ──
 def lab_probes(table=None, names_by_ip=None, ping_answers=(), networks=None, findings=None, snmp=None, netbios=None,
-               mdns=None, mdns_asked=None):
+               mdns=None, mdns_asked=None, ssdp=None, wsd=None, upnp=None, snmp_v2c=None, ipv6=None, v2c_asked=None):
     def ask_mdns(ip):
         if mdns_asked is not None:
             mdns_asked.append(ip)
         return (mdns or {}).get(ip)
+
+    def ask_v2c(ip, communities):
+        if v2c_asked is not None:
+            v2c_asked.append((ip, tuple(communities)))
+        return (snmp_v2c or {}).get(ip)
     return Probes(
+        ssdp=lambda src: dict(ssdp or {}),
+        wsd=lambda src: dict(wsd or {}),
+        upnp=lambda ip, location: (upnp or {}).get(ip),
+        snmp_v2c=ask_v2c,
+        ipv6=lambda sources: dict(ipv6 or {}),
         identify=lambda ip, port: (findings or {}).get((ip, port)),
         snmp=lambda ip: (snmp or {}).get(ip),
         netbios=lambda ip: (netbios or {}).get(ip),

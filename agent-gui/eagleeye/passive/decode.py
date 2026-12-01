@@ -15,7 +15,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from .frames import ETH_ARP, ETH_IPV4, ETH_IPV6, UDP
+from .frames import CDP_MAC, ETH_ARP, ETH_IPV4, ETH_IPV6, ETH_LLDP, UDP
 
 
 def mac_str(raw: bytes) -> str:
@@ -32,6 +32,7 @@ class Frame:
     sport: Optional[int] = None                  # UDP
     dport: Optional[int] = None
     payload: bytes = b""                         # the UDP payload, without Ethernet padding
+    link: Optional[tuple[str, bytes]] = None     # ("lldp" | "cdp", its TLVs)
 
 
 def frame(data: bytes) -> Optional[Frame]:
@@ -40,6 +41,14 @@ def frame(data: bytes) -> Optional[Frame]:
         return None
     etype = struct.unpack_from(">H", data, 12)[0]
     out = Frame(src_mac=mac_str(data[6:12]), dst_mac=mac_str(data[0:6]))
+    if etype == ETH_LLDP:
+        out.link = ("lldp", bytes(data[14:]))
+        return out
+    if data[:6] == CDP_MAC and etype < 0x600:
+        # 802.3 length, then LLC/SNAP with Cisco's OUI and CDP's protocol ID 0x2000
+        if data[14:22] == b"\xaa\xaa\x03\x00\x00\x0c\x20\x00":
+            out.link = ("cdp", bytes(data[22:14 + etype]))
+        return out
     if etype == ETH_ARP:
         # Ethernet/IPv4 ARP only: hardware type 1, protocol 0x0800, lengths 6 and 4.
         if len(data) < 42 or data[14:20] != b"\x00\x01\x08\x00\x06\x04":
@@ -294,3 +303,111 @@ def dhcp(msg: bytes) -> Optional[Dhcp]:
         return None                                    # BOOTP without DHCP
     return Dhcp(chaddr=bytes(msg[28:34]), ciaddr=str(ipaddress.IPv4Address(msg[12:16])),
                 yiaddr=str(ipaddress.IPv4Address(msg[16:20])), options=options)
+
+
+# ── LLDP and CDP: what a switch, router, access point or IP phone says about itself ──
+
+# LLDP's capability bits (IEEE 802.1AB); CDP's are put into the same words
+LLDP_CAPABILITIES = ((1, "other"), (2, "repeater"), (4, "bridge"), (8, "wlan_ap"), (16, "router"),
+                     (32, "telephone"), (64, "docsis"), (128, "station"))
+CDP_CAPABILITIES = ((0x01, "router"), (0x02, "bridge"), (0x04, "bridge"), (0x08, "bridge"), (0x10, "station"),
+                    (0x40, "repeater"), (0x80, "telephone"))
+LLDP_MED_OUI = b"\x00\x12\xbb"
+_LINK_TEXT_MAX = 200
+
+
+def _link_text(raw: bytes) -> str:
+    text = raw.decode("utf-8", "replace").replace("\x00", "").strip()
+    return " ".join(text.split())[:_LINK_TEXT_MAX]
+
+
+def _caps(bits: int, table: tuple[tuple[int, str], ...]) -> list[str]:
+    return sorted({word for bit, word in table if bits & bit})
+
+
+def lldp(tlvs: bytes) -> Optional[dict[str, Any]]:
+    """The facts of one LLDP frame (its TLVs), or None when it has no system name or description."""
+    out: dict[str, Any] = {"protocol": "lldp"}
+    off = 0
+    while off + 2 <= len(tlvs):
+        head = struct.unpack_from(">H", tlvs, off)[0]
+        kind, length = head >> 9, head & 0x1FF
+        value = tlvs[off + 2:off + 2 + length]
+        off += 2 + length
+        if kind == 0 or len(value) < length:
+            break
+        if kind == 1 and length > 1:                         # chassis ID
+            out["chassis_id"] = mac_str(value[1:7]) if value[0] == 4 and length == 7 else _link_text(value[1:])
+        elif kind == 2 and length > 1:                       # port ID
+            out["port"] = mac_str(value[1:7]) if value[0] == 3 and length == 7 else _link_text(value[1:])
+        elif kind == 4:
+            out["port_description"] = _link_text(value)
+        elif kind == 5:
+            out["system_name"] = _link_text(value)
+        elif kind == 6:
+            out["description"] = _link_text(value)
+        elif kind == 7 and length >= 4:                      # capabilities: the enabled ones
+            out["capabilities"] = _caps(struct.unpack_from(">H", value, 2)[0], LLDP_CAPABILITIES)
+        elif kind == 8 and length >= 6 and "mgmt_ip" not in out:
+            alen, family = value[0], value[1]
+            if family == 1 and alen == 5:
+                out["mgmt_ip"] = str(ipaddress.IPv4Address(value[2:6]))
+        elif kind == 127 and length > 4 and value[:3] == LLDP_MED_OUI:
+            field_name = {7: "software", 9: "manufacturer", 10: "model"}.get(value[3])
+            if field_name:
+                out[field_name] = _link_text(value[4:])
+    out = {k: v for k, v in out.items() if v not in ("", [])}
+    return out if out.get("system_name") or out.get("description") else None
+
+
+def _cdp_address(value: bytes) -> Optional[str]:
+    """The first IPv4 address of a CDP address list."""
+    if len(value) < 4:
+        return None
+    count, off = struct.unpack_from(">I", value, 0)[0], 4
+    for _ in range(min(count, 8)):
+        if off + 2 > len(value):
+            return None
+        ptype, plen = value[off], value[off + 1]
+        proto = value[off + 2:off + 2 + plen]
+        off += 2 + plen
+        if off + 2 > len(value):
+            return None
+        alen = struct.unpack_from(">H", value, off)[0]
+        addr = value[off + 2:off + 2 + alen]
+        off += 2 + alen
+        if ptype == 1 and proto == b"\xcc" and len(addr) == 4:
+            return str(ipaddress.IPv4Address(addr))
+    return None
+
+
+def cdp(payload: bytes) -> Optional[dict[str, Any]]:
+    """The facts of one CDP frame (after LLC/SNAP: version, TTL, checksum, then TLVs), or None."""
+    if len(payload) < 4 or payload[0] not in (1, 2):
+        return None
+    out: dict[str, Any] = {"protocol": "cdp"}
+    off = 4
+    while off + 4 <= len(payload):
+        kind, length = struct.unpack_from(">HH", payload, off)
+        if length < 4:
+            break
+        value = payload[off + 4:off + length]
+        off += length
+        if kind == 0x01:
+            out["system_name"] = _link_text(value)
+        elif kind in (0x02, 0x16) and "mgmt_ip" not in out:
+            found = _cdp_address(value)
+            if found:
+                out["mgmt_ip"] = found
+        elif kind == 0x03:
+            out["port"] = _link_text(value)
+        elif kind == 0x04 and len(value) == 4:
+            out["capabilities"] = _caps(struct.unpack_from(">I", value, 0)[0], CDP_CAPABILITIES)
+        elif kind == 0x05:
+            out["description"] = _link_text(value)
+        elif kind == 0x06:
+            out["model"] = _link_text(value)
+    if out.get("model") and "cisco" in out["model"].lower():
+        out["manufacturer"] = "Cisco"
+    out = {k: v for k, v in out.items() if v not in ("", [])}
+    return out if out.get("system_name") or out.get("description") else None

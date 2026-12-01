@@ -15,6 +15,9 @@ import struct
 from typing import Optional
 
 ETH_ARP, ETH_IPV4, ETH_IPV6 = 0x0806, 0x0800, 0x86DD
+ETH_LLDP = 0x88CC
+# Cisco's CDP goes to this multicast MAC as an 802.3 frame (a length, not an ethertype, then LLC/SNAP)
+CDP_MAC = b"\x01\x00\x0c\xcc\xcc\xcc"
 UDP = 17
 # Every UDP port a sniffer listens to: DHCP, NetBIOS name service, SSDP, mDNS.
 UDP_PORTS = (67, 68, 137, 1900, 5353)
@@ -105,9 +108,15 @@ def ssdp(frame: bytes) -> bool:
     return _has_port(frame, (1900,))
 
 
+def lldp_or_cdp(frame: bytes) -> bool:
+    """BPF "ether proto 0x88cc or ether dst 01:00:0c:cc:cc:cc": what a switch, router, access
+    point or IP phone says about itself to the device plugged into it."""
+    return ethertype(frame) == ETH_LLDP or frame[:6] == CDP_MAC
+
+
 def wanted(frame: bytes) -> bool:
     """What any sniffer wants (the kernel filter's rule)."""
-    return arp_or_broadcast(frame) or _has_port(frame, UDP_PORTS)
+    return arp_or_broadcast(frame) or _has_port(frame, UDP_PORTS) or lldp_or_cdp(frame)
 
 
 DNS_PORT = 53
@@ -121,7 +130,7 @@ def dns_answer(frame: bytes) -> bool:
 
 # ── Classic BPF for the Linux packet socket ──────────────────────────────────
 
-LD_H_ABS, LD_B_ABS, LD_H_IND, LDX_B_MSH = 0x28, 0x30, 0x48, 0xB1
+LD_W_ABS, LD_H_ABS, LD_B_ABS, LD_H_IND, LDX_B_MSH = 0x20, 0x28, 0x30, 0x48, 0xB1
 JEQ, JSET, RET = 0x15, 0x45, 0x06
 ACCEPT_BYTES = 0x40000
 
@@ -160,8 +169,14 @@ def kernel_filter() -> list[tuple[int, int, int, int]]:
     return _assemble([
         (LD_H_ABS, 12),
         (JEQ, ETH_ARP, "accept", None),
+        (JEQ, ETH_LLDP, "accept", None),
         (JEQ, ETH_IPV4, "ipv4", None),
-        (JEQ, ETH_IPV6, "ipv6", "reject"),
+        (JEQ, ETH_IPV6, "ipv6", "cdp"),
+        "cdp",
+        (LD_W_ABS, 0),
+        (JEQ, int.from_bytes(CDP_MAC[:4], "big"), None, "reject"),
+        (LD_H_ABS, 4),
+        (JEQ, int.from_bytes(CDP_MAC[4:], "big"), "accept", "reject"),
         "ipv4",
         (LD_B_ABS, 0),
         (JSET, 1, "accept", None),                # broadcast or multicast destination
@@ -221,7 +236,9 @@ def run_filter(program: list[tuple[int, int, int, int]], frame: bytes) -> int:
         code, jt, jf, k = program[pc]
         pc += 1
         try:
-            if code == LD_H_ABS:
+            if code == LD_W_ABS:
+                a = struct.unpack_from(">I", frame, k)[0] if k + 4 <= len(frame) else _out()
+            elif code == LD_H_ABS:
                 a = struct.unpack_from(">H", frame, k)[0] if k + 2 <= len(frame) else _out()
             elif code == LD_B_ABS:
                 a = frame[k] if k < len(frame) else _out()

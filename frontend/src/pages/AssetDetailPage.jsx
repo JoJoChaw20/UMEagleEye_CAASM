@@ -44,6 +44,25 @@ function snmpEngineText(v) {
     typeof v.boots === 'number' && `${v.boots} reboot${v.boots === 1 ? '' : 's'}`].filter(Boolean).join(' · ')
 }
 
+const listText = (v) => (Array.isArray(v) ? v.join(', ') : String(v))
+
+// A UPnP device's description (agent engine/discover.py): "Samsung Electronics UA55NU7400 · [TV] Samsung 7 Series"
+function upnpText(v) {
+  if (!v || typeof v !== 'object') return String(v)
+  const model = [v.manufacturer, v.model_name, v.model_number && v.model_number !== v.model_name && v.model_number]
+    .filter(Boolean).join(' ')
+  return [model, v.friendly_name, v.device_type?.split(':').slice(-2, -1)[0]].filter(Boolean).join(' · ')
+}
+
+// What the switch, access point or phone said over LLDP/CDP: "LAB-SW1 · cisco WS-C2960-24TT-L · switch, port Gi0/1"
+const LINK_CAPABILITY = { bridge: 'switch', router: 'router', wlan_ap: 'access point', telephone: 'phone', station: 'end device', repeater: 'repeater', docsis: 'cable modem', other: 'other' }
+function lldpText(v) {
+  if (!v || typeof v !== 'object') return String(v)
+  const caps = Array.isArray(v.capabilities) ? v.capabilities.map((c) => LINK_CAPABILITY[c] ?? c).join(', ') : ''
+  return [v.system_name, [v.manufacturer, v.model].filter(Boolean).join(' '), caps,
+    v.port && `port ${v.port}`, `(${String(v.protocol ?? 'lldp').toUpperCase()})`].filter(Boolean).join(' · ')
+}
+
 // Human labels for the os_info keys written by scan ingest (active, passive, SNMP).
 const OS_FIELDS = [
   ['name', 'Operating system'],
@@ -59,11 +78,19 @@ const OS_FIELDS = [
   ['dhcp_vendor_class', 'DHCP vendor class'],
   ['fingerbank_device', 'Fingerbank device', (v, os) => (os.fingerbank_score ? `${v} (score ${os.fingerbank_score})` : v)],
   ['mdns_name', 'mDNS name'],
-  ['mdns_offered', 'mDNS services offered', (v) => (Array.isArray(v) ? v.join(', ') : String(v))],
+  ['mdns_offered', 'mDNS services offered', listText],
   ['ssdp_server', 'UPnP server'],
-  ['ssdp_types', 'UPnP device types', (v) => (Array.isArray(v) ? v.join(', ') : String(v))],
+  ['ssdp_types', 'UPnP device types', listText],
+  ['upnp', 'UPnP description', upnpText],
+  ['wsd_types', 'WS-Discovery types', listText],
+  ['onvif_hardware', 'Camera model (ONVIF)'],
+  ['onvif_name', 'Camera name (ONVIF)'],
+  ['lldp', 'Says on the cable (LLDP/CDP)', lldpText],
+  ['snmp_sysname', 'SNMP name'],
+  ['snmp_vendor', 'SNMP maker'],
   ['snmp_sysdescr', 'SNMP description'],
   ['snmp_sysobjectid', 'SNMP object ID'],
+  ['ipv6_addresses', 'IPv6 addresses', listText],
   ['snmp_interfaces', 'SNMP interfaces', (v) => (Array.isArray(v) ? `${v.length} interface${v.length === 1 ? '' : 's'}` : String(v))],
 ]
 

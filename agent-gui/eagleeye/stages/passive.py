@@ -29,7 +29,8 @@ def enrich_passive_hosts(hosts: list[HostRecord], suite: PassiveSuite,
                 "OPPO-A31" to DHCP is named OPPO-A31. Reverse DNS is asked only for the
                 hosts still without a name, or with only a default one
       os:       DHCP fingerprint fields, mdns_services, mdns_offered, mdns_name,
-                netbios_name, ssdp_server and ssdp_types merged additively; existing keys win
+                netbios_name, ipv6_addresses, ssdp_server, ssdp_types and lldp (LLDP/CDP,
+                by MAC or management address) merged additively; existing keys win
     `sources` counts where each host's name came from (mdns, netbios, dhcp, rdns, none).
     `prefer_existing`: an active scan's hosts, whose own name (SMB, RDP, NetBIOS, mDNS: the
     device's answer to a question) ranks first; what listening heard fills the rest.
@@ -75,13 +76,20 @@ def enrich_passive_hosts(hosts: list[HostRecord], suite: PassiveSuite,
         if ssdp:
             ssdp_info = (ssdp.get_mac_info(mac) if mac else {}) or ssdp.get_info(host.ip)
 
+        neighbours = getattr(suite, "neighbours", None)
+        link_info: dict = {}
+        if neighbours:
+            link_info = (neighbours.get_mac_info(mac) if mac else {}) or neighbours.get_info(host.ip)
+
         extra = {k: v for k, v in dhcp_info.items() if k != "dhcp_hostname"}
-        for key in ("mdns_services", "mdns_offered", "mdns_name", "netbios_name"):
+        for key in ("mdns_services", "mdns_offered", "mdns_name", "netbios_name", "ipv6_addresses"):
             if mac_info.get(key):
                 extra[key] = mac_info[key]
         for key in ("ssdp_server", "ssdp_types"):
             if ssdp_info.get(key):
                 extra[key] = ssdp_info[key]
+        if link_info.get("lldp"):
+            extra["lldp"] = link_info["lldp"]
         if extra:
             merged = dict(host.os) if isinstance(host.os, dict) else {}
             for key, value in extra.items():
