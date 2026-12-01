@@ -30,6 +30,7 @@ import { refreshIntelAlerts } from '../services/iocMatch'
 import { DEFAULT_TARGET } from '../lib/baseline'
 import { LANGUAGES, langOf } from '../lib/language'
 import { syncBaselineAlerts } from '../services/securityBaseline'
+import { refreshSensors } from '../services/discoverySensor'
 
 const USERNAME_TAKEN = { detail: 'That username is already taken. Choose another one.' }
 import { networkTargetErrors } from '../services/scanTargets'
@@ -135,6 +136,8 @@ router.get('/:tenantId', authMiddleware, requireAction('settings.view'), require
     created_at: tenant.createdAt,
     auto_investigate_new_devices: tenant.autoInvestigateNewDevices,
     allow_local_scans: tenant.allowLocalScans,
+    discovery_sensor: tenant.discoverySensor,
+    weekly_network_scan: tenant.weeklyNetworkScan,
     user_count: Number(userCountRow?.value ?? 0),
     asset_count: Number(assetCountRow?.value ?? 0),
   })
@@ -154,6 +157,8 @@ router.patch(
     is_active: z.boolean().optional(),
     auto_investigate_new_devices: z.boolean().optional(),
     allow_local_scans: z.boolean().optional(),
+    discovery_sensor: z.boolean().optional(),
+    weekly_network_scan: z.boolean().optional(),
   }).strict()),
   async (c) => {
     const db = getDb(c.env.DATABASE_URL)
@@ -179,10 +184,17 @@ router.patch(
     if (updates.allow_local_scans !== undefined && updates.allow_local_scans !== existing.allowLocalScans) {
       updateData.allowLocalScans = policy.allow_local_scans = updates.allow_local_scans
     }
+    if (updates.discovery_sensor !== undefined && updates.discovery_sensor !== existing.discoverySensor) {
+      updateData.discoverySensor = policy.discovery_sensor = updates.discovery_sensor
+    }
+    if (updates.weekly_network_scan !== undefined && updates.weekly_network_scan !== existing.weeklyNetworkScan) {
+      updateData.weeklyNetworkScan = policy.weekly_network_scan = updates.weekly_network_scan
+    }
     if (Object.keys(updateData).length === 0) {
       return c.json({
         tenant_id: existing.tenantId, name: existing.name, slug: existing.slug, is_active: existing.isActive,
         auto_investigate_new_devices: existing.autoInvestigateNewDevices, allow_local_scans: existing.allowLocalScans,
+        discovery_sensor: existing.discoverySensor, weekly_network_scan: existing.weeklyNetworkScan,
       })
     }
 
@@ -193,9 +205,14 @@ router.patch(
     if (Object.keys(policy).length) {
       await db.insert(auditLogs).values({
         userId: user.userId, tenantId, actionType: 'tenant.scan_policy', targetEntity: tenantId,
-        previousState: { auto_investigate_new_devices: existing.autoInvestigateNewDevices, allow_local_scans: existing.allowLocalScans },
+        previousState: { auto_investigate_new_devices: existing.autoInvestigateNewDevices, allow_local_scans: existing.allowLocalScans,
+          discovery_sensor: existing.discoverySensor, weekly_network_scan: existing.weeklyNetworkScan },
         newState: policy,
       }).catch(err => console.error('tenant scan policy audit failed:', err))
+    }
+    // Discovery switched on or off: the sensors are chosen (or cleared) now, and the agents told
+    if (policy.discovery_sensor !== undefined) {
+      await refreshSensors(db, c.env, tenantId).catch(err => console.error('discovery refresh failed:', err))
     }
 
     return c.json({
@@ -205,6 +222,8 @@ router.patch(
       is_active: updated.isActive,
       auto_investigate_new_devices: updated.autoInvestigateNewDevices,
       allow_local_scans: updated.allowLocalScans,
+      discovery_sensor: updated.discoverySensor,
+      weekly_network_scan: updated.weeklyNetworkScan,
     })
   }
 )

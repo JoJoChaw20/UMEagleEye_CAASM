@@ -421,6 +421,13 @@
       "when": 1796127429186,
       "tag": "0059_importance_override",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796129212957,
+      "tag": "0060_discovery_sensor",
+      "breakpoints": true
     }
   ]
 }

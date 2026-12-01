@@ -32,7 +32,8 @@ function validateSubnet(value) {
   if (!new RegExp(`^${octet}(\\.${octet}){3}$`).test(ip)) return 'Use an IPv4 address or range, e.g. 192.168.1.0/24'
   if (prefix !== undefined) {
     const n = Number(prefix)
-    if (!Number.isInteger(n) || n < 16 || n > 32) return 'Use a range from /16 to /32'
+    // the agent's limit (backend lib/scanTarget.ts): 4,096 addresses
+    if (!Number.isInteger(n) || n < 20 || n > 32) return 'Use a range from /20 to /32 (at most 4,096 addresses); split a larger one'
   }
   return null
 }

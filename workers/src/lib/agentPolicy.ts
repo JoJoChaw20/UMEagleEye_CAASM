@@ -2,7 +2,8 @@
 // apart for each kind of agent) and per agent (overrides). Pure functions; routes/agents.ts and routes/tenants.ts store
 // and serve it, the heartbeat delivers it, and job creation checks it.
 //
-// A setting resolves as: this agent's override > the tenant's default > the built-in default
+// A setting resolves as: this agent's override > its discovery role (lib/discoverySensor.ts: the
+// network's sensor listens, the others do not) > the tenant's default > the built-in default
 // (DEFAULTS). The dashboard is the only place settings are changed (2.6): the agent applies
 // every resolved value (`managed` is the full set) and its app only shows them. Migration 0025
 // turned what agents had chosen on their own computers into overrides, so nothing changed for
@@ -110,7 +111,9 @@ function listItem(item: 'ip' | 'cidr', raw: unknown): string | undefined {
   return [16777216, 65536, 256, 1].map((d) => Math.floor(base / d) % 256).join('.') + '/' + prefix
 }
 
-export type Source = 'agent' | 'tenant' | 'default'
+// 'discovery': set by the agent's discovery role (lib/discoverySensor.ts): the sensor of a network listens,
+// the other agents on it do not
+export type Source = 'agent' | 'discovery' | 'tenant' | 'default'
 export interface PolicyEntry {
   key: PolicyKey
   value: PolicyValue
@@ -190,6 +193,15 @@ export interface ResolveInput {
   kind?: string | null
   overrides?: unknown                 // agents.policy
   tenantDefaults?: unknown            // this kind's tenant defaults (tenantDefaultsFor)
+  /** its discovery role (lib/discoverySensor.ts discoveryRole): between its own override and the
+   *  tenant default, it sets passive listening on for a sensor and off for the others on its network */
+  discovery?: 'sensor' | 'other' | null
+}
+
+/** What a discovery role sets (only settings with no override of the agent's own). */
+const DISCOVERY_SETS: Record<'sensor' | 'other', Partial<Record<PolicyKey, PolicyValue>>> = {
+  sensor: { passive: true },
+  other: { passive: false },
 }
 
 export interface ResolvedPolicy {
@@ -206,14 +218,16 @@ export function resolvePolicy(input: ResolveInput): ResolvedPolicy {
   const defaults = cleanPolicy(input.tenantDefaults, keys)
   const entries: PolicyEntry[] = []
   const effective: Partial<Record<PolicyKey, PolicyValue>> = {}
+  const byRole = input.discovery ? DISCOVERY_SETS[input.discovery] : {}
   for (const key of keys) {
+    const fromRole = byRole[key] !== undefined
     const fromTenant = defaults[key] !== undefined
-    const inherited = fromTenant ? defaults[key]! : DEFAULTS[key]
+    const inherited = fromRole ? byRole[key]! : fromTenant ? defaults[key]! : DEFAULTS[key]
     const overridden = overrides[key] !== undefined
     const value = overridden ? overrides[key]! : inherited
     effective[key] = value
     entries.push({
-      key, value, source: overridden ? 'agent' : fromTenant ? 'tenant' : 'default',
+      key, value, source: overridden ? 'agent' : fromRole ? 'discovery' : fromTenant ? 'tenant' : 'default',
       override: overrides[key] ?? null, tenant_default: defaults[key] ?? null, inherited,
     })
   }

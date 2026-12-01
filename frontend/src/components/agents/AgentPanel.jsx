@@ -188,6 +188,23 @@ function AgentSettings({ agent, onSaved }) {
         </p>
       </div>
       {error && <ErrorBox text={error} />}
+      {/* Its job in discovery (backend lib/discoverySensor.ts): the sensor of its network(s), or inventory only */}
+      {agent.discovery?.role === 'sensor' && (
+        <p className="text-xs text-dark-300">
+          <span className="text-accent-cyan font-medium">Discovery sensor for {agent.discovery.sensor_for.join(', ')}</span>: it listens
+          and runs the network scans there, and reports the inventory of this computer. Change it on the Discovery page.
+        </p>
+      )}
+      {agent.discovery?.role === 'other' && (byKey.passive?.source === 'agent' && byKey.passive?.value === true ? (
+        <p className="text-xs text-amber-300">
+          Another agent does discovery on this computer's network, but this one still listens: its Passive listening is set for
+          this agent below, and that wins. Set it back to the default to let discovery decide.
+        </p>
+      ) : (
+        <p className="text-xs text-dark-300">
+          Inventory of this computer: another agent does discovery on its network, so this one does not listen (Discovery page).
+        </p>
+      ))}
       {policy.capabilities?.lan_adapter && (
         <p className="text-xs text-dark-400">
           Network adapter: <span className="font-mono text-dark-200">{policy.capabilities.lan_adapter}</span>, pinned on the computer

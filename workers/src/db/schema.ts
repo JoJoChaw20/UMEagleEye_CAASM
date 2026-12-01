@@ -84,9 +84,15 @@ export const tenants = pgTable('tenants', {
   // scores with v2 (lib/rescore.ts ACTIVE_MODEL) and nothing switches it.
   criticalityModel: smallint('criticality_model').notNull().default(2),
   // A device first heard by passive listening gets a targeted active scan of its IP by the
-  // agent that heard it (services/autoInvestigate.ts). Off by default: active probing of a
-  // company network is the admin's call.
-  autoInvestigateNewDevices: boolean('auto_investigate_new_devices').notNull().default(false),
+  // agent that heard it (services/autoInvestigate.ts). On for new tenants (decision D8, migration
+  // 0060); tenants made before it keep what they had: active probing of a company network is the
+  // admin's call, and they never chose it.
+  autoInvestigateNewDevices: boolean('auto_investigate_new_devices').notNull().default(true),
+  // Discovery (lib/discoverySensor.ts, decisions D5 and D8): one agent per network chosen to listen,
+  // and a full scan of each network every week by that agent. On for new tenants; off for tenants
+  // made before migration 0060 until an admin switches them on (Settings), as with 0055.
+  discoverySensor: boolean('discovery_sensor').notNull().default(true),
+  weeklyNetworkScan: boolean('weekly_network_scan').notNull().default(true),
   // Unused since 2.6 (every scan starts from the dashboard; scans POST /agent-start refuses).
   allowLocalScans: boolean('allow_local_scans').notNull().default(false),
   // Default agent settings of this tenant, per kind of agent ({host|network|mobile: {setting:
@@ -740,6 +746,22 @@ export const duplicateDismissals = pgTable('duplicate_dismissals', {
 }, (t) => [
   uniqueIndex('idx_dismissal_pair').on(t.assetA, t.assetB),
   index('idx_dismissal_tenant').on(t.tenantId),
+])
+
+// ─── Discovery sensors ───────────────────────────────────────────
+// One row per network of a tenant: the agent that is its discovery sensor now (lib/discoverySensor.ts),
+// and the agent a person chose, if any (kept while it is offline or away; the automatic choice stands
+// in). Recomputed nightly, when an agent reports other networks, and when a person changes it.
+export const discoverySensors = pgTable('discovery_sensors', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  network: varchar('network', { length: 18 }).notNull(),
+  agentId: uuid('agent_id').notNull().references(() => agents.agentId, { onDelete: 'cascade' }),
+  manualAgentId: uuid('manual_agent_id').references(() => agents.agentId, { onDelete: 'set null' }),
+  chosenBy: uuid('chosen_by').references(() => users.userId, { onDelete: 'set null' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(now()),
+}, (t) => [
+  primaryKey({ columns: [t.tenantId, t.network] }),
+  index('idx_discovery_sensors_agent').on(t.agentId),
 ])
 
 // ─── Drift history ───────────────────────────────────────────────

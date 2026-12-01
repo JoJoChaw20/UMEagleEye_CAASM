@@ -9,6 +9,7 @@ import { decide, refusalMessage } from '../lib/actions'
 import { policyChangeActions } from '../lib/policyChange'
 import { POLICY_SPECS, ROLE_KEYS, adoptLocal, applyChange, cleanReport, kindKeys, roleChange, tenantDefaultsFor, type ResolvedPolicy, type Role } from '../lib/agentPolicy'
 import { agentPolicy, policyOf, reportedOf, tenantPolicies } from '../services/agentPolicy'
+import { discoveryRoles, refreshSensors, sensorNetworksOf } from '../services/discoverySensor'
 import { hasQueuedJobs, pendingJobsFor } from '../services/pendingJobs'
 import { agentLiveness } from '../lib/agentLiveness'
 import { getDb } from '../db/client'
@@ -65,7 +66,9 @@ function buildOf(a: AgentRow): { build: string | null; install: InstallKind | nu
   return cleanBuildReport(reportedOf(a) as { build?: unknown; install?: unknown })
 }
 
-function agentOut(a: AgentRow, host: HostRow, resolved?: ResolvedPolicy, published?: Published) {
+// discovery: its discovery role and the networks it is the sensor of (services/discoverySensor.ts)
+function agentOut(a: AgentRow, host: HostRow, resolved?: ResolvedPolicy, published?: Published,
+  discovery?: { role: 'sensor' | 'other' | null; sensor_for: string[] }) {
   const applied = reportedOf(a).policy_version ?? null
   const { build, install } = buildOf(a)
   return {
@@ -93,6 +96,8 @@ function agentOut(a: AgentRow, host: HostRow, resolved?: ResolvedPolicy, publish
       ? (reportedOf(a) as { networks: string[] }).networks : [],
     // Roles read from the settings (lib/agentPolicy.ts).
     roles: resolved?.roles ?? null,
+    // Discovery (lib/discoverySensor.ts): 'sensor' of these networks, 'other' (inventory only), or null
+    discovery: discovery ?? null,
     // Whether the agent runs the settings set for it: it reports the version it applied
     // (2.4.0+; null for older agents, which only know the agent-started scans switch).
     policy: resolved ? {
@@ -119,12 +124,15 @@ router.get('/', authMiddleware, requireAction('agent.view'), async (c) => {
     .leftJoin(assets, eq(assets.assetId, agents.hostAssetId))
     .where(user.role === 'superadmin' ? undefined : eq(agents.tenantId, user.tenantId!))
 
-  const [policies, published] = await Promise.all([
+  const [policies, published, roles, sensors] = await Promise.all([
     tenantPolicies(db, rows.map(r => r.agent.tenantId)),
     publishedManifests(c.env.REPORTS_BUCKET).then((p) => p.manifests).catch((): Published => ({})),
+    discoveryRoles(db, rows.map(r => r.agent)),
+    sensorNetworksOf(db, rows.map(r => r.agent.agentId)),
   ])
   return c.json({ agents: rows.map(r => agentOut(
-    r.agent, r.host?.assetId ? r.host : null, policyOf(r.agent, policies.get(r.agent.tenantId ?? '') ?? null), published,
+    r.agent, r.host?.assetId ? r.host : null, policyOf(r.agent, policies.get(r.agent.tenantId ?? '') ?? null, roles.get(r.agent.agentId) ?? null), published,
+    { role: roles.get(r.agent.agentId) ?? null, sensor_for: sensors.get(r.agent.agentId) ?? [] },
   )) })
 })
 
@@ -272,9 +280,11 @@ router.get('/:agentId', authMiddleware, requireAction('agent.view'), async (c) =
     .from(scanResults)
     .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'update')))
     .orderBy(sql`${scanResults.startedAt} DESC`).limit(1)
+  const role = (await discoveryRoles(db, [row.agent])).get(row.agent.agentId) ?? null
+  const sensorFor = (await sensorNetworksOf(db, [row.agent.agentId])).get(row.agent.agentId) ?? []
   return c.json({
     ...agentOut(row.agent, row.host?.assetId ? row.host : null,
-      policyOf(row.agent, policies.get(row.agent.tenantId ?? '') ?? null), published),
+      policyOf(row.agent, policies.get(row.agent.tenantId ?? '') ?? null, role), published, { role, sensor_for: sensorFor }),
     // the last update asked for from the dashboard, and how it went
     last_update: lastUpdate ? {
       status: lastUpdate.status, started_at: lastUpdate.startedAt, completed_at: lastUpdate.completedAt,
@@ -418,7 +428,8 @@ router.patch(
     }).catch(err => console.error('agent policy audit failed:', err))
 
     const policies = await tenantPolicies(db, [updated.tenantId])
-    return c.json(policyOut(updated, policyOf(updated, policies.get(updated.tenantId ?? '') ?? null), true))
+    const role = (await discoveryRoles(db, [updated])).get(updated.agentId) ?? null
+    return c.json(policyOut(updated, policyOf(updated, policies.get(updated.tenantId ?? '') ?? null, role), true))
   }
 )
 
@@ -632,8 +643,20 @@ router.post(
 
     const [current] = await db.update(agents).set(updateData).where(eq(agents.agentId, agentId)).returning()
 
-    // Every setting of this agent (managed), for it to apply between jobs (2.4.0+).
-    const resolved = policyOf(current ?? agent, policies.get(agent.tenantId ?? '') ?? null)
+    // Every setting of this agent (managed), for it to apply between jobs (2.4.0+), with its discovery role
+    const tenantPolicy = policies.get(agent.tenantId ?? '') ?? null
+    const role = (await discoveryRoles(db, [current ?? agent])).get(agentId) ?? null
+    const resolved = policyOf(current ?? agent, tenantPolicy, role)
+    // The discovery sensors are chosen again (after the answer) when it reports other networks, or when
+    // discovery is on and it is on a network with no sensor yet (it was off or offline when they were chosen)
+    const before = (reportedOf(agent) as { networks?: unknown }).networks
+    const networksChanged = body.networks !== undefined && JSON.stringify(before ?? []) !== JSON.stringify(report.networks)
+    const unsensed = tenantPolicy?.discoverySensor === true && role === null && resolved.effective.scanner !== false
+      && report.networks.some((n) => Number(n.split('/')[1]) >= 16)
+    if (agent.tenantId && (networksChanged || unsensed)) {
+      const tenantId = agent.tenantId
+      try { c.executionCtx.waitUntil(refreshSensors(db, c.env, tenantId).then(() => undefined).catch((err) => console.error('discovery refresh failed:', err))) } catch { /* no context */ }
+    }
     const answer = {
       ok: true as const,
       // local_scans: agents before 2.6 grey out their own "Scan now"; scans start from the dashboard.

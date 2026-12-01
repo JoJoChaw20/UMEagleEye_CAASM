@@ -8,6 +8,21 @@ import { requiresTitle } from '../../utils/actions'
 // Saved at once; each change is written to the audit log.
 const SCAN_POLICY = [
   {
+    key: 'discovery_sensor',
+    label: 'One discovery sensor per network',
+    help: 'UMEagleEye chooses one agent on each network to find the devices that have no agent: it listens all the time '
+      + '(passive listening) and runs the network scans. A server or desktop is preferred to a laptop; you can change the '
+      + 'choice on the Discovery page. The other agents on that network only report the inventory of their own computer, '
+      + 'so ten computers do not all listen to one network. A setting made for one agent on the Agents page still wins.',
+  },
+  {
+    key: 'weekly_network_scan',
+    label: 'Scan each network every week',
+    help: 'The discovery sensor of each network runs a full network scan when it has had none for 7 days (networks of '
+      + 'up to 4,096 addresses; larger ones are left to listening). This keeps open ports and new devices current and '
+      + 'meets the 90-day scan of the RMiT measure. Needs the discovery sensor on.',
+  },
+  {
     key: 'auto_investigate_new_devices',
     label: 'Investigate new devices automatically',
     help: 'When passive listening finds a device it has not seen before, the agent that heard it runs an '
@@ -61,7 +76,7 @@ export default function ScanPolicyCard({ tenantId, canEdit }) {
           {error}
         </div>
       )}
-      {SCAN_POLICY.map(({ key, label, help }) => {
+      {SCAN_POLICY.filter(({ key }) => key in tenant).map(({ key, label, help }) => {
         const on = !!tenant[key]
         return (
           <div key={key} className="flex items-start justify-between gap-4">

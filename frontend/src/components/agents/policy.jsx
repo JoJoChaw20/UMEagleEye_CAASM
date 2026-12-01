@@ -92,6 +92,8 @@ export const GROUPS = [
 
 export const SOURCE_LABEL = {
   agent: 'set for this agent',
+  // its discovery role (backend lib/discoverySensor.ts): the network's sensor listens, the others do not
+  discovery: 'discovery sensor choice',
   tenant: 'tenant default',
   default: 'default',
 }

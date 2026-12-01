@@ -11,6 +11,7 @@ import { refreshTenantBaselines } from '../services/securityBaseline'
 import { syncAllIntegrations } from '../services/integrationSync'
 import { syncRetiredAlerts } from '../services/sourceChecks'
 import { archiveStaleDiscovered } from '../services/assetArchive'
+import { queueWeeklyScans, refreshSensors } from '../services/discoverySensor'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { runKgSyncJob, signalKgSyncSafe } from '../kg/sync'
 import { kgQuery } from '../kg/store'
@@ -124,6 +125,14 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
         await step(env, 'asset-archive', async () => {
           const r = await archiveStaleDiscovered(db)
           return `${r.archived} Discovered device(s) archived, ${r.deleted} archived device(s) deleted`
+        })
+        // Discovery (services/discoverySensor.ts): each network's sensor chosen again (an agent that went
+        // offline is replaced), then a full scan of every network not scanned for a week (D8)
+        await step(env, 'discovery', async () => {
+          let changed = 0
+          for (const id of tenantIds) if (await refreshSensors(db, env, id)) changed++
+          const queued = await queueWeeklyScans(db, env)
+          return `discovery sensors changed in ${changed} tenant(s); ${queued} weekly network scan(s) queued`
         })
         // Retired but active for every tenant, after the syncs: devices a person marked retired, lost or
         // disposed and seen since (services/sourceChecks.ts; a register's own are also done by its sync)

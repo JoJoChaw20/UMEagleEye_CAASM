@@ -6,7 +6,7 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { decide, refusalMessage, scanActionFor } from '../lib/actions'
 import { getDb } from '../db/client'
-import { scanResults, agents, assets, assetAddresses, events, tenants } from '../db/schema'
+import { scanResults, agents, assets, assetAddresses, auditLogs, events, tenants } from '../db/schema'
 import { matchIocs } from '../services/iocMatch'
 import { ACTIVE_MODEL, agentRoleOf, scoreAsset } from '../lib/rescore'
 import { applyHint, deviceTypeHint } from '../lib/deviceHints'
@@ -29,7 +29,8 @@ import { scanSourceKind } from '../lib/assetSources'
 import { recordSources } from '../services/assetSources'
 import { resolveNetworkScope } from '../lib/networkScope'
 import { expireStaleActiveScans, pendingJobsFor } from '../services/pendingJobs'
-import { chooseAgent, countIn, coverageOf, withLeft } from '../lib/agentRouting'
+import { agentNetworks, chooseAgent, countIn, coverageOf, withLeft } from '../lib/agentRouting'
+import { chooseSensor, refreshSensors, sensorsOf } from '../services/discoverySensor'
 import { bodyLimit } from 'hono/body-limit'
 import { scanTargetRefusal } from '../lib/scanTarget'
 import { cleanFacts } from '../lib/exposureRules'
@@ -371,12 +372,33 @@ app.get('/networks', authMiddleware, requireAction('scan.view'), async (c) => {
     const crawls = buildCrawls(records)
     // How each network is covered by the agents on it, and its PCs/servers without an agent.
     if (tenantId) {
-      const [routing, unmanaged] = await Promise.all([routeAgents(db, tenantId), unmanagedHostIps(db, tenantId)])
+      let [routing, unmanaged, sensors, [tenant]] = await Promise.all([routeAgents(db, tenantId), unmanagedHostIps(db, tenantId),
+        sensorsOf(db, tenantId), db.select({ on: tenants.discoverySensor, weekly: tenants.weeklyNetworkScan }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)])
+      // Discovery on, and a network with an agent that could do it but no sensor yet (discovery was switched
+      // on while its agents were offline): chosen now, not at the nightly run
+      const unsensed = tenant?.on && routing.some((r) => r.liveness !== 'offline' && r.scanner !== false
+        && agentNetworks(r).nets.some((net) => net.prefix >= 16 && !sensors.some((s) => s.network === net.text)))
+      if (unsensed && await refreshSensors(db, c.env, tenantId)) {
+        [routing, sensors] = await Promise.all([routeAgents(db, tenantId), sensorsOf(db, tenantId)])
+      }
+      const nameOf = (id: string | null) => routing.find((r) => r.agent_id === id)?.name ?? null
+      // Discovery on this network (lib/discoverySensor.ts): its sensor, chosen automatically or by a person,
+      // and the agents on it that could be chosen instead
+      const sensorOf = (subnet: string) => {
+        const s = sensors.find((x) => x.network === subnet)
+        const candidates = routing.filter((r) => agentNetworks(r).nets.some((net) => net.text === subnet))
+          .map((r) => ({ agent_id: r.agent_id, name: r.name, liveness: r.liveness ?? null }))
+        return s ? { agent_id: s.agent_id, name: nameOf(s.agent_id), chosen: s.manual_agent_id === s.agent_id ? 'manual' : 'auto',
+          waiting_manual: s.manual_agent_id && s.manual_agent_id !== s.agent_id ? { agent_id: s.manual_agent_id, name: nameOf(s.manual_agent_id) } : null,
+          candidates } : { agent_id: null, candidates }
+      }
       return c.json({
         networks: networks.map((n) => ({
           ...n, coverage: withLeft(coverageOf(n.subnet, routing), n.agent_ids, n.latest_at, routing),
           unmanaged_hosts: countIn(n.subnet, unmanaged),
+          discovery: tenant?.on ? sensorOf(n.subnet) : null,
         })),
+        discovery: { on: !!tenant?.on, weekly_scan: !!tenant?.weekly },
         crawls, days: NETWORK_DAYS,
       })
     }
@@ -384,6 +406,33 @@ app.get('/networks', authMiddleware, requireAction('scan.view'), async (c) => {
   } catch (err) {
     console.error('scans GET /networks error:', err)
     return c.json({ detail: 'Failed to fetch networks' }, 500)
+  }
+})
+
+// ── PUT /networks/sensor ─── choose a network's discovery sensor, or give it back to automatic ──
+// (lib/discoverySensor.ts). The agent must be one of the tenant's, on that network. Audited.
+app.put('/networks/sensor', authMiddleware, requireAction('agent.roles.assign'),
+  zValidator('json', z.object({ network: z.string().max(18), agent_id: z.string().uuid().nullable() })), async (c) => {
+  try {
+    const user = c.get('user')
+    if (!user.tenantId) return c.json({ detail: 'Choose this in your own tenant' }, 403)
+    const db = getDb(c.env.DATABASE_URL)
+    const { network, agent_id } = c.req.valid('json')
+    const routing = await routeAgents(db, user.tenantId, { ignoreDiscovery: true })
+    if (agent_id) {
+      const a = routing.find((r) => r.agent_id === agent_id)
+      if (!a || !agentNetworks(a).nets.some((n) => n.text === network)) return c.json({ detail: 'That agent is not on this network' }, 400)
+      if (a.scanner === false) return c.json({ detail: 'That agent does not run scans (its Scanner role is off): switch it on first' }, 409)
+    }
+    await chooseSensor(db, c.env, user.tenantId, network, agent_id, user.userId)
+    await db.insert(auditLogs).values({ userId: user.userId, tenantId: user.tenantId, actionType: 'discovery.sensor', targetEntity: network,
+      newState: { agent_id, chosen: agent_id ? 'manual' : 'auto' } })
+    const [s] = (await sensorsOf(db, user.tenantId)).filter((x) => x.network === network)
+    return c.json({ network, agent_id: s?.agent_id ?? null, chosen: s && s.manual_agent_id === s.agent_id ? 'manual' : 'auto' })
+  } catch (err) {
+    if (err instanceof Error && /no discovery sensor/.test(err.message)) return c.json({ detail: err.message }, 404)
+    console.error('scans PUT /networks/sensor error:', err)
+    return c.json({ detail: 'Failed to choose the discovery sensor' }, 500)
   }
 })
 
@@ -698,7 +747,7 @@ app.post('/active', authMiddleware, requireAction('scan.active.run', 'scan.passi
     let agent_id = requestedAgent === 'auto' ? undefined : requestedAgent
     const tenantAgents = effectiveTenantId && (effectiveScanType === 'active' || !agent_id) ? await routeAgents(db, effectiveTenantId) : []
     if (effectiveScanType === 'active') {
-      // Private ranges, or a network the tenant's agents are on, at most a /16 (lib/scanTarget.ts)
+      // Private ranges, or a network the tenant's agents are on, at most a /20 (lib/scanTarget.ts)
       const refusal = scanTargetRefusal(effectiveSubnet, tenantAgents.flatMap((a) => a.networks))
       if (refusal) return c.json({ detail: refusal }, 400)
     }
@@ -850,41 +899,8 @@ app.post('/:scanId/start', async (c) => {
   }
 })
 
-// ── POST /agent-start ── the agent starts an active scan itself ──────────────
-// Used by the agent app's local schedules and its "Scan now" button. Creates the
-// scan record already 'running' (the agent starts at once), in the agent's tenant,
-// so the results ingest exactly like a dashboard-triggered scan.
-const agentStartSchema = z.object({
-  subnet: z.string().refine(
-    (v) => isValidSubnet(v) && Number(v.trim().split('/')[1] ?? 32) >= 16,
-    { message: 'subnet must be an IPv4 address or a CIDR range no larger than /16' },
-  ),
-  trigger: z.enum(['schedule', 'manual']),
-})
-
-app.post('/agent-start', zValidator('json', agentStartSchema, (result, c) => {
-  if (!result.success) return c.json({ detail: result.error.issues[0]?.message ?? 'Invalid request body' }, 400)
-}), async (c) => {
-  try {
-    const authHeader = c.req.header('Authorization')
-    if (!authHeader?.startsWith('Bearer ')) return c.json({ detail: 'Unauthorized' }, 401)
-    const agentId = c.req.header('X-Agent-ID')
-    if (!agentId) return c.json({ detail: 'X-Agent-ID required' }, 400)
-
-    const db = getDb(c.env.DATABASE_URL)
-    const incomingKeyHash = await sha256Hex(authHeader.slice(7))
-    const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
-    if (!agent || incomingKeyHash !== agent.apiKeyHash) return c.json({ detail: 'Invalid credentials' }, 401)
-
-    // Since 2.6 every scan starts from the dashboard (New scan, new-device checks): an agent
-    // before 2.6 asking to start one itself (its "Scan now", its schedules) is told so.
-    console.log(`agent ${agentId} asked to start a scan itself; refused (scans start from the dashboard)`)
-    return c.json({ detail: 'Scans are started from the EagleEye dashboard (New scan), not on this computer.' }, 403)
-  } catch (err) {
-    console.error('scans POST /agent-start error:', err)
-    return c.json({ detail: 'Failed to start scan' }, 500)
-  }
-})
+// (POST /agent-start, the agent starting a scan itself, is gone: every scan starts from the dashboard
+// since 2.6, and no agent build that called it can connect any more.)
 
 // ── POST /ingest ─────────────────────────────────────────────────
 const MAX_INGEST_HOSTS = 4096

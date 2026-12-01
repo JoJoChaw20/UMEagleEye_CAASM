@@ -22,6 +22,8 @@ export interface RouteAgent {
   local_ip: string | null      // its own address (every agent)
   busy: boolean                // an active scan pending or running for it
   last_heartbeat: string | null
+  /** the networks it is the discovery sensor of (lib/discoverySensor.ts): it gets their scans first */
+  sensor_for?: string[]
 }
 
 export interface Cidr { net: number; prefix: number; text: string }
@@ -70,8 +72,10 @@ export interface RouteDecision {
   routed?: { agent_id: string; name: string }[]         // may scan it through a router, if chosen
 }
 
-const byPreference = (x: { a: RouteAgent; prefix: number }, y: { a: RouteAgent; prefix: number }) =>
-  (y.prefix - x.prefix) || (Number(x.a.busy) - Number(y.a.busy))
+// the most specific network, then its discovery sensor, then not busy, then the latest heartbeat
+const isSensor = (o: { a: RouteAgent; net?: Cidr }) => !!o.net && (o.a.sensor_for ?? []).includes(o.net.text)
+const byPreference = (x: { a: RouteAgent; prefix: number; net?: Cidr }, y: { a: RouteAgent; prefix: number; net?: Cidr }) =>
+  (y.prefix - x.prefix) || (Number(isSensor(y)) - Number(isSensor(x))) || (Number(x.a.busy) - Number(y.a.busy))
   || String(y.a.last_heartbeat ?? '').localeCompare(String(x.a.last_heartbeat ?? ''))
 
 /**
@@ -105,6 +109,7 @@ export function chooseAgent(target: string, agents: RouteAgent[], job: 'active' 
     return {
       agent_id: best.a.agent_id, name: best.a.name, on_link: true,
       reason: `${best.a.name} is on ${best.net.text}${best.guessed ? ' (taken from its address: it does not report its networks)' : ''}`
+        + (isSensor(best) ? ' and is its discovery sensor' : '')
         + (best.a.busy ? '; it has a scan queued already' : '')
         + (others > 0 ? `; ${others} other agent${others > 1 ? 's are' : ' is'} on it too` : ''),
     }

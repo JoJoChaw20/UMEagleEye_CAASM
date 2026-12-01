@@ -703,7 +703,14 @@ software roles. Register category not added: step 4a already fills the device ty
 - Optional override with reason; shared port list; v1 removed.
 - v2 vs v3 comparison on staging before release.
 
-**Step 8: Discovery** (small migration: scan schedules; **agent change**, stays 0.1.0)
+**Step 8: Discovery** (small migration: scan schedules; **agent change**, stays 0.1.0; split 1 Dec into 8a server side, 8b
+agent probes and network-agent scanning, 8c identification with confidence. 8a built 1 Dec on staging, migration 0060:
+discovery_sensors table, tenants.discovery_sensor and weekly_network_scan (on for new tenants, off for existing ones, as
+0055), auto-investigate on for new tenants; lib/discoverySensor.ts (server > desktop/VM > unknown > laptop, kept while it
+works, a person's choice kept while away), the role is a policy layer between the agent's override and the tenant
+default (sensor listens, the others do not), scans routed to the sensor first, nightly refresh + weekly scan queued
+(networks up to /20), Change on the Discovery card, Scan Policy switches, agent panel line; one range limit /20 (the
+agent's 4,096); POST /scans/agent-start removed.)
 - Discovery sensor chosen automatically per network (D5), with *Change*; other agents do inventory only.
 - Passive listening on for the sensor; weekly full scan per network; new devices investigated automatically (D8).
 - Network agent can also scan and listen on its own segment, and looks up names of devices from ARP tables.

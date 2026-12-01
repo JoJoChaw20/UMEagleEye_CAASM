@@ -68,7 +68,7 @@ function Coverage({ n, agentName }) {
           Not checking in: {c.offline.map((a) => `${a.name}${a.last_heartbeat ? ` (${ago(a.last_heartbeat)})` : ''}`).join(', ')}
         </span>
       )}
-      {c.duplicate_sensors && (
+      {c.duplicate_sensors && !n.discovery?.agent_id && (
         <span className="text-dark-400" title="Each sensor uploads what it hears; one is enough per network">
           {c.sensors.length} agents listen here: one can stop (Agents page, Sensor role)
         </span>
@@ -82,7 +82,65 @@ function Coverage({ n, agentName }) {
   )
 }
 
-function NetworkCard({ n, agentName, canRunScan, onScan, onHosts, onHistory }) {
+// Discovery on this network (backend lib/discoverySensor.ts): the agent chosen to find the devices that
+// have no agent (it listens and runs the network scans), chosen automatically or by a person, and Change
+function SensorLine({ n, canChoose, onChanged }) {
+  const d = n.discovery
+  const [editing, setEditing] = useState(false)
+  const [error, setError] = useState(null)
+  const [freeing, setFreeing] = useState(false)
+  if (!d) return null
+  // Agents still listening besides the sensor: a setting made for that agent wins over discovery (often
+  // one from before discovery existed). Removing it lets discovery decide; nothing else of it changes.
+  const extra = (n.coverage?.sensors ?? []).filter((s) => s.agent_id !== d.agent_id)
+  const letDecide = async () => {
+    setFreeing(true); setError(null)
+    try {
+      for (const s of extra) await client.patch(`/agents/${s.agent_id}/policy`, { settings: { passive: null } })
+      onChanged?.()
+    } catch (err) { setError(err?.response?.data?.detail || 'Could not change the agent\'s setting') } finally { setFreeing(false) }
+  }
+  const save = async (agentId) => {
+    setError(null)
+    try {
+      await client.put('/scans/networks/sensor', { network: n.subnet, agent_id: agentId || null })
+      setEditing(false); onChanged?.()
+    } catch (err) { setError(err?.response?.data?.detail || 'Could not change the discovery sensor') }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-dark-300">
+      <Radio className="w-3.5 h-3.5 text-accent-cyan" />
+      {d.agent_id
+        ? <span>Discovery on this network: done by <b className="text-dark-100">{d.name}</b> ({d.chosen === 'manual' ? 'chosen by a person' : 'chosen automatically'})
+            {d.waiting_manual && <span className="text-dark-400">; {d.waiting_manual.name} was chosen but is offline or away</span>}</span>
+        : <span className="text-amber-400">No agent here can do discovery now (none online with its Scanner role on)</span>}
+      {canChoose && d.candidates?.length > 0 && !editing && (
+        <button type="button" onClick={() => setEditing(true)} className="text-eagle-400 hover:underline">Change</button>
+      )}
+      {editing && (
+        <select autoFocus defaultValue={d.chosen === 'manual' ? d.agent_id : ''} onChange={(e) => save(e.target.value)}
+          onBlur={() => setEditing(false)} className="input-field py-0.5 text-xs w-56" aria-label="Discovery sensor">
+          <option value="">Automatic (UMEagleEye chooses)</option>
+          {d.candidates.map((c) => <option key={c.agent_id} value={c.agent_id}>{c.name}{c.liveness === 'offline' ? ' (offline)' : ''}</option>)}
+        </select>
+      )}
+      {d.agent_id && extra.length > 0 && (
+        <span className="basis-full text-dark-400">
+          {extra.map((s) => s.name).join(', ')} also {extra.length === 1 ? 'listens' : 'listen'} here, because of a setting made for
+          {extra.length === 1 ? ' that agent' : ' those agents'} on the Agents page. One listener is enough.
+          {canChoose && (
+            <button type="button" onClick={letDecide} disabled={freeing} className="ml-1.5 text-eagle-400 hover:underline disabled:opacity-50">
+              {freeing ? 'Saving…' : 'Let discovery decide'}
+            </button>
+          )}
+        </span>
+      )}
+      {error && <span className="text-red-400">{error}</span>}
+    </div>
+  )
+}
+
+function NetworkCard({ n, agentName, canRunScan, canChooseSensor, onSensorChanged, onScan, onHosts, onHistory }) {
   // Listening now: heard lately AND a listening agent is checking in on time (its last upload can
   // be minutes old while the agent itself has stopped)
   const heardLately = n.last_heard_at && (Date.now() - new Date(n.last_heard_at).getTime()) < QUIET_MINUTES * 60000
@@ -112,6 +170,7 @@ function NetworkCard({ n, agentName, canRunScan, onScan, onHosts, onHistory }) {
       </div>
 
       <Coverage n={n} agentName={agentName} />
+      <SensorLine n={n} canChoose={canChooseSensor} onChanged={onSensorChanged} />
 
       <dl className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
         <div className="bg-dark-800/60 rounded-lg p-2.5">
@@ -372,6 +431,7 @@ export default function DiscoveryPage() {
             </p>
             {ownNetworks.map((n) => (
               <NetworkCard key={n.subnet} n={n} agentName={agentName} canRunScan={canRunScan}
+                canChooseSensor={can('agent.roles.assign')} onSensorChanged={loadNetworks}
                 onScan={() => setNewScan({ subnet: n.subnet, agentId: 'auto' })}
                 onHosts={() => setHostsOf({ scanId: n.last_heard_scan_id, agentName: agentName(n.latest_agent_id) })}
                 onHistory={() => showHistory(n.subnet)} />
