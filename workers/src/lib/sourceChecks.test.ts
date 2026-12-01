@@ -50,6 +50,32 @@ test('closed as false positive: quiet for the same record and status, raised aga
   assert.equal(planRetiredAlert([rec({ status: 'retired' })], daysAgo(1), NOW, null, { ...closed, status: 'resolved' }).kind, 'open')
 })
 
+test('marked retired by a person: an alert only once it is seen after the marking', () => {
+  const marked = (at: Date, lifecycle = 'retired') => ({ lifecycle, lifecycleAt: at, assetTag: 'UM-0042', owner: 'Aina' })
+  // retired yesterday, last seen two days ago: nothing (it was in use then)
+  assert.equal(planRetiredAlert([], daysAgo(2), NOW, null, null, marked(daysAgo(1))).kind, 'none')
+  // retired three days ago, seen yesterday: open, named as the Inventory's, not a tool's
+  const plan = planRetiredAlert([], daysAgo(1), NOW, null, null, marked(daysAgo(3), 'lost'))
+  assert.equal(plan.kind, 'open')
+  if (plan.kind !== 'open') return
+  assert.equal(plan.details.source, 'inventory')
+  assert.equal(plan.details.tool, null)
+  assert.equal(plan.details.status_label, 'Lost or stolen')
+  assert.equal(plan.details.asset_tag, 'UM-0042')
+  // seen after the marking but 10 days ago: too old
+  assert.equal(planRetiredAlert([], daysAgo(10), NOW, null, null, marked(daysAgo(20))).kind, 'none')
+  // in stock is in service: nothing; back in service resolves an open one
+  assert.equal(planRetiredAlert([], daysAgo(1), NOW, null, null, marked(daysAgo(3), 'in_stock')).kind, 'none')
+  assert.equal(planRetiredAlert([], daysAgo(1), NOW, { eventId: 'e1' }, null, marked(daysAgo(3), 'in_use')).kind, 'resolve')
+  // a register's record wins (it names the tool and the record)
+  const both = planRetiredAlert([rec({ status: 'retired' })], daysAgo(1), NOW, null, null, marked(daysAgo(3)))
+  assert.equal(both.kind === 'open' && both.details.source, 'register')
+  // accepted risk: quiet for that marking, raised again when it is marked anew
+  const closed = { status: 'accepted_risk', details: { source: 'inventory', status: 'retired', marked_at: daysAgo(3).toISOString() } }
+  assert.equal(planRetiredAlert([], daysAgo(1), NOW, null, closed, marked(daysAgo(3))).kind, 'suppressed')
+  assert.equal(planRetiredAlert([], daysAgo(1), NOW, null, closed, marked(daysAgo(2))).kind, 'open')
+})
+
 test('confirmed share, rounded down to one decimal', () => {
   assert.equal(confirmedPercent(5, 12), 41.6)
   assert.equal(confirmedPercent(0, 0), null)

@@ -89,14 +89,14 @@ const ROWS: FrameworkRow[] = [
     ref: 'App 12 §8.1.8',
     title: 'Retired assets really retired',
     asks: 'Review the inventory when assets are decommissioned, including their ownership and status.',
-    rule: 'Needs attention when the asset register lists a device as retired, lost or stolen and it was seen in the last 7 days. Partial without a connected register.',
-    link: '/inventory?source_check=retired_active',
-    evaluate: (m) => m.sources.tools
+    rule: 'Needs attention when a device marked retired, lost or disposed (in the asset register, or in the Inventory and seen after that) was seen in the last 7 days. Otherwise partial without a connected register.',
+    link: '/inventory?scope=any&finding=retired_active',
+    evaluate: (m) => m.sources.retired_active || m.sources.tools
       ? {
           status: m.sources.retired_active ? 'attention' : 'ok',
-          figure: `${plural(m.sources.retired_active, 'device')} listed as retired or lost but still active`,
+          figure: `${plural(m.sources.retired_active, 'device')} marked retired, lost or disposed but still active`,
         }
-      : { status: 'partial', figure: 'No asset register connected', detail: 'Connect Snipe-IT (Integrations) to check retired and lost devices against what is on the network' },
+      : { status: 'partial', figure: 'No asset register connected', detail: 'Mark devices you retire in the Inventory (Status), or connect Snipe-IT or your asset spreadsheet (Integrations), to check them against what is on the network' },
   },
   {
     id: 'baseline',

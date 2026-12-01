@@ -81,6 +81,8 @@ test('Partial where UMEagleEye lacks the evidence, never ok', () => {
   m.sbom = { computers: 0, current: 0 }
   m.networks = { active: 0, mapped_by_network_agent: 0, not_assessed: [] }
   assert.equal(rowOf(m, 'disposal').status, 'partial')
+  // a device a person marked retired, seen since: attention even without a register
+  assert.equal(rowOf({ ...m, sources: { ...m.sources, retired_active: 1 } }, 'disposal').status, 'attention')
   assert.equal(rowOf(m, 'baseline').status, 'partial')
   assert.equal(rowOf(m, 'endpoint_monitoring').status, 'partial')
   assert.match(rowOf(m, 'endpoint_monitoring').detail!, /on for 3 of 5 computer agents/)

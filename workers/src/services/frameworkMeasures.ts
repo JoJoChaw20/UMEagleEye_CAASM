@@ -51,7 +51,7 @@ async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefin
   const since = new Date(now.getTime() - ASSESSMENT_DAYS * DAY)
 
   const [
-    [assetRow], [alertRow], fix, baseline, target, sources, sbomRows, records, hostAgents, lastIngest, monthlyAt,
+    [assetRow], [alertRow], fix, baseline, target, sources, sbomRows, records, hostAgents, lastIngest, monthlyAt, [retiredRow],
   ] = await Promise.all([
     db.select({
       total: sql<number>`count(*)::int`,
@@ -107,6 +107,7 @@ async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefin
       .from(agents).where(and(eq(agents.kind, 'host'), isNull(agents.retiredAt), tenantId ? eq(agents.tenantId, tenantId) : undefined)),
     kv ? kv.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null) : Promise.resolve(null),
     kv ? lastMonthlyReport(kv, tenantId) : Promise.resolve(null),
+    db.select({ n: sql<number>`count(*)::int` }).from(assets).where(and(inTenant, sourceCheckSql('retired_active'))),
   ])
 
   const sbomStates = (sbomRows.rows as { generated_at: string | null; job_status: string | null; job_started_at: string | null }[])
@@ -137,7 +138,8 @@ async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefin
       listed_only: sources.listed_only.total,
       not_seen: sources.checks.not_seen,
       not_in_register: sources.checks.not_in_register,
-      retired_active: sources.checks.retired_active,
+      // the Retired but active finding: a register's record, or the asset's own status (no register needed)
+      retired_active: retiredRow?.n ?? 0,
     },
     new_devices_open: alertRow?.newDevices ?? 0,
     baseline: {
@@ -184,7 +186,8 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
       ports: sql<unknown>`${assets.osInfo}->'ports'`, personalData: assets.personalData,
       internetFacing: assets.isInternetFacing, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt,
       baselinePercent: assets.securityBaselinePercent,
-      retiredActive: tools ? sql<boolean>`(${sourceCheckSql('retired_active')})` : sql<boolean>`false`,
+      // marked retired by a person counts without a register too
+      retiredActive: sql<boolean>`(${sourceCheckSql('retired_active')})`,
       // only the USB storage facts of the agent's inventory, not the whole document
       hasInventory: sql<boolean>`${assets.endpointInventory} is not null`,
       removable: sql<unknown>`${assets.endpointInventory}->'baseline'->'removable_media'`,

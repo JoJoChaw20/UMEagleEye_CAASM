@@ -638,7 +638,14 @@ assets retired by hand moves to 4c with the coverage findings. 4b built 1 Dec on
 is a connector of kind 'spreadsheet' whose records arrive by upload (lib/spreadsheet.ts, routes/spreadsheets.ts,
 action asset.import); preview then apply; a new version shows new, changed and gone rows; rows may also match the one
 device holding their IP; a record keeps the asset it is linked to when its keys match nothing (no duplicate every
-sync); the old POST /assets/import is kept but no longer used by the page.)
+sync); the old POST /assets/import is kept but no longer used by the page. 4c built 1 Dec on staging, no
+migration: coverage findings as one list (lib/coverageFindings.ts, services/coverageFindings.ts, GET
+/assets/findings, Inventory ?finding=) on the Inventory bar, the dashboard card (replacing the gaps card and the
+Inventory check card), the reports' coverage section and the Weekly Summary (the same report story); Retired but
+active also for assets marked retired, lost or disposed in UMEagleEye, only when seen after the marking (nightly for
+every tenant, on a status change, after a register sync); the RMiT disposal row counts it without a register; bulk
+edit of owner, location, department and status (POST /assets/bulk). Not changed: the Frameworks page's own agent
+and owner measures (any scope, documented in lib/frameworks/measures.ts), and the older ?gap= links.)
 - Connector registry (`lib/integrations/registry.ts`); one queue message per connection sync; re-match when an agent
   registers or assets merge.
 - D1: devices from registers, MDM and cloud become assets in My Assets ("Listed, not seen yet", not scored until

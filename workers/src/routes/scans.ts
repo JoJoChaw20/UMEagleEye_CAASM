@@ -16,6 +16,7 @@ import { addressesToEnd, classifyMac, prefetchIdentity, resolveAssetIdentity, sa
 import { chunkPlan, observedBy, planIngest, resolveIngestDeviceType, type IngestOp, type PlanHost } from '../lib/ingest-plan'
 import { buildBaseline, runDriftAudit } from '../services/drift'
 import { reopenReturnedNewDevices, runAlertHygiene } from '../services/alertHygiene'
+import { syncRetiredAlerts } from '../services/sourceChecks'
 import { isIPv4, resolveInternetFacing } from '../lib/exposure'
 import { inferDeviceType, isNetworkBySnmp, type NmapPort } from '../lib/deviceClassify'
 import { PASSIVE_FOLD_MINUTES, mergePassiveHosts, resolveHostAssets, type HostAssetCandidate } from '../lib/scanLog'
@@ -200,6 +201,8 @@ app.post('/drift-audit', authMiddleware, requireAction('scan.drift.run'), async 
     // Also what the nightly job closes (CVE alerts without an SBOM, reviewed/stale new devices),
     // so staging, which has no cron, can be checked by hand.
     const closed = await runAlertHygiene(db, { tenantId })
+    // and the nightly Retired but active run (a device marked retired and seen since)
+    if (tenantId) await syncRetiredAlerts(db, tenantId)
     return c.json({
       message: 'Drift audit complete', drift_events_generated: count,
       cve_alerts_closed: closed.cve, new_device_alerts_closed: closed.newDevices,

@@ -26,7 +26,7 @@ const SOURCE = {
   config_change: { from: 'The drift audit (every 6 hours and after scans): against the device\'s baseline', work: 'Review: 15 min' },
   version_downgrade: { from: 'The drift audit', work: 'Review: 15 min' },
   new_device: { from: 'Scans and passive listening: a device seen for the first time', work: 'Review: 15 min' },
-  retired_active: { from: 'Integrations: a connected asset register (Snipe-IT) lists the device as retired, disposed of, lost or stolen, and scans or its agent saw it in the last 7 days', work: 'Review: 15 min' },
+  retired_active: { from: 'A connected asset register (Snipe-IT or your spreadsheet) lists the device as retired, disposed of, lost or stolen, or a person marked it so in the Inventory, and scans or its agent saw it in the last 7 days (after the marking)', work: 'Review: 15 min' },
 }
 
 const day = (h) => (h == null ? '—' : hoursText(h))

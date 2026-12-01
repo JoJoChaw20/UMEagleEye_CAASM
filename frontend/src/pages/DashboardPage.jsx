@@ -11,7 +11,6 @@ import AssetVisibility from '../components/dashboard/AssetVisibility'
 import ExposureAndChanges from '../components/dashboard/ExposureAndChanges'
 import RemediationAndTrend from '../components/dashboard/RemediationAndTrend'
 import MycertCard from '../components/dashboard/MycertCard'
-import InventoryCheckCard from '../components/dashboard/InventoryCheckCard'
 import { buildPriorityActions, dashboardHref } from '../components/dashboard/dashboardUtils'
 
 export default function DashboardPage() {
@@ -113,7 +112,6 @@ export default function DashboardPage() {
       {can('cti.view') && <MycertCard tenantId={tenantFilter} />}
       <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface} recentChanges={recentChanges} changesLoading={loading} changesError={errors.changes} showChanges={canAlerts} tenantId={tenantFilter} />
       <AssetVisibility summary={summary} loading={loading} onInventory={openInventory} onAgents={openAgents} tenantId={tenantFilter} />
-      {can('asset.view') && <InventoryCheckCard tenantId={tenantFilter} />}
       <RemediationAndTrend remediation={summary?.remediation} fixTime={summary?.fix_time} posture={posture} history={history} loading={loading} onManage={openAdvisories} tenantId={tenantFilter} />
       <p className="text-right text-[11px] text-dark-500">Windows: new assets 7 days · security changes 24 hours · posture trend 30 days</p>
     </div>

@@ -89,8 +89,8 @@ const TYPE_GROUPS_TEXT = [
   } },
   { label: ['Devices', 'Peranti'], types: {
     new_device:         ['A device seen for the first time', 'Peranti yang dilihat buat kali pertama'],
-    retired_active:     ['A device a connected asset register lists as retired, disposed of, lost or stolen, still seen on the network',
-                         'Peranti yang disenaraikan oleh daftar aset yang disambungkan sebagai dilupuskan, hilang atau dicuri, tetapi masih dilihat dalam rangkaian'],
+    retired_active:     ['A device marked retired, disposed of, lost or stolen (in a connected asset register, or in the Inventory) still seen on the network',
+                         'Peranti yang ditandakan dilupuskan, hilang atau dicuri (dalam daftar aset yang disambungkan, atau dalam Inventori) tetapi masih dilihat dalam rangkaian'],
   } },
 ]
 export const TYPE_GROUPS = TYPE_GROUPS_TEXT.map((g) => ({
@@ -170,7 +170,7 @@ export function renderDetail(e) {
   if (e.event_type === 'exposure') return exposureSummary(d)
   if (e.event_type === 'vulnerable_service') return vulnerableServiceSummary(d)
   if (e.event_type === 'security_baseline') return baselineSummary(d)
-  if (e.event_type === 'retired_active') return `${d.tool ?? 'Register'}: ${d.status_label ?? d.status ?? 'retired'}${d.asset_tag ? ` (${d.asset_tag})` : ''}`
+  if (e.event_type === 'retired_active') return `${d.source === 'inventory' ? 'Marked in the Inventory' : d.tool ?? 'Register'}: ${d.status_label ?? d.status ?? 'retired'}${d.asset_tag ? ` (${d.asset_tag})` : ''}`
   return d.changed_attribute ?? '—'
 }
 
@@ -492,6 +492,15 @@ function basePlaybook(e) {
     }
     case 'retired_active': {
       const lost = d.status === 'lost'
+      // marked in the Inventory by a person (no register record): the status is set back there
+      if (d.source === 'inventory') {
+        const st = (d.status_label ?? d.status ?? 'retired').toLowerCase()
+        return { urgency: lost ? '≤72h' : 'Patch cycle', text: lost
+          ? tr(`This device is marked ${st} in the Inventory, yet it was seen on your network after that. Find it (its address and switch port are on the asset page), confirm who has it, and if it should not be there, take it off the network and reset its passwords and keys. If it was found, set its status back to In use on the asset page; the alert closes then.`,
+            `Peranti ini ditandakan hilang atau dicuri dalam Inventori, tetapi ia dilihat dalam rangkaian anda selepas itu. Cari peranti itu (alamat dan port suisnya ada di halaman aset), sahkan siapa yang memegangnya, dan jika ia tidak sepatutnya berada di situ, keluarkannya daripada rangkaian dan tetapkan semula kata laluan serta kuncinya. Jika ia telah ditemui, kembalikan statusnya kepada Sedang digunakan di halaman aset; amaran ini ditutup ketika itu.`)
+          : tr(`This device is marked ${st} in the Inventory, yet it was seen on your network after that. Either it was put back into use (set its status back on the asset page, and the alert closes) or it should have been wiped and disposed of: take it off the network and dispose of it properly.`,
+            `Peranti ini ditandakan dilupuskan dalam Inventori, tetapi ia dilihat dalam rangkaian anda selepas itu. Sama ada ia telah digunakan semula (kembalikan statusnya di halaman aset, dan amaran ini ditutup) atau ia sepatutnya telah dipadam dan dilupuskan: keluarkannya daripada rangkaian dan lupuskannya dengan betul.`) }
+      }
       const tool = d.tool ?? tr('The asset register', 'Daftar aset')
       const reg = d.tool ?? tr('the register', 'daftar itu')
       return { urgency: lost ? '≤72h' : 'Patch cycle', text: lost

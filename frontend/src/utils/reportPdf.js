@@ -302,6 +302,19 @@ export function buildPdf(data, reportType, lang = data?.language ?? 'en') {
   ], 15)
   paragraph(t.coverageNote, 8, C.muted)
   y += 2
+  // Coverage findings (workers services/coverageFindings.ts): the dashboard's and the Inventory's counts
+  if (cv.findings) {
+    font(8.5, 'bold', C.ink); ensure(20); doc.text(safe(t.findingsHeading), M, y); y += 4
+    if (cv.confirmed?.total) paragraph(t.confirmedLine(cv.confirmed.percent ?? 0, cv.confirmed.count, cv.confirmed.total), 8.5, C.body)
+    const rows = Object.entries(t.findings)
+      .filter(([k]) => (cv.findings[k] ?? 0) > 0 && (k !== 'not_in_register' || cv.register_connected))
+      .map(([k, [label, definition]]) => ({ k, label, definition, n: cv.findings[k] }))
+    table([
+      { label: '#', w: 14, align: 'right', get: r => String(r.n), bold: true, color: r => (r.k === 'retired_active' ? C.red : C.amber) },
+      { label: t.findingsHeading, w: 44, get: r => r.label, bold: true, color: () => C.ink },
+      { label: '', w: CW - 58, get: r => r.definition },
+    ], rows, { empty: t.noFindings })
+  }
   // Security baseline (workers/src/services/securityBaseline.ts): checks aligned with BNM RMiT, settings from CIS
   const sb = data.security_baseline
   if (sb && sb.computers > 0) {

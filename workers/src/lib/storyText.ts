@@ -5,6 +5,8 @@ import type { Lang } from './language'
 
 const s = (n: number) => (n === 1 ? '' : 's')
 const SEV_MS: Record<string, string> = { critical: 'kritikal', high: 'tinggi', medium: 'sederhana', low: 'rendah' }
+// the asset statuses' labels (lib/sourceChecks.ts STATUS_LABEL) in Malay
+const MS_STATUS: Record<string, string> = { Retired: 'dilupuskan', 'Lost or stolen': 'hilang atau dicuri', Disposed: 'dibuang' }
 
 export interface StoryText {
   unknownAsset: string
@@ -21,6 +23,8 @@ export interface StoryText {
   windowsUpdates: (kb: string | null) => string
   baseline: (failed: unknown, percent: unknown, target: unknown) => string
   retiredActive: (tool: string, status: string) => string
+  /** marked retired, lost or disposed in the Inventory (no register) */
+  retiredMarked: (status: string) => string
   downgrade: (attr: string, from?: unknown, to?: unknown) => string
   configChange: (attr?: unknown) => string
   review: (type: string) => string
@@ -51,6 +55,7 @@ const EN: StoryText = {
   windowsUpdates: (kb) => `Install the missing Windows updates${kb ? ` (latest ${kb})` : ''}`,
   baseline: (failed, percent, target) => `Fix the ${failed ?? '?'} failed security-baseline checks (${percent ?? '?'}% against a ${target ?? '?'}% target)`,
   retiredActive: (tool, status) => `Find out why a device ${tool} lists as ${status} is still on the network, then update the register or remove the device`,
+  retiredMarked: (status) => `Find out why a device marked ${status.toLowerCase()} in the Inventory is still on the network, then set its status back or remove the device`,
   downgrade: (attr, from, to) => `Check the downgrade of ${attr}${from ? ` from ${from} to ${to}` : ''}`,
   configChange: (attr) => `Review the configuration change${attr ? ` (${attr})` : ''}`,
   review: (type) => `Review the ${type.replace(/_/g, ' ')} alert`,
@@ -84,6 +89,7 @@ const MS: StoryText = {
   windowsUpdates: (kb) => `Pasang kemas kini Windows yang tertinggal${kb ? ` (terkini ${kb})` : ''}`,
   baseline: (failed, percent, target) => `Betulkan ${failed ?? '?'} semakan garis dasar keselamatan yang gagal (${percent ?? '?'}% berbanding sasaran ${target ?? '?'}%)`,
   retiredActive: (tool, status) => `Ketahui sebab peranti yang disenaraikan oleh ${tool} sebagai ${status} masih berada dalam rangkaian, kemudian kemas kini daftar atau keluarkan peranti itu`,
+  retiredMarked: (status) => `Ketahui sebab peranti yang ditandakan ${MS_STATUS[status] ?? status.toLowerCase()} dalam Inventori masih berada dalam rangkaian, kemudian kembalikan statusnya atau keluarkan peranti itu`,
   downgrade: (attr, from, to) => `Semak penurunan versi ${attr}${from ? ` daripada ${from} kepada ${to}` : ''}`,
   configChange: (attr) => `Semak perubahan konfigurasi${attr ? ` (${attr})` : ''}`,
   review: (type) => `Semak amaran ${type.replace(/_/g, ' ')}`,

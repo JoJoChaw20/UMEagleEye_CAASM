@@ -9,7 +9,7 @@ import { assets, events, integrations, sourceRecords } from '../db/schema'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
 import {
-  COMPUTER_TYPES, NOT_SEEN_DAYS, REGISTER_DEVICE_TYPES, REGISTER_KINDS, RETIRED_STATUSES, SEEN_RECENT_DAYS,
+  COMPUTER_TYPES, NOT_SEEN_DAYS, OUT_OF_SERVICE_STATUSES, REGISTER_DEVICE_TYPES, REGISTER_KINDS, RETIRED_STATUSES, SEEN_RECENT_DAYS,
   confirmedPercent, lastSeenOf, planRetiredAlert, type LinkedRecord, type SourceCheck,
 } from '../lib/sourceChecks'
 
@@ -24,11 +24,16 @@ export function sourceCheckSql(check: SourceCheck): SQL {
     // seen by UMEagleEye AND listed by a tool (an asset a record only added is not confirmed yet)
     case 'confirmed':
       return sql`${RECORD()} AND ${LAST_SEEN} IS NOT NULL`
+    // a tool lists it retired / lost, or the asset is marked out of service and was seen after the marking
+    // (lib/sourceChecks.ts planRetiredAlert); not limited to assets in service: it is about the others
     case 'retired_active':
-      return sql`${RECORD(` AND sr.data->>'status' IN (${RETIRED_STATUSES.map((s) => `'${s}'`).join(', ')})`)}
+      return sql`(${RECORD(` AND sr.data->>'status' IN (${RETIRED_STATUSES.map((s) => `'${s}'`).join(', ')})`)}
+          OR ("assets"."lifecycle" IN (${list(OUT_OF_SERVICE_STATUSES)})
+              AND ${LAST_SEEN} > COALESCE("assets"."lifecycle_at", '-infinity'::timestamptz)))
         AND ${LAST_SEEN} >= now() - make_interval(days => ${SEEN_RECENT_DAYS})`
+    // seen by a sensor (an asset only a person typed in is not shadow IT)
     case 'not_in_register':
-      return sql`"assets"."device_type" IN (${list(REGISTER_DEVICE_TYPES)}) AND NOT ${RECORD()}
+      return sql`"assets"."device_type" IN (${list(REGISTER_DEVICE_TYPES)}) AND ${LAST_SEEN} IS NOT NULL AND NOT ${RECORD()}
         AND EXISTS (SELECT 1 FROM integrations i WHERE i.tenant_id = "assets"."tenant_id" AND i.enabled AND i.last_sync_ok
                     AND i.kind IN (${list(REGISTER_KINDS)}))`
     case 'no_agent':
@@ -183,19 +188,30 @@ export async function listedOnly(db: DB, tenantId: string | undefined, opts: {
 
 export interface RetiredAlertCounts { opened: number; updated: number; resolved: number; suppressed: number }
 
-/** Open, update or resolve the Retired but active alerts of a tenant (after each sync, and nightly with it). */
+/** Open, update or resolve the Retired but active alerts of a tenant: after each sync, nightly for every
+ *  tenant, and when a person changes an asset's status. */
 export async function syncRetiredAlerts(db: DB, tenantId: string, now = new Date()): Promise<RetiredAlertCounts> {
   const counts: RetiredAlertCounts = { opened: 0, updated: 0, resolved: 0, suppressed: 0 }
-  // Devices a tool lists as retired / lost, and devices with an alert of this kind (open or closed)
-  const flagged = await db.selectDistinct({ assetId: sourceRecords.assetId }).from(sourceRecords)
-    .where(and(eq(sourceRecords.tenantId, tenantId), isNull(sourceRecords.removedAt),
-      sql`${sourceRecords.assetId} IS NOT NULL AND ${sourceRecords.data}->>'status' IN (${list(RETIRED_STATUSES)})`))
-  const alerted = await db.selectDistinct({ assetId: events.assetId }).from(events).innerJoin(assets, eq(assets.assetId, events.assetId))
-    .where(and(eq(events.eventType, 'retired_active'), eq(assets.tenantId, tenantId), inArray(events.status, OPEN_STATUSES)))
-  const ids = [...new Set([...flagged.map((r) => r.assetId!), ...alerted.map((r) => r.assetId)])]
+  // Devices a tool lists as retired / lost, devices marked out of service and seen since, and devices with
+  // an open alert of this kind
+  const [flagged, marked, alerted] = await Promise.all([
+    db.selectDistinct({ assetId: sourceRecords.assetId }).from(sourceRecords)
+      .where(and(eq(sourceRecords.tenantId, tenantId), isNull(sourceRecords.removedAt),
+        sql`${sourceRecords.assetId} IS NOT NULL AND ${sourceRecords.data}->>'status' IN (${list(RETIRED_STATUSES)})`)),
+    db.select({ assetId: assets.assetId }).from(assets)
+      .where(and(eq(assets.tenantId, tenantId), sql`${assets.lifecycle} IN (${list(OUT_OF_SERVICE_STATUSES)})
+        AND ${LAST_SEEN} > COALESCE(${assets.lifecycleAt}, '-infinity'::timestamptz)
+        AND ${LAST_SEEN} >= now() - make_interval(days => ${SEEN_RECENT_DAYS})`)),
+    db.selectDistinct({ assetId: events.assetId }).from(events).innerJoin(assets, eq(assets.assetId, events.assetId))
+      .where(and(eq(events.eventType, 'retired_active'), eq(assets.tenantId, tenantId), inArray(events.status, OPEN_STATUSES))),
+  ])
+  const ids = [...new Set([...flagged.map((r) => r.assetId!), ...marked.map((r) => r.assetId), ...alerted.map((r) => r.assetId)])]
   if (!ids.length) return counts
   const [seenRows, linked, alerts] = await Promise.all([
-    db.select({ assetId: assets.assetId, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt }).from(assets).where(inArray(assets.assetId, ids)),
+    db.select({
+      assetId: assets.assetId, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt,
+      lifecycle: assets.lifecycle, lifecycleAt: assets.lifecycleAt, assetTag: assets.assetTag, owner: assets.owner,
+    }).from(assets).where(inArray(assets.assetId, ids)),
     linkedRecords(db, ids),
     db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details }).from(events)
       .where(and(eq(events.eventType, 'retired_active'), inArray(events.assetId, ids))).orderBy(desc(events.updatedAt)),
@@ -204,7 +220,8 @@ export async function syncRetiredAlerts(db: DB, tenantId: string, now = new Date
   for (const row of seenRows) {
     const mine = alerts.filter((a) => a.assetId === row.assetId)
     const open = mine.find((a) => OPEN_STATUSES.includes(a.status)) ?? null
-    const plan = planRetiredAlert(linked.get(row.assetId) ?? [], lastSeenOf(row.lastScanned, row.inventoryAt), now, open, open ? null : mine[0] ?? null)
+    const plan = planRetiredAlert(linked.get(row.assetId) ?? [], lastSeenOf(row.lastScanned, row.inventoryAt), now, open, open ? null : mine[0] ?? null,
+      { lifecycle: row.lifecycle, lifecycleAt: row.lifecycleAt, assetTag: row.assetTag, owner: row.owner })
     if (plan.kind === 'open') {
       stmts.push(db.insert(events).values({ assetId: row.assetId, eventType: 'retired_active', severity: 'high', details: plan.details, firstSeen: now, lastSeen: now }))
       counts.opened++

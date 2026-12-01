@@ -338,6 +338,96 @@ export function EditAssetModal({ asset, onClose, onSave }) {
   )
 }
 
+// ── Bulk edit (the Inventory's selection) ─────────────────────────
+// One field, one value, for every selected asset (backend POST /assets/bulk): a person's value, which no
+// sensor or tool overwrites. An empty text clears the field.
+const BULK_FIELDS = {
+  owner: { label: 'Owner', placeholder: 'IT Dept / aina@company.com' },
+  location: { label: 'Location', placeholder: 'Level 3, Kuala Lumpur office' },
+  department: { label: 'Department', placeholder: 'Finance' },
+  lifecycle: { label: 'Status' },
+}
+
+export function BulkEditModal({ assets, onClose, onSaved }) {
+  const [field, setField] = useState('owner')
+  const [value, setValue] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const n = assets.length
+  const isStatus = field === 'lifecycle'
+  const status = isStatus ? (value || 'in_use') : null
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const submit = async (e) => {
+    e.preventDefault()
+    setSaving(true); setError(null)
+    try {
+      const res = await client.post('/assets/bulk', { asset_ids: assets.map((a) => a.assetId), [field]: isStatus ? status : value })
+      onSaved(res.data, BULK_FIELDS[field].label)
+      onClose()
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.response?.data?.error?.issues?.[0]?.message || 'Failed to update the assets')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-dark-950/70 p-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="bulk-edit-title" className="glass-card w-full max-w-md p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 id="bulk-edit-title" className="text-lg font-semibold text-dark-50">Edit {n} {n === 1 ? 'asset' : 'assets'}</h2>
+            <p className="text-xs text-dark-400 mt-0.5 line-clamp-2">{assets.slice(0, 4).map((a) => a.hostname || a.ipAddress || 'unnamed').join(', ')}{n > 4 ? ` and ${n - 4} more` : ''}</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="text-dark-400 hover:text-dark-100 transition-colors"><X className="w-5 h-5" /></button>
+        </div>
+        {error && <p className="text-red-400 text-sm bg-red-500/10 border border-red-500/30 rounded-lg p-3">{error}</p>}
+        <form onSubmit={submit} className="space-y-3">
+          <div>
+            <label htmlFor="bulk-field" className="block text-xs text-dark-400 mb-1">Set</label>
+            <select id="bulk-field" value={field} onChange={(e) => { setField(e.target.value); setValue('') }} className="input-field w-full text-sm">
+              {Object.entries(BULK_FIELDS).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="bulk-value" className="block text-xs text-dark-400 mb-1">To</label>
+            {isStatus ? (
+              <select id="bulk-value" value={status} onChange={(e) => setValue(e.target.value)} className="input-field w-full text-sm">
+                {Object.entries(LIFECYCLE_META).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
+              </select>
+            ) : (
+              <input id="bulk-value" type="text" value={value} onChange={(e) => setValue(e.target.value)} placeholder={BULK_FIELDS[field].placeholder}
+                maxLength={field === 'owner' ? 255 : 128} className="input-field w-full text-sm" autoFocus />
+            )}
+            <p className="mt-1 text-[11px] text-dark-300">
+              {isStatus
+                ? (LIFECYCLE_META[status]?.inService
+                  ? 'Replaces the status of every selected asset.'
+                  : 'They leave the counts and scores, and their open alerts close. Any of them seen on the network after now raises Retired but active.')
+                : value.trim()
+                  ? `Replaces the ${BULK_FIELDS[field].label.toLowerCase()} of every selected asset. No scan, agent or connected tool will overwrite it.`
+                  : `Left empty: clears the ${BULK_FIELDS[field].label.toLowerCase()} of every selected asset.`}
+            </p>
+          </div>
+          <div className="flex gap-3 pt-1">
+            <button type="button" onClick={onClose} className="btn-secondary flex-1 text-sm">Cancel</button>
+            <button type="submit" disabled={saving} className="btn-primary flex-1 text-sm flex items-center justify-center gap-2">
+              {saving ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Save className="w-4 h-4" />}
+              Apply to {n}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
 // ── Spreadsheet import (decision D2) ──────────────────────────────
 // The organisation's own list, kept as a spreadsheet source (workers/src/routes/spreadsheets.ts): the
 // first upload adds its devices or matches the ones UMEagleEye knows; a later version of the same file is

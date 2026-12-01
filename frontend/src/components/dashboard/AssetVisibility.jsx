@@ -1,8 +1,12 @@
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, ArrowUpRight, CircleCheck } from 'lucide-react'
 import SectionHeader from '../ui/SectionHeader'
 import PanelHeading from '../ui/PanelHeading'
 import BaselineCard from './BaselineCard'
+import client from '../../api/client'
+import { dashboardHref } from './dashboardUtils'
+import { FINDING_KEYS, FINDING_META, findingHref } from '../assets/findingsMeta'
 
 const TYPE_META = {
   workstation: { label: 'Workstations', color: 'bg-series-1' },
@@ -31,16 +35,29 @@ export default function AssetVisibility({ summary, loading, onInventory, onAgent
   const hygiene = summary?.hygiene
   const coverage = summary?.coverage
   const collection = summary?.collection
-  const unknown = Number(mix?.unknown ?? 0)
-  const gaps = [
-    { label: 'Assets without an owner', definition: 'Known assets with no assigned owner', count: summary?.overview?.assets_without_owner, onClick: () => navigate('/inventory?gap=owner') },
-    { label: 'Eligible computers without an agent', definition: `${fmt(coverage?.agent_capable)} servers and workstations eligible`, count: coverage?.no_agent?.count, onClick: () => navigate('/inventory?gap=no_agent') },
-    { label: 'Stale inventory', definition: `Not scanned in ${hygiene?.stale_after_days ?? 7} days`, count: hygiene?.stale_assets?.count, onClick: () => navigate('/inventory?gap=stale') },
+  // Coverage findings (GET /assets/findings): the same counts and definitions as the Inventory bar and
+  // the reports; each opens its list. listed: what connected tools list that UMEagleEye has not seen.
+  const [findings, setFindings] = useState(null)
+  const [listed, setListed] = useState(null)
+  useEffect(() => {
+    let live = true
+    const params = tenantId ? { tenant_id: tenantId } : {}
+    client.get('/assets/findings', { params }).then((r) => { if (live) setFindings(r.data) }).catch(() => { if (live) setFindings(null) })
+    client.get('/sources/summary', { params }).then((r) => { if (live) setListed(r.data) }).catch(() => { if (live) setListed(null) })
+    return () => { live = false }
+  }, [tenantId])
+  const findingRows = FINDING_KEYS
+    // Not in any register means something only once a register or spreadsheet is connected
+    .filter((k) => k !== 'not_in_register' || findings?.register_connected)
+    .map((k) => ({ label: FINDING_META[k].label, definition: FINDING_META[k].definition, count: findings?.counts?.[k], warning: k === 'retired_active', onClick: () => navigate(findingHref(k, tenantId)) }))
+  // Not coverage findings, but where monitoring is incomplete
+  const others = [
     { label: 'Missing SBOM', definition: 'Servers and workstations without software inventory', count: hygiene?.no_sbom?.count, onClick: () => navigate('/inventory?gap=no_sbom') },
     { label: 'Security settings below standard', definition: 'Computers below the security-baseline target, and phones failing a phone security check', count: coverage?.settings_issues ?? coverage?.posture?.machines_with_failures, onClick: () => navigate('/inventory?gap=settings_issues') },
     { label: 'Offline or degraded agents', definition: 'Agent heartbeats indicate interrupted monitoring', count: (collection?.agents_offline ?? 0) + (collection?.agents_degraded ?? 0), onClick: onAgents },
     { label: 'Network devices without SNMP management', definition: 'Known routers and switches without SNMP system data', count: surface?.network_devices_unmanaged, onClick: () => onInventory({ device_type: 'network' }) },
   ]
+  const confirmed = findings?.confirmed
 
   return (
     <section aria-labelledby="asset-visibility-title">
@@ -72,13 +89,23 @@ export default function AssetVisibility({ summary, loading, onInventory, onAgent
         <BaselineCard baseline={summary?.security_baseline} loading={loading} tenantId={tenantId} />
 
         <div className="glass-card p-5 lg:p-6">
-          <PanelHeading title="Visibility & coverage gaps" detail="Each count has a defined asset scope; no coverage percentages are inferred." />
-          {loading ? <div className="space-y-4 animate-pulse">{[0,1,2,3].map(n => <div key={n} className="h-10 rounded bg-dark-700/50" />)}</div>
-            : !summary ? <p className="py-8 text-center text-sm text-dark-400">Coverage data unavailable.</p>
+          <PanelHeading title="Coverage findings"
+            detail={confirmed?.total ? `${confirmed.percent ?? 0}% of My Assets confirmed by two or more sources (${fmt(confirmed.count)} of ${fmt(confirmed.total)})` : 'Each count opens its list; the Inventory and the reports use the same definitions.'} />
+          {loading && !findings ? <div className="space-y-4 animate-pulse">{[0,1,2,3].map(n => <div key={n} className="h-10 rounded bg-dark-700/50" />)}</div>
+            : !findings ? <p className="py-8 text-center text-sm text-dark-400">Coverage findings unavailable.</p>
               : <div className="-mx-2 divide-y divide-dark-700/50">
-                {gaps.map(gap => <GapRow key={gap.label} {...gap} />)}
-                {unknown > 0 && <GapRow label="Unidentified device types" definition="Device type is unknown; classify in Inventory" count={unknown} onClick={() => onInventory({ device_type: 'unknown' })} warning />}
-                {gaps.every(gap => Number(gap.count ?? 0) === 0) && unknown === 0 && <div className="px-2 py-5 text-sm text-accent-green"><CircleCheck className="mr-2 inline h-4 w-4" />No listed visibility gaps.</div>}
+                {findingRows.filter((r) => Number(r.count ?? 0) > 0).map(r => <GapRow key={r.label} {...r} />)}
+                {findingRows.every(r => Number(r.count ?? 0) === 0) && <div className="px-2 py-4 text-sm text-accent-green"><CircleCheck className="mr-2 inline h-4 w-4" />No coverage findings.</div>}
+                {listed?.integrations > 0 && listed.listed_only.total > 0 && (
+                  <GapRow label="Listed only" definition="Listed by your connected tools and spreadsheets, not seen by UMEagleEye yet" count={listed.listed_only.total}
+                    onClick={() => navigate(dashboardHref('/inventory', { scope: 'listed' }, tenantId))} />
+                )}
+                {summary && others.filter((r) => Number(r.count ?? 0) > 0).length > 0 && (
+                  <>
+                    <p className="px-2 pt-4 pb-1 text-[11px] uppercase tracking-wide text-dark-500">Monitoring</p>
+                    {others.filter((r) => Number(r.count ?? 0) > 0).map(r => <GapRow key={r.label} {...r} />)}
+                  </>
+                )}
               </div>}
         </div>
       </div>

@@ -57,6 +57,19 @@ function chain(e) {
     }
     case 'retired_active': {
       const when = d.last_seen ? new Date(d.last_seen).toLocaleString() : null
+      if (d.source === 'inventory') {
+        const marked = d.marked_at ? new Date(d.marked_at).toLocaleString() : null
+        return {
+          evidence: tr(`${where} was seen on the network ${when ? `on ${when}` : 'recently'} by UMEagleEye's agents or scans, after it was marked ${d.status_label ?? d.status}`,
+            `${where} dilihat dalam rangkaian ${when ? `pada ${when}` : 'baru-baru ini'} oleh ejen atau imbasan UMEagleEye, selepas ia ditandakan ${d.status_label ?? d.status}`),
+          knowledge: [
+            tr(`Its status in the Inventory is ${d.status_label ?? d.status}${marked ? `, set on ${marked}` : ''}${d.asset_tag ? ` (asset tag ${d.asset_tag})` : ''}${d.owner ? `, owner ${d.owner}` : ''}`,
+              `Statusnya dalam Inventori ialah ${d.status_label ?? d.status}${marked ? `, ditetapkan pada ${marked}` : ''}${d.asset_tag ? ` (tag aset ${d.asset_tag})` : ''}${d.owner ? `, pemilik ${d.owner}` : ''}`),
+          ],
+          rule: tr('R12 · A device marked retired, disposed of, lost or stolen, seen on the network in the last 7 days (marked in the Inventory: seen after the marking)',
+            'R12 · Peranti yang ditandakan dilupuskan, dibuang, hilang atau dicuri, dilihat dalam rangkaian dalam 7 hari yang lalu (ditandakan dalam Inventori: dilihat selepas ditandakan)'),
+        }
+      }
       return {
         evidence: tr(`${where} was seen on the network ${when ? `on ${when}` : 'recently'} by UMEagleEye's agents or scans`,
           `${where} dilihat dalam rangkaian ${when ? `pada ${when}` : 'baru-baru ini'} oleh ejen atau imbasan UMEagleEye`),

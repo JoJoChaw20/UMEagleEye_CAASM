@@ -24,8 +24,7 @@ import { ACTIVE_ADVISORY_STATUSES, advisoryInTenant } from '../lib/advisoryScope
 import { shortDate, type Lang } from '../lib/language'
 import { storyText, type StoryText } from '../lib/storyText'
 import { inService } from '../lib/assetLifecycle'
-
-const STALE_DAYS = 14
+import { coverageFindings } from './coverageFindings'
 
 export const PERIOD_DAYS: Record<string, number> = { weekly: 7, monthly: 30, executive: 30 }
 
@@ -68,7 +67,9 @@ function actionText(T: StoryText, type: string, d: Record<string, unknown>, grou
     case 'exposure': return T.exposure(d.title ? String(d.title) : '', d.port, String(d.fix ?? '').slice(0, 160))
     case 'os_patch_missing': return d.platform === 'linux' ? T.linuxUpdates(d.updates) : T.windowsUpdates(kbLabel(d.kb) ? kbLabel(d.kb)!.slice(0, 40) : null)
     case 'security_baseline': return T.baseline(d.failed, d.percent, d.target)
-    case 'retired_active': return T.retiredActive(String(d.tool ?? 'the asset register'), String(d.status_label ?? d.status ?? 'retired'))
+    case 'retired_active': return d.source === 'inventory'
+      ? T.retiredMarked(String(d.status_label ?? d.status ?? 'Retired'))
+      : T.retiredActive(String(d.tool ?? 'the asset register'), String(d.status_label ?? d.status ?? 'retired'))
     case 'version_downgrade': return T.downgrade(String(d.changed_attribute ?? 'a component'), d.from, d.to)
     case 'config_change': return T.configChange(d.changed_attribute)
     default: return T.review(type)
@@ -104,7 +105,6 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
   const days = PERIOD_DAYS[reportType] ?? 30
   const now = new Date()
   const since = new Date(now.getTime() - days * 86400_000)
-  const staleCut = new Date(now.getTime() - STALE_DAYS * 86400_000)
   const af: SQL | undefined = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const advTenant = tenantId ? advisoryInTenant(db, tenantId) : undefined
   const open = isOpenEvent()
@@ -165,8 +165,6 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
       total: sql<number>`count(*)::int`,
       cve_checked: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM sboms s WHERE s.asset_id = assets.asset_id))::int`,
       with_agent: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = assets.asset_id))::int`,
-      not_seen_recently: sql<number>`count(*) FILTER (WHERE GREATEST(${assets.lastScanned}, ${assets.inventoryCollectedAt}) < ${staleCut} OR (${assets.lastScanned} IS NULL AND ${assets.inventoryCollectedAt} IS NULL))::int`,
-      no_owner: sql<number>`count(*) FILTER (WHERE NULLIF(trim(${assets.owner}), '') IS NULL)::int`,
     }).from(assets).where(and(af, inService())),   // retired, lost and disposed assets do not count
     // remediation progress
     db.select({ status: advisories.status, n: sql<number>`count(*)::int` }).from(advisories)
@@ -183,6 +181,8 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
     db.select({ n: sql<number>`count(*)::int` }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(af, open, sql`now() > ${dueAtExpr}`)),
   ])
+  // the coverage findings (services/coverageFindings.ts): the same numbers as the dashboard and Inventory
+  const findings = await coverageFindings(db, tenantId, now)
 
   // ── top actions: one per CVE package and asset, one per other alert ──
   const actions: ReportAction[] = []
@@ -228,7 +228,12 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
 
   // ── the verdict ──
   const r0 = risk[0] ?? { critical: 0, high: 0, medium: 0, low: 0, kev: 0, threat_intel: 0, exploited_or_intel: 0, exposed_assets: 0, affected_assets: 0, unassigned_critical: 0 }
-  const cov = coverage[0] ?? { total: 0, cve_checked: 0, with_agent: 0, not_seen_recently: 0, no_owner: 0 }
+  const cov = {
+    ...(coverage[0] ?? { total: 0, cve_checked: 0, with_agent: 0 }),
+    // kept under their old names for the PDF's tiles: Not seen for 30 days and No owner (both My Assets)
+    not_seen_recently: findings.counts.not_seen, no_owner: findings.counts.no_owner,
+    findings: findings.counts, confirmed: findings.confirmed, register_connected: findings.register_connected,
+  }
   const level: 'critical' | 'elevated' | 'stable' =
     r0.kev > 0 || r0.threat_intel > 0 || r0.exposed_assets > 0 ? 'critical'
       : r0.critical > 0 || r0.high > 0 ? 'elevated' : 'stable'

@@ -260,7 +260,8 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
   }
   // Retired but active: what the asset register says about the device
   if (event.eventType === 'retired_active') {
-    other.register = sanitizeText(`${d.tool ?? 'Asset register'} lists it as ${d.status_label ?? d.status ?? 'retired'}${d.asset_tag ? ` (asset tag ${d.asset_tag})` : ''}${d.owner ? `, assigned to ${d.owner}` : ''}`, 200)
+    if (d.source === 'inventory') other.register = sanitizeText(`Marked ${d.status_label ?? d.status ?? 'retired'} in the UMEagleEye Inventory${d.marked_at ? ` on ${String(d.marked_at).slice(0, 10)}` : ''}, and seen on the network since${d.asset_tag ? ` (asset tag ${d.asset_tag})` : ''}${d.owner ? `, owner ${d.owner}` : ''}`, 200)
+    else other.register = sanitizeText(`${d.tool ?? 'Asset register'} lists it as ${d.status_label ?? d.status ?? 'retired'}${d.asset_tag ? ` (asset tag ${d.asset_tag})` : ''}${d.owner ? `, assigned to ${d.owner}` : ''}`, 200)
   }
   // A new port: what the last active scan saw listening on it (Nmap service, product, version)
   if (event.eventType === 'port_opened' && d.port != null) {

@@ -40,7 +40,9 @@ import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from '../services/agentPolicy'
 import { SOURCE_CHECKS, type SourceCheck } from '../lib/sourceChecks'
 import { RMIT_GROUPS, RMIT_ISSUE } from '../lib/rmitMap'
-import { sourceCheckSql, sourceChips } from '../services/sourceChecks'
+import { sourceCheckSql, sourceChips, syncRetiredAlerts } from '../services/sourceChecks'
+import { coverageFindings, findingSql } from '../services/coverageFindings'
+import { isAssetFinding } from '../lib/coverageFindings'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -302,6 +304,12 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     const checkCond = sourceCheck && (SOURCE_CHECKS as readonly string[]).includes(sourceCheck)
       ? sourceCheckSql(sourceCheck as SourceCheck)
       : undefined
+    // Coverage findings (services/coverageFindings.ts): the same SQL as GET /findings counts. Each holds its
+    // own My Assets part; the page opens it in the matching tab.
+    const finding = c.req.query('finding')
+    if (isAssetFinding(finding)) conditions.push(findingSql(finding))
+    // Retired but active is about assets out of service: not hidden by the default status filter
+    const aboutOutOfService = finding === 'retired_active' || sourceCheck === 'retired_active'
 
     // My Assets membership filter (new canonical param).
     if (inMyAssetsParam === 'true') conditions.push(eq(assets.inMyAssets, true))
@@ -323,7 +331,7 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     const lifecycleParam = c.req.query('lifecycle')
     if (isLifecycle(lifecycleParam)) conditions.push(eq(assets.lifecycle, lifecycleParam))
     else if (lifecycleParam === 'out_of_service') conditions.push(sql`NOT (${inService()})`)
-    else if (lifecycleParam !== 'all' && !assetIdParam) conditions.push(inService())
+    else if (lifecycleParam !== 'all' && !assetIdParam && !aboutOutOfService) conditions.push(inService())
 
     const whereClause = and(...conditions, typeCond, checkCond)
 
@@ -386,23 +394,13 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     // the DB order, which already applied the same rank + last_scanned desc).
     if (search) items.sort((a, b) => matchRank(a.matches) - matchRank(b.matches))
 
-    // Chip counts for the filter bar (counts=1): per device type without the type filter, and per check
-    // against connected tools without the check filter (only when the tenant has a tool connected).
-    let counts: { types: Record<string, number>; checks: Record<string, number> | null } | undefined
+    // Chip counts for the filter bar (counts=1): per device type without the type filter. (The coverage
+    // findings have their own counts, GET /findings.)
+    let counts: { types: Record<string, number> } | undefined
     if (c.req.query('counts') === '1') {
       const typeRows = await db.select({ type: assets.deviceType, n: sql<number>`count(*)::int` })
         .from(assets).where(and(...conditions, checkCond)).groupBy(assets.deviceType)
-      const tools = tenantScopeId
-        ? (await db.select({ n: sql<number>`count(*)::int` }).from(integrations).where(eq(integrations.tenantId, tenantScopeId)))[0]?.n ?? 0
-        : 0
-      let checks: Record<string, number> | null = null
-      if (tools > 0) {
-        const [row] = await db.select(Object.fromEntries(SOURCE_CHECKS.map((k) =>
-          [k, sql<number>`count(*) filter (where ${sourceCheckSql(k)})::int`])) as Record<SourceCheck, SQL<number>>)
-          .from(assets).where(and(...conditions, typeCond))
-        checks = row as Record<string, number>
-      }
-      counts = { types: Object.fromEntries(typeRows.map((r) => [r.type, r.n])), checks }
+      counts = { types: Object.fromEntries(typeRows.map((r) => [r.type, r.n])) }
     }
 
     return c.json({ total: countRows[0]?.count ?? 0, page, limit, items, counts })
@@ -437,6 +435,22 @@ async function tenantDismissals(db: ReturnType<typeof getDb>, tenantId: string |
     .where(tenantId ? eq(duplicateDismissals.tenantId, tenantId) : undefined)
   return rows.map(r => ({ ...r, reasons: Array.isArray(r.reasons) ? (r.reasons as string[]) : [] }))
 }
+
+// ── GET /findings ─── the coverage findings (lib/coverageFindings.ts): counts, the networks not
+// covered and the share of My Assets confirmed by two or more sources. The dashboard card, the
+// Inventory bar and the reports read the same numbers; each count opens ?finding=<key>.
+app.get('/findings', authMiddleware, requireAction('asset.view'), async (c) => {
+  try {
+    const user = c.get('user')
+    const db = getDb(c.env.DATABASE_URL)
+    const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') || undefined) : (user.tenantId ?? undefined)
+    if (user.role !== 'superadmin' && !tenantId) return c.json({ detail: 'No tenant' }, 400)
+    return c.json(await coverageFindings(db, tenantId))
+  } catch (err) {
+    console.error('assets GET /findings error:', err)
+    return c.json({ detail: 'Failed to load the coverage findings' }, 500)
+  }
+})
 
 // ── GET /duplicates ─── detect duplicate asset groups (tenant-scoped) ──
 // Subrequests: 4 (tenant assets, tenant addresses, agent-reported machine identifiers,
@@ -1111,6 +1125,72 @@ const updateAssetSchema = z.object({
   ...organisationFields,
 })
 
+// ── POST /bulk ─── one value for many assets (the Inventory's selection): owner, location, department or
+// status. A person's value, like an edit (field_origin manual: no sensor or tool overwrites it); an empty
+// text clears the field. One UPDATE for all; the status's date moves only on the assets whose status
+// changes. Then what an edit does: lifecycle audit rows, out-of-service alerts closed, Retired but active,
+// and new-device alerts closed once an owner is set.
+const bulkSchema = z.object({
+  asset_ids: z.array(z.string().uuid()).min(1).max(500),
+  owner: z.string().max(255).optional(),
+  location: organisationFields.location,
+  department: organisationFields.department,
+  lifecycle: organisationFields.lifecycle,
+}).refine((b) => b.owner !== undefined || b.location !== undefined || b.department !== undefined || b.lifecycle !== undefined,
+  { message: 'Choose what to set: owner, location, department or status' })
+
+app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json', bulkSchema), async (c) => {
+  try {
+    const user = c.get('user')
+    const db = getDb(c.env.DATABASE_URL)
+    const body = c.req.valid('json')
+    const ids = [...new Set(body.asset_ids)]
+    // only the caller's tenant's assets; a superadmin may edit any
+    const rows = await db.select({ assetId: assets.assetId, tenantId: assets.tenantId, lifecycle: assets.lifecycle }).from(assets)
+      .where(and(inArray(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
+    if (rows.length !== ids.length) return c.json({ detail: 'Some of these assets were not found' }, 404)
+
+    const now = new Date()
+    const org = organisationUpdate({ location: body.location, department: body.department, lifecycle: body.lifecycle }, now)
+    const set: Record<string, unknown> = { ...org.set, updatedAt: now }
+    const touched: TrackedField[] = [...org.fields]
+    if (body.owner !== undefined) { set.owner = body.owner.trim() || null; touched.push('owner') }
+    // the status's date: only where the status changes (Retired but active counts sightings after it)
+    if (body.lifecycle !== undefined) set.lifecycleAt = sql`CASE WHEN ${assets.lifecycle} IS DISTINCT FROM ${body.lifecycle} THEN ${now} ELSE ${assets.lifecycleAt} END`
+    const kept = touched.filter((f) => isFilled(f === 'owner' ? set.owner : set[FIELD_COLUMN[f]]))
+    const cleared = touched.filter((f) => !kept.includes(f))
+    // cleared holds only names from TRACKED_FIELDS, so it is safe to inline
+    const base = cleared.length ? sql`(${assets.fieldOrigin} - ARRAY[${sql.raw(cleared.map((f) => `'${f}'`).join(','))}]::text[])` : sql`${assets.fieldOrigin}`
+    set.fieldOrigin = sql`${base} || ${JSON.stringify(originPatch(kept, 'manual', now))}::jsonb`
+
+    const changed = body.lifecycle !== undefined ? rows.filter((r) => r.lifecycle !== body.lifecycle) : []
+    await db.batch([
+      db.update(assets).set(set as Partial<typeof assets.$inferInsert>).where(inArray(assets.assetId, ids)),
+      db.insert(auditLogs).values({
+        userId: user.userId, tenantId: rows[0]!.tenantId, actionType: 'asset.bulk_edit', targetEntity: `${ids.length} assets`,
+        newState: { asset_ids: ids, ...Object.fromEntries(Object.entries({ owner: body.owner, location: body.location, department: body.department, lifecycle: body.lifecycle }).filter(([, v]) => v !== undefined)) },
+      }),
+      ...(changed.length ? [db.insert(auditLogs).values(changed.map((r) => ({
+        userId: user.userId, tenantId: r.tenantId, actionType: 'asset.lifecycle', targetEntity: r.assetId,
+        previousState: { lifecycle: r.lifecycle }, newState: { lifecycle: body.lifecycle },
+      })))] : []),
+    ] as unknown as Parameters<typeof db.batch>[0])
+
+    try {
+      if (body.lifecycle !== undefined && !inServiceValue(body.lifecycle)) await closeOutOfServiceAlerts(db, { assetIds: ids })
+      if (changed.length) for (const t of new Set(rows.map((r) => r.tenantId).filter((t): t is string => !!t))) await syncRetiredAlerts(db, t)
+      if (body.owner?.trim()) await closeReviewedNewDevices(db, { assetIds: ids })
+    } catch (err) {
+      console.error('assets POST /bulk: alert follow-up failed:', err)
+    }
+    clearFrameworkCache()
+    return c.json({ updated: ids.length, status_changed: changed.length })
+  } catch (err) {
+    console.error('assets POST /bulk error:', err)
+    return c.json({ detail: 'Failed to update the assets' }, 500)
+  }
+})
+
 app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('json', updateAssetSchema), async (c) => {
   try {
     const user = c.get('user')
@@ -1274,6 +1354,8 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
           console.error('assets PATCH: closing the alerts of an out-of-service asset failed:', err)
         }
       }
+      // Retired but active: back in service closes it; marked retired opens it only once seen after now
+      if (existing.tenantId) await syncRetiredAlerts(db, existing.tenantId).catch((err) => console.error('assets PATCH: Retired but active failed:', err))
     }
 
     // Audit My Assets add/remove (one row, only when the flag actually changes).

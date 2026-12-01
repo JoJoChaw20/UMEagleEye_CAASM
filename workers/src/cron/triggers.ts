@@ -9,6 +9,7 @@ import { runAlertHygiene } from '../services/alertHygiene'
 import { rescoreAssets } from '../lib/rescore'
 import { refreshTenantBaselines } from '../services/securityBaseline'
 import { syncAllIntegrations } from '../services/integrationSync'
+import { syncRetiredAlerts } from '../services/sourceChecks'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { runKgSyncJob, signalKgSyncSafe } from '../kg/sync'
 import { kgQuery } from '../kg/store'
@@ -116,6 +117,16 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
         await step(env, 'integration-sync', async () => {
           const r = await syncAllIntegrations(env, db)
           return `${r.synced} integration(s) synced, ${r.failed} failed`
+        })
+        // Retired but active for every tenant, after the syncs: devices a person marked retired, lost or
+        // disposed and seen since (services/sourceChecks.ts; a register's own are also done by its sync)
+        await step(env, 'retired-active', async () => {
+          let opened = 0, resolved = 0
+          for (const id of tenantIds) {
+            const r = await syncRetiredAlerts(db, id)
+            opened += r.opened; resolved += r.resolved
+          }
+          return `${opened} Retired but active alert(s) opened, ${resolved} resolved`
         })
         // Security baseline (services/securityBaseline.ts): re-judged from each computer's stored
         // inventory ("OS still supported" depends on today's date), then the Below baseline alerts.
