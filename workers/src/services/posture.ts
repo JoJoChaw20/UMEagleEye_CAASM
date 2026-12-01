@@ -9,7 +9,7 @@ interface PostureResult {
   totalAssets: number
   totalCriticalAssets: number
   openCriticalEvents: number
-  topRisks: Array<{ asset_id: string; ip: string; hostname: string | null; risk: string }>
+  topRisks: Array<{ asset_id: string; ip: string | null; hostname: string | null; risk: string }>
 }
 
 export async function computePosture(db: DB, tenantId?: string): Promise<PostureResult> {

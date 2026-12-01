@@ -83,7 +83,8 @@ export function storedPorts(osInfo: Record<string, unknown> | null | undefined):
 }
 
 export interface AutomaticTypeInput {
-  ipAddress: string
+  /** null: no address known yet (a listed asset no sensor has seen) */
+  ipAddress: string | null
   hostname: string | null
   macAddress: string | null
   hardwareVendor: string | null
@@ -113,8 +114,8 @@ export function automaticDeviceType(a: AutomaticTypeInput): AutomaticType {
   // 2. The scan classifier on the stored scan facts. Exposure that was inferred (not
   //    confirmed by an analyst) only ever comes from "this host is the agent's default
   //    gateway" (lib/exposure.ts), which is the classifier's gateway signal.
-  const gateway = a.isInternetFacing && a.internetFacingOverride == null ? a.ipAddress : undefined
-  let type = inferDeviceType(storedPorts(osInfo), a.ipAddress, osInfo, gateway)
+  const gateway = a.isInternetFacing && a.internetFacingOverride == null ? a.ipAddress ?? undefined : undefined
+  let type = inferDeviceType(storedPorts(osInfo), a.ipAddress ?? '', osInfo, gateway)
   if (type === 'unknown') {
     const ifaces = osInfo['snmp_interfaces']
     if (isNetworkBySnmp(typeof osInfo['snmp_sysdescr'] === 'string' ? osInfo['snmp_sysdescr'] : null,

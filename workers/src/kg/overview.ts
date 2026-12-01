@@ -106,7 +106,7 @@ type Counts = Record<string, number | string | null | undefined>
 export interface OverviewRows {
   assets?: Counts; agents: Array<{ kind: string | null; lastHeartbeat: Date | string | null }>; scans?: Counts; alerts?: Counts
   advisories: Array<{ status: string; n: number }>
-  top: Array<{ eventId: string; type: string; severity: string; status: string; details: unknown; firstSeen: Date | string | null; score: number; dueAt?: Date | string | null; hostname: string | null; ip: string; internet: boolean; advisory: string | null }>
+  top: Array<{ eventId: string; type: string; severity: string; status: string; details: unknown; firstSeen: Date | string | null; score: number; dueAt?: Date | string | null; hostname: string | null; ip: string | null; internet: boolean; advisory: string | null }>
 }
 
 const num = (v: unknown) => Number(v ?? 0) || 0

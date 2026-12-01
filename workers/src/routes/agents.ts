@@ -57,7 +57,7 @@ const computeStatus = (lastHeartbeat: Date | null, kind: string | null) => agent
 // What the Agents page shows for one agent. The computer it runs on comes from the
 // asset its endpoint inventory is bound to (agents.host_asset_id).
 type AgentRow = typeof agents.$inferSelect
-type HostRow = { assetId: string; hostname: string | null; ipAddress: string; inventoryCollectedAt: Date | null } | null
+type HostRow = { assetId: string; hostname: string | null; ipAddress: string | null; inventoryCollectedAt: Date | null } | null
 /** The build and install kind the agent last reported (lib/agentUpdate.ts). */
 function buildOf(a: AgentRow): { build: string | null; install: InstallKind | null } {
   return cleanBuildReport(reportedOf(a) as { build?: unknown; install?: unknown })
@@ -743,8 +743,10 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'hardware_uuid')::text[]`
     const osInstallIds = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
       WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'os_install_id')::text[]`
-    const serials = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
-      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'serial')::text[]`
+    // the agents' serials and the one on the asset (a person's or a register's)
+    const serials = sql<string[]>`(ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
+      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'serial')::text[]
+      || CASE WHEN "assets"."serial_number" IS NULL THEN '{}'::text[] ELSE ARRAY[upper("assets"."serial_number")] END)`
     const candidates = (where: SQL | undefined): Promise<BindingCandidate[]> =>
       where
         ? db.select({ assetId: assets.assetId, inMyAssets: assets.inMyAssets, lastScanned: assets.lastScanned, hasMac, hardwareUuids, osInstallIds, serials })
@@ -761,7 +763,12 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
     const [bound, hardwareUuidMatches, serialMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches] = await Promise.all([
       agent.hostAssetId ? candidates(eq(assets.assetId, agent.hostAssetId)) : Promise.resolve([]),
       byIdentifier('hardware_uuid', hardwareUuid),
-      byIdentifier('serial', serial),
+      // a serial an agent reported, or the one a person or register put on the asset
+      candidates(serial ? or(
+        inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
+          .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'serial'), eq(assetIdentifiers.value, serial)))),
+        sql`upper(${assets.serialNumber}) = ${serial}`,
+      ) : undefined),
       byIdentifier('os_install_id', osInstallId),
       candidates(macs.length ? or(
         inArray(assets.macAddress, macs),

@@ -29,13 +29,16 @@ export async function loadNetworkMap(db: Db, tenantId: string) {
       .where(and(eq(assets.tenantId, tenantId), isNotNull(assets.networkLocation), recent(assets.networkLocation)))
       .limit(20000),
   ])
-  const devices: MapDevice[] = deviceRows.map((r) => ({ asset_id: r.assetId, ip: r.ip, network_device: (r.nd ?? {}) as MapDevice['network_device'] }))
+  // A polled device or a located host was seen on a network, so it has an address; the filters only
+  // keep the map's types honest now that an asset may have none (a listed-only one)
+  const devices: MapDevice[] = deviceRows.filter((r) => r.ip)
+    .map((r) => ({ asset_id: r.assetId, ip: r.ip!, network_device: (r.nd ?? {}) as MapDevice['network_device'] }))
   const links: MapLink[] = linkRows.map((l) => ({
     a_name: l.aName, a_port: l.aPort, a_asset_id: l.aAssetId, b_name: l.bName, b_port: l.bPort, b_asset_id: l.bAssetId,
     protocols: Array.isArray(l.protocols) ? (l.protocols as string[]) : [],
   }))
-  const hosts: MapHost[] = hostRows.map((h) => ({
-    asset_id: h.assetId, label: h.hostname || h.ip, ip: h.ip, mac: h.mac, device_type: h.deviceType,
+  const hosts: MapHost[] = hostRows.filter((h) => h.ip).map((h) => ({
+    asset_id: h.assetId, label: h.hostname || h.ip!, ip: h.ip!, mac: h.mac, device_type: h.deviceType,
     criticality: h.criticality, location: (h.loc ?? {}) as MapHost['location'],
   }))
   return buildNetworkMap(devices, links, hosts)

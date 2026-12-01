@@ -186,9 +186,11 @@ export async function rebuildTopology(db: ReturnType<typeof getDb>, tenantId: st
 // ── Infer topology for a single tenant's assets ───────────────────
 export async function inferForTenant(
   db: ReturnType<typeof getDb>,
-  tenantAssets: (typeof assets.$inferSelect)[],
+  allAssets: (typeof assets.$inferSelect)[],
   tenantId: string | null,
 ): Promise<number> {
+  // Only assets with an address can be placed (a listed-only asset has none yet)
+  const tenantAssets = allAssets.filter((a): a is typeof a & { ipAddress: string } => !!a.ipAddress)
   if (tenantAssets.length === 0) return 0
 
   // Insert all nodes without parent refs

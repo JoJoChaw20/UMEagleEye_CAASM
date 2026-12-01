@@ -236,7 +236,9 @@ export const assets = pgTable('assets', {
   assetId: uuid('asset_id').primaryKey().default(newUuid()),
   tenantId: uuid('tenant_id').references(() => tenants.tenantId, { onDelete: 'cascade' }),
   hostname: varchar('hostname', { length: 255 }),
-  ipAddress: varchar('ip_address', { length: 45 }).notNull(),      // latest seen
+  // Latest seen. NULL = no address known yet: an asset the organisation listed (by hand, a
+  // spreadsheet or a register) before any sensor saw it on a network.
+  ipAddress: varchar('ip_address', { length: 45 }),
   macAddress: varchar('mac_address', { length: 17 }),               // latest seen
   // Stable per-network device identifier: SMB computer name / SNMP sysName,
   // lowercased. Used by the identity resolver (matching rule 3).

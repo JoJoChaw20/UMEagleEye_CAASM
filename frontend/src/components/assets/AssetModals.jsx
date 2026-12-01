@@ -74,7 +74,11 @@ export function AddAssetModal({ onClose, onSave }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!form.ip_address.trim()) { setError('IP address is required'); return }
+    // An asset not on the network yet (a spare laptop, one in the register) may have no IP, but it
+    // needs something to recognise it by
+    if (!form.ip_address.trim() && !form.hostname.trim() && !form.serial_number.trim() && !form.asset_tag.trim() && !form.mac_address.trim()) {
+      setError('Give at least an IP address, a name, a serial number, an asset tag or a MAC address'); return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -108,15 +112,15 @@ export function AddAssetModal({ onClose, onSave }) {
 
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
-            <label className="block text-xs text-dark-400 mb-1">IP Address *</label>
+            <label className="block text-xs text-dark-400 mb-1">IP Address</label>
             <input
               type="text"
               value={form.ip_address}
               onChange={set('ip_address')}
               placeholder="192.168.1.10"
               className="input-field w-full text-sm"
-              required
             />
+            <p className="mt-1 text-[11px] text-dark-400">Leave empty for one that is not on the network yet; it is matched by its name, serial number or asset tag when an agent or scan finds it.</p>
           </div>
 
           <div>

@@ -12,7 +12,7 @@ export interface MergeAsset {
   assetId: string
   tenantId: string | null
   hostname: string | null
-  ipAddress: string
+  ipAddress: string | null       // none for a listed-only asset
   macAddress: string | null
   hostKey: string | null
   owner: string | null
@@ -195,8 +195,9 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     criticalityModel: [...all].sort((a, b) => (b.criticalityScore ?? 0) - (a.criticalityScore ?? 0))[0]!.criticalityModel ?? 1,
     lastScanned: byLatest.map(a => a.lastScanned).find(v => v != null) ?? null,
     createdAt: all.map(a => ms(a.createdAt)).filter(n => n > 0).sort((x, y) => x - y).map(n => new Date(n))[0] ?? survivor.createdAt,
-    ipAddress: latest.ipAddress,            // "latest seen"
-    macAddress: latest.macAddress,          // "latest seen"
+    // "latest seen"; a copy that was only listed (no address yet) never blanks the other's
+    ipAddress: latest.ipAddress ?? byLatest.find(a => a.ipAddress)?.ipAddress ?? null,
+    macAddress: latest.macAddress ?? byLatest.find(a => a.macAddress)?.macAddress ?? null,
     updatedAt: now,
   }
   // What the organisation knows: the survivor's, else the first copy that has it; tags

@@ -25,7 +25,7 @@ export interface AdvisoryRows {
   tenantId: string | null
   advisory: { advisoryId: string; summary: string; recommendedAction: string; status: string; createdAt: Date | string | null; content: AdvisoryContent | null }
   event: { eventId: string; eventType: string; severity: string; status: string; firstSeen: Date | string | null; lastSeen: Date | string | null; occurrences: number; details: unknown }
-  asset: { assetId: string; hostname: string | null; ipAddress: string; deviceType: string; osInfo: unknown; endpointInventory: unknown; criticalityScore: number | null; isInternetFacing: boolean; internetFacingOverride: boolean | null }
+  asset: { assetId: string; hostname: string | null; ipAddress: string | null; deviceType: string; osInfo: unknown; endpointInventory: unknown; criticalityScore: number | null; isInternetFacing: boolean; internetFacingOverride: boolean | null }
   device: DeviceInfo
   cves: Array<{ cveId: string; packageName: string; packageVersion: string; severity: string; cvss: string | number; epss: string | number | null; kev: boolean; fixVersions: string[]; description: string }>
 }

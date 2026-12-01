@@ -16,6 +16,7 @@ import { matchedRowFields } from '../lib/csvImport'
 import { originPatch, type TrackedField } from '../lib/fieldTrust'
 import { LIFECYCLES, STALE_DAYS, inService, inServiceValue, isLifecycle, lastSeenExpr } from '../lib/assetLifecycle'
 import { isSourceKind } from '../lib/assetSources'
+import { normalizeSerial } from '../lib/identityEvidence'
 import { recordSources, seenByOf } from '../services/assetSources'
 import { postureColumns } from '../lib/endpointPosture'
 import { baselineColumns, evaluateBaseline } from '../lib/baseline'
@@ -408,9 +409,16 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
 })
 
 // Machine identifiers agents reported for these assets (duplicate evidence).
-function tenantIdentifiers(db: ReturnType<typeof getDb>, assetIds: string[]): Promise<DupIdentifier[]> {
-  return db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value })
-    .from(assetIdentifiers).where(inArray(assetIdentifiers.assetId, assetIds))
+// The machine identifiers of these assets: what their agents reported, plus the serial number a
+// person or register put on the asset (the same evidence agent binding uses, lib/identityEvidence.ts).
+async function tenantIdentifiers(db: ReturnType<typeof getDb>, assetIds: string[]): Promise<DupIdentifier[]> {
+  const [reported, typed] = await Promise.all([
+    db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value })
+      .from(assetIdentifiers).where(inArray(assetIdentifiers.assetId, assetIds)),
+    db.select({ assetId: assets.assetId, value: assets.serialNumber })
+      .from(assets).where(and(inArray(assets.assetId, assetIds), sql`${assets.serialNumber} IS NOT NULL`)),
+  ])
+  return [...reported, ...typed.map((t) => ({ assetId: t.assetId, kind: 'serial', value: t.value! }))]
 }
 
 // "Not a duplicate" decisions in scope (tenant, or all for a superadmin without one).
@@ -900,7 +908,9 @@ function organisationUpdate(body: OrganisationBody, now: Date): { set: Partial<t
 // ── POST / ───────────────────────────────────────────────────────
 const createAssetSchema = z.object({
   ...organisationFields,
-  ip_address: z.string().min(1).max(45),
+  // optional: an asset the organisation knows before any sensor has seen it (a laptop in the
+  // register, a spare in stock); it then needs a name, serial number, asset tag or MAC
+  ip_address: z.string().max(45).optional(),
   hostname: z.string().max(255).nullish(),
   mac_address: z.string().max(17).nullish(),
   owner: z.string().max(255).optional(),
@@ -931,15 +941,30 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
       ? body.tenant_id
       : (user.tenantId ?? null)
 
-    // Identity resolver (unscoped: manual assets carry no network scope). Matching
-    // by MAC (rule 1) then IP (rule 4) makes re-POSTing / re-importing idempotent.
-    const resolution = await resolveAssetIdentity(db, {
-      tenantId: targetTenantId,
-      ip: body.ip_address,
-      rawMac: body.mac_address,
-      hostKey: null,
-      isManualSource: true,
-    })
+    const ip = body.ip_address?.trim() || null
+    const serial = normalizeSerial(body.serial_number)
+    const tag = body.asset_tag?.trim() || null
+    if (!ip && !body.hostname?.trim() && !serial && !tag && !normalizedMac) {
+      return c.json({ detail: 'Give at least an IP address, a name, a serial number, an asset tag or a MAC address' }, 400)
+    }
+
+    // Which asset is it already? The strong keys first (lib/identityEvidence.ts): the serial number
+    // (an agent's or a person's) or the asset tag, when exactly one asset has it; then the identity
+    // resolver (unscoped: manual assets carry no network scope) by MAC (rule 1) then IP (rule 4),
+    // which makes re-POSTing idempotent.
+    const tenantAssetCond = targetTenantId ? eq(assets.tenantId, targetTenantId) : isNull(assets.tenantId)
+    const strongHits = serial || tag
+      ? await db.select({ assetId: assets.assetId }).from(assets).where(and(tenantAssetCond, or(
+          ...(serial ? [eq(assets.serialNumber, serial), inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
+            .where(and(eq(assetIdentifiers.kind, 'serial'), eq(assetIdentifiers.value, serial))))] : []),
+          ...(tag ? [sql`lower(${assets.assetTag}) = ${tag.toLowerCase()}`] : []),
+        ))).limit(2)
+      : []
+    const resolution = strongHits.length === 1
+      ? { assetId: strongHits[0]!.assetId, endAddressId: null }
+      : ip || normalizedMac
+        ? await resolveAssetIdentity(db, { tenantId: targetTenantId, ip: ip ?? '', rawMac: body.mac_address, hostKey: null, isManualSource: true })
+        : { assetId: null, endAddressId: null }
     const [existing] = resolution.assetId
       ? await db.select().from(assets).where(eq(assets.assetId, resolution.assetId)).limit(1)
       : []
@@ -986,6 +1011,8 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
         updateData.osInfo = { ...(existing.osInfo as Record<string, unknown> ?? {}), ...body.os_info }
       }
       if (body.is_internet_facing !== undefined) updateData.isInternetFacing = body.is_internet_facing
+      // An asset listed without an address gets the one the person typed
+      if (ip && !existing.ipAddress) updateData.ipAddress = ip
       // The organisation's fields the person filled in (empty ones leave the asset's own)
       {
         const org = organisationUpdate(body, updateData.updatedAt as Date)
@@ -1006,7 +1033,7 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
         })
       }
       const [updated] = await db.update(assets).set(updateData).where(eq(assets.assetId, existing.assetId)).returning()
-      await recordManualAddress(db, { assetId: existing.assetId, tenantId: targetTenantId, ip: body.ip_address, mac: normalizedMac ?? null })
+      if (ip) await recordManualAddress(db, { assetId: existing.assetId, tenantId: targetTenantId, ip, mac: normalizedMac ?? null })
       await recordSources(db, [{ assetId: existing.assetId, tenantId: targetTenantId, kind: 'manual', at: new Date() }])
       await rematch(db, existing.assetId)
       return c.json(updated, 200)
@@ -1022,7 +1049,7 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
     const [asset] = await db
       .insert(assets)
       .values({
-        ipAddress: body.ip_address,
+        ipAddress: ip,
         hostname: body.hostname ?? null,
         macAddress: normalizedMac ?? null,
         owner: body.owner,
@@ -1043,7 +1070,7 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
       .returning()
 
     if (asset) {
-      await recordManualAddress(db, { assetId: asset.assetId, tenantId: targetTenantId, ip: body.ip_address, mac: normalizedMac ?? null })
+      if (ip) await recordManualAddress(db, { assetId: asset.assetId, tenantId: targetTenantId, ip, mac: normalizedMac ?? null })
       await recordSources(db, [{ assetId: asset.assetId, tenantId: targetTenantId, kind: 'manual', at: new Date() }])
       await rematch(db, asset.assetId)
     }
@@ -1200,8 +1227,8 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
       return c.json({ detail: 'Asset not found after update' }, 404)
     }
 
-    // Keep the current address in sync when IP or MAC changes.
-    if (body.ip_address !== undefined || body.mac_address !== undefined) {
+    // Keep the current address in sync when IP or MAC changes (an asset with no IP has no address row).
+    if ((body.ip_address !== undefined || body.mac_address !== undefined) && updated.ipAddress) {
       await recordManualAddress(db, {
         assetId: existing.assetId,
         tenantId: existing.tenantId,
@@ -1292,7 +1319,7 @@ app.delete('/:assetId', authMiddleware, requireAction('asset.delete'), async (c)
     // (records left with no hosts are deleted). Matching needs the asset's IP AND MAC.
     const addrRows = await db.select({ ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress })
       .from(assetAddresses).where(eq(assetAddresses.assetId, assetId))
-    const ips = [...new Set([existing.ipAddress, ...addrRows.map(a => a.ipAddress)].filter(Boolean))]
+    const ips = [...new Set([existing.ipAddress, ...addrRows.map(a => a.ipAddress)].filter((ip): ip is string => !!ip))]
     const macs = [existing.macAddress, ...addrRows.map(a => a.macAddress)]
     const logRows = ips.length
       ? await db.select({ scanId: scanResults.scanId, status: scanResults.status, rawResults: scanResults.rawResults })

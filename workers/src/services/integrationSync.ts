@@ -52,12 +52,13 @@ export async function loadMatchIndex(db: DB, tenantId: string): Promise<MatchInd
     .where(and(eq(assetIdentifiers.tenantId, tenantId), inArray(assetIdentifiers.kind, ['hardware_uuid', 'serial', 'mac'])))
   for (const r of ids) addToIndex(index, r.kind as 'hardware_uuid' | 'serial' | 'mac', r.value, r.assetId)
   const rows = await db.select({
-    assetId: assets.assetId, mac: assets.macAddress,
+    assetId: assets.assetId, mac: assets.macAddress, serialNumber: assets.serialNumber,
     serial: sql<string | null>`${assets.endpointInventory} #>> '{identity,serial_number}'`,
   }).from(assets).where(eq(assets.tenantId, tenantId))
   for (const r of rows) {
     if (r.mac) addToIndex(index, 'mac', r.mac, r.assetId)
     if (r.serial) addToIndex(index, 'serial', r.serial, r.assetId)
+    if (r.serialNumber) addToIndex(index, 'serial', r.serialNumber, r.assetId)   // a person's or register's
   }
   return index
 }

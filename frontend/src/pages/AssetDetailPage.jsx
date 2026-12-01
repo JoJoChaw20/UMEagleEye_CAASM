@@ -381,7 +381,9 @@ export default function AssetDetailPage() {
             <span className="text-3xl leading-none mt-1" aria-hidden="true">{deviceMeta.icon}</span>
             <div>
               <h1 className="page-title break-all">{assetName(asset)}</h1>
-              <div className="font-mono text-sm text-accent-cyan mt-0.5">{asset.ipAddress}</div>
+              {asset.ipAddress
+                ? <div className="font-mono text-sm text-accent-cyan mt-0.5">{asset.ipAddress}</div>
+                : <div className="text-sm text-dark-400 mt-0.5">No address yet: listed by your organisation, not seen on a network</div>}
               <div className="flex items-center gap-1.5 flex-wrap mt-2">
                 <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${asset.inMyAssets
                   ? 'bg-green-500/20 text-green-400 border-green-500/30'
@@ -510,7 +512,7 @@ export default function AssetDetailPage() {
         <Section icon={Server} title="Identity" className="xl:col-span-1">
           <dl>
             <Field label="Hostname">{asset.hostname}</Field>
-            <Field label="IP address"><span className="font-mono">{asset.ipAddress}</span></Field>
+            <Field label="IP address">{asset.ipAddress ? <span className="font-mono">{asset.ipAddress}</span> : <span className="text-dark-400">Not seen on a network yet</span>}</Field>
             {!phoneHides(asset.macAddress) && <Field label="MAC address">
               {asset.macAddress
                 ? <span className="font-mono lowercase">{asset.macAddress}{isLocallyAdministeredMac(asset.macAddress) && <span className="block text-[11px] text-dark-400 normal-case">Private (randomized)</span>}</span>

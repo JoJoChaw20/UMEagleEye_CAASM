@@ -31,7 +31,7 @@ function reportHostname(raw: string | null | undefined): string | null {
 export interface DupAsset {
   assetId: string
   hostname: string | null
-  ipAddress: string
+  ipAddress: string | null       // none for a listed-only asset
   macAddress: string | null
   source: string
   inMyAssets: boolean
@@ -59,7 +59,7 @@ export interface DupIdentifier {
 export interface DuplicateGroupAsset {
   assetId: string
   hostname: string | null
-  ipAddress: string
+  ipAddress: string | null
   macAddress: string | null
   source: string
   inMyAssets: boolean

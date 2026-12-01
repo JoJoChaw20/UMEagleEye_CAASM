@@ -48,7 +48,8 @@ router.get('/pdpa/systems', requireAction('asset.view'), async (c) => {
   const withReasons = rows.map(({ ports, ...r }) => ({
     ...r, reasons: personalDataReasons({ hostname: r.hostname, deviceType: r.device_type, vendor: r.vendor, ports: portsOf(ports) }),
   }))
-  const byName = (a: { hostname: string | null; ip: string }, b: { hostname: string | null; ip: string }) => (a.hostname ?? a.ip).localeCompare(b.hostname ?? b.ip)
+  const byName = (a: { hostname: string | null; ip: string | null }, b: { hostname: string | null; ip: string | null }) =>
+    (a.hostname ?? a.ip ?? '').localeCompare(b.hostname ?? b.ip ?? '')
   return c.json({
     suggestions: withReasons.filter((r) => r.personal_data == null && r.reasons.length).sort(byName).slice(0, 200),
     marked: withReasons.filter((r) => r.personal_data === 'personal' || r.personal_data === 'sensitive').sort(byName).slice(0, 200),

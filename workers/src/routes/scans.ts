@@ -409,7 +409,8 @@ app.get('/:scanId/hosts', authMiddleware, requireAction('scan.view'), async (c) 
       for (const r of rows) {
         let cand = byId.get(r.assetId)
         if (!cand) {
-          cand = { assetId: r.assetId, hostname: r.hostname, inMyAssets: r.inMyAssets, ips: [r.assetIp], currentIps: [r.assetIp], macs: [r.assetMac] }
+          const own = r.assetIp ? [r.assetIp] : []
+          cand = { assetId: r.assetId, hostname: r.hostname, inMyAssets: r.inMyAssets, ips: [...own], currentIps: [...own], macs: [r.assetMac] }
           byId.set(r.assetId, cand)
         }
         if (r.addrIp) {

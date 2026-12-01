@@ -526,7 +526,9 @@ export default function InventoryPage() {
                         <Link to={`/inventory/${a.assetId}`} onClick={(e) => e.stopPropagation()} className="font-medium text-dark-50 hover:text-eagle-400">
                           {a.hostname || '—'}
                         </Link>
-                        <div className="font-mono text-xs text-accent-cyan">{a.ipAddress}</div>
+                        {a.ipAddress
+                          ? <div className="font-mono text-xs text-accent-cyan">{a.ipAddress}</div>
+                          : <div className="text-xs text-dark-400" title="Listed by your organisation; no scan or agent has seen it on a network yet">No address yet</div>}
                         <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                           {lifecycle && a.lifecycle !== 'in_use' && (
                             <span className={`text-[11px] px-1.5 py-0.5 rounded border ${lifecycle.inService ? 'bg-dark-600/40 text-dark-300 border-dark-500/30' : 'bg-red-500/10 text-red-300 border-red-500/30'}`}>{lifecycle.label}</span>

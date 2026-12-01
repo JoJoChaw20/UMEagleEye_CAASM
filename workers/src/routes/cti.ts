@@ -420,7 +420,7 @@ app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
 
     // Cross-reference against internal assets (IP match only)
     let matched_internal_asset: {
-      asset_id: string; hostname: string | null; ip_address: string
+      asset_id: string; hostname: string | null; ip_address: string | null
       criticality_score: number | null; is_internet_facing: boolean | null
     } | null = null
     try {
@@ -487,7 +487,7 @@ app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
       .orderBy(desc(assets.criticalityScore))
       .limit(50)
     const matched_assets: Array<{
-      asset_id: string; hostname: string | null; ip_address: string; criticality_score: number | null
+      asset_id: string; hostname: string | null; ip_address: string | null; criticality_score: number | null
       event_id: string | null; severity: string | null; observed: string | null; match_kind: string | null
     }> = matchRows.map((r) => ({
       asset_id: r.assetId, hostname: r.hostname, ip_address: r.ipAddress, criticality_score: r.criticalityScore,

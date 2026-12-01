@@ -618,7 +618,11 @@ step 4. Retired assets' open alerts close when they are retired, so alert counts
 - UI: Inventory *Seen by* column and filter, lifecycle filter; asset page *Seen by* chips and "from …" under fields.
 - Retention for ended addresses and identifiers (1 year).
 
-**Step 3b: Assets without an IP** (migration: `ip_address` nullable)
+**Step 3b: Assets without an IP** (migration 0054: `ip_address` nullable; built 1 Dec on staging. The type checker
+found 14 places, all fixed; the raw-SQL ones only compare or display the IP. Manual add needs an IP, a name, a serial,
+an asset tag or a MAC, and matches a serial or asset tag first; a typed serial is now evidence for agent binding,
+integrations and duplicates. Topology and the network map skip assets with no address. CSV still needs an IP until
+the spreadsheet source of step 4.)
 - Needed only for D1 / D2 (register laptops, spreadsheet rows without an IP).
 - About 110 backend and 50 frontend places read the IP today; each is checked (scan routing, network map, exposure,
   public addresses, reports, assistant, lists) and shows "No address yet" where needed.

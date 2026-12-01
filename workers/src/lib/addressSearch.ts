@@ -40,7 +40,7 @@ export interface MatchEntry {
 export interface MatchAsset {
   assetId: string
   hostname: string | null
-  ipAddress: string
+  ipAddress: string | null       // none for a listed-only asset
   macAddress: string | null
   hardwareVendor: string | null
 }

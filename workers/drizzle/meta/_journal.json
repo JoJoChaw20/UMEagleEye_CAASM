@@ -379,6 +379,13 @@
       "when": 1796099589014,
       "tag": "0053_inventory_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796102065752,
+      "tag": "0054_asset_ip_optional",
+      "breakpoints": true
     }
   ]
 }

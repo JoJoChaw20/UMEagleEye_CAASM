@@ -1,0 +1,1 @@
+ALTER TABLE "assets" ALTER COLUMN "ip_address" DROP NOT NULL;

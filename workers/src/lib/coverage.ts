@@ -13,7 +13,7 @@
 export interface CoverageAsset {
   asset_id: string
   hostname: string | null
-  ip: string
+  ip: string | null
   device_type: string
   criticality: number
   inventory_at: string | Date | null
