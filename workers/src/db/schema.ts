@@ -255,8 +255,15 @@ export const assets = pgTable('assets', {
   hardwareVendor: varchar('hardware_vendor', { length: 255 }),
   osInfo: jsonb('os_info').default({}),
   criticalityScore: smallint('criticality_score').notNull().default(5),
-  // Which formula produced criticality_score (1 = old v1, 2 = v2, the active one).
+  // Which formula produced criticality_score (2 = v2, 3 = v3, the active one; lib/rescore.ts).
   criticalityModel: smallint('criticality_model').notNull().default(2),
+  // Importance set by hand (lib/importance.ts LEVEL_SCORE: 2, 5, 7 or 9), with why, who and when. While
+  // set, a trigger (migration 0059) keeps criticality_score equal to it whatever a writer sends, and the
+  // nightly rescore leaves the asset alone. NULL = automatic.
+  criticalityOverride: smallint('criticality_override'),
+  criticalityOverrideReason: varchar('criticality_override_reason', { length: 300 }),
+  criticalityOverrideBy: uuid('criticality_override_by'),
+  criticalityOverrideAt: timestamp('criticality_override_at', { withTimezone: true }),
   // Endpoint posture (weakness, kept apart from criticality = importance): 0-100 from
   // the security checks in the agent's inventory (lib/endpointPosture.ts). NULL =
   // unassessed (no agent, or too few checks readable), never "good".

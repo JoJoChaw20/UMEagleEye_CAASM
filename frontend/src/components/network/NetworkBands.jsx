@@ -13,6 +13,7 @@ import {
 import { TONE } from '../common/alertMeta'
 import { useAuth } from '../../context/AuthContext'
 import { formatSeen } from '../../utils/time'
+import { importanceLabel } from '../../utils/importance'
 import { BOX_HEAD, BOX_ROW, BOX_W, NODE_H, NODE_W, layoutTree } from '../../utils/networkTreeLayout'
 
 export const COLOUR_MODES = [
@@ -363,7 +364,7 @@ export function DevicePanel({ net, device: d, onClose, onBlast }) {
           ? <><b className="text-red-400">{fmt(a.cve_open)}</b><span className="text-dark-400">{a.cve_critical > 0 && `, ${fmt(a.cve_critical)} critical package${a.cve_critical === 1 ? '' : 's'}`}{a.kev > 0 && `, ${fmt(a.kev)} known exploited`}</span></>
           : d.agent === 'host' ? 'None' : 'Not checked (no SBOM)'}</Row>
         <Row k="Exposure">{a.exposure_open > 0 ? `${plural(a.exposure_open, 'open alert')}${a.exposure_severity ? ` (${a.exposure_severity})` : ''}` : 'None'}</Row>
-        {d.criticality != null && <Row k="Criticality">{d.criticality}/10</Row>}
+        {d.criticality != null && <Row k="Importance">{importanceLabel(d.criticality)}</Row>}
         {d.last_seen && <Row k="Last seen">{formatSeen(d.last_seen).text}</Row>}
       </dl>
       {d.asset_id && <AssetButtons assetId={d.asset_id} onBlast={onBlast} />}

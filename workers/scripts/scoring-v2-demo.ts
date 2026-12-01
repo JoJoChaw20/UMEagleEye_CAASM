@@ -5,7 +5,6 @@
  * Run: npx esbuild scripts/scoring-v2-demo.ts --bundle --platform=node --format=cjs \
  *        --outfile=.scoring-v2-demo.cjs && node .scoring-v2-demo.cjs
  */
-import { computeCriticality } from '../src/lib/criticality'
 import { computeCriticalityV2 } from '../src/lib/criticalityV2'
 import { evaluatePosture, postureColumns, MIN_ASSESSED_WEIGHT } from '../src/lib/endpointPosture'
 import { summarizeCoverage, type CoverageAsset } from '../src/lib/coverage'
@@ -24,7 +23,6 @@ function check(label: string, actual: unknown, expected: unknown) {
 // ── 1. Criticality v2 ──
 console.log('\n── criticality v2: importance only, with sources ──')
 const base = { deviceType: 'server', isInternetFacing: false, hostname: 'app01', osInfo: { ports: [22, 443] } as Record<string, unknown> }
-check('v1 unchanged: unowned server = 5 + 1', computeCriticality({ ...base, owner: null }).score, 6)
 check('v2: owner does not matter (importance only)', computeCriticalityV2(base).score, 5)
 check('v2 type source in the label: agent', computeCriticalityV2({ ...base, deviceTypeSource: 'agent' }).details[0], { label: 'Server (confirmed by agent)', points: 5, source: 'agent' })
 check('v2 type source in the label: manual', computeCriticalityV2({ ...base, deviceTypeSource: 'manual' }).details[0]!.label, 'Server (set by hand)')
@@ -35,9 +33,8 @@ check('Kerberos alone is not a directory service', computeCriticalityV2({ ...bas
 check('internet-facing confirmed by analyst vs inferred',
   [computeCriticalityV2({ ...base, isInternetFacing: true, internetFacingOverride: true }).details[1]!.source,
    computeCriticalityV2({ ...base, isInternetFacing: true }).details[1]!.source], ['analyst', 'inferred'])
-check('same port weights as v1 (RDP, SMB, DB, breadth)',
-  computeCriticalityV2({ ...base, osInfo: { ports: [3389, 445, 5432, 1, 2, 3, 4, 5, 6, 7] } }).breakdown.portRisk,
-  computeCriticality({ ...base, osInfo: { ports: [3389, 445, 5432, 1, 2, 3, 4, 5, 6, 7] }, owner: 'x' }).breakdown.portRisk)
+check('port weights (RDP, SMB, DB, breadth): 2 + 1 + 1',
+  computeCriticalityV2({ ...base, osInfo: { ports: [3389, 445, 5432, 1, 2, 3, 4, 5, 6, 7] } }).breakdown.portRisk, 4)
 check('"22/tcp" and { port } entries are read', computeCriticalityV2({ ...base, osInfo: { ports: ['3389/tcp', { port: 23 }] } }).breakdown.portRisk, 2)
 const rdpOnlyInside = scoreInputOf({ deviceType: 'server', deviceTypeSource: 'agent', isInternetFacing: false, internetFacingOverride: null,
   hostname: 'app01', osInfo: { ports: [] }, owner: null,
@@ -56,8 +53,8 @@ check('factors text carries the points', computeCriticalityV2(base).factors, ['S
 // ── 2. Single entry point ──
 console.log('\n── scoreAsset(model) ──')
 const input = { ...base, owner: null, deviceTypeSource: 'agent' }
-check('model 1 = v1, model 2 = v2', [scoreAsset(input, 1), scoreAsset(input, 2)], [6, 5])
-check('default model is 2 (the active formula)', scoreAsset(input), 5)
+check('model 2 = v2, model 3 = v3 (same here: no role, no personal data)', [scoreAsset(input, 2), scoreAsset(input, 3)], [5, 5])
+check('default model is 3 (the active formula)', (scoreDetail(input, 3) as { model?: number }).model, 3)
 check('scoreDetail(…, 2) is the v2 result', (scoreDetail(input, 2) as { model?: number }).model, 2)
 check('agent role read from a stored inventory', [agentRoleOf({ os: { role: 'domain_controller' } }), agentRoleOf(null), agentRoleOf({ os: {} })], ['domain_controller', null, null])
 
@@ -120,26 +117,26 @@ check('no assessed machines: average is null, not 0 or 100', summarizeCoverage([
 
 // ── 5. Rescore with a model ──
 console.log('\n── model-aware rescore ──')
-const row = { assetId: 'a', deviceType: 'server', isInternetFacing: false, hostname: 'app01', osInfo: { ports: [22] }, owner: null, criticalityScore: 6, criticalityModel: 1 }
-check('v1 tenant: nothing to change', planRescore([row], 1).changes, [])
-check('switch to v2: score and model written', planRescore([row], 2).changes, [{ assetId: 'a', score: 5, model: 2 }])
-check('same score but stored under v1: model still updated', planRescore([{ ...row, owner: 'IT', criticalityScore: 5 }], 2).changes.map(c => [c.score, c.model]), [[5, 2]])
+const row = { assetId: 'a', deviceType: 'server', isInternetFacing: false, hostname: 'app01', osInfo: { ports: [22] }, owner: null, criticalityScore: 5, criticalityModel: 2 }
+check('v2 asset under v2: nothing to change', planRescore([row], 2).changes, [])
+check('switch to v3: model written (same score)', planRescore([row], 3).changes, [{ assetId: 'a', score: 5, model: 3 }])
+check('a stored score from another formula is rewritten', planRescore([{ ...row, criticalityScore: 6 }], 2).changes.map(c => [c.score, c.model]), [[5, 2]])
 const withInv = { ...row, endpointInventory: secure, inventoryCollectedAt: new Date('2026-10-10T00:00:00Z'), postureModel: null }
-const pc = planRescore([withInv], 1).changes[0]
+const pc = planRescore([withInv], 2).changes[0]
 check('agent asset without posture: rescore fills it (assessed at collection time)', [pc?.posture?.postureScore, pc?.posture?.postureAssessedAt], [100, new Date('2026-10-10T00:00:00Z')])
-check('posture already current: untouched', planRescore([{ ...withInv, postureModel: 1 }], 1).changes, [])
+check('posture already current: untouched', planRescore([{ ...withInv, postureModel: 1 }], 2).changes, [])
+check('importance set by hand: the score is left alone', planRescore([{ ...row, criticalityScore: 9, criticalityOverride: 9 }], 3).changes, [])
 
 // ── 6. Ingest uses the tenant model ──
 console.log('\n── scan ingest scores with the tenant model ──')
 const host: PlanHost = { ip: '10.0.0.5', rawMac: 'A4:BB:CC:DD:EE:01', hostname: 'app01', hostKeyRaw: null, deviceType: 'server',
   observedOsInfo: { ports: [22] }, ports: [22], hardwareVendor: null, internetFacing: false, isPassive: false, tenantId: 't' }
-const vals = (m?: 1 | 2) => {
+const vals = (m?: 2 | 3) => {
   const p = planIngest([host], { addresses: [], assets: [] }, { newId: () => 'id', criticalityModel: m })
   const op = p.perHost[0]!.ops.find(o => o.k === 'insertAsset') as { values: Record<string, unknown> }
   return [op.values.criticalityScore, op.values.criticalityModel]
 }
-check('new asset, default = active formula: 5, model 2', vals(), [5, 2])
-check('new asset under v1: 6, model 1', vals(1), [6, 1])
+check('new asset, default = active formula: 5, model 3', vals(), [5, 3])
 check('new asset under v2: 5, model 2', vals(2), [5, 2])
 const updPlan = planIngest([host], {
   addresses: [{ addressId: 'ad', assetId: 'x', networkKey: '10.0.0.0/24', ipAddress: '10.0.0.5', macAddress: 'a4:bb:cc:dd:ee:01', deviceType: 'server', lastSeen: 1, assetCreatedAt: 1 }],

@@ -42,7 +42,7 @@ export function priorityContext(item) {
   if (epss >= 0.1) context.push(`EPSS ${Math.round(epss * 100)}%`)
   if (cvss != null) context.push(`CVSS ${cvss}`)
   if (item.asset?.internet_facing) context.push('Internet-facing')
-  if ((item.asset?.criticality ?? 0) >= 8) context.push(`Criticality ${item.asset.criticality}/10`)
+  if ((item.asset?.criticality ?? 0) >= 8) context.push('Critical importance')
   if (d.cve_count > 1) context.push(`${d.cve_count} CVEs in this package`)
   return context.slice(0, 4)
 }

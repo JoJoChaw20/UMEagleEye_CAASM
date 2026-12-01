@@ -1,7 +1,7 @@
 // What the drift check reads from an agent's inventory, and how a change is written to the drift history
 // (asset_drift). PURE. Used by services/drift.ts, routes/agents.ts (software) and routes/events.ts (accept).
 // Tested in driftFacts.test.ts.
-import { RISKY_PORTS } from './exposure'
+import { isServicePort } from './portCatalog'
 
 /** Ports at or above this are left out: Windows hands out 49152+ to RPC services at each start and Linux
  *  32768+ as its ephemeral range, so they change at every reboot and are not services anyone opened. */
@@ -40,19 +40,12 @@ export function localAdminsOf(inventory: unknown): { names: string[] | null; cou
   return { names: names.length ? names : null, count }
 }
 
-// Services people open on purpose above 1024 (web, remote administration, file sharing), on top of the
-// risky ones (lib/exposure.ts RISKY_PORTS)
-const SERVICE_PORTS = new Set([1080, 1194, 1723, 2049, 2222, 3000, 3128, 4444, 5000, 5601, 5800, 5985, 5986, 8000, 8008,
-  8080, 8081, 8443, 8888, 9000, 9090, 9443, 10000])
-
 /**
  * Whether a new port the agent reports raises an alert: a well-known service (below 1024), a risky one, or
- * a common web or remote-administration port. Other ports (an app picking a random port at each start:
- * 21617, 5468…) are recorded in the drift history only, or every restart would alert.
+ * a common web or remote-administration port (lib/portCatalog.ts). Other ports (an app picking a random
+ * port at each start: 21617, 5468…) are recorded in the drift history only, or every restart would alert.
  */
-export function agentPortAlerts(port: number): boolean {
-  return port < 1024 || port in RISKY_PORTS || SERVICE_PORTS.has(port)
-}
+export const agentPortAlerts = (port: number): boolean => isServicePort(port)
 
 /** The history field of a drift alert (asset_drift.field). */
 export function driftField(type: string, details: Record<string, unknown>): string {

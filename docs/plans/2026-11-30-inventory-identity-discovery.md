@@ -689,7 +689,13 @@ administrators learned on 4 computers.)
 - Impact items of 3.3: report and Malay texts for `local_admins`, advisory "reported by the agent" wording, merge
   moves the history, RMiT "ports opened" release note.
 
-**Step 7: Criticality v3 and Importance** (small migration: override and reason)
+**Step 7: Criticality v3 and Importance** (small migration: override and reason; built 1 Dec on staging, migration 0059:
+lib/criticalityV3.ts, lib/assetRoles.ts (software_roles stored at upload, listening programs), lib/importance.ts and
+frontend utils/importance.js (one set of bands), lib/portCatalog.ts; the agent's ports count only when no active scan
+has checked the ports (v2's fairness rule kept for scanned assets); the override is kept by a database trigger so no
+writer can overwrite it; PATCH and bulk importance with a reason, audit-logged; v1 removed; compare-scorers.ts now v2
+vs v3. Staging: 3 of 108 scores change from v3 inputs today, more after each agent's next upload brings its
+software roles. Register category not added: step 4a already fills the device type from a register.)
 - New inputs: role from software and services, personal data, register category, agent ports, AI-inferred role
   (filled in step 9; the input exists from here).
 - Importance levels on screen everywhere the number appears today (table in 4.2), bands 1-3 / 4-5 / 6-7 / 8-10

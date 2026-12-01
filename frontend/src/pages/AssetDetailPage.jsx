@@ -2,11 +2,10 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, Pencil, Bookmark, MinusCircle, CheckCircle, Trash2, Zap,
-  Server, Cpu, Network, Bell, GitBranch, History, Link2, ShieldAlert, Eraser, Package, ClipboardList, Archive, ArchiveRestore,
+  Server, Cpu, Network, Bell, GitBranch, History, Link2, Eraser, Package, ClipboardList, Archive, ArchiveRestore,
 } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
-import CriticalityBadge from '../components/common/CriticalityBadge'
 import BlastRadiusModal from '../components/common/BlastRadiusModal'
 import DuplicatesPanel from '../components/common/DuplicatesPanel'
 import { EditAssetModal } from '../components/assets/AssetModals'
@@ -25,6 +24,7 @@ import BaselineSection, { OpenScapSection } from '../components/assets/BaselineS
 import SourcesSection from '../components/assets/SourcesSection'
 import MergeHistory from '../components/assets/MergeHistory'
 import DriftSection, { SetDriftBaselineModal } from '../components/assets/DriftSection'
+import ImportanceSection from '../components/assets/ImportanceSection'
 import PersonalDataField, { UsbStorageField } from '../components/assets/PersonalDataField'
 import { BASELINE_PLATFORMS } from '../utils/osLabel'
 
@@ -583,10 +583,9 @@ export default function AssetDetailPage() {
         {/* What connected tools say about this device (only when one lists it) */}
         <SourcesSection asset={asset} inv={inv} />
 
-        {/* Criticality */}
-        <Section icon={ShieldAlert} title="Criticality" right={<CriticalityBadge score={asset.criticalityScore} assetId={asset.assetId} footer="computed" />}>
-          {score ? <CriticalityExplain score={score} stored={asset.criticalityScore} /> : <Empty>Score breakdown unavailable.</Empty>}
-        </Section>
+        {/* Importance (criticality on screen): the level, why, and a level set by hand */}
+        <ImportanceSection asset={asset} score={score} canEdit={canEditAsset}
+          onChanged={() => { setNotice('Importance saved.'); loadAsset(); loadPanels() }} />
 
         {/* Operating system */}
         <Section icon={Cpu} title="Operating system">
@@ -755,58 +754,11 @@ export default function AssetDetailPage() {
   )
 }
 
-// ── Criticality explanation ──
-// The formula (v2) with each factor and where it came from.
 // What the SBOM run in progress is (agents 2.2.6+ say full or quick), for the button and banner.
 function sbomBusyText(mode) {
   if (mode === 'quick') return 'A daily SBOM of this device is running (only the folders that changed); it usually finishes within a few minutes.'
   if (mode === 'full') return 'A full SBOM of this device is running; its result will appear here when it finishes.'
   return 'Running: the agent is listing packages and checking them for CVEs.'
-}
-
-const SOURCE_TAG = {
-  agent: 'agent', manual: 'set by hand', scan: 'scan', analyst: 'analyst', inferred: 'inferred', hostname: 'hostname',
-}
-const CONFIDENCE_CLS = { high: 'text-green-400', medium: 'text-amber-400', low: 'text-red-400' }
-
-function FactorList({ result }) {
-  if (result.details) {
-    return (
-      <ul className="space-y-1">
-        {result.details.map((d) => (
-          <li key={d.label} className="text-sm text-dark-100 flex items-start gap-2">
-            <span className={`mt-0.5 w-7 flex-shrink-0 text-right tabular-nums ${d.points < 0 ? 'text-green-400' : 'text-eagle-400'}`}>{d.points > 0 ? `+${d.points}` : d.points}</span>
-            <span className="flex-1">{d.label}</span>
-            <span className="text-[11px] px-1.5 py-0.5 rounded border border-dark-600 text-dark-400 whitespace-nowrap">{SOURCE_TAG[d.source] ?? d.source}</span>
-          </li>
-        ))}
-      </ul>
-    )
-  }
-  return (
-    <ul className="space-y-1">
-      {result.factors.map((f) => (
-        <li key={f} className="text-sm text-dark-100 flex items-start gap-2"><span className="text-eagle-400 mt-0.5">•</span>{f}</li>
-      ))}
-    </ul>
-  )
-}
-
-function CriticalityExplain({ score, stored }) {
-  return (
-    <>
-      <p className="text-xs text-dark-400 mb-2">
-        How important this asset is if it were compromised, from its own facts. Each line adds to or subtracts from the score.
-        Security weaknesses (patches, antivirus, encryption) are in the posture score, not here.
-        {score.confidence && <> Confidence: <span className={CONFIDENCE_CLS[score.confidence]}>{score.confidence}</span>.</>}
-      </p>
-      <FactorList result={score} />
-      {score.unknowns?.length > 0 && <p className="mt-2 text-xs text-dark-400">Not known yet: {score.unknowns.join(', ')}.</p>}
-      {(score.score !== stored || (score.stored_model != null && score.stored_model !== score.model)) && (
-        <p className="mt-3 text-xs text-amber-400">The stored score ({stored}) is not from the current formula ({score.score}). It updates on the next scan or inventory, or overnight.</p>
-      )}
-    </>
-  )
 }
 
 // ── Device type: where it came from, and a pending suggestion (classifier v2) ──

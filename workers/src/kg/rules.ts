@@ -52,7 +52,7 @@ export function evaluateRules(f: Facts, now: Date): Problem[] {
         problems.push({
           id: `exposed:${a.key}`, rule: 'exposed_critical_with_advisory', rank: 100, severity: 'critical',
           title: `Internet-facing critical device ${a.title} has ${open.length} open advisory(ies)`,
-          detail: `${a.title} is reachable from the internet, has criticality ${a.criticality}, and has ${open.length} open advisory(ies).`,
+          detail: `${a.title} is reachable from the internet, is of critical importance, and has ${open.length} open advisory(ies).`,
           solution: 'Fix this device first. Work through its open advisories, and restrict inbound access at the firewall until they are closed.',
           evidence: [a.key, ...open.slice(0, EVIDENCE_LIMIT).map(x => x.key)], count: open.length,
         })

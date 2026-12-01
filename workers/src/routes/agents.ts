@@ -17,6 +17,7 @@ import { refreshRelationshipsLater } from '../services/relationshipRefresh'
 import { networkTargetErrors } from '../services/scanTargets'
 import { agents, assets, assetAddresses, assetDrift, assetIdentifiers, assetSoftware, auditLogs, scanResults, tenants } from '../db/schema'
 import { softwareChanges } from '../lib/driftFacts'
+import { softwareRoles } from '../lib/assetRoles'
 import { matchIocs } from '../services/iocMatch'
 import { generateApiKey } from '../lib/auth'
 import { isIPv4 } from '../lib/exposure'
@@ -725,6 +726,8 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
     const networkKey = ip ? (await resolveNetworkScope(db, tenantId, null)).keyFor(ip) : null
     const reportedType = deviceTypeFor(inv)
     const agentRole = typeof inv.os?.role === 'string' ? inv.os.role : null
+    // Criticality v3: the roles its software names and the programs listening (lib/assetRoles.ts)
+    const scoringInv = { software_roles: softwareRoles(inv.software), network: { listening: inv.network.listening ?? [] } }
     const now = new Date()
     const parsedAt = new Date(inv.collected_at)
     // The agent's clock is not trusted: a time in the future (a PC whose clock runs ahead) would
@@ -802,7 +805,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       const [cur] = await db.select({
         deviceType: assets.deviceType, deviceTypeSource: assets.deviceTypeSource, baselineState: assets.baselineState,
         hostname: assets.hostname, owner: assets.owner, osInfo: assets.osInfo, isInternetFacing: assets.isInternetFacing,
-        internetFacingOverride: assets.internetFacingOverride,
+        internetFacingOverride: assets.internetFacingOverride, personalData: assets.personalData,
         serialNumber: assets.serialNumber, model: assets.model, fieldOrigin: assets.fieldOrigin,
       }).from(assets).where(eq(assets.assetId, assetId)).limit(1)
       if (!cur) return c.json({ detail: 'Asset disappeared while storing the inventory; retry' }, 409)
@@ -820,6 +823,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
           deviceType: dt.deviceType, deviceTypeSource: dt.deviceTypeSource, isInternetFacing: cur.isInternetFacing,
           internetFacingOverride: cur.internetFacingOverride, hostname: cur.hostname ?? hostname,
           osInfo: cur.osInfo as Record<string, unknown> | null, owner: cur.owner, agentRole,
+          personalData: cur.personalData, inventory: scoringInv,
         }, criticalityModel),
         criticalityModel,
       }
@@ -879,7 +883,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
           hardwareVendor: vendor, deviceType: reportedType, deviceTypeSource: known ? 'agent' : 'auto', osInfo: {},
           criticalityScore: scoreAsset({
             deviceType: reportedType, deviceTypeSource: known ? 'agent' : 'auto', isInternetFacing: false,
-            hostname, owner: null, osInfo: {}, agentRole,
+            hostname, owner: null, osInfo: {}, agentRole, inventory: scoringInv,
           }, criticalityModel),
           criticalityModel,
           serialNumber: serial, model: machineModel,

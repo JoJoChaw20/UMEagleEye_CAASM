@@ -25,6 +25,7 @@ import { historyActor } from '../utils/users'
 import { hoursText, workText } from '../utils/fixTime'
 import { osLabel } from '../utils/osLabel'
 import WeeklyCard from '../components/alerts/WeeklyCard'
+import { importanceLabel } from '../utils/importance'
 
 const PAGE_SIZE = 20
 const LAST_VISIT_KEY = 'alerts_last_visit'
@@ -582,7 +583,7 @@ export default function AlertsPage() {
                         </div>
                         <p className="font-mono text-[11px] text-dark-500">
                           {e.asset_hostname ? e.asset_ip : ''} {e.asset_device_type && <span className="capitalize font-sans">· {e.asset_device_type}</span>}
-                          {e.asset_criticality != null && <span className={`font-sans ${e.asset_criticality >= 8 ? 'text-accent-red' : ''}`}> · crit {e.asset_criticality}</span>}
+                          {e.asset_criticality != null && <span className={`font-sans ${e.asset_criticality >= 8 ? 'text-accent-red' : ''}`}> · {importanceLabel(e.asset_criticality).toLowerCase()} importance</span>}
                         </p>
                       </div>
                     </div>
@@ -980,7 +981,7 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
                 <KV rows={[
                   ['Host', `${e.asset.hostname ?? '—'} (${e.asset.ip_address})`],
                   ['Type', <span className="capitalize">{e.asset.device_type}</span>],
-                  ['Criticality', `${e.asset.criticality_score} / 10`],
+                  ['Importance', importanceLabel(e.asset.criticality_score)],
                   e.asset.owner && ['Owner', e.asset.owner],
                   (e.asset.os_name || e.asset.os_version) && ['OS', `${e.asset.os_name ?? ''} ${e.asset.os_version ?? ''}`],
                   (e.asset.mac_address || e.asset.hardware_vendor) && ['Hardware', `${e.asset.hardware_vendor ?? 'Unknown vendor'} ${e.asset.mac_address ? `· ${e.asset.mac_address}` : ''}`],

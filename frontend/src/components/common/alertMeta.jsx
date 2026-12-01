@@ -356,7 +356,7 @@ export function riskReasons(e) {
   const cvss = d.max_cvss ?? d.cvss_base_score
   if (epss >= 0.1) out.push({ label: `${Math.round(epss * 100)}% exploit chance`, tone: 'serious' })
   if (cvss >= 9) out.push({ label: `CVSS ${cvss}`, tone: 'serious' })
-  if (crit >= 8) out.push({ label: `Critical asset ${crit}/10`, tone: 'serious' })
+  if (crit >= 8) out.push({ label: 'Asset of critical importance', tone: 'serious' })
   if (isPackageAlert(d)) {
     out.push(d.fix_to ? { label: `Fix: upgrade to ${d.fix_to}`, tone: 'good' } : { label: 'No fix available yet', tone: 'serious' })
   } else if (Array.isArray(d.fix_versions) && d.fix_versions.length) out.push({ label: 'Fix available', tone: 'good' })

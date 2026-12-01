@@ -7,6 +7,7 @@
  * produces nothing, because a NULL tenant in kg_nodes means knowledge shared with everyone.
  */
 import { containsSecret } from './redact'
+import { LEVEL_LABEL, importanceLevel } from '../lib/importance'
 
 export type Visibility = 'company' | 'all_staff' | 'platform'
 export type RoleGroup = 'all' | 'analyst'
@@ -87,7 +88,8 @@ export function extractAsset(r: Row): GraphDelta {
     `Device ${label(r)}, IP ${r.ip_address}, type ${r.device_type}.`,
     r.mac_address ? `MAC ${r.mac_address}.` : '',
     os ? `Operating system: ${os}.` : 'Operating system unknown.',
-    `Criticality ${r.criticality_score} out of 10.`,
+    // Importance, the on-screen name of criticality (the number stays in the KG facts for its rules)
+    `Importance: ${LEVEL_LABEL[importanceLevel(r.criticality_score)]}.`,
     // computers: the security baseline (checks aligned with BNM RMiT, settings from CIS); phones: their own four checks
     r.security_baseline_percent != null
       ? `Security baseline (aligned with BNM RMiT): ${Number(r.security_baseline_percent)}% of checks passed (target ${r.security_baseline_target ?? 95}%).`

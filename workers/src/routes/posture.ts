@@ -81,7 +81,7 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
     const score_drivers = [
       { label: `${criticalCount} open critical alert${criticalCount === 1 ? '' : 's'}`, impact: -Math.min(criticalCount * 5, 40) },
       { label: `${highCount} open high alert${highCount === 1 ? '' : 's'}`, impact: -Math.min(highCount * 2, 20) },
-      { label: `${Math.round(highCriticalityPercent * 100)}% of assets are high-criticality (limit 20%)`, impact: highCriticalityPercent > 0.2 ? -10 : 0 },
+      { label: `${Math.round(highCriticalityPercent * 100)}% of assets are of critical importance (limit 20%)`, impact: highCriticalityPercent > 0.2 ? -10 : 0 },
     ].filter(d => d.impact < 0)
 
     return c.json({

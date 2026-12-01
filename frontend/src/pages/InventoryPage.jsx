@@ -534,7 +534,7 @@ export default function InventoryPage() {
         <div className="glass-card sticky top-2 z-20 flex flex-wrap items-center gap-2 border-eagle-500/40 px-4 py-2.5 text-sm">
           <span className="font-medium text-dark-100">{selected.size} selected</span>
           <button type="button" onClick={() => setShowBulk(true)} className="btn-primary ml-2 flex items-center gap-1.5 py-1 text-sm">
-            <Pencil className="h-3.5 w-3.5" /> Set owner, location, department or status
+            <Pencil className="h-3.5 w-3.5" /> Set owner, location, department, status or importance
           </button>
           <button type="button" onClick={() => setSelected(new Map())} className="ml-auto inline-flex items-center gap-1 text-xs text-dark-400 hover:text-dark-100">
             <X className="h-3.5 w-3.5" /> Clear selection
@@ -561,7 +561,7 @@ export default function InventoryPage() {
                 <th>Asset</th>
                 <th>Owner</th>
                 <th>Vendor</th>
-                <th className="criticality-col">Criticality</th>
+                <th className="criticality-col">Importance</th>
                 <th>Seen by</th>
                 <th>First / Last seen</th>
                 {showActions && <th className="actions-col">Actions</th>}
@@ -645,7 +645,7 @@ export default function InventoryPage() {
                         {a.macAddress && <div className="font-mono text-[11px] text-dark-400 mt-0.5 lowercase">{a.macAddress}</div>}
                       </td>
                       <td className="criticality-col" onClick={(e) => e.stopPropagation()}>
-                        <CriticalityBadge score={a.criticalityScore} assetId={a.assetId} footer="computed" />
+                        <CriticalityBadge score={a.criticalityScore} assetId={a.assetId} overridden={a.criticalityOverride != null} />
                       </td>
                       <td className="whitespace-nowrap">
                         <div className="flex flex-wrap gap-1">

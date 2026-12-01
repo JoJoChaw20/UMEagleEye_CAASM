@@ -1,33 +1,20 @@
 import { useState, useRef, useEffect, useCallback, useId } from 'react'
 import { createPortal } from 'react-dom'
 import client from '../../api/client'
+import { IMPORTANCE, importanceLevel } from '../../utils/importance'
 
-// Shared criticality badge + breakdown tooltip (Inventory list and asset page). The
-// breakdown is fetched lazily from GET /assets/:id/score (server-side, 1 query, cached
-// after first open). The tooltip renders in a portal so the table's overflow / page
-// edges never clip it, and flips above/below depending on room.
-//
-// footer:
-//   'slider'   → a view with a manual criticality slider: "…Drag slider to override."
-//   'computed' → no slider (Inventory, asset page):      "…It updates on every scan."
+// Importance badge + breakdown tooltip (Inventory list and asset page). Importance is the on-screen
+// name of criticality (utils/importance.js): a level, never the 1-10 number. The breakdown, fetched
+// lazily from GET /assets/:id/score (cached after first open), explains the level in words, each reason
+// with where it came from, plus how sure it is; a level set by hand says who set it and why. The tooltip
+// renders in a portal so the table's overflow / page edges never clip it, and flips above/below.
 
-const FOOTERS = {
-  slider:   'Hover score = computed value. Drag slider to override.',
-  computed: "Computed from the asset's own data; it updates on every scan, inventory and edit.",
-}
+const CONFIDENCE = { high: 'High confidence: its type is confirmed', medium: 'Medium confidence: its type is inferred from scans', low: 'Low confidence: some facts are not known yet' }
+const TIP_W = 288
 
-function meta(s) {
-  if (s >= 9) return { label: 'Critical', cls: 'bg-red-500/20 text-red-400 border-red-500/30' }
-  if (s >= 7) return { label: 'High',     cls: 'bg-orange-500/20 text-orange-400 border-orange-500/30' }
-  if (s >= 4) return { label: 'Medium',   cls: 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30' }
-  return        { label: 'Low',      cls: 'bg-green-500/20 text-green-400 border-green-500/30' }
-}
-
-const TIP_W = 256
-
-export default function CriticalityBadge({ score, assetId, footer = 'slider' }) {
-  const s = Number(score)
-  const { label, cls } = meta(s)
+export default function CriticalityBadge({ score, assetId, overridden = false }) {
+  const level = importanceLevel(score)
+  const { label, cls } = IMPORTANCE[level]
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState(null)
   const [tip, setTip] = useState(null)
@@ -48,7 +35,7 @@ export default function CriticalityBadge({ score, assetId, footer = 'slider' }) 
     const r = el.getBoundingClientRect()
     const m = 8
     const left = Math.min(Math.max(m, r.left), window.innerWidth - TIP_W - m)
-    const estH = 190
+    const estH = 210
     const above = r.top - m - estH > 0            // enough room above? else drop below
     setPos({ left, top: above ? r.top - m : r.bottom + m, above })
   }, [])
@@ -70,9 +57,10 @@ export default function CriticalityBadge({ score, assetId, footer = 'slider' }) 
     }
   }, [open, place])
 
-  const computed = tip?.score
-  const mismatch = tip && computed != null && computed !== s
-  const bd = tip?.breakdown
+  const override = tip?.override
+  const pending = tip && !override && tip.level && tip.level !== level
+  const reasons = (tip?.details ?? []).filter((d) => d.points !== 0 || /not counted|at most/.test(d.label))
+  const manual = override || overridden
 
   return (
     <>
@@ -80,7 +68,7 @@ export default function CriticalityBadge({ score, assetId, footer = 'slider' }) 
         ref={anchorRef}
         tabIndex={0}
         role="button"
-        aria-label={`Criticality ${s} out of 10, ${label}. Show breakdown.`}
+        aria-label={`Importance ${label}${manual ? ', set by hand' : ''}. Show why.`}
         aria-describedby={open ? tipId : undefined}
         className={`inline-block text-xs px-2 py-0.5 rounded-md border font-medium cursor-default select-none outline-none focus-visible:ring-2 focus-visible:ring-eagle-500 ${cls}`}
         onMouseEnter={show}
@@ -89,7 +77,7 @@ export default function CriticalityBadge({ score, assetId, footer = 'slider' }) 
         onBlur={hide}
         onClick={() => (open ? hide() : show())}
       >
-        {s}/10 <span className="opacity-70">{label}</span>
+        {label}{manual && <span className="opacity-70"> · by hand</span>}
       </span>
 
       {open && pos && createPortal(
@@ -99,30 +87,31 @@ export default function CriticalityBadge({ score, assetId, footer = 'slider' }) 
           style={{ position: 'fixed', left: pos.left, top: pos.top, width: TIP_W, transform: pos.above ? 'translateY(-100%)' : 'none', zIndex: 1000, pointerEvents: 'none' }}
         >
           <div className="bg-dark-900 border border-dark-600 rounded-xl p-3 shadow-float text-xs space-y-2 text-dark-200">
-            <p className="font-semibold text-dark-100">Criticality Breakdown</p>
+            <p className="font-semibold text-dark-100">Importance: {label}</p>
             {loading && <p className="text-dark-300">Loading…</p>}
-            {mismatch && (
-              <p className="text-dark-300 leading-relaxed">
-                Stored score {s}/10, computed {computed}/10: the new score applies on the next scan or inventory, or overnight.
+            {override && (
+              <p className="text-dark-200 leading-relaxed">
+                Set by hand{override.by ? ` by ${override.by}` : ''}{override.reason ? `: "${override.reason}"` : ''}.
+                {tip.level && ` Automatically it would be ${IMPORTANCE[tip.level].label}.`}
               </p>
             )}
-            {tip && !mismatch && (
-              <>
-                <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-dark-300">
-                  <span>Base (device type)</span><span className="text-right text-dark-100">+{bd?.base}</span>
-                  {bd?.role > 0 && <><span>Role</span><span className="text-right text-orange-400">+{bd.role}</span></>}
-                  {bd?.internetFacing > 0 && <><span>Internet facing</span><span className="text-right text-yellow-400">+{bd.internetFacing}</span></>}
-                  {bd?.portRisk > 0 && <><span>Port risk</span><span className="text-right text-orange-400">+{bd.portRisk}</span></>}
-                  {bd?.hostnameHints != null && bd.hostnameHints !== 0 && <><span>Hostname hints</span><span className={`text-right ${bd.hostnameHints > 0 ? 'text-orange-400' : 'text-green-400'}`}>{bd.hostnameHints > 0 ? '+' : ''}{bd.hostnameHints}</span></>}
-                </div>
-                {tip.factors?.length > 0 && (
-                  <ul className="text-dark-300 space-y-0.5 border-t border-dark-700 pt-2">
-                    {tip.factors.map((f, i) => <li key={i}>· {f}</li>)}
-                  </ul>
-                )}
-              </>
+            {pending && (
+              <p className="text-dark-300 leading-relaxed">
+                Its facts now give {IMPORTANCE[tip.level].label}: the level changes at the next scan or inventory, or overnight.
+              </p>
             )}
-            <p className="text-dark-300 border-t border-dark-700 pt-1.5">{FOOTERS[footer] ?? FOOTERS.slider}</p>
+            {tip && reasons.length > 0 && (
+              <ul className="text-dark-300 space-y-0.5">
+                {reasons.map((d, i) => (
+                  <li key={i} className={d.points < 0 ? 'text-green-400' : ''}>· {d.points < 0 ? 'Lowers it: ' : ''}{d.label}</li>
+                ))}
+              </ul>
+            )}
+            {tip?.unknowns?.length > 0 && <p className="text-dark-400">Not known yet: {tip.unknowns.join('; ')}</p>}
+            {tip?.confidence && !override && <p className="text-dark-400">{CONFIDENCE[tip.confidence]}</p>}
+            <p className="text-dark-400 border-t border-dark-700 pt-1.5">
+              {override ? 'Kept as set until someone gives it back to the automatic level.' : 'Worked out from the asset\'s own facts; it updates on every scan, inventory and edit.'}
+            </p>
           </div>
         </div>,
         document.body,

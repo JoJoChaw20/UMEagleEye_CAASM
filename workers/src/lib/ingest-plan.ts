@@ -50,6 +50,8 @@ export interface PrefetchAsset {
   baseline?: AssetBaseline | null            // to complete a passive-captured baseline
   internetFacingOverride?: boolean | null    // analyst-confirmed exposure wins over inference
   agentRole?: string | null                  // OS role the machine's agent reported (criticality v2)
+  personalData?: string | null               // PDPA, as a person marked it (criticality v3)
+  scoringInventory?: unknown                 // the inventory's roles and listening programs (criticality v3)
   agentManaged?: boolean                     // has an agent inventory: its main IP/MAC come from that
   agentIps?: string[]                        // the addresses that inventory listed on its cards
 }
@@ -141,6 +143,8 @@ interface MutAsset {
   baseline?: AssetBaseline | null
   internetFacingOverride?: boolean | null
   agentRole?: string | null
+  personalData?: string | null
+  scoringInventory?: unknown
   agentManaged?: boolean
   agentIps?: string[]
 }
@@ -318,7 +322,7 @@ export function planIngest(
         deviceType: resolvedDeviceType, deviceTypeSource: resolvedTypeSource, isInternetFacing: exposed,
         internetFacingOverride: st.internetFacingOverride ?? null,
         hostname: host.hostname ?? st.hostname, owner: st.owner ?? null, osInfo: merged, agentRole: st.agentRole ?? null,
-        deviceTypeHint: typeHint,
+        deviceTypeHint: typeHint, personalData: st.personalData ?? null, inventory: st.scoringInventory ?? null,
       }, model)
 
       const set: Record<string, unknown> = {

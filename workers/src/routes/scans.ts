@@ -1335,7 +1335,7 @@ Example:
         const hinted = applyHint({ deviceType: dt.deviceType, deviceTypeSource: dt.deviceTypeSource }, slowHint)
         const resolvedDeviceType = hinted.deviceType
         const exposed = existing?.internetFacingOverride ?? p.internetFacing
-        const crit = scoreAsset({ deviceType: resolvedDeviceType, deviceTypeSource: hinted.deviceTypeSource, deviceTypeHint: slowHint, isInternetFacing: exposed, internetFacingOverride: existing?.internetFacingOverride ?? null, hostname: p.hostname ?? existing?.hostname, owner: existing?.owner ?? null, osInfo: merged, agentRole: agentRoleOf(existing?.endpointInventory) }, criticalityModel)
+        const crit = scoreAsset({ deviceType: resolvedDeviceType, deviceTypeSource: hinted.deviceTypeSource, deviceTypeHint: slowHint, isInternetFacing: exposed, internetFacingOverride: existing?.internetFacingOverride ?? null, hostname: p.hostname ?? existing?.hostname, owner: existing?.owner ?? null, osInfo: merged, agentRole: agentRoleOf(existing?.endpointInventory), personalData: existing?.personalData ?? null, inventory: existing?.endpointInventory ?? null }, criticalityModel)
         const baselineForUpdate = buildBaseline({ ports: p.ports, osInfo: merged as Record<string, unknown> | null, hostname: p.hostname ?? existing?.hostname ?? null, macAddress: mac ?? existing?.macAddress ?? null, isInternetFacing: exposed, deviceType: resolvedDeviceType, autoSet: true, portsKnown: !p.isPassive })
         const slowHostname = pickHostname(existing?.hostname, p.hostname)
         const existingBaseline = existing?.baselineState as { auto_set?: boolean; hostname?: string | null; ports_known?: boolean } | null | undefined

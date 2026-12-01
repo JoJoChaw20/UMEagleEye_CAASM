@@ -576,6 +576,11 @@ export async function prefetchIdentity(
     internetFacingOverride: assets.internetFacingOverride,
     // Only the role is needed from the inventory blob (criticality v2).
     agentRole: sql<string | null>`${assets.endpointInventory}->'os'->>'role'`,
+    // Criticality v3: personal data, and the inventory's roles and listening programs (not the whole blob)
+    personalData: assets.personalData,
+    scoringInventory: sql<unknown>`CASE WHEN ${assets.endpointInventory} IS NULL THEN NULL ELSE jsonb_build_object(
+      'software_roles', COALESCE(${assets.endpointInventory}->'software_roles', '[]'::jsonb),
+      'network', jsonb_build_object('listening', COALESCE(${assets.endpointInventory}->'network'->'listening', '[]'::jsonb))) END`,
     agentManaged: sql<boolean>`(${assets.inventoryCollectedAt} IS NOT NULL)`,
     // The IPv4 addresses its agent's last inventory listed on its cards (addressesToEnd)
     agentIps: sql<string[] | null>`ARRAY(SELECT jsonb_array_elements_text(nic->'ipv4')
@@ -615,6 +620,8 @@ export async function prefetchIdentity(
         baseline: (r.baselineState as AssetBaseline | null) ?? null,
         internetFacingOverride: (r.internetFacingOverride as boolean | null) ?? null,
         agentRole: (r.agentRole as string | null) ?? null,
+        personalData: (r.personalData as string | null) ?? null,
+        scoringInventory: r.scoringInventory ?? null,
         agentManaged: r.agentManaged === true,
         agentIps: Array.isArray(r.agentIps) ? r.agentIps as string[] : [],
       })

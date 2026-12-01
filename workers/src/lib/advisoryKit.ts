@@ -107,7 +107,7 @@ export function urgencyFor(f: {
   if (f.kev) reasons.push('on CISA Known Exploited Vulnerabilities')
   if ((f.epss ?? 0) >= 0.1) reasons.push(`EPSS ${Math.round((f.epss ?? 0) * 100)}% chance of exploitation in 30 days`)
   if (f.internetFacing) reasons.push('the asset is internet-facing')
-  if ((f.criticality ?? 0) >= 8) reasons.push(`the asset is critical (${f.criticality}/10)`)
+  if ((f.criticality ?? 0) >= 8) reasons.push('the asset is of critical importance')
   if (f.cvss != null && f.cvss >= 9) reasons.push(`CVSS ${f.cvss}`)
 
   // The windows are the default fix-time targets (lib/alertRank.ts), so an advisory and the

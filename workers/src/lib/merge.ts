@@ -217,7 +217,7 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     isInternetFacing: all.some(a => a.isInternetFacing),
     criticalityScore: Math.max(...all.map(a => a.criticalityScore ?? 0)),
     // The kept (highest) score keeps the formula that produced it.
-    criticalityModel: [...all].sort((a, b) => (b.criticalityScore ?? 0) - (a.criticalityScore ?? 0))[0]!.criticalityModel ?? 1,
+    criticalityModel: [...all].sort((a, b) => (b.criticalityScore ?? 0) - (a.criticalityScore ?? 0))[0]!.criticalityModel ?? 2,
     lastScanned: byLatest.map(a => a.lastScanned).find(v => v != null) ?? null,
     createdAt: all.map(a => ms(a.createdAt)).filter(n => n > 0).sort((x, y) => x - y).map(n => new Date(n))[0] ?? survivor.createdAt,
     // "latest seen"; a copy that was only listed (no address yet) never blanks the other's

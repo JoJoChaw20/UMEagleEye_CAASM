@@ -1,12 +1,13 @@
 /**
  * Criticality scoring entry point + bulk rescoring.
  *
- * Every writer scores with ACTIVE_MODEL = v2 (lib/criticalityV2.ts: importance only,
- * with sources) through scoreAsset(), so ingest, inventory, create/PATCH and rescore can
- * never disagree. v1 (lib/criticality.ts, the original) is kept only for the read-only
- * comparison script (scripts/compare-scorers.ts) and its tests; no app path uses it.
- * Each asset records which model produced its score (assets.criticality_model), so a
- * score still stored from v1 is rewritten by the next rescore.
+ * Every writer scores with ACTIVE_MODEL = v3 (lib/criticalityV3.ts: roles from the agent,
+ * personal data, the agent's ports when unscanned) through scoreAsset(), so ingest, inventory,
+ * create/PATCH and rescore can never disagree. v2 (lib/criticalityV2.ts) is kept for the
+ * read-only comparison (scripts/compare-scorers.ts); v1 is gone. Each asset records which model
+ * produced its score (assets.criticality_model), so an older score is rewritten by the next
+ * rescore. A level a person set (assets.criticality_override, migration 0059) is kept by a
+ * database trigger whatever a writer sends, and the rescore leaves such assets alone.
  *
  * Bulk rescoring prefetches the tenant's assets in a constant number of queries,
  * recomputes every score IN MEMORY from each asset's own facts, and writes back only
@@ -18,16 +19,16 @@
 import { eq, inArray, and } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { assets } from '../db/schema'
-import { computeCriticality, type ScoringResult } from './criticality'
 import { computeCriticalityV2, type ScoringResultV2 } from './criticalityV2'
+import { computeCriticalityV3, type ScoringResultV3 } from './criticalityV3'
 import { POSTURE_MODEL, evaluatePosture } from './endpointPosture'
 import { applyHint, deviceTypeHint, type DeviceTypeHint } from './deviceHints'
 
 type DbClient = ReturnType<typeof getDb>
 
-export type CriticalityModel = 1 | 2
+export type CriticalityModel = 2 | 3
 /** The formula the app scores with. */
-export const ACTIVE_MODEL: CriticalityModel = 2
+export const ACTIVE_MODEL: CriticalityModel = 3
 
 export interface RescoreChange {
   assetId: string
@@ -55,6 +56,20 @@ export interface ScoreInput {
   agentRole?: string | null
   /** Classifier v2 hint stored on the asset (assets.device_type_hint). */
   deviceTypeHint?: DeviceTypeHint | null
+  // v3 inputs (ignored by v2)
+  /** assets.personal_data, as a person marked it */
+  personalData?: string | null
+  /** assets.endpoint_inventory, or just its software_roles and network.listening (scoringInventory) */
+  inventory?: unknown
+  /** A role the AI named (Part 8, step 9) */
+  inferredRole?: string | null
+}
+
+/** The part of a stored inventory the scorer reads: roles and listening programs (identity prefetch). */
+export function scoringInventory(inventory: unknown): unknown {
+  if (!inventory) return null
+  const inv = inventory as { software_roles?: unknown; network?: { listening?: unknown } }
+  return { software_roles: inv.software_roles ?? [], network: { listening: inv.network?.listening ?? [] } }
 }
 
 /**
@@ -83,19 +98,15 @@ export function agentRoleOf(endpointInventory: unknown): string | null {
 }
 
 /** Full result (score, factors, breakdown) for the given model. */
-export function scoreDetail(input: ScoreInput, model: CriticalityModel): ScoringResult | ScoringResultV2 {
+export function scoreDetail(input: ScoreInput, model: CriticalityModel): ScoringResultV2 | ScoringResultV3 {
   const osInfo = (input.osInfo ?? {}) as Record<string, unknown>
-  if (model === 2) {
-    return computeCriticalityV2({
-      deviceType: input.deviceType, deviceTypeSource: input.deviceTypeSource,
-      isInternetFacing: input.isInternetFacing, internetFacingOverride: input.internetFacingOverride,
-      hostname: input.hostname, osInfo, agentRole: input.agentRole, deviceTypeHint: input.deviceTypeHint,
-    })
+  const common = {
+    deviceType: input.deviceType, deviceTypeSource: input.deviceTypeSource,
+    isInternetFacing: input.isInternetFacing, internetFacingOverride: input.internetFacingOverride,
+    hostname: input.hostname, osInfo, agentRole: input.agentRole, deviceTypeHint: input.deviceTypeHint,
   }
-  return computeCriticality({
-    deviceType: input.deviceType, isInternetFacing: input.isInternetFacing,
-    hostname: input.hostname, osInfo, owner: input.owner,
-  })
+  if (model === 2) return computeCriticalityV2(common)
+  return computeCriticalityV3({ ...common, personalData: input.personalData, inventory: input.inventory, inferredRole: input.inferredRole })
 }
 
 /**
@@ -111,12 +122,13 @@ export function scoreAsset(input: ScoreInput, model: CriticalityModel = ACTIVE_M
 /** Scoring inputs from a full assets row. */
 export function scoreInputOf(row: Pick<typeof assets.$inferSelect,
   'deviceType' | 'deviceTypeSource' | 'isInternetFacing' | 'internetFacingOverride' | 'hostname' | 'osInfo' | 'owner' | 'endpointInventory'>
-  & Partial<Pick<typeof assets.$inferSelect, 'deviceTypeHint'>>): ScoreInput {
+  & Partial<Pick<typeof assets.$inferSelect, 'deviceTypeHint' | 'personalData'>>): ScoreInput {
   return {
     deviceType: row.deviceType, deviceTypeSource: row.deviceTypeSource,
     isInternetFacing: row.isInternetFacing, internetFacingOverride: row.internetFacingOverride,
     hostname: row.hostname, osInfo: row.osInfo as Record<string, unknown> | null, owner: row.owner,
     agentRole: agentRoleOf(row.endpointInventory), deviceTypeHint: (row.deviceTypeHint as DeviceTypeHint | null) ?? null,
+    personalData: row.personalData ?? null, inventory: row.endpointInventory,
   }
 }
 
@@ -124,7 +136,7 @@ type RescoreRow = Pick<typeof assets.$inferSelect,
   'assetId' | 'deviceType' | 'isInternetFacing' | 'hostname' | 'osInfo' | 'criticalityScore' | 'owner'>
   & Partial<Pick<typeof assets.$inferSelect,
     'deviceTypeSource' | 'internetFacingOverride' | 'endpointInventory' | 'inventoryCollectedAt' | 'criticalityModel' | 'postureModel' | 'postureScore'
-    | 'macAddress' | 'hardwareVendor' | 'deviceTypeHint' | 'baselineState'>>
+    | 'macAddress' | 'hardwareVendor' | 'deviceTypeHint' | 'baselineState' | 'personalData' | 'criticalityOverride'>>
 
 /**
  * PURE: recompute scores in memory and return only the assets whose score or model
@@ -151,8 +163,12 @@ export function planRescore(rows: RescoreRow[], model: CriticalityModel = ACTIVE
       owner: asset.owner,
       agentRole: agentRoleOf(asset.endpointInventory),
       deviceTypeHint: hint,
+      personalData: asset.personalData ?? null,
+      inventory: asset.endpointInventory,
     }, model)
-    const storedModel = asset.criticalityModel ?? 1
+    // A level a person set stays: neither the score nor its model is rewritten (the trigger would keep it anyway)
+    const overridden = asset.criticalityOverride != null
+    const storedModel = asset.criticalityModel ?? 2
     let posture: RescoreChange['posture']
     if (asset.endpointInventory != null && asset.postureModel !== POSTURE_MODEL) {
       const r = evaluatePosture(asset.endpointInventory)
@@ -166,9 +182,11 @@ export function planRescore(rows: RescoreRow[], model: CriticalityModel = ACTIVE
       const b = asset.baselineState as Record<string, unknown> | null | undefined
       if (b && b['auto_set'] === true && b['device_type'] === asset.deviceType) typeChange.baselineState = { ...b, device_type: typed.deviceType }
     }
-    if (score !== asset.criticalityScore || storedModel !== model || posture || hintChanged || typed.changed) {
+    const scoreMoves = !overridden && (score !== asset.criticalityScore || storedModel !== model)
+    if (scoreMoves || posture || hintChanged || typed.changed) {
       changes.push({
-        assetId: asset.assetId, score, model, ...(posture ? { posture } : {}),
+        assetId: asset.assetId, score: overridden ? asset.criticalityScore : score, model: overridden ? storedModel as CriticalityModel : model,
+        ...(posture ? { posture } : {}),
         ...(hintChanged || typed.changed ? { hint } : {}), ...typeChange,
       })
     }

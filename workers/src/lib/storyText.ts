@@ -62,7 +62,7 @@ const EN: StoryText = {
   review: (type) => `Review the ${type.replace(/_/g, ' ')} alert`,
   why: {
     kev: 'exploited in the wild (CISA KEV)', intel: 'named by threat intelligence', patchExploited: 'missing fixes include exploited CVEs',
-    internet: 'internet-facing', critical: (c) => `critical asset (${c}/10)`, severity: (sev) => `${sev} severity`,
+    internet: 'internet-facing', critical: () => 'asset of critical importance', severity: (sev) => `${sev} severity`,
   },
   headline: {
     kev: (n) => `${n} alert${n === 1 ? ' is' : 's are'} on CVEs exploited in the wild`,
@@ -97,7 +97,7 @@ const MS: StoryText = {
   review: (type) => `Semak amaran ${type.replace(/_/g, ' ')}`,
   why: {
     kev: 'dieksploitasi secara aktif (CISA KEV)', intel: 'dinamakan oleh perisikan ancaman', patchExploited: 'kemas kini yang tertinggal termasuk CVE yang dieksploitasi',
-    internet: 'terdedah kepada Internet', critical: (c) => `aset kritikal (${c}/10)`, severity: (sev) => `keterukan ${SEV_MS[sev] ?? sev}`,
+    internet: 'terdedah kepada Internet', critical: () => 'aset berkepentingan kritikal', severity: (sev) => `keterukan ${SEV_MS[sev] ?? sev}`,
   },
   headline: {
     kev: (n) => `${n} amaran melibatkan CVE yang dieksploitasi secara aktif`,

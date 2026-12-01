@@ -44,6 +44,7 @@ import { sourceCheckSql, sourceChips, syncRetiredAlerts } from '../services/sour
 import { coverageFindings, findingSql } from '../services/coverageFindings'
 import { journalStatements, readJournal, undoMerge } from '../services/mergeJournal'
 import { MERGE_UNDO_DAYS, reasonOk, undoRefusal } from '../lib/mergeUndo'
+import { LEVEL_SCORE, importanceLevel, isImportanceLevel } from '../lib/importance'
 import { isAssetFinding } from '../lib/coverageFindings'
 
 const app = new Hono<{ Bindings: Env }>()
@@ -929,6 +930,8 @@ app.put('/:assetId/personal-data', authMiddleware, requireAction('asset.edit'),
     await db.update(assets).set({ personalData: value, personalDataAt: value == null ? null : at }).where(eq(assets.assetId, assetId))
     await audit(db, c, { userId: user.userId, tenantId: asset.tenantId, actionType: 'asset.personal_data', targetEntity: assetId,
       previousState: { personal_data: asset.personalData }, newState: { personal_data: value } })
+    // Personal data raises importance (criticality v3): scored again now, not at the nightly run
+    await rescoreAssets(db, asset.tenantId, [assetId]).catch((err) => console.error('personal-data rescore failed:', err))
     if (asset.tenantId) clearFrameworkCache(asset.tenantId)
     return c.json({ asset_id: assetId, personal_data: value, personal_data_at: value == null ? null : at.toISOString() })
   } catch (err) {
@@ -1243,6 +1246,9 @@ const updateAssetSchema = z.object({
   // Restore an archived Discovered device (lib/assetLifecycle.ts): shown again, and not archived for
   // another ARCHIVE_DAYS (the job skips a device changed that recently)
   restore: z.literal(true).optional(),
+  // Importance set by hand (lib/importance.ts), with a reason; null = automatic again
+  importance: z.enum(['low', 'medium', 'high', 'critical']).nullable().optional(),
+  importance_reason: z.string().max(300).optional(),
   // When true, merge the edited drift-tracked fields into the existing baseline in
   // the same update, so the edit is not flagged as drift at the next audit.
   update_baseline: z.boolean().optional(),
@@ -1260,8 +1266,13 @@ const bulkSchema = z.object({
   location: organisationFields.location,
   department: organisationFields.department,
   lifecycle: organisationFields.lifecycle,
-}).refine((b) => b.owner !== undefined || b.location !== undefined || b.department !== undefined || b.lifecycle !== undefined,
-  { message: 'Choose what to set: owner, location, department or status' })
+  // Importance set by hand for all of them ('auto' = back to the automatic score), with a reason
+  importance: z.enum(['low', 'medium', 'high', 'critical', 'auto']).optional(),
+  importance_reason: z.string().max(300).optional(),
+}).refine((b) => b.owner !== undefined || b.location !== undefined || b.department !== undefined || b.lifecycle !== undefined || b.importance !== undefined,
+  { message: 'Choose what to set: owner, location, department, status or importance' })
+  .refine((b) => !b.importance || b.importance === 'auto' || (b.importance_reason ?? '').trim().length >= 5,
+    { message: 'Say why these assets have this importance (at least 5 characters)' })
 
 app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json', bulkSchema), async (c) => {
   try {
@@ -1279,6 +1290,12 @@ app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json'
     const set: Record<string, unknown> = { ...org.set, updatedAt: now }
     const touched: TrackedField[] = [...org.fields]
     if (body.owner !== undefined) { set.owner = body.owner.trim() || null; touched.push('owner') }
+    // Importance by hand (the trigger of migration 0059 keeps the score at it), or back to automatic
+    if (body.importance === 'auto') Object.assign(set, { criticalityOverride: null, criticalityOverrideReason: null, criticalityOverrideBy: null, criticalityOverrideAt: null })
+    else if (isImportanceLevel(body.importance)) {
+      Object.assign(set, { criticalityOverride: LEVEL_SCORE[body.importance], criticalityOverrideReason: body.importance_reason!.trim(),
+        criticalityOverrideBy: user.userId, criticalityOverrideAt: now })
+    }
     // the status's date: only where the status changes (Retired but active counts sightings after it)
     if (body.lifecycle !== undefined) set.lifecycleAt = sql`CASE WHEN ${assets.lifecycle} IS DISTINCT FROM ${body.lifecycle} THEN ${now} ELSE ${assets.lifecycleAt} END`
     const kept = touched.filter((f) => isFilled(f === 'owner' ? set.owner : set[FIELD_COLUMN[f]]))
@@ -1292,7 +1309,8 @@ app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json'
       db.update(assets).set(set as Partial<typeof assets.$inferInsert>).where(inArray(assets.assetId, ids)),
       db.insert(auditLogs).values({
         userId: user.userId, tenantId: rows[0]!.tenantId, actionType: 'asset.bulk_edit', targetEntity: `${ids.length} assets`,
-        newState: { asset_ids: ids, ...Object.fromEntries(Object.entries({ owner: body.owner, location: body.location, department: body.department, lifecycle: body.lifecycle }).filter(([, v]) => v !== undefined)) },
+        newState: { asset_ids: ids, ...Object.fromEntries(Object.entries({ owner: body.owner, location: body.location, department: body.department, lifecycle: body.lifecycle,
+          importance: body.importance, importance_reason: body.importance && body.importance !== 'auto' ? body.importance_reason : undefined }).filter(([, v]) => v !== undefined)) },
       }),
       ...(changed.length ? [db.insert(auditLogs).values(changed.map((r) => ({
         userId: user.userId, tenantId: r.tenantId, actionType: 'asset.lifecycle', targetEntity: r.assetId,
@@ -1304,6 +1322,8 @@ app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json'
       if (body.lifecycle !== undefined && !inServiceValue(body.lifecycle)) await closeOutOfServiceAlerts(db, { assetIds: ids })
       if (changed.length) for (const t of new Set(rows.map((r) => r.tenantId).filter((t): t is string => !!t))) await syncRetiredAlerts(db, t)
       if (body.owner?.trim()) await closeReviewedNewDevices(db, { assetIds: ids })
+      // back to automatic: scored again now
+      if (body.importance === 'auto') for (const t of new Set(rows.map((r) => r.tenantId))) await rescoreAssets(db, t, ids)
     } catch (err) {
       console.error('assets POST /bulk: alert follow-up failed:', err)
     }
@@ -1332,6 +1352,9 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
     }
     if (user.role !== 'superadmin' && user.tenantId && existing.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
+    }
+    if (body.importance && (body.importance_reason ?? '').trim().length < 5) {
+      return c.json({ detail: 'Say why this asset has this importance (at least 5 characters)' }, 400)
     }
 
     const updateData: Partial<typeof assets.$inferInsert> = { updatedAt: new Date() }
@@ -1395,8 +1418,20 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
       }
     }
 
-    // Criticality is always computed, never set by hand: the SAME single-asset scorer as
-    // the nightly rescore, from the asset's own facts only (no topology).
+    // Criticality is computed by the SAME single-asset scorer as the nightly rescore, from the asset's
+    // own facts only (no topology). Importance set by hand (body.importance) is kept instead: a trigger
+    // (migration 0059) holds criticality_score at the level's score while criticality_override is set.
+    if (body.importance !== undefined) {
+      if (body.importance === null) {
+        updateData.criticalityOverride = null; updateData.criticalityOverrideReason = null
+        updateData.criticalityOverrideBy = null; updateData.criticalityOverrideAt = null
+      } else {
+        updateData.criticalityOverride = LEVEL_SCORE[body.importance]
+        updateData.criticalityOverrideReason = body.importance_reason!.trim()
+        updateData.criticalityOverrideBy = user.userId
+        updateData.criticalityOverrideAt = updateData.updatedAt as Date
+      }
+    }
     {
       const mergedOsInfo = (body.os_info ?? existing.osInfo ?? {}) as Record<string, unknown>
       const model = ACTIVE_MODEL
@@ -1410,6 +1445,7 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
         osInfo: mergedOsInfo,
         owner: body.owner !== undefined ? body.owner : existing.owner,
         agentRole: agentRoleOf(existing.endpointInventory),
+        personalData: existing.personalData, inventory: existing.endpointInventory,
       }, model)
       updateData.criticalityModel = model
     }
@@ -1482,6 +1518,15 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
       }
       // Retired but active: back in service closes it; marked retired opens it only once seen after now
       if (existing.tenantId) await syncRetiredAlerts(db, existing.tenantId).catch((err) => console.error('assets PATCH: Retired but active failed:', err))
+    }
+
+    // Audit an importance set by hand or given back to the automatic score
+    if (body.importance !== undefined) {
+      await db.insert(auditLogs).values({
+        userId: user.userId, tenantId: existing.tenantId, actionType: 'asset.importance', targetEntity: assetId,
+        previousState: { criticality_score: existing.criticalityScore, override: existing.criticalityOverride != null ? importanceLevel(existing.criticalityOverride) : null },
+        newState: { override: body.importance, reason: body.importance ? body.importance_reason : null },
+      })
     }
 
     if (body.restore && existing.archivedAt) {
@@ -1693,7 +1738,16 @@ app.get('/:assetId/score', authMiddleware, requireAction('asset.view'), async (c
     }
 
     const detail = scoreDetail(scoreInputOf(asset), ACTIVE_MODEL)
-    return c.json({ asset_id: assetId, model: ACTIVE_MODEL, stored_model: asset.criticalityModel, ...detail })
+    // set by hand (Importance override): the level shown, who set it and why; the automatic result stays below it
+    let override = null
+    if (asset.criticalityOverride != null) {
+      const [by] = asset.criticalityOverrideBy
+        ? await db.select({ username: users.username }).from(users).where(eq(users.userId, asset.criticalityOverrideBy)).limit(1) : []
+      override = { level: importanceLevel(asset.criticalityOverride), score: asset.criticalityOverride, reason: asset.criticalityOverrideReason,
+        by: by?.username ?? null, at: asset.criticalityOverrideAt }
+    }
+    return c.json({ ...detail, asset_id: assetId, model: ACTIVE_MODEL, stored_model: asset.criticalityModel,
+      stored_score: asset.criticalityScore, stored_level: importanceLevel(asset.criticalityScore), override })
   } catch (err) {
     console.error('assets GET /:assetId/score error:', err)
     return c.json({ detail: 'Failed to compute score' }, 500)

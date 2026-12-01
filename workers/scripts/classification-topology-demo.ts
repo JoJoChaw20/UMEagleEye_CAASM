@@ -12,7 +12,7 @@ import { inferDeviceType } from '../src/routes/scans'
 import { resolveInternetFacing } from '../src/lib/exposure'
 import { classifyAsset, resolveParent, resolveParents } from '../src/routes/topology'
 import { classifyRelType } from '../src/routes/relationships'
-import { computeCriticality } from '../src/lib/criticality'
+import { computeCriticalityV2 as computeCriticality } from '../src/lib/criticalityV2'
 import { scoreAsset, planRescore } from '../src/lib/rescore'
 import { planIngest, resolveIngestDeviceType, type IngestOp, type IdentityPrefetch, type PlanHost } from '../src/lib/ingest-plan'
 import { planMerge, type MergeAsset, type MergeRelated } from '../src/lib/merge'
@@ -179,8 +179,8 @@ console.log('\n=== criticality is engine-only (no topology) ===')
   const bulk = planRescore([{ assetId: 'A', ...base, criticalityScore: 0 }])
   check('per-asset == bulk', bulk.changes[0]?.score, scoreAsset(base))
   // deltas unchanged
-  const unowned = scoreAsset({ ...base, owner: null }, 1)
-  check('v1 owner penalty still +1', unowned - scoreAsset(base, 1), 1)
+  // importance only: no owner is a governance gap, not importance (v2 onwards)
+  check('no owner does not change the score', scoreAsset({ ...base, owner: null }) - scoreAsset(base), 0)
   check('internet-facing still +2', scoreAsset({ ...base, isInternetFacing: true }) - scoreAsset(base), 2)
   // S5: PATCH workstation→network is immediately correct, no topology refresh needed
   const net = scoreAsset({ deviceType: 'network', isInternetFacing: false, hostname: 'host-x', osInfo: { ports: [445] }, owner: null })
@@ -288,7 +288,7 @@ console.log('\n=== graph-only fixes ===')
 // ── Dependency guard: the engine must NEVER import topology/relationships ────
 console.log('\n=== dependency guard (engine ⊥ topology) ===')
 {
-  const engineFiles = ['src/lib/criticality.ts', 'src/lib/rescore.ts', 'src/lib/ingest-plan.ts', 'src/routes/scans.ts']
+  const engineFiles = ['src/lib/criticalityV2.ts', 'src/lib/criticalityV3.ts', 'src/lib/assetRoles.ts', 'src/lib/rescore.ts', 'src/lib/ingest-plan.ts', 'src/routes/scans.ts']
   const forbidden = /(from\s+['"][^'"]*(topology|relationships)['"])|topologyNodes|topology_nodes|topologyLayer/
   for (const f of engineFiles) {
     const src = readFileSync(f, 'utf8')

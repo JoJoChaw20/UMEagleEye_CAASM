@@ -7,6 +7,7 @@
  */
 import { addressesToEnd, classifyMac, identityMac, sanitizeHostKey } from './identity'
 import { physicalMacs } from './machineIdentity'
+import { softwareRoles } from './assetRoles'
 import { identityConflict, mayOverride, type IdentityFacts, type Strength } from './identityEvidence'
 
 // ── Payload (validated by the route's zod schema) ────────────────
@@ -324,5 +325,8 @@ export function storedInventory(inv: InventoryPayload): Record<string, unknown> 
     ...(patches ? { patches: { ...patches, hotfixes: ((patches['hotfixes'] as unknown[]) ?? []).slice(0, LIMITS.hotfixes) } } : {}),
     ...(security ? { security: { ...security, local_admins: ((security['local_admins'] as unknown[]) ?? []).slice(0, LIMITS.localAdmins) } } : {}),
     software_count: inv.software.length,
+    // what the software says the computer is for (lib/assetRoles.ts; criticality v3), kept since the
+    // software list itself is in its own table
+    software_roles: softwareRoles(inv.software),
   }
 }

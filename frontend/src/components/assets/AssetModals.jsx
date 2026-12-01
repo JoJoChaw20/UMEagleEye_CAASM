@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from 'react'
 import { Plus, X, Save, ToggleLeft, ToggleRight, Upload, Download, FileText } from 'lucide-react'
 import client from '../../api/client'
 import { DEVICE_TYPE_META, LIFECYCLE_META } from './assetMeta'
+import { IMPORTANCE, importanceLabel } from '../../utils/importance'
 
 // Built from DEVICE_TYPE_META so a new type (e.g. mobile) can never be missing here: a
 // value the list lacks makes the browser show the first option instead, and saving then
@@ -302,14 +303,15 @@ export function EditAssetModal({ asset, onClose, onSave }) {
 
           <OrganisationFields form={form} set={set} />
 
-          {/* Read-only: criticality is always computed, never set by hand. */}
+          {/* Importance is worked out automatically; setting it by hand is on the asset page, with a reason */}
           <div className="rounded-lg border border-dark-700/70 bg-dark-900/40 px-3 py-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs text-dark-400">Criticality <span className="text-dark-400">(read-only)</span></span>
-              <span className="text-sm font-semibold text-dark-100">{asset.criticalityScore}/10</span>
+              <span className="text-xs text-dark-400">Importance</span>
+              <span className="text-sm font-semibold text-dark-100">{importanceLabel(asset.criticalityScore)}{asset.criticalityOverride != null ? ' (set by hand)' : ''}</span>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-dark-300">
-              Computed from the asset's device type, role, exposure and owner; it updates when you save.
+              Worked out from the asset's type, role, personal data, exposure and services; it updates when you save.
+              To set it by hand, use Importance on the asset page.
             </p>
           </div>
 
@@ -346,16 +348,20 @@ const BULK_FIELDS = {
   location: { label: 'Location', placeholder: 'Level 3, Kuala Lumpur office' },
   department: { label: 'Department', placeholder: 'Finance' },
   lifecycle: { label: 'Status' },
+  importance: { label: 'Importance' },
 }
 
 export function BulkEditModal({ assets, onClose, onSaved }) {
   const [field, setField] = useState('owner')
   const [value, setValue] = useState('')
+  const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
   const n = assets.length
   const isStatus = field === 'lifecycle'
   const status = isStatus ? (value || 'in_use') : null
+  const isImportance = field === 'importance'
+  const importance = isImportance ? (value || 'high') : null
 
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose() }
@@ -367,7 +373,9 @@ export function BulkEditModal({ assets, onClose, onSaved }) {
     e.preventDefault()
     setSaving(true); setError(null)
     try {
-      const res = await client.post('/assets/bulk', { asset_ids: assets.map((a) => a.assetId), [field]: isStatus ? status : value })
+      const res = await client.post('/assets/bulk', isImportance
+        ? { asset_ids: assets.map((a) => a.assetId), importance, ...(importance !== 'auto' ? { importance_reason: reason.trim() } : {}) }
+        : { asset_ids: assets.map((a) => a.assetId), [field]: isStatus ? status : value })
       onSaved(res.data, BULK_FIELDS[field].label)
       onClose()
     } catch (err) {
@@ -397,7 +405,18 @@ export function BulkEditModal({ assets, onClose, onSaved }) {
           </div>
           <div>
             <label htmlFor="bulk-value" className="block text-xs text-dark-400 mb-1">To</label>
-            {isStatus ? (
+            {isImportance ? (
+              <>
+                <select id="bulk-value" value={importance} onChange={(e) => setValue(e.target.value)} className="input-field w-full text-sm">
+                  {Object.entries(IMPORTANCE).reverse().map(([k, m]) => <option key={k} value={k}>{m.label} (set by hand)</option>)}
+                  <option value="auto">Automatic (worked out from their facts)</option>
+                </select>
+                {importance !== 'auto' && (
+                  <input type="text" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} aria-label="Reason"
+                    placeholder="Why, e.g. They run the payroll" className="input-field mt-2 w-full text-sm" />
+                )}
+              </>
+            ) : isStatus ? (
               <select id="bulk-value" value={status} onChange={(e) => setValue(e.target.value)} className="input-field w-full text-sm">
                 {Object.entries(LIFECYCLE_META).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
               </select>
@@ -406,7 +425,11 @@ export function BulkEditModal({ assets, onClose, onSaved }) {
                 maxLength={field === 'owner' ? 255 : 128} className="input-field w-full text-sm" autoFocus />
             )}
             <p className="mt-1 text-[11px] text-dark-300">
-              {isStatus
+              {isImportance
+                ? (importance === 'auto'
+                  ? 'Each goes back to the level worked out from its own facts.'
+                  : 'Kept until someone sets it back to automatic, whatever scans and agents report. Recorded in the audit log.')
+                : isStatus
                 ? (LIFECYCLE_META[status]?.inService
                   ? 'Replaces the status of every selected asset.'
                   : 'They leave the counts and scores, and their open alerts close. Any of them seen on the network after now raises Retired but active.')
@@ -417,7 +440,7 @@ export function BulkEditModal({ assets, onClose, onSaved }) {
           </div>
           <div className="flex gap-3 pt-1">
             <button type="button" onClick={onClose} className="btn-secondary flex-1 text-sm">Cancel</button>
-            <button type="submit" disabled={saving} className="btn-primary flex-1 text-sm flex items-center justify-center gap-2">
+            <button type="submit" disabled={saving || (isImportance && importance !== 'auto' && reason.trim().length < 5)} className="btn-primary flex-1 text-sm flex items-center justify-center gap-2">
               {saving ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Save className="w-4 h-4" />}
               Apply to {n}
             </button>
