@@ -393,6 +393,13 @@
       "when": 1796103180878,
       "tag": "0055_integration_create_assets",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1796122007797,
+      "tag": "0056_asset_merges",
+      "breakpoints": true
     }
   ]
 }

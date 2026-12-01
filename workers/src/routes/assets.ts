@@ -8,7 +8,7 @@ import { getDb } from '../db/client'
 import { agentLiveness } from '../lib/agentLiveness'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
-import { sourceRecords } from '../db/schema'
+import { assetMerges, breachRegister, networkLinks, sourceRecords } from '../db/schema'
 import { assets, assetAddresses, assetIdentifiers, assetSoftware, assetSources, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema'
 import { closeReviewedNewDevices, closeOutOfServiceAlerts } from '../services/alertHygiene'
 import { refreshCveAlertScores } from '../services/alertScores'
@@ -42,6 +42,8 @@ import { SOURCE_CHECKS, type SourceCheck } from '../lib/sourceChecks'
 import { RMIT_GROUPS, RMIT_ISSUE } from '../lib/rmitMap'
 import { sourceCheckSql, sourceChips, syncRetiredAlerts } from '../services/sourceChecks'
 import { coverageFindings, findingSql } from '../services/coverageFindings'
+import { journalStatements, readJournal, undoMerge } from '../services/mergeJournal'
+import { MERGE_UNDO_DAYS, reasonOk, undoRefusal } from '../lib/mergeUndo'
 import { isAssetFinding } from '../lib/coverageFindings'
 
 const app = new Hono<{ Bindings: Env }>()
@@ -98,11 +100,18 @@ function mergeOpToStmts(db: ReturnType<typeof getDb>, op: MergeOp, ctx: { userId
     case 'moveAgentBinding': return [
       db.update(agents).set({ hostAssetId: op.survivorId }).where(inArray(agents.hostAssetId, op.loserIds)),
     ]
+    case 'moveNetworkLinks': return [
+      db.update(networkLinks).set({ aAssetId: op.survivorId }).where(inArray(networkLinks.aAssetId, op.loserIds)),
+      db.update(networkLinks).set({ bAssetId: op.survivorId }).where(inArray(networkLinks.bAssetId, op.loserIds)),
+    ]
+    case 'moveBreaches': return [
+      db.update(breachRegister).set({ assetId: op.survivorId }).where(inArray(breachRegister.assetId, op.loserIds)),
+    ]
     default: return [mergeOpToStmt(db, op, ctx)]
   }
 }
 
-function mergeOpToStmt(db: ReturnType<typeof getDb>, op: Exclude<MergeOp, { k: 'keepSoftware' | 'moveIdentifiers' | 'moveAgentBinding' }>, ctx: { userId: string; tenantId: string | null }): unknown {
+function mergeOpToStmt(db: ReturnType<typeof getDb>, op: Exclude<MergeOp, { k: 'keepSoftware' | 'moveIdentifiers' | 'moveAgentBinding' | 'moveSourceRecords' | 'moveSources' | 'moveNetworkLinks' | 'moveBreaches' }>, ctx: { userId: string; tenantId: string | null }): unknown {
   switch (op.k) {
     case 'endAddress':        return db.update(assetAddresses).set({ endedAt: new Date() }).where(eq(assetAddresses.addressId, op.addressId))
     case 'endAddressAt':      return db.update(assetAddresses).set({ endedAt: new Date(op.endedAt) }).where(eq(assetAddresses.addressId, op.addressId))
@@ -589,12 +598,34 @@ const mergeSchema = z.object({
   survivor_id: z.string().uuid(),
   loser_ids: z.array(z.string().uuid()).min(1).max(10),
   dry_run: z.boolean().optional(),
+  // required when the assets share no evidence (lib/duplicates.ts finds no group holding them all)
+  reason: z.string().max(500).optional(),
 })
+
+/** Runs a planned merge with its journal (services/mergeJournal.ts) in one batch: undoable for 30 days. */
+export async function runMerge(db: ReturnType<typeof getDb>, p: {
+  survivor: typeof assets.$inferSelect; losers: (typeof assets.$inferSelect)[]; plan: ReturnType<typeof planMerge>
+  userId: string; evidence: string[]; reason: string | null
+}): Promise<string> {
+  const keep = p.plan.ops.find((o): o is Extract<MergeOp, { k: 'keepSoftware' }> => o.k === 'keepSoftware')?.keepAssetId ?? p.survivor.assetId
+  const ended = p.plan.ops.flatMap((o) => (o.k === 'endAddress' || o.k === 'endAddressAt' ? [o.addressId] : []))
+  const loserIds = p.losers.map((l) => l.assetId)
+  const journal = await readJournal(db, p.survivor.assetId, loserIds, keep, ended)
+  const mergeId = crypto.randomUUID()
+  const j = journalStatements(db, {
+    mergeId, tenantId: p.survivor.tenantId, survivorId: p.survivor.assetId, loserIds,
+    loserNames: p.losers.map((l) => l.hostname || l.ipAddress || l.macAddress || 'unnamed'),
+    evidence: p.evidence, reason: p.reason, journal, userId: p.userId,
+  })
+  const stmts = p.plan.ops.flatMap(op => mergeOpToStmts(db, op, { userId: p.userId, tenantId: p.survivor.tenantId }))
+  await db.batch([j.first, ...stmts, j.last] as unknown as Parameters<typeof db.batch>[0])
+  return mergeId
+}
 app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('json', mergeSchema), async (c) => {
   try {
     const user = c.get('user')
     const db = getDb(c.env.DATABASE_URL)
-    const { survivor_id, loser_ids, dry_run } = c.req.valid('json')
+    const { survivor_id, loser_ids, dry_run, reason } = c.req.valid('json')
 
     if (loser_ids.includes(survivor_id)) return c.json({ detail: 'survivor_id cannot be in loser_ids' }, 400)
     const uniqueLosers = [...new Set(loser_ids)]
@@ -612,8 +643,17 @@ app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('jso
 
     const addrRows = await db.select({
       addressId: assetAddresses.addressId, assetId: assetAddresses.assetId, networkKey: assetAddresses.networkKey,
-      ipAddress: assetAddresses.ipAddress, endedAt: assetAddresses.endedAt, lastSeen: assetAddresses.lastSeen, firstSeen: assetAddresses.firstSeen,
+      ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress, endedAt: assetAddresses.endedAt, lastSeen: assetAddresses.lastSeen, firstSeen: assetAddresses.firstSeen,
     }).from(assetAddresses).where(inArray(assetAddresses.assetId, allIds))
+
+    // Shared evidence (the duplicate review's rules on these assets alone; a "Not a duplicate" is
+    // overruled by the person merging): without it, a typed reason, kept with the merge and audited
+    const evidenceGroup = findDuplicateGroups(assetRows as unknown as DupAsset[], addrRows as DupAddress[], undefined, await tenantIdentifiers(db, allIds), [])
+      .find((g) => allIds.every((id) => g.assets.some((a) => a.assetId === id)))
+    const evidence = evidenceGroup?.reasons ?? []
+    if (!evidenceGroup && !dry_run && !reasonOk(reason)) {
+      return c.json({ code: 'reason_required', detail: 'These assets share no evidence (no common serial, hardware ID, MAC, name or address). Say why they are the same device (at least 10 characters).' }, 400)
+    }
     const relRows = await db.select({
       relationshipId: assetRelationships.relationshipId, sourceAssetId: assetRelationships.sourceAssetId,
       targetAssetId: assetRelationships.targetAssetId, relationshipType: assetRelationships.relationshipType,
@@ -632,13 +672,13 @@ app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('jso
         dry_run: true, survivor_id, loser_ids: uniqueLosers,
         counts: { ...plan.counts, eventsMoved: ev?.n ?? 0, sbomsMoved: sb?.n ?? 0, dependenciesMoved: dp?.n ?? 0 },
         merged_fields: plan.mergedFields,
+        evidence, reason_required: !evidenceGroup,
       })
     }
 
-    const stmts = plan.ops.flatMap(op => mergeOpToStmts(db, op, { userId: user.userId, tenantId }))
-    await db.batch(stmts as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])
+    const mergeId = await runMerge(db, { survivor, losers, plan, userId: user.userId, evidence, reason: evidenceGroup ? null : reason!.trim() })
     refreshRelationshipsLater(c, tenantId)                 // the relationships, in the background
-    return c.json({ merged: true, survivor_id, removed: uniqueLosers, counts: plan.counts })
+    return c.json({ merged: true, merge_id: mergeId, survivor_id, removed: uniqueLosers, counts: plan.counts, undo_days: MERGE_UNDO_DAYS })
   } catch (err) {
     console.error('assets POST /merge error:', err)
     return c.json({ detail: 'Failed to merge assets' }, 500)
@@ -703,8 +743,7 @@ app.post('/duplicates/merge-safe', authMiddleware, requireAction('asset.merge'),
       const plan = planMerge(survivor as MergeAsset, losers as MergeAsset[], related)
       if (dry_run) { merged.push({ group_id: g.groupId, survivor_id: survivorId, removed: losers.map(l => l.assetId) }); continue }
       try {
-        const stmts = plan.ops.flatMap(op => mergeOpToStmts(db, op, { userId: user.userId, tenantId: survivor.tenantId }))
-        await db.batch(stmts as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])
+        await runMerge(db, { survivor, losers, plan, userId: user.userId, evidence: g.reasons, reason: null })
         merged.push({ group_id: g.groupId, survivor_id: survivorId, removed: losers.map(l => l.assetId) })
       } catch (e) {
         failed.push({ group_id: g.groupId, error: (e as Error)?.message ?? 'merge failed' })
@@ -716,6 +755,59 @@ app.post('/duplicates/merge-safe', authMiddleware, requireAction('asset.merge'),
   } catch (err) {
     console.error('assets POST /duplicates/merge-safe error:', err)
     return c.json({ detail: 'Failed to merge safe duplicates' }, 500)
+  }
+})
+
+// ── POST /merges/:mergeId/undo ─── Undo merge (services/mergeJournal.ts), for MERGE_UNDO_DAYS ──
+app.post('/merges/:mergeId/undo', authMiddleware, requireAction('asset.merge'), async (c) => {
+  try {
+    const user = c.get('user')
+    const db = getDb(c.env.DATABASE_URL)
+    const mergeId = c.req.param('mergeId')
+    if (!z.string().uuid().safeParse(mergeId).success) return c.json({ detail: 'Merge not found' }, 404)
+    const [m] = await db.select().from(assetMerges).where(eq(assetMerges.mergeId, mergeId)).limit(1)
+    if (!m || (user.role !== 'superadmin' && m.tenantId !== user.tenantId)) return c.json({ detail: 'Merge not found' }, 404)
+    const refusal = undoRefusal({ mergedAt: m.mergedAt, undoneAt: m.undoneAt, hasAfter: m.survivorAfter != null })
+    if (refusal) return c.json({ detail: refusal }, 409)
+    // a copy's id in use again means it is back already (an earlier undo of a later merge cannot do that)
+    const [back] = await db.select({ n: sql<number>`count(*)::int` }).from(assets).where(inArray(assets.assetId, m.loserIds))
+    if (back?.n) return c.json({ detail: 'These assets are already in the inventory' }, 409)
+    const r = await undoMerge(db, m, user.userId)
+    if (m.tenantId) clearFrameworkCache(m.tenantId)
+    refreshRelationshipsLater(c, m.tenantId)
+    return c.json({ undone: true, restored: r.restored, fields_reverted: r.fieldsReverted })
+  } catch (err) {
+    console.error('assets POST /merges/:mergeId/undo error:', err)
+    return c.json({ detail: 'Failed to undo the merge' }, 500)
+  }
+})
+
+// ── GET /:assetId/merges ─── merges into this asset that can still be undone ──
+app.get('/:assetId/merges', authMiddleware, requireAction('asset.view'), async (c) => {
+  try {
+    const user = c.get('user')
+    const db = getDb(c.env.DATABASE_URL)
+    const assetId = c.req.param('assetId')
+    if (!z.string().uuid().safeParse(assetId).success) return c.json({ merges: [] })
+    const since = new Date(Date.now() - MERGE_UNDO_DAYS * 86400_000)
+    const rows = await db.select({
+      mergeId: assetMerges.mergeId, tenantId: assetMerges.tenantId, mergedAt: assetMerges.mergedAt, loserNames: assetMerges.loserNames,
+      loserCount: sql<number>`cardinality(${assetMerges.loserIds})`, evidence: assetMerges.evidence, reason: assetMerges.reason,
+      mergedBy: users.username,
+    }).from(assetMerges).leftJoin(users, eq(users.userId, assetMerges.mergedBy))
+      .where(and(eq(assetMerges.survivorId, assetId), isNull(assetMerges.undoneAt), sql`${assetMerges.mergedAt} >= ${since}`,
+        sql`${assetMerges.survivorAfter} IS NOT NULL`, user.role === 'superadmin' ? undefined : eq(assetMerges.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
+      .orderBy(desc(assetMerges.mergedAt))
+    return c.json({
+      undo_days: MERGE_UNDO_DAYS,
+      merges: rows.map((r) => ({
+        merge_id: r.mergeId, merged_at: r.mergedAt, merged_by: r.mergedBy, loser_names: r.loserNames, loser_count: r.loserCount,
+        evidence: r.evidence, reason: r.reason, undo_until: new Date(new Date(r.mergedAt).getTime() + MERGE_UNDO_DAYS * 86400_000),
+      })),
+    })
+  } catch (err) {
+    console.error('assets GET /:assetId/merges error:', err)
+    return c.json({ detail: 'Failed to load the merges' }, 500)
   }
 })
 

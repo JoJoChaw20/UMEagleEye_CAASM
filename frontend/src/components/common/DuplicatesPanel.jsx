@@ -6,10 +6,10 @@ import client from '../../api/client'
 // "merge all safe" loop, and "Not a duplicate" with a Dismissed list (Undo). A
 // dismissed pair comes back on its own when new strong evidence links it.
 // Styling follows the existing dark-theme component patterns.
-// centered: vertically centre the panel (auto margins fall back to top-aligned
+// Centred on every page, like the other dialogs (auto margins fall back to top-aligned
 // scrolling when the panel is taller than the viewport).
-// canMerge: asset.merge (merging deletes rows); canDismiss: asset.duplicate.dismiss.
-export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMerge, onClose, onMerged, centered = false }) {
+// canMerge: asset.merge; canDismiss: asset.duplicate.dismiss.
+export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMerge, onClose, onMerged }) {
   const [groups, setGroups] = useState([])
   const [dismissed, setDismissed] = useState([])
   const [showDismissed, setShowDismissed] = useState(false)
@@ -19,6 +19,7 @@ export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMe
   const [previews, setPreviews] = useState({})     // groupId -> dry_run result
   const [busy, setBusy] = useState(null)           // groupId | 'all' while working
   const [progress, setProgress] = useState(null)
+  const [notice, setNotice] = useState(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -58,10 +59,21 @@ export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMe
     const survivorId = survivors[g.groupId]
     const loser_ids = g.assets.map((a) => a.assetId).filter((id) => id !== survivorId)
     const names = g.assets.filter((a) => a.assetId !== survivorId).map((a) => a.hostname || a.ipAddress).join(', ')
-    if (!window.confirm(`Merge and PERMANENTLY remove ${loser_ids.length} asset(s) into the survivor?\n\nRemoved: ${names}\n\nThis cannot be undone from the UI.`)) return
+    const keep = g.assets.find((a) => a.assetId === survivorId)
+    if (!window.confirm(`Merge ${loser_ids.length} asset(s) into ${keep?.hostname || keep?.ipAddress || 'the kept asset'}?\n\nMerged into it: ${names}\n\nTheir alerts, addresses, history and sources move to the kept asset. You can undo this for 30 days from the kept asset's page (Undo merge).`)) return
     setBusy(g.groupId)
     try {
-      await client.post('/assets/merge', { survivor_id: survivorId, loser_ids })
+      const body = { survivor_id: survivorId, loser_ids }
+      try {
+        await client.post('/assets/merge', body)
+      } catch (err) {
+        // no shared evidence: the server asks why they are one device (kept with the merge)
+        if (err?.response?.data?.code !== 'reason_required') throw err
+        const reason = window.prompt(`${err.response.data.detail}\n\nWhy are these the same device?`)
+        if (!reason) return
+        await client.post('/assets/merge', { ...body, reason })
+      }
+      setNotice(`Merged into ${keep?.hostname || keep?.ipAddress || 'the kept asset'}. Undo merge is on its page for 30 days.`)
       await load()
       onMerged?.()
     } catch (err) {
@@ -96,7 +108,7 @@ export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMe
   }
 
   const mergeAllSafe = async () => {
-    if (!window.confirm(`Merge all ${safeGroups.length} safe group(s) using each group's suggested survivor?\n\nThis permanently removes the duplicate rows and cannot be undone from the UI.`)) return
+    if (!window.confirm(`Merge all ${safeGroups.length} safe group(s) using each group's suggested survivor?\n\nEach merge can be undone for 30 days from the kept asset's page (Undo merge).`)) return
     setBusy('all')
     setProgress({ done: 0 })
     try {
@@ -107,6 +119,7 @@ export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMe
         setProgress((p) => ({ done: (p?.done || 0) + (res.data.merged?.length || 0) }))
         if (!res.data.remaining || res.data.remaining <= 0) break
       }
+      setNotice('Merged. Each merge can be undone for 30 days from the kept asset\'s page.')
       await load()
       onMerged?.()
     } catch (err) {
@@ -116,7 +129,7 @@ export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMe
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-dark-950/70 p-4 overflow-y-auto">
-      <div className={`w-full max-w-4xl bg-dark-900 border border-dark-700 rounded-xl shadow-float ${centered ? 'my-auto' : 'my-8'}`}>
+      <div className={`w-full max-w-4xl bg-dark-900 border border-dark-700 rounded-xl shadow-float my-auto`}>
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-dark-700">
           <div className="flex items-center gap-2">
@@ -134,6 +147,7 @@ export default function DuplicatesPanel({ tenantId, canMerge, canDismiss = canMe
 
         <div className="p-5 space-y-4">
           {error && <div className="text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{error}</div>}
+          {notice && !error && <div role="status" className="text-sm text-green-300 bg-green-500/10 border border-green-500/30 rounded-lg px-3 py-2">{notice}</div>}
 
           {canMerge && safeGroups.length > 0 && (
             <div className="flex items-center justify-between bg-dark-850 border border-dark-700 rounded-lg px-4 py-3">

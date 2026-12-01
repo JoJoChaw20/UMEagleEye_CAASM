@@ -656,7 +656,13 @@ and owner measures (any scope, documented in lib/frameworks/measures.ts), and th
 - Coverage findings (Part 6) as one list on Inventory, dashboard card, reports and the weekly summary;
   *Retired but active* also for assets retired by hand.
 
-**Step 5: Duplicates and merge** (migration: `merged_into`)
+**Step 5: Duplicates and merge** (migration: `merged_into`; split 1 Dec into 5a merge v2 and 5b archive. 5a built 1 Dec on
+staging, migration 0056 `asset_merges` instead of a `merged_into` column: the copies are kept as rows in a merge
+journal for 30 days rather than as hidden assets, so no query has to learn to skip them; lib/mergeUndo.ts,
+services/mergeJournal.ts, POST /assets/merges/:id/undo, GET /assets/:id/merges, Undo merge on the asset page; fields
+picked by the trust order, personal data stricter, exposure override, newest network reading, ports seen; network links
+and breach entries move; one current address per factory MAC (multi-NIC); a merge with no shared evidence needs a typed
+reason; journals purged after 30 days. Not restored by undo: a dropped copy's installed-software list.)
 - Soft merge with 30-day *Undo merge*; every field carried (personal data keeps the stricter value,
   internet-facing override, network location); related rows moved (integration records, network links, breach
   register, sources); all current addresses kept (multi-NIC).

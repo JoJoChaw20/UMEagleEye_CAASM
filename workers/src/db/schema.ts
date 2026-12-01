@@ -731,6 +731,32 @@ export const duplicateDismissals = pgTable('duplicate_dismissals', {
   index('idx_dismissal_tenant').on(t.tenantId),
 ])
 
+// ─── Asset merges (Undo merge) ───────────────────────────────────
+// One row per merge, kept MERGE_UNDO_DAYS (lib/mergeUndo.ts) so it can be undone: the merged copies'
+// rows as they were (to_jsonb), every row the merge moved with the asset it came from, the rows it
+// deleted, and the survivor before and after. Undo puts the copies back, moves their rows home and
+// reverts each survivor field nobody has changed since. Removed with the survivor.
+export const assetMerges = pgTable('asset_merges', {
+  mergeId: uuid('merge_id').primaryKey().default(newUuid()),
+  tenantId: uuid('tenant_id').references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  survivorId: uuid('survivor_id').notNull().references(() => assets.assetId, { onDelete: 'cascade' }),
+  loserIds: uuid('loser_ids').array().notNull(),
+  // the names the copies had, for the asset page ("Merged from jo-laptop, 192.168.0.12")
+  loserNames: text('loser_names').array().notNull().default(sql`'{}'::text[]`),
+  // the duplicate review's reasons, or the reason a person typed for a merge with no shared evidence
+  evidence: jsonb('evidence').notNull().default([]),
+  reason: text('reason'),
+  journal: jsonb('journal').notNull(),
+  survivorAfter: jsonb('survivor_after'),
+  mergedBy: uuid('merged_by').references(() => users.userId, { onDelete: 'set null' }),
+  mergedAt: timestamp('merged_at', { withTimezone: true }).notNull().default(now()),
+  undoneAt: timestamp('undone_at', { withTimezone: true }),
+  undoneBy: uuid('undone_by').references(() => users.userId, { onDelete: 'set null' }),
+}, (t) => [
+  index('idx_merges_survivor').on(t.survivorId),
+  index('idx_merges_tenant').on(t.tenantId, t.mergedAt),
+])
+
 // ─── Table 13: Topology Nodes ────────────────────────────────────
 export const topologyNodes = pgTable('topology_nodes', {
   nodeId: uuid('node_id').primaryKey().default(newUuid()),

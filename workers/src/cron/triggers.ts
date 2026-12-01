@@ -94,7 +94,7 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
         })
         await step(env, 'retention', async () => {
           const purged = await purgeOldData(db)
-          return `Purged ${purged.cti} stale CTI indicators, ${purged.events} closed events, ${purged.scans} old scan records, ${purged.findings} long-fixed CVE findings, ${purged.publicAddresses} unused public addresses, ${purged.addresses} old address rows, ${purged.identifiers} old identifiers`
+          return `Purged ${purged.cti} stale CTI indicators, ${purged.events} closed events, ${purged.scans} old scan records, ${purged.findings} long-fixed CVE findings, ${purged.publicAddresses} unused public addresses, ${purged.addresses} old address rows, ${purged.identifiers} old identifiers, ${purged.merges} merge journals past undo`
         })
         await step(env, 'alert-hygiene', async () => {
           const closed = await runAlertHygiene(db)

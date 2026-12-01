@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
 import { pruneUnusedPublicAddresses } from './publicAddresses'
+import { MERGE_UNDO_DAYS } from '../lib/mergeUndo'
 import { RETIRED_SOURCES, freshSql } from './threatIntel'
 
 type DB = ReturnType<typeof getDb>
@@ -121,6 +122,18 @@ async function purgeOldIdentifiers(db: DB): Promise<number> {
   return res.rows.length
 }
 
+/** Delete merge journals past MERGE_UNDO_DAYS (lib/mergeUndo.ts): the merge can no longer be undone; the
+ *  audit log keeps who merged what. */
+async function purgeOldMerges(db: DB): Promise<number> {
+  const res = await db.execute(sql`
+    DELETE FROM asset_merges WHERE merge_id IN (
+      SELECT merge_id FROM asset_merges WHERE merged_at < now() - make_interval(days => ${MERGE_UNDO_DAYS}) LIMIT ${BATCH_SIZE}
+    )
+    RETURNING 1
+  `)
+  return res.rows.length
+}
+
 /** Run a batched purge until a batch comes back short or MAX_BATCHES is reached. */
 export async function drain(purge: (db: DB) => Promise<number>, db: DB): Promise<number> {
   let total = 0
@@ -132,7 +145,7 @@ export async function drain(purge: (db: DB) => Promise<number>, db: DB): Promise
   return total
 }
 
-export async function purgeOldData(db: DB): Promise<{ cti: number; events: number; scans: number; findings: number; publicAddresses: number; addresses: number; identifiers: number }> {
+export async function purgeOldData(db: DB): Promise<{ cti: number; events: number; scans: number; findings: number; publicAddresses: number; addresses: number; identifiers: number; merges: number }> {
   const cti = await drain(purgeStaleCti, db)
   const events = await drain(purgeClosedEvents, db)
   const scans = await drain(purgeOldScans, db)
@@ -140,5 +153,6 @@ export async function purgeOldData(db: DB): Promise<{ cti: number; events: numbe
   const publicAddresses = await pruneUnusedPublicAddresses(db)
   const addresses = await drain(purgeOldAddresses, db)
   const identifiers = await drain(purgeOldIdentifiers, db)
-  return { cti, events, scans, findings, publicAddresses, addresses, identifiers }
+  const merges = await drain(purgeOldMerges, db)
+  return { cti, events, scans, findings, publicAddresses, addresses, identifiers, merges }
 }

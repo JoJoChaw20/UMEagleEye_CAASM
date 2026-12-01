@@ -6,8 +6,10 @@
  * Order matters: end colliding current addresses BEFORE moving them, remap/dedupe
  * relationships, merge fields into the survivor, then delete the losers last.
  *
- * Pure (no DB). Tested by identity-demo.ts.
+ * Pure (no DB). Tested by merge.test.ts and identity-demo.ts. Undo: services/mergeJournal.ts.
  */
+import { classifyMac } from './identity'
+import { FIELD_TRUST, type FieldOrigin, type TrackedField } from './fieldTrust'
 export interface MergeAsset {
   assetId: string
   tenantId: string | null
@@ -49,13 +51,24 @@ export interface MergeAsset {
   department?: string | null
   tags?: string[] | null
   lifecycle?: string | null
+  lifecycleAt?: string | Date | null
   fieldOrigin?: Record<string, unknown> | null
+  /** What a person said, and what sensors found, that the merge used to drop (plan Part 2.4). */
+  personalData?: string | null
+  personalDataAt?: string | Date | null
+  internetFacingOverride?: boolean | null
+  networkLocation?: unknown
+  networkDevice?: unknown
+  deviceTypeHint?: unknown
+  portsSeenAt?: string | Date | null
 }
 export interface MergeAddress {
   addressId: string
   assetId: string
   networkKey: string | null
   ipAddress: string
+  /** multi-NIC: current rows with different global MACs are all kept */
+  macAddress?: string | null
   endedAt: string | Date | null
   lastSeen: string | Date | null
   firstSeen: string | Date | null
@@ -99,6 +112,10 @@ export type MergeOp =
   // Connected tools' records: they now describe the survivor (left unlinked, the next sync would see a
   // record nothing matches and, with "add its devices" on, make the device again)
   | { k: 'moveSourceRecords'; loserIds: string[]; survivorId: string }
+  // A network agent's cable links and the breach register's entries name the device: they follow it
+  // (on delete they would only lose the link)
+  | { k: 'moveNetworkLinks'; loserIds: string[]; survivorId: string }
+  | { k: 'moveBreaches'; loserIds: string[]; survivorId: string }
   | { k: 'deleteRelationships'; ids: string[] }
   | { k: 'updateRelationship'; id: string; sourceAssetId: string; targetAssetId: string }
   | { k: 'deleteTopologyNodes'; ids: string[] }
@@ -126,6 +143,9 @@ export interface MergePlan {
 }
 
 const ms = (v: string | Date | null | undefined): number => (v ? new Date(v).getTime() : 0)
+const isGlobalMac = (mac: string | null | undefined): boolean => !!mac && classifyMac(mac).macClass === 'global'
+// personal data: the stricter answer wins (not asked < none < personal < sensitive)
+const PD_RANK: Record<string, number> = { none: 1, personal: 2, sensitive: 3 }
 const nonEmpty = (v: unknown): boolean => v != null && v !== ''
 
 export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: MergeRelated, now = new Date()): MergePlan {
@@ -203,30 +223,59 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     macAddress: latest.macAddress ?? byLatest.find(a => a.macAddress)?.macAddress ?? null,
     updatedAt: now,
   }
-  // What the organisation knows: the survivor's, else the first copy that has it; tags
-  // together; the survivor's lifecycle; each field's origin follows the value kept.
+  // What the organisation knows, and the name: from the copy whose source ranks highest for that
+  // field (lib/fieldTrust.ts: a person's value over the agent's over a register's over a scan's),
+  // the survivor first on a tie; each field's origin follows the value kept. Tags together.
   if (all.some(a => a.fieldOrigin !== undefined || a.serialNumber !== undefined)) {
     const origin: Record<string, unknown> = {}
-    for (const col of ['serialNumber', 'model', 'assetTag', 'location', 'department'] as const) {
-      const v = firstNonEmpty(col)
-      mergedFields[col] = v ?? null
-      const from = [survivor, ...all].find(a => nonEmpty(a[col]) && a[col] === v)
-      const key = ({ serialNumber: 'serial_number', assetTag: 'asset_tag' } as Record<string, string>)[col] ?? col
-      const o = (from?.fieldOrigin as Record<string, unknown> | null | undefined)?.[key]
-      if (o) origin[key] = o
+    const originOf = (a: MergeAsset, field: TrackedField) => (a.fieldOrigin as FieldOrigin | null | undefined)?.[field]
+    const rank = (a: MergeAsset, field: TrackedField) => FIELD_TRUST[field][originOf(a, field)?.from ?? 'scan'] ?? 0
+    const pick = (col: keyof MergeAsset, field: TrackedField) => {
+      const from = all.filter(a => nonEmpty(a[col])).sort((x, y) => rank(y, field) - rank(x, field))[0]   // stable: survivor first
+      mergedFields[col] = from ? from[col] : (survivor[col] ?? null)
+      const o = from ? originOf(from, field) : undefined
+      if (o) origin[field] = o
+      return from
     }
-    for (const key of ['hostname', 'owner'] as const) {
-      const from = [survivor, ...all].find(a => nonEmpty(a[key]) && a[key] === mergedFields[key])
-      const o = (from?.fieldOrigin as Record<string, unknown> | null | undefined)?.[key]
-      if (o) origin[key] = o
-    }
+    pick('serialNumber', 'serial_number'); pick('model', 'model'); pick('assetTag', 'asset_tag')
+    pick('location', 'location'); pick('department', 'department'); pick('hostname', 'hostname'); pick('owner', 'owner')
     mergedFields.tags = [...new Set(all.flatMap(a => a.tags ?? []))]
-    mergedFields.lifecycle = survivor.lifecycle ?? 'in_use'
-    const so = survivor.fieldOrigin as Record<string, unknown> | null | undefined
-    if (so?.['lifecycle']) origin['lifecycle'] = so['lifecycle']
-    if ((mergedFields.tags as string[]).length) origin['tags'] = all.map(a => (a.fieldOrigin as Record<string, unknown> | null | undefined)?.['tags']).find(Boolean)
+    if ((mergedFields.tags as string[]).length) origin['tags'] = all.map(a => originOf(a, 'tags')).find(Boolean)
+    // Status: the survivor's, unless a copy's was set by a more trusted source (a person retired it)
+    const status = [...all].sort((x, y) => rank(y, 'lifecycle') - rank(x, 'lifecycle'))[0]!
+    mergedFields.lifecycle = status.lifecycle ?? 'in_use'
+    mergedFields.lifecycleAt = status.lifecycleAt ?? null
+    if (originOf(status, 'lifecycle')) origin['lifecycle'] = originOf(status, 'lifecycle')
     mergedFields.fieldOrigin = Object.fromEntries(Object.entries(origin).filter(([, v]) => v != null))
   }
+
+  // Personal data: the stricter answer, with when it was given
+  if (all.some(a => a.personalData !== undefined)) {
+    const strict = [...all].sort((x, y) => (PD_RANK[y.personalData ?? ''] ?? 0) - (PD_RANK[x.personalData ?? ''] ?? 0))[0]!
+    mergedFields.personalData = strict.personalData ?? null
+    mergedFields.personalDataAt = strict.personalDataAt ?? null
+  }
+  // Exposure a person confirmed: the survivor's, else a copy's (internet-facing wins a disagreement)
+  if (all.some(a => a.internetFacingOverride !== undefined)) {
+    const override = survivor.internetFacingOverride ?? (losers.some(l => l.internetFacingOverride === true) ? true
+      : losers.some(l => l.internetFacingOverride === false) ? false : null)
+    mergedFields.internetFacingOverride = override
+    if (override != null) mergedFields.isInternetFacing = override
+  }
+  // What a network agent read: the newest reading (its seen_at), else the survivor's
+  const newestReading = (key: 'networkLocation' | 'networkDevice') => {
+    const withIt = all.filter(a => a[key] != null)
+    if (!withIt.length) return undefined
+    const at = (a: MergeAsset) => ms(((a[key] ?? {}) as { seen_at?: string }).seen_at ?? null)
+    return [...withIt].sort((x, y) => at(y) - at(x))[0]![key]
+  }
+  for (const key of ['networkLocation', 'networkDevice'] as const) {
+    const v = newestReading(key)
+    if (v !== undefined) mergedFields[key] = v
+  }
+  if (all.some(a => a.deviceTypeHint != null)) mergedFields.deviceTypeHint = survivor.deviceTypeHint ?? all.find(a => a.deviceTypeHint != null)!.deviceTypeHint
+  const portsSeen = all.map(a => ms(a.portsSeenAt)).filter(n => n > 0)
+  if (portsSeen.length) mergedFields.portsSeenAt = new Date(Math.max(...portsSeen))
   // The baseline describes the merged device, so its identity fields take the merged
   // values: a survivor whose baseline held another copy's (private) MAC raised a false
   // "MAC address changed" alert at the next drift audit.
@@ -289,18 +338,26 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     ops.push({ k: 'moveIdentifiers', loserIds, survivorId })
     ops.push({ k: 'moveSources', loserIds, survivorId })
     ops.push({ k: 'moveSourceRecords', loserIds, survivorId })
+    ops.push({ k: 'moveNetworkLinks', loserIds, survivorId })
+    ops.push({ k: 'moveBreaches', loserIds, survivorId })
     ops.push({ k: 'moveAgentBinding', loserIds, survivorId })
   }
 
   // After the move, the survivor's current-address set = every still-current row
-  // (its own + the moved loser rows, minus the ones just collision-ended). A device
-  // is in one place, so keep exactly ONE current row and end the rest with their own
-  // last_seen — otherwise stale "current" rows on networks the device left let the
-  // resolver's current-row rules (4/5) attach a different host there later.
+  // (its own + the moved loser rows, minus the ones just collision-ended). One network
+  // card is in one place, so each card keeps exactly ONE current row and the rest end with
+  // their own last_seen — otherwise stale "current" rows on networks the device left let the
+  // resolver's current-row rules (4/5) attach a different host there later. A card is a
+  // global (factory) MAC: a server with two cards keeps both addresses (multi-NIC). Rows with
+  // a private, random or no MAC are one group, as before (a phone's random MACs are one card).
   // Ending (not deleting) preserves history; ended rows can't hit the unique index.
   const survivingCurrent = related.addresses.filter(a => a.endedAt == null && !endedByCollision.has(a.addressId))
-  if (survivingCurrent.length > 1) {
-    const keeper = [...survivingCurrent].sort((x, y) => {
+  const cardOf = (a: MergeAddress) => (isGlobalMac(a.macAddress) ? a.macAddress!.toLowerCase() : '')
+  const cards = new Map<string, MergeAddress[]>()
+  for (const a of survivingCurrent) cards.set(cardOf(a), [...(cards.get(cardOf(a)) ?? []), a])
+  for (const rows of cards.values()) {
+    if (rows.length < 2) continue
+    const keeper = [...rows].sort((x, y) => {
       const ls = ms(y.lastSeen) - ms(x.lastSeen)
       if (ls !== 0) return ls                                              // latest last_seen
       const sx = x.assetId === survivorId ? 1 : 0, sy = y.assetId === survivorId ? 1 : 0
@@ -309,7 +366,7 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
       if (fs !== 0) return fs                                             // then newest first_seen
       return x.addressId < y.addressId ? -1 : x.addressId > y.addressId ? 1 : 0  // then lowest address_id
     })[0]!
-    for (const a of survivingCurrent) {
+    for (const a of rows) {
       if (a.addressId === keeper.addressId) continue
       ops.push({ k: 'endAddressAt', addressId: a.addressId, endedAt: a.lastSeen ?? now })
       addressesEnded++

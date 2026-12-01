@@ -23,6 +23,7 @@ import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import { NetworkDeviceSection, NetworkLocationField } from '../components/assets/NetworkSections'
 import BaselineSection, { OpenScapSection } from '../components/assets/BaselineSection'
 import SourcesSection from '../components/assets/SourcesSection'
+import MergeHistory from '../components/assets/MergeHistory'
 import PersonalDataField, { UsbStorageField } from '../components/assets/PersonalDataField'
 import { BASELINE_PLATFORMS } from '../utils/osLabel'
 
@@ -458,6 +459,10 @@ export default function AssetDetailPage() {
         </div>
       </div>
 
+      {/* Merges into this asset, undoable for 30 days */}
+      <MergeHistory key={asset.assetId} assetId={asset.assetId} canUndo={can('asset.merge')}
+        onUndone={(names) => { setNotice(`Merge undone: ${names} ${names.includes(',') ? 'are' : 'is'} back as separate assets.`); loadAsset(); loadPanels() }} />
+
       {sbomScan && (
         <div className={`glass-card px-4 py-2.5 flex items-center gap-2 text-sm ${sbomScan.status === 'failed' ? 'border-red-500/30' : 'border-eagle-500/30'}`} role="status">
           <Package className={`w-4 h-4 ${sbomScan.status === 'failed' ? 'text-red-400' : 'text-eagle-400'}`} />
@@ -725,7 +730,6 @@ export default function AssetDetailPage() {
       {showDuplicates && (
         <DuplicatesPanel
           tenantId={asset.tenantId ?? ''}
-          centered
           canMerge={can('asset.merge')}
           canDismiss={can('asset.duplicate.dismiss')}
           onClose={() => setShowDuplicates(false)}
