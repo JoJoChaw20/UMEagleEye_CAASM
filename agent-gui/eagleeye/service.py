@@ -17,9 +17,9 @@ right after it; one made during a full run is answered by that run when it succe
 A daily or weekly run that comes due during a full run is answered by it the same way,
 and the next one stays on its own time.
 
-Added for the GUI: local schedules and "Scan now" / "Collect inventory now"
-requests. Requests may come from any thread; they are queued and handled on the
-polling thread, which they wake up.
+Added for the GUI: "Collect inventory now" and "Build SBOM now" requests. Requests may
+come from any thread; they are queued and handled on the polling thread, which they wake
+up. Scans start only from the dashboard (local scans and schedules were removed in 8b).
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import sbom as sbom_tools
-from .api import TRY_AGAIN_LATER, AgentClient
+from .api import AgentClient
 from .config import Settings
 from . import netinfo, policy
 from .passive import PassiveSuite
@@ -45,16 +45,12 @@ from .sightings import SightingsMonitor
 from .sightings.monitor import make_dns_hub
 from .update import install as update_install
 from .pipeline import EventKind, Pipeline, PipelineContext, PipelineEvent, PipelineResult
-from .schedule import Schedule, ScheduleState
-from .stages.scan_nmap import validate_target
+from .schedule import ScheduleState
 from .stages.scan_own import active_scan_stage
 from .stages import (
     CveCheckStage, InventoryUploadStage, LocalInventoryStage, OpenScapStage, PassiveCollectStage,
     PassiveEnrichStage, SbomBuildStage, SbomUploadStage, UploadStage,
 )
-
-LOCAL_SCANS_OFF = ("your administrator has turned off scans started on this computer; "
-                   "active scans are started from the EagleEye dashboard")
 
 log = logging.getLogger("eagleeye.service")
 event_log = logging.getLogger("eagleeye.pipeline")
@@ -88,7 +84,6 @@ def throttled(fn: Callable[[], bool], interval: float) -> Callable[[], bool]:
     return wrapper
 
 
-SCHEDULE_RETRY_SECONDS = 300
 # The first daily SBOM waits this long after the agent starts (the inventory, which links
 # this computer to its asset, goes first; and start-up stays light).
 SBOM_FIRST_DELAY = 15 * 60
@@ -101,16 +96,13 @@ SBOM_RETRY_SECONDS = 3600
 # 5 min, doubling while it keeps failing, never later than the normal interval.
 INVENTORY_RETRY_SECONDS = 300
 INVENTORY_RETRY_MAX = 3600
-# Local schedules are switched off for now (decision pending: editing them crashed the
-# desktop app under PySide6 6.12). The code and tests stay so they can be re-enabled.
-SCHEDULES_ENABLED = False
 
 
 @dataclass(frozen=True)
 class RunRecord:
     """One finished pipeline run, for the GUI's recent-activity list."""
     pipeline: str
-    trigger: str            # dashboard | schedule | manual | auto
+    trigger: str            # dashboard | schedule (the SBOM's own times) | manual | auto | new_device
     target: str
     status: str
     hosts: int
@@ -149,7 +141,6 @@ class AgentService:
         self.sightings: Optional[SightingsMonitor] = None
         self._sightings_path = sightings_path
         self.schedule_state = ScheduleState(state_path, settings.agent_id)
-        self.schedules_enabled = SCHEDULES_ENABLED
         self.history: deque[RunRecord] = deque(maxlen=50)
         self.last_heartbeat_at: Optional[datetime] = None
         self.last_heartbeat_ok: Optional[bool] = None
@@ -157,7 +148,6 @@ class AgentService:
         self.current: Optional[str] = None             # what the active worker is doing, for display
         self._requests: "queue.Queue[tuple[str, str]]" = queue.Queue()
         self._wake = threading.Event()
-        self._schedule_retry_at = 0.0
         self._stop = threading.Event()
         self._active_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="active")
         self._active_future: Optional[Future[None]] = None
@@ -473,74 +463,7 @@ class AgentService:
     def active_running(self) -> bool:
         return self._active_future is not None and not self._active_future.done()
 
-    # ── scans started on this machine ──
-    def _start_local_scan(self, subnet: str, trigger: str) -> Optional[str]:
-        """Start an active scan that this machine initiated. Returns None when it
-        started, otherwise the reason it did not."""
-        try:
-            subnet = validate_target(subnet)
-        except ValueError as exc:
-            return str(exc)
-        if not self.local_scans_allowed:
-            return LOCAL_SCANS_OFF
-        if self._active_future is not None:
-            return "another active scan is still running"
-        if self._stop.is_set():
-            return "the agent is stopping"
-        scan_id, error = self.client.start_local_scan(subnet, trigger)
-        if not scan_id:
-            return error or "the server did not start the scan"
-        log.info("Processing ACTIVE scan %s subnet=%s (%s)", scan_id[:8], subnet,
-                 "scheduled" if trigger == "schedule" else "started on this computer")
-        try:
-            self._active_future = self._active_pool.submit(self.run_active, scan_id, subnet, trigger)
-        except RuntimeError:            # stopped meanwhile: don't leave the record running
-            self.client.mark_scan_failed(scan_id, "The agent was stopped before the scan started")
-            return "the agent is stopping"
-        return None
-
-    @property
-    def local_scans_allowed(self) -> bool:
-        """False when the tenant's admin keeps active scans to the dashboard (heartbeat policy)."""
-        return getattr(self.client, "local_scans_allowed", True)
-
-    def _maybe_schedules(self, now: Optional[datetime] = None) -> None:
-        if not self.schedules_enabled or not self.local_scans_allowed:
-            return                      # not marked: they run again once the admin allows it
-        now = now or datetime.now()
-        schedules = [Schedule.from_dict(raw) for raw in self.settings.schedules]
-        self.schedule_state.forget_except({s.id for s in schedules})
-        if self._active_future is not None or time.time() < self._schedule_retry_at:
-            return
-        for sched in schedules:
-            if not sched.is_due(self.schedule_state.last_run(sched.id, now), now):
-                continue
-            reason = self._start_local_scan(sched.subnet, "schedule")
-            if reason is None:
-                self.schedule_state.mark(sched.id, now)
-                return                      # one active scan at a time; others wait
-            if reason.startswith(TRY_AGAIN_LATER):
-                log.warning("Scheduled scan of %s postponed: %s", sched.subnet, reason)
-                self._schedule_retry_at = time.time() + SCHEDULE_RETRY_SECONDS
-                return
-            log.warning("Scheduled scan of %s skipped: %s", sched.subnet, reason)
-            self.schedule_state.mark(sched.id, now)
-
-    def next_scheduled(self, now: Optional[datetime] = None) -> list[tuple[Schedule, Optional[datetime]]]:
-        """Each schedule with its next run time, for display."""
-        now = now or datetime.now()
-        out = []
-        for raw in self.settings.schedules:
-            sched = Schedule.from_dict(raw)
-            last = self.schedule_state.last_runs.get(sched.id, now)
-            out.append((sched, sched.next_run(last, now)))
-        return out
-
     # ── requests from the GUI (any thread) ──
-    def request_scan(self, subnet: str) -> None:
-        self._requests.put(("scan", subnet))
-        self._wake.set()
-
     def request_inventory(self) -> None:
         self._requests.put(("inventory", ""))
         self._wake.set()
@@ -559,10 +482,6 @@ class AgentService:
                 self._maybe_inventory(force=True)
             elif kind == "sbom":
                 self._maybe_sbom(force=True)
-            elif kind == "scan":
-                reason = self._start_local_scan(arg, "manual")
-                if reason:
-                    log.warning("Scan of %s not started: %s", arg, reason)
 
     def _finish(self, scan_id: Optional[str], result: PipelineResult) -> None:
         if result.status == "failed" and scan_id:
@@ -660,8 +579,8 @@ class AgentService:
             self._decline(scan_id, f"Unsupported scan type '{scan_type}'.")
 
     def poll_once(self) -> None:
-        """One polling cycle: requests from the GUI, pending dashboard scans, local
-        schedules, the periodic passive flush and the periodic endpoint inventory."""
+        """One polling cycle: requests from the GUI, pending dashboard scans, the periodic
+        passive flush, the periodic endpoint inventory and the daily SBOM."""
         self._reap_active()
         self._maybe_apply_policy()
         self._handle_requests()
@@ -677,7 +596,6 @@ class AgentService:
         elif pending is not None:      # None: the server could not be reached (already logged)
             log.info("No pending scans")
         self._maybe_sbom()              # after the dashboard's jobs: a full run they asked for goes first
-        self._maybe_schedules()
         self._maybe_flush_passive()
 
     # ── the administrator's settings ──
@@ -731,7 +649,6 @@ class AgentService:
         self._policy_deferred = False
         managed = policy.clean(getattr(self.client, "policy_managed", {}))
         new = policy.apply(self.local_settings, managed)
-        new.schedules = self.settings.schedules            # handed over live by the GUI
         changed = [k for k in policy.FIELDS if getattr(new, k) != getattr(self.settings, k)]
         restart_passive = any(k in changed for k in ("passive", "passive_backend"))
         if restart_passive and self.suite is not None:

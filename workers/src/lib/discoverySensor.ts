@@ -4,14 +4,14 @@
 // to and scan one network. PURE; the database side is services/discoverySensor.ts. Tested in
 // discoverySensor.test.ts.
 //
-// Chosen automatically: a server first, then a desktop or virtual machine, then anything else, a laptop
-// last (it leaves with its owner); among equals the one online, then the one heard from last. The
+// Chosen automatically: a network agent first (a box set up for this, 8b), then a server, then a desktop
+// or virtual machine, then anything else, a laptop last (it leaves with its owner); among equals the one online, then the one heard from last. The
 // current choice is kept while it is still on the network and not offline (no switching back and forth).
 // A person may choose instead (Change on the Discovery page); that choice holds while the agent is on
 // the network and not offline, and the automatic one stands in meanwhile.
 import { agentNetworks, type RouteAgent } from './agentRouting'
 
-export interface SensorCandidate extends Pick<RouteAgent, 'agent_id' | 'name' | 'networks' | 'local_ip' | 'liveness' | 'scanner' | 'last_heartbeat'> {
+export interface SensorCandidate extends Pick<RouteAgent, 'agent_id' | 'name' | 'networks' | 'local_ip' | 'liveness' | 'scanner' | 'last_heartbeat' | 'kind'> {
   /** from its computer's inventory: hardware.form_factor (laptop, desktop, virtual…) and os.role */
   formFactor?: string | null
   osRole?: string | null
@@ -27,8 +27,10 @@ export interface SensorChoice {
 /** Networks bigger than this are not given a sensor (a /16 is not a LAN anyone listens to as one). */
 const MIN_PREFIX = 16
 
-/** How well suited an agent's computer is to stay on the network: 3 server, 2 desktop or VM, 1 unknown, 0 laptop. */
-export function stayScore(c: Pick<SensorCandidate, 'formFactor' | 'osRole'>): number {
+/** How well suited an agent's computer is to stay on the network: 4 a network agent, 3 server, 2 desktop
+ *  or VM, 1 unknown, 0 laptop. */
+export function stayScore(c: Pick<SensorCandidate, 'formFactor' | 'osRole' | 'kind'>): number {
+  if (c.kind === 'network') return 4
   if (c.osRole === 'server' || c.osRole === 'domain_controller' || c.formFactor === 'server') return 3
   if (c.formFactor === 'desktop' || c.formFactor === 'virtual' || c.formFactor === 'all_in_one') return 2
   if (c.formFactor === 'laptop' || c.formFactor === 'tablet' || c.formFactor === 'phone') return 0

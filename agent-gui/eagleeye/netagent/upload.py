@@ -11,11 +11,48 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
 from .crawl import CrawlResult
 
 VendorLookup = Callable[[Optional[str]], Optional[str]]
+
+# The devices learned from ARP tables get a name looked up (8b): reverse DNS, then NetBIOS (Windows,
+# Samba), at most this many per crawl so a big ARP table never makes the crawl late.
+MAX_NAME_LOOKUPS = 1024
+
+
+def endpoint_names(ips: list[str], reverse_dns: Callable[[list[str]], dict[str, str]],
+                   netbios: Callable[[str], Optional[dict[str, Any]]], workers: int = 32) -> dict[str, dict[str, Any]]:
+    """ip -> {hostname, name_source, netbios_name?, netbios_workgroup?} for the addresses that have one.
+    The NetBIOS name ranks first (the computer's own name), reverse DNS next."""
+    ips = ips[:MAX_NAME_LOOKUPS]
+    if not ips:
+        return {}
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="nbstat") as pool:
+        nb = dict(zip(ips, pool.map(lambda ip: _quiet(netbios, ip), ips)))
+    rdns = _quiet(reverse_dns, ips) or {}
+    out: dict[str, dict[str, Any]] = {}
+    for ip in ips:
+        status = nb.get(ip) or {}
+        entry: dict[str, Any] = {}
+        if status.get("computer"):
+            entry.update(hostname=status["computer"], name_source="netbios", netbios_name=status["computer"])
+            if status.get("workgroup"):
+                entry["netbios_workgroup"] = status["workgroup"]
+        elif rdns.get(ip):
+            entry.update(hostname=rdns[ip], name_source="rdns")
+        if entry:
+            out[ip] = entry
+    return out
+
+
+def _quiet(fn: Callable[..., Any], *args: Any) -> Any:
+    try:
+        return fn(*args)
+    except Exception:  # noqa: BLE001 - a lookup that fails only leaves the name out
+        return None
 
 
 def _device_mac(dev: Any) -> Optional[str]:
@@ -28,7 +65,14 @@ def _device_mac(dev: Any) -> Optional[str]:
     return None
 
 
-def ingest_hosts(result: CrawlResult, vendor: Optional[VendorLookup] = None) -> list[dict[str, Any]]:
+def endpoint_ips(result: CrawlResult) -> list[str]:
+    """The addresses learned from ARP tables that are not a polled device's own."""
+    return [h["ip"] for h in result.hosts if h["ip"] and not h["device"]]
+
+
+def ingest_hosts(result: CrawlResult, vendor: Optional[VendorLookup] = None,
+                 names: Optional[dict[str, dict[str, Any]]] = None) -> list[dict[str, Any]]:
+    """`names`: endpoint_names() of the ARP-table addresses."""
     hosts: list[dict[str, Any]] = []
     for d in result.devices:
         os_name = " ".join(p for p in (d.os, d.version) if p)
@@ -48,6 +92,12 @@ def ingest_hosts(result: CrawlResult, vendor: Optional[VendorLookup] = None) -> 
         name = vendor(h["mac"]) if vendor else None
         if name:
             host["mac_vendor"] = name[:255]
+        found = (names or {}).get(h["ip"])
+        if found:
+            host["hostname"] = found["hostname"][:255]
+            facts = {k: found[k] for k in ("netbios_name", "netbios_workgroup") if found.get(k)}
+            if facts:
+                host["os"] = facts
         hosts.append(host)
     return hosts
 

@@ -10,7 +10,7 @@ import pytest
 
 from eagleeye import netinfo, vendor
 from eagleeye.pipeline.record import HostRecord
-from eagleeye.stages import scan_nmap
+from eagleeye.stages import scan_own
 
 
 def ip(a: str) -> int:
@@ -106,9 +106,9 @@ def test_the_upload_carries_the_vendor():
 def test_this_computer_gets_its_own_mac_and_name_in_an_active_scan(monkeypatch):
     monkeypatch.setattr(netinfo, "local_ip", lambda: "10.179.37.235")
     monkeypatch.setattr(netinfo, "own_mac", lambda ip: "14:13:33:c3:f6:03" if ip == "10.179.37.235" else None)
-    monkeypatch.setattr(scan_nmap.socket, "gethostname", lambda: "LAPTOP-JOJO")
+    monkeypatch.setattr(scan_own.socket, "gethostname", lambda: "LAPTOP-JOJO")
     hosts = [HostRecord(ip="10.179.37.199", mac="50:C2:E8:39:56:29"), HostRecord(ip="10.179.37.235")]
-    scan_nmap.fill_own_host(hosts)
+    scan_own.fill_own_host(hosts)
     assert (hosts[1].mac, hosts[1].hostname) == ("14:13:33:c3:f6:03", "LAPTOP-JOJO")
     assert (hosts[0].mac, hosts[0].hostname) == ("50:C2:E8:39:56:29", None)
 
@@ -199,7 +199,7 @@ def test_a_lab_vm_reports_itself_on_the_adapter_passive_listens_on(monkeypatch):
         assert netinfo.default_gateway() is None              # not NAT's 192.168.217.2
         monkeypatch.setattr(netinfo, "own_mac", lambda ip: "00:0c:29:04:6c:77" if ip == "192.168.36.50" else None)
         hosts = [HostRecord(ip="192.168.36.50")]
-        scan_nmap.fill_own_host(hosts)
+        scan_own.fill_own_host(hosts)
         assert hosts[0].mac == "00:0c:29:04:6c:77"
         netinfo.set_lan_interface("eth9")                     # gone: back to the route to the internet
         assert netinfo.lan_ip() == "192.168.217.135"

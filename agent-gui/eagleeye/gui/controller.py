@@ -152,11 +152,6 @@ class AgentController:
         """The app closes: the agent it runs stops with it."""
         self.stop()
 
-    def apply_live(self, settings: Settings) -> None:
-        """Hand settings that need no restart (schedules) to the running service."""
-        if self.service is not None:
-            self.service.settings.schedules = list(settings.schedules)
-
 
 def run_in_thread(fn: Callable[[], Any], on_done: Callable[[Any, Optional[BaseException]], None]) -> None:
     """Run fn on a worker thread, then call on_done(result, error) on the GUI thread."""

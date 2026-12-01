@@ -23,11 +23,10 @@ from PySide6.QtWidgets import (
 from .. import VERSION, deps
 from ..config import ConfigError, Settings, config_dir, default_config_path, instance_name, load_settings, save_settings
 from ..keychain import Keychain
-from ..service import SCHEDULES_ENABLED
 from .consent import ConsentDialog, needs_consent
 from .controller import AgentController, QtLogHandler, start_pump, stop_pump
 from . import theme
-from .pages import LogPage, PrivacyPage, SchedulesPage, SettingsPage, StatusPage, all_pages
+from .pages import LogPage, PrivacyPage, SettingsPage, StatusPage, all_pages
 from .widgets import PAGE_ROLE, ElidedLabel, LiveDot, RailNav, ThemeSwitch, button, refresh_icons
 
 log = logging.getLogger("eagleeye.gui")
@@ -87,17 +86,14 @@ class MainWindow(QMainWindow):
         self.resize(width, height)
 
         self.status_page = StatusPage(self)
-        self.schedules_page = SchedulesPage(self) if SCHEDULES_ENABLED else None
         self.settings_page = SettingsPage(self)
         self.privacy_page = PrivacyPage(self)
         self.log_page = LogPage(self, log_dir)
         self.stack = QStackedWidget()
         # Two groups on the rail: what the agent does, and this computer's setup (the connection and
         # tools on one page since 2.6: each had one box left once the settings moved to the dashboard).
-        doing: list[tuple[str, str, QWidget]] = [("Status", "activity", self.status_page)]
-        if self.schedules_page is not None:
-            doing.append(("Schedules", "calendar-clock", self.schedules_page))
-        doing.append(("Log", "scroll-text", self.log_page))
+        doing: list[tuple[str, str, QWidget]] = [("Status", "activity", self.status_page),
+                                                 ("Log", "scroll-text", self.log_page)]
         setup = [("Setup", "settings", self.settings_page), ("Privacy", "shield-check", self.privacy_page)]
         self.nav = RailNav()
         for group, pages in (("Agent", doing), ("This computer", setup)):
@@ -422,8 +418,6 @@ class MainWindow(QMainWindow):
             if managed != getattr(self, "_managed_shown", None):
                 self._managed_shown = managed
                 self.privacy_page.reload()
-            if self.schedules_page is not None:
-                self.schedules_page.refresh()
         if self.toggle_btn.text() != ("Stop" if self.controller.running else "Start"):
             self.refresh()
 

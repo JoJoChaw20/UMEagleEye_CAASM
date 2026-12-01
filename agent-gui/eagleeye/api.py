@@ -68,10 +68,8 @@ class AgentClient:
     ) -> None:
         self.api_url = api_url.rstrip("/")
         self.agent_id = agent_id
-        self.kind = "host"                      # "network": the network agent (no local scans to log)
+        self.kind = "host"                      # "network": the network agent
         self._sleep = sleep
-        # The tenant's scan policy, from each heartbeat answer (servers before 2.3.0 send none).
-        self.local_scans_allowed = True
         # The settings an admin set for this agent and their version (servers before
         # 2.4.0 send none: None). The service applies them between jobs (policy.py).
         self.policy_managed: dict[str, Any] = {}
@@ -151,12 +149,6 @@ class AgentClient:
             policy = resp.json().get("policy") or {}
         except (ValueError, AttributeError):
             policy = {}
-        if isinstance(policy, dict) and "local_scans" in policy:
-            allowed = bool(policy["local_scans"])
-            if allowed != self.local_scans_allowed and self.kind == "host":
-                log.info("Scans started on this computer are now %s by the administrator",
-                         "allowed" if allowed else "turned off")
-            self.local_scans_allowed = allowed
         try:
             jobs = resp.json().get("scans")
         except (ValueError, AttributeError):
@@ -206,19 +198,6 @@ class AgentClient:
         except httpclient.RequestException as exc:
             log.error("Failed to fetch pending scans: %s", exc)
             return None
-
-    def start_local_scan(self, subnet: str, trigger: str) -> tuple[Optional[str], Optional[str]]:
-        """POST /scans/agent-start - ask for a scan record for a scan started on this
-        machine (a local schedule or "Scan now"). Returns (scan_id, None) or (None, reason)."""
-        body = {"subnet": subnet, "trigger": trigger}
-        try:
-            resp = self._request("POST", "/scans/agent-start", 15, data=json.dumps(body))
-        except httpclient.RequestException as exc:
-            return None, failure(exc)
-        if not resp.ok:
-            return None, f"the server did not start the scan ({self._detail(resp)})"
-        scan_id = resp.json().get("scan_id")
-        return (scan_id, None) if scan_id else (None, "the server returned no scan id")
 
     def reset_interrupted_scans(self) -> int:
         """POST /scans/agent-reset - tell the server this agent just started and is running

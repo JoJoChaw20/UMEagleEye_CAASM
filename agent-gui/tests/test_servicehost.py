@@ -48,9 +48,6 @@ class FakeAgent:
     def request_sbom(self):
         self.requests.append("sbom")
 
-    def request_scan(self, subnet):
-        self.requests.append(("scan", subnet))
-
 
 def wait_for(cond, seconds=5.0):
     end = time.monotonic() + seconds
@@ -86,11 +83,11 @@ def test_waits_until_set_up_then_runs_and_answers_the_app(machine_dir):
         st = ipc.call({"cmd": "status"}, addr)
         assert st["managed"] == {"passive": True} and st["last_heartbeat_ok"] is True
         assert st["last_heartbeat_at"] == "2026-11-07T12:00:00"
-        ipc.call({"cmd": "request", "what": "scan", "subnet": "192.168.0.0/24"}, addr)
         ipc.call({"cmd": "request", "what": "inventory"}, addr)
-        assert made[-1].requests == [("scan", "192.168.0.0/24"), "inventory"]
-        with pytest.raises(RuntimeError, match="unknown request"):
-            ipc.call({"cmd": "request", "what": "format c:"}, addr)
+        assert made[-1].requests == ["inventory"]
+        for what in ("format c:", "scan"):                   # scans start only from the dashboard
+            with pytest.raises(RuntimeError, match="unknown request"):
+                ipc.call({"cmd": "request", "what": what, "subnet": "192.168.0.0/24"}, addr)
         # a reload starts a new agent with the new settings
         box[0] = Settings(api_url="https://x/api/v1", api_key="k2", agent_id="a")
         ipc.call({"cmd": "reload"}, addr)

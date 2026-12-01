@@ -31,8 +31,7 @@ from .keychain import Keychain
 from .netagent import command as netpoll
 from .passive import PassiveSuite
 from .pipeline import Pipeline, PipelineContext
-from .schedule import Schedule
-from .service import SCHEDULES_ENABLED, AgentService, log_event
+from .service import AgentService, log_event
 from .stages import (
     CveCheckStage, InventoryDryRunStage, LocalInventoryStage, SbomBuildStage, SbomDryRunStage,
     DryRunUploadStage, PassiveCollectStage, PassiveEnrichStage,
@@ -77,11 +76,8 @@ def _add_settings_flags(p: argparse.ArgumentParser) -> None:
                    help="extra folders for the SBOM, separated by ';'")
     g.add_argument("--sbom-include-binaries", dest="sbom_include_binaries", action="store_true", default=None,
                    help="also read compiled programs (Go binaries, .exe/.dll, Linux kernel); many more, noisier findings")
-    g.add_argument("--engine", dest="scan_engine", choices=("auto", "nmap", "own", "compare"),
-                   help="active scan engine: auto/nmap = the Nmap stage, own = the agent's own engine, "
-                        "compare = both, with a local comparison report")
     g.add_argument("--ports", dest="scan_ports", choices=("base", "consumer", "wide"),
-                   help="port tier for the own engine (default base)")
+                   help="port tier of the scan (default base)")
     n = p.add_argument_group("network agent (kind network: reads routers and switches over SNMP)")
     n.add_argument("--kind", dest="kind", choices=("host", "network"),
                    help="host: this computer's agent (default); network: the network agent")
@@ -105,8 +101,10 @@ def build_parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("scan", help="scan a subnet once, locally; nothing is uploaded")
     scan.add_argument("target", help="IPv4 address or CIDR range, e.g. 192.168.1.0/24")
     scan.add_argument("--json", type=Path, dest="json_out", help="write the ingest payload to this file")
-    scan.add_argument("--truth", type=Path, help="with --engine compare: score both engines against this CSV "
-                                               "(columns ip, mac, name, device, os, services)")
+    scan.add_argument("--truth", type=Path, help="score the scan against this CSV (columns ip, mac, name, "
+                                               "device, os, services); the report is written locally")
+    scan.add_argument("--snmp-community", dest="snmp_communities", action="append",
+                      help="an SNMP v2c community to ask each device found for its description (repeatable)")
     _add_settings_flags(scan)
 
     listen = sub.add_parser("listen", help="passively listen for a while, then print what was seen")
@@ -333,15 +331,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     log.info("Passive mode : %s", "enabled" if settings.passive else "disabled")
     log.info("Inventory    : %s", f"every {settings.inventory_interval}s" if settings.inventory else "disabled")
     log.info("SBOM         : %s", f"every {settings.sbom_interval}s" if settings.sbom else "disabled")
-    missing = [d for d in deps.check_all() if not d.ok and d.name in ("Nmap",)]
-    for d in missing:
-        log.warning("%s: %s. %s", d.name, d.detail, d.hint)
-
     service = AgentService(settings, state_path=state_path(), sbom_cache_path=sbom_cache_path(),
                            policy_path=policy_path(), sightings_path=sightings_list_path())
-    if SCHEDULES_ENABLED:
-        for sched in settings.schedules:
-            log.info("Schedule     : %s %s", sched.get("subnet"), Schedule.from_dict(sched).describe())
     try:
         service.run_forever()
     except KeyboardInterrupt:
@@ -351,7 +342,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_scan(args: argparse.Namespace) -> int:
     settings = _settings_from(args)
-    stages: list[Any] = [active_scan_stage(args.target, settings, getattr(args, "truth", None))]
+    stages: list[Any] = [active_scan_stage(args.target, settings, getattr(args, "truth", None),
+                                           getattr(args, "snmp_communities", None))]
     holder: dict[str, Any] = {}
     stages.append(DryRunUploadStage("active", holder.update))
     ctx = PipelineContext("active", subnet=args.target, scan_type="active")
@@ -363,19 +355,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
     print(f"Scanner: {ctx.summary.get('scanner')}   Took {result.seconds:.1f}s")
     engine = ctx.summary.get("engine")
     if engine:
-        print(f"Own engine: {engine['up']} up of {engine['addresses']} (ARP {engine['by_arp']}, ping {engine['by_ping']}, "
-              f"ports {engine['by_port']}), {engine['connections']} connections, {engine['open_ports']} open, "
-              f"{engine['seconds']}s, CPU {engine['cpu_seconds']}s, phases {engine['phases']}")
-    cmp_ = ctx.summary.get("compare")
-    if cmp_:
-        h, p = cmp_["hosts"], cmp_["ports"]
-        print(f"Compared with {cmp_['ref_scanner']} ({cmp_['ref_seconds']}s): hosts own {h['own']} / ref {h['ref']} / both {h['both']}"
-              f"; only own {h['only_own']}; only ref {h['only_ref']}; open-port agreement {p['agreement']:.0%}")
-        for engine_name, t in (cmp_.get("truth") or {}).items():
-            print(f"Truth ({engine_name}): devices {t['found']}/{t['devices']}, MACs {t['mac_right']}/{t['mac_checked']}, "
-                  f"names {t['name_right']}/{t['name_checked']}, ports {t['ports_found']}/{t['ports']}, "
-                  f"products {t['product_right']}/{t['product_checked']}, versions {t['version_right']}/{t['version_checked']}")
-        print(f"Report: {cmp_['report']}")
+        print(f"Engine: {engine['up']} up of {engine['addresses']} (ARP {engine['by_arp']}, ping {engine['by_ping']}, "
+              f"ports {engine['by_port']}, multicast {engine.get('by_multicast', 0)}), {engine['connections']} connections, "
+              f"{engine['open_ports']} open, {engine['seconds']}s, CPU {engine['cpu_seconds']}s, phases {engine['phases']}")
+    t = ctx.summary.get("truth")
+    if t:
+        print(f"Truth: devices {t['found']}/{t['devices']}, MACs {t['mac_right']}/{t['mac_checked']}, "
+              f"names {t['name_right']}/{t['name_checked']}, ports {t['ports_found']}/{t['ports']}, "
+              f"products {t['product_right']}/{t['product_checked']}, versions {t['version_right']}/{t['version_checked']}")
+        print(f"Report: {t['report']}")
     _write_json(args.json_out, holder)
     return 0
 

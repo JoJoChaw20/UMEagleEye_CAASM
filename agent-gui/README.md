@@ -16,9 +16,9 @@ and API key). Paste it into Settings > Connection code > **Use code**, or pass `
 
 ## Requirements
 - Python 3.12 or newer
-- Optional: Nmap, and Npcap (Windows) / libpcap (Linux, macOS), only to compare against. They are **not** bundled
-  (their licences restrict redistribution). `check-deps` tells you what is missing and where to get it. Without Nmap,
-  scans use the agent's own engine (`scan_engine`) or a built-in sweep.
+- Scanning is built in (`eagleeye/engine`; Nmap is not used since 8b). Optional: Npcap (Windows) / libpcap (Linux,
+  macOS), only for the command line's `listen --capture npcap` comparison; not bundled (its licence restricts
+  redistribution). `check-deps` tells you what is missing and where to get it.
 - Passive listening needs Administrator/root but no capture library: the built-in capture reads Microsoft's own
   NDIS capture driver on Windows, a packet socket on Linux and a BPF device (`/dev/bpf*`) on macOS, with the
   listeners' rules as a kernel filter, and decodes the frames itself. `passive_backend` (`--capture`): `auto` and
@@ -39,8 +39,8 @@ python -m eagleeye check-deps
 ## Commands
 | Command | What it does |
 |---|---|
-| `python -m eagleeye check-deps` | Reports Nmap, Npcap/libpcap, Python modules and privileges |
-| `python -m eagleeye scan 192.168.1.0/24` | Scans once, locally, prints the hosts. Nothing is uploaded. `--json out.json` saves the exact ingest payload |
+| `python -m eagleeye check-deps` | Reports Npcap/libpcap, Syft, Grype, Python modules and privileges |
+| `python -m eagleeye scan 192.168.1.0/24` | Scans once, locally, prints the hosts. Nothing is uploaded. `--json out.json` saves the exact ingest payload; `--truth lab.csv` scores the scan against a ground-truth list; `--snmp-community` asks SNMP v2c |
 | `python -m eagleeye listen --seconds 60` | Listens passively (needs Administrator/root) and prints what it saw |
 | `python -m eagleeye inventory` | Collects this machine's endpoint inventory and prints a summary. Nothing is uploaded. `--json out.json` saves the full document |
 | `python -m eagleeye sbom` | Builds this machine's SBOM (Syft), checks it (Grype) and prints the worst findings. Nothing is uploaded. `--json out.json` saves the SBOM and findings; `--sbom-extra-paths "D:\Apps;E:\Tools"` adds folders |
@@ -144,26 +144,22 @@ dark / light / system theme switch (saved per Windows user; system follows the W
 | Page | What it does |
 |---|---|
 | (first start) | Shows the data-collection notice with the choices below; the agent does not run until it is accepted. The acceptance date and notice version are saved (`consent_version`, `consent_at`); a new notice version is shown again |
-| Status | Connection, last heartbeat, where passive listening listens (or why it is waiting), whether scans from this computer are allowed, what is running now, **Scan now** for a network, **Collect inventory now**, **Build SBOM now**, recent activity (with who started each run: dashboard, this computer, automatic, or "New device found") |
-| Settings | Server URL, agent ID, API key (with **Test connection**), timing, active scanning, passive listening. Saving restarts the agent; saving new server details starts it |
-| Privacy | Inventory on/off, interval, the two personal-data options, **Preview what would be sent** (collects and shows the inventory without sending it), SBOM on/off and extra folders, the notice |
-| Dependencies | Nmap, Npcap, Python modules and Administrator rights; download buttons for Nmap and Npcap; **Restart as Administrator** |
+| Status | Connection, last heartbeat, where passive listening listens (or why it is waiting), what is running now, **Collect inventory now**, **Build SBOM now**, recent activity (with who started each run: dashboard, this window, automatic, or "New device found") |
+| Setup | Server URL, agent ID, API key (with **Test connection**), and the tools the agent uses (Syft, Grype) with the rights it runs with |
+| Privacy | What is collected (set on the dashboard), **Preview what would be sent** (collects and shows the inventory without sending it), the notice |
 | Log | Live log; also written to `%APPDATA%\EagleEye\logs\agent.log` (rotated, 5 x 1 MB) |
 
-**Scan now.** Scans started on the machine ask the server for a scan record first (`POST /scans/agent-start`), so they
-appear in the dashboard and upload exactly like dashboard scans. When the agent starts it calls `POST /scans/agent-reset`,
-and the server marks any of its active scans still "running" from an earlier run (app closed or crashed mid-scan) as failed,
-"Interrupted". A tenant's admin can turn scans started on agent computers off (dashboard Agents page > Scan Policy; off
-by default for new tenants). Every heartbeat answer carries that policy (`policy.local_scans`): while it is off, **Scan
-now** is greyed out with the reason, the Status page says so, schedules pause (they are not marked as run), and the
-server refuses `agent-start` anyway for older agents. Scans the dashboard asks for always run. The buttons are
-unavailable while that kind of run is busy, so repeated clicks start one run.
+**Scans start only from the dashboard** (New scan, the weekly scan of each network by its discovery sensor, new-device
+investigations); there are no scans started on the computer and no local schedules (removed in 8b). When the agent
+starts it calls `POST /scans/agent-reset`, and the server marks any of its active scans still "running" from an earlier
+run (app closed or crashed mid-scan) as failed, "Interrupted". The buttons are unavailable while that kind of run is
+busy, so repeated clicks start one run.
 
 **What the dashboard can ask for.** The agent polls `GET /scans/pending` every poll interval and runs, one of each
 kind at a time:
 | Job | Started by | What the agent does |
 |---|---|---|
-| active scan | **New scan** on the dashboard | Nmap (or the built-in sweep) on the range, upload |
+| active scan | **New scan** on the dashboard, or the weekly scan of a network by its discovery sensor | the agent's own engine on the range (at most a /20): presence, ports, what each device says about itself (SSDP and its UPnP description, WS-Discovery, NetBIOS, mDNS, SNMPv3 engine, and SNMP v2c with the community the tenant set, which comes with the job and is never saved), IPv6 neighbours; then upload |
 | active scan of one IP | the server, when passive listening heard a device for the first time and the tenant turned on **Investigate new devices automatically** | the same scan on that address only, a few minutes later; the server puts the open ports and OS guess on the device's new-device alert; recent activity shows "New device found" |
 | inventory | **Collect inventory** on the asset page | collects and uploads this computer's inventory now; any inventory upload completes the job |
 | SBOM | **Run SBOM scan** on the asset or SBOM page | a full SBOM run |
@@ -171,15 +167,6 @@ kind at a time:
 An automatic inventory that fails (typically at start-up, before Wi-Fi is up) is tried again after 5 minutes, then
 10, 20... up to an hour, until one succeeds.
 
-**Local schedules (switched off for now).** `schedule.py` can scan a network daily at a set time or every N hours, with
-missed runs collapsed into one. Editing schedules crashed the desktop app under PySide6 6.12, so `SCHEDULES_ENABLED` in
-`service.py` is `False`: the Schedules page is hidden and saved schedules are ignored. The logic stays covered by tests
-so it can be switched back on once decided.
-
-**Getting Nmap and Npcap.** They are not shipped (licences). On the Dependencies page the agent reads the official download
-page (nmap.org, npcap.com), downloads the newest installer over HTTPS from that site only, checks its Authenticode signature
-(must be valid and signed by Nmap Software LLC; tampered or unsigned files are refused), and opens it with the normal
-Windows elevation prompt. You go through the official installer and accept its licence yourself.
 
 ## Privacy and data protection
 The endpoint inventory describes the machine the agent is installed on. On an organisation-owned device that is
@@ -251,9 +238,10 @@ eagleeye gui                                      # its window; settings changes
 sudo bash packaging/macos/install-macos.sh --uninstall --purge
 ```
 The daemon restarts after a crash (not after `eagleeye service stop`). Passive listening uses the built-in BPF
-capture (`sudo eagleeye service status` says "macOS BPF device (built in)"); Syft, Grype and Nmap are found in
-Homebrew's folders (`brew install syft grype nmap`). Active scans use the agent's own engine on macOS too: ARP from
-`arp -an`, ping, and the same port probes and UDP questions (SNMP, NetBIOS, mDNS) as on Windows and Linux.
+capture (`sudo eagleeye service status` says "macOS BPF device (built in)"); Syft and Grype are found in
+Homebrew's folders (`brew install syft grype`). Active scans use the agent's own engine on macOS too: ARP from
+`arp -an`, ping, and the same port probes and UDP questions (SNMP, NetBIOS, mDNS, SSDP, WS-Discovery) as on Windows
+and Linux; IPv6 neighbours from `ndp -an`.
 
 The Windows installer sets it up. By hand, as an administrator (Windows: an elevated PowerShell; Linux: sudo,
 from the agent's folder):
@@ -273,8 +261,7 @@ Without a service (development, or `EAGLEEYE_EMBEDDED=1`) the desktop app runs t
 
 On Windows the service runs as LocalSystem, so Syft and Grype installed for one user (plain `winget install`, a download in your own folders) are invisible to it. Put `syft.exe` in `C:\Program Files\syft\` and `grype.exe` in `C:\Program Files\grype\`, or `winget install --scope machine Anchore.Syft` (and `Anchore.Grype`) as an administrator. The window's Setup page shows what the service finds, and the dashboard warns when SBOM is on without them. Grype's vulnerability database (about 3 GB) is kept in the agent's machine folder, `grype-db` (`C:\ProgramData\EagleEye\grype-db`, `/var/lib/eagleeye/grype-db`); `service uninstall --purge` removes it with the rest.
 
-On Linux the tools come from the distribution: `sudo apt install nmap` (passive listening needs no libpcap), and
-Syft + Grype for SBOMs:
+On Linux passive listening needs no libpcap; Syft + Grype for SBOMs:
 ```bash
 curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sudo sh -s -- -b /usr/local/bin
 curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sudo sh -s -- -b /usr/local/bin
@@ -373,6 +360,18 @@ set **Start from** (the core routers/switches), **Allowed ranges** and the hops;
 15 minutes, and **Run now** (the play button) reads it at once. The same can be given at install time with
 `--network-seed` / `--network-range`, or `EAGLEEYE_NETWORK_SEEDS` / `_RANGES` (comma-separated).
 
+**5. Also the discovery sensor of its segment (optional):** the agent reports the networks it is on, and
+the server makes it their discovery sensor before any computer: it runs their network scans (the weekly
+one and New scan) and, with Passive listening, listens there. The names of the devices found in the ARP
+tables are looked up too (NetBIOS, reverse DNS; each at most every 6 hours). In Docker it needs the
+host's network to see the segment, and root to listen (scanning needs neither):
+```bash
+docker run -d --name eagleeye-network-agent --restart unless-stopped --network host \
+  --user 0 --cap-add NET_RAW ...                    # the rest as above
+```
+Under systemd it already runs as root. On a host where it must not scan or listen, switch **Scanner** off
+on its Settings: the computers' agents do discovery there instead.
+
 ### One crawl by hand (`netpoll`)
 Reads routers and switches over SNMP (read only) with our own client (`eagleeye/netagent/`): v2c, or v3 with
 MD5/SHA/SHA-2 authentication and AES-128 privacy (`pip install cryptography`, the `network` extra). From the seed
@@ -434,15 +433,17 @@ R2). AGENT_SETUP_GUIDE.md, "Publishing a new version", uploads them for the Inst
 ```
 eagleeye/
   cli.py, service.py, config.py, api.py, deps.py, netinfo.py
-  keychain.py, schedule.py, installers.py, privacy.py
+  keychain.py, schedule.py (when its own jobs last ran), privacy.py
   gui/        desktop app: app (window, tray, single instance), pages, consent, controller
   pipeline/   HostRecord, events, runner (stages, optional stages, cancellation)
-  stages/     scan_nmap (Nmap + built-in fallback), scan_own, passive, inventory, sbom, upload
+  engine/     the scan engine: presence, port scan, port probes, UDP questions, discover (SSDP, UPnP, WS-Discovery,
+              SNMP v2c, IPv6 neighbours), names
+  stages/     scan_own (the scan, ground-truth scoring), passive, inventory, sbom, upload
   collectors/ endpoint inventory: windows_inventory.ps1 + windows.py normaliser; linux.py
-  passive/    ARP, mDNS/NetBIOS and DHCP sniffers
+  passive/    ARP, mDNS/NetBIOS, DHCP, SSDP and LLDP/CDP listeners, the built-in capture
   netagent/   the network agent: own SNMP client, one device's tables, CDP/LLDP crawl, ground-truth scoring
 packaging/    PyInstaller spec, Inno Setup script, build.ps1, third-party notices, eagleeye.service (systemd)
-tests/        pytest suite (recorded Nmap XML, packets built with scapy, fake systems for the collectors)
+tests/        pytest suite (packets built with scapy, recorded lab crawls, fake systems for the collectors)
 ```
 
 ## Tests
@@ -450,13 +451,10 @@ tests/        pytest suite (recorded Nmap XML, packets built with scapy, fake sy
 python -m pytest -q
 ```
 `tests/test_gui.py` runs the desktop app without a display (Qt offscreen) and is skipped when PySide6 is not installed.
-Until the original agent was retired (2.0.2), a parity test compared both agents' host data on recorded Nmap output;
-they matched, so the Nmap parser tests in `tests/test_scan.py` now carry that guarantee.
 
 ## Behaviour changes from the original agent
-- Scan targets must be an IPv4 address or CIDR range (what the dashboard already requires) and no larger than a /16.
-  The value reaches the Nmap command line, so anything else is rejected before Nmap runs.
-- A missing Nmap is reported and handled by the built-in sweep, instead of failing the scan.
+- Scan targets must be an IPv4 address or CIDR range (what the dashboard already requires) and no larger than a /20
+  (4,096 addresses, the dashboard's limit too); anything else is rejected before the scan starts.
 - SBOMs describe only the agent's own computer: the folders come from its settings, never from the dashboard
   (the old agent accepted any Syft target, and defaulted to a fixed project folder on Windows). Grype's GHSA
   matches are reported with their CVE ID. Unsupported scan types are declined.

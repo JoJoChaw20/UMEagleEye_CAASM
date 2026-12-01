@@ -1,8 +1,8 @@
 """Finds the external tools the agent uses and reports what is missing.
 
 Syft and Grype (the SBOM tools) are not shipped with the agent; this module detects them and
-says where to put them (agent_tools: the window's Setup page). Nmap and Npcap are only
-evaluation tools of the command line since 2.6 (`eagleeye deps` still lists them).
+says where to put them (agent_tools: the window's Setup page). Scanning is built in (no
+Nmap since step 8b); Npcap is only an option of the command line (`eagleeye deps` lists it).
 """
 
 from __future__ import annotations
@@ -10,9 +10,6 @@ from __future__ import annotations
 import ctypes.util
 import importlib.util
 import os
-import re
-import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,36 +36,6 @@ def is_admin() -> bool:
         return False
 
 
-def _nmap_candidates() -> list[str]:
-    found = shutil.which("nmap")
-    paths = [found] if found else []
-    if sys.platform == "win32":
-        for var in ("ProgramFiles(x86)", "ProgramFiles"):
-            base = os.environ.get(var)
-            if base:
-                paths.append(str(Path(base) / "Nmap" / "nmap.exe"))
-    else:
-        paths += ["/opt/homebrew/bin/nmap", "/usr/local/bin/nmap", "/usr/bin/nmap"]
-    return paths
-
-
-def find_nmap() -> Optional[str]:
-    """Path to a working nmap executable, or None."""
-    for path in _nmap_candidates():
-        if path and Path(path).is_file():
-            return path
-    return None
-
-
-def nmap_version(path: str) -> Optional[str]:
-    try:
-        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10).stdout
-    except Exception:  # noqa: BLE001
-        return None
-    m = re.search(r"Nmap version ([\d.]+\w*)", out)
-    return m.group(1) if m else None
-
-
 def _packet_capture_library() -> tuple[bool, str]:
     if sys.platform == "win32":
         root = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
@@ -81,11 +48,6 @@ def _packet_capture_library() -> tuple[bool, str]:
 
 
 _HINTS = {
-    "nmap": {
-        "win32": "Install Nmap from https://nmap.org/download.html#windows",
-        "darwin": "brew install nmap",
-        "linux": "sudo apt install nmap   (or: sudo dnf install nmap)",
-    },
     "pcap": {
         "win32": "Install Npcap from https://npcap.com/#download (tick 'WinPcap API-compatible mode')",
         "darwin": "libpcap ships with macOS; install Xcode command line tools if missing",
@@ -111,17 +73,6 @@ def _module(name: str, pip_name: str, required: bool, why: str) -> DepStatus:
 
 def check_all() -> list[DepStatus]:
     results: list[DepStatus] = []
-
-    nmap_path = find_nmap()
-    if nmap_path:
-        ver = nmap_version(nmap_path)
-        results.append(DepStatus("Nmap", True, False, nmap_path, version=ver))
-    else:
-        results.append(DepStatus(
-            "Nmap", False, False,
-            "not found - scans fall back to the built-in sweep (no service, version or OS detail)",
-            _hint("nmap"),
-        ))
 
     pcap_ok, pcap_detail = _packet_capture_library()
     results.append(DepStatus(

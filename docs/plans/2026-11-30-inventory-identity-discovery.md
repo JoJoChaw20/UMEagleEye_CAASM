@@ -710,7 +710,12 @@ discovery_sensors table, tenants.discovery_sensor and weekly_network_scan (on fo
 works, a person's choice kept while away), the role is a policy layer between the agent's override and the tenant
 default (sensor listens, the others do not), scans routed to the sensor first, nightly refresh + weekly scan queued
 (networks up to /20), Change on the Discovery card, Scan Policy switches, agent panel line; one range limit /20 (the
-agent's 4,096); POST /scans/agent-start removed.)
+agent's 4,096); POST /scans/agent-start removed. 8b built 1-2 Dec in two commits: 8b-1 probes (agent engine/discover.py
+SSDP search + UPnP description, WS-Discovery + ONVIF scopes, SNMP v2c with tenant communities, migration 0061 sealed and
+added only to active jobs as they are handed out, IPv6 neighbours, LLDP/CDP listener; hint rules and asset-page facts);
+8b-2 the Nmap stage, the installer downloader, local scans, schedules and the comparison stage removed (ground-truth
+scoring kept as `scan --truth`), privacy notice v9, and the network agent as a discovery sensor: it reports its
+networks, ranks first in the sensor choice, runs the network scans and listens, and names the ARP-table devices.)
 - Discovery sensor chosen automatically per network (D5), with *Change*; other agents do inventory only.
 - Passive listening on for the sensor; weekly full scan per network; new devices investigated automatically (D8).
 - Network agent can also scan and listen on its own segment, and looks up names of devices from ARP tables.

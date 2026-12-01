@@ -147,15 +147,11 @@ def test_a_heartbeat_the_server_refuses_says_to_paste_a_new_code(monkeypatch):
     assert c.send_heartbeat() is False and c.rejected is None                  # offline is not refused
 
 
-def test_heartbeat_answer_carries_the_local_scan_policy(monkeypatch):
+def test_the_old_local_scan_policy_in_a_heartbeat_answer_is_ignored(monkeypatch):
     monkeypatch.setattr("eagleeye.api.lan_ip", lambda: "192.168.1.20")
     monkeypatch.setattr("eagleeye.api.default_gateway", lambda: None)
-    c, _, _ = client(FakeResponse(200, {"ok": True, "policy": {"local_scans": False}}),
-                     FakeResponse(200, {"ok": True}), FakeResponse(200, {"ok": True, "policy": {"local_scans": True}}))
-    assert c.local_scans_allowed is True                   # until a server says otherwise
-    assert c.send_heartbeat() and c.local_scans_allowed is False
-    assert c.send_heartbeat() and c.local_scans_allowed is False   # an older server: unchanged
-    assert c.send_heartbeat() and c.local_scans_allowed is True
+    c, _, _ = client(FakeResponse(200, {"ok": True, "policy": {"local_scans": False}}))
+    assert c.send_heartbeat() and not hasattr(c, "local_scans_allowed")      # scans start from the dashboard
 
 
 def test_pending_scans_and_failures_are_tolerated():

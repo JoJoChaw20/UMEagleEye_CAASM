@@ -66,7 +66,8 @@ export async function refreshSensors(db: DB, env: Env | null, tenantId: string):
       db.select({ agentId: agents.agentId, formFactor: sql<string | null>`${assets.endpointInventory}->'hardware'->>'form_factor'`,
         osRole: sql<string | null>`${assets.endpointInventory}->'os'->>'role'` })
         .from(agents).leftJoin(assets, eq(assets.assetId, agents.hostAssetId))
-        .where(and(eq(agents.tenantId, tenantId), isNull(agents.retiredAt), eq(agents.kind, 'host'))),
+        // computers' agents and (8b) network agents; never a phone
+        .where(and(eq(agents.tenantId, tenantId), isNull(agents.retiredAt), inArray(agents.kind, ['host', 'network']))),
     ])
     const byId = new Map(facts.map((f) => [f.agentId, f]))
     const candidates: SensorCandidate[] = routing.filter((r) => byId.has(r.agent_id))

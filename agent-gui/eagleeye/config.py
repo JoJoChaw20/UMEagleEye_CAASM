@@ -72,13 +72,9 @@ class Settings:
     # OpenSCAP (openscap.py, Linux): the SCAP Security Guide's CIS Level 1 profile, at most weekly,
     # its results sent with the inventory. Off unless set on the dashboard.
     openscap: bool = False
-    # Active scan engine (stages/scan_own.py): auto = the agent's own engine; nmap (the Nmap
-    # stage) and compare (both, with a local report) are evaluation tools for the command line.
-    # Port tier ("Scan depth" on the dashboard): base | consumer | wide (engine/ports.py).
-    scan_engine: str = "auto"
+    # Port tier of the agent's scans ("Scan depth" on the dashboard): base | consumer | wide
+    # (engine/ports.py). Every scan starts from the dashboard (no local scans or schedules since 8b).
     scan_ports: str = "base"
-    # Local scan schedules (see schedule.py); the dashboard can still trigger scans too.
-    schedules: list[dict[str, Any]] = field(default_factory=list)
     # The data-collection notice the person accepted in the GUI (0 = never shown).
     consent_version: int = 0
     consent_at: str = ""
@@ -103,8 +99,6 @@ class Settings:
             out.append("inventory_interval must be at least 300 seconds")
         if self.sbom and self.sbom_interval < 3600:
             out.append("sbom_interval must be at least 3600 seconds")
-        if self.scan_engine not in ("auto", "nmap", "own", "compare"):
-            out.append("scan_engine must be auto, nmap, own or compare")
         if self.scan_ports not in ("base", "consumer", "wide"):
             out.append("scan_ports must be base, consumer or wide")
         if self.passive_backend not in ("auto", "npcap", "native"):
@@ -115,9 +109,6 @@ class Settings:
             out.append("snmp_version must be 3 or 2c")
         if self.kind == "network" and self.network_interval < 300:
             out.append("network_interval must be at least 300 seconds")
-        from .schedule import Schedule
-        for raw in self.schedules:
-            out += [f"schedule {raw.get('subnet') or '?'}: {p}" for p in Schedule.from_dict(raw).problems()]
         return out
 
     def redacted(self) -> dict[str, Any]:
@@ -153,7 +144,6 @@ _ENV_VARS = {
     "sbom_include_binaries": "EAGLEEYE_SBOM_INCLUDE_BINARIES",
     "sightings": "EAGLEEYE_SIGHTINGS",
     "openscap": "EAGLEEYE_OPENSCAP",
-    "scan_engine": "EAGLEEYE_SCAN_ENGINE",
     "scan_ports": "EAGLEEYE_SCAN_PORTS",
     "kind": "EAGLEEYE_KIND",
     "snmp_version": "EAGLEEYE_SNMP_VERSION",
@@ -171,8 +161,8 @@ STRING_LISTS = ("network_seeds", "network_ranges")
 
 
 # What belongs to this computer rather than to the organisation it reports to: kept when the
-# computer is connected as a different agent. Everything else (what the dashboard sets, local
-# schedules) starts again from the built-in defaults, so a new agent does not carry the old
+# computer is connected as a different agent. Everything else (what the dashboard sets) starts
+# again from the built-in defaults, so a new agent does not carry the old
 # one's settings into another tenant (the server adopts an agent's own values once).
 LOCAL_FIELDS = (
     "kind", "poll_interval", "heartbeat_interval", "passive_interface", "fingerbank_key",

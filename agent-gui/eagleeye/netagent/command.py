@@ -154,7 +154,9 @@ def _crawl_and_upload(args: argparse.Namespace, open_session: Any) -> Optional[C
         return None
     settings = dataclasses.replace(settings, kind="network", network_seeds=list(args.seed),
                                    network_ranges=list(args.allow), network_depth=args.depth)
-    svc = NetworkAgentService(settings, open_session=open_session, vendor=mac_vendor)
+    # a replayed recording asks the real network nothing, names included
+    svc = NetworkAgentService(settings, open_session=open_session, vendor=mac_vendor,
+                              name_lookup=(lambda ips: {}) if args.replay else None)
     svc._heartbeat()
     if not svc.last_heartbeat_ok:
         print("The server did not answer the heartbeat (API URL, agent ID or key?)", file=sys.stderr)

@@ -155,7 +155,6 @@ class RemoteService:
         self.active_running = bool(status.get("active_running"))
         self.inventory_running = bool(status.get("inventory_running"))
         self.sbom_running = bool(status.get("sbom_running"))
-        self.local_scans_allowed = bool(status.get("local_scans_allowed", True))
         self.managed = dict(status.get("managed") or {})
         self.applied_policy_version = status.get("applied_policy_version")
         passive = status.get("passive")
@@ -168,10 +167,6 @@ class RemoteService:
                 self.history.append(RunRecord(**{**raw, "finished_at": _when(raw.get("finished_at")) or datetime.now()}))
             except TypeError:
                 continue
-        self.schedules_enabled = False
-
-    def next_scheduled(self, now: Optional[datetime] = None) -> list:
-        return []
 
     def _request(self, what: str, **extra: Any) -> None:
         def send() -> None:
@@ -186,9 +181,6 @@ class RemoteService:
 
     def request_sbom(self) -> None:
         self._request("sbom")
-
-    def request_scan(self, subnet: str) -> None:
-        self._request("scan", subnet=subnet)
 
 
 class ServiceController:
@@ -281,9 +273,6 @@ class ServiceController:
     def detach(self) -> None:
         """The app closes: the service keeps running."""
         self._stop.set()
-
-    def apply_live(self, settings: Settings) -> None:
-        pass
 
 
 # ── settings of the service ──────────────────────────────────────────────────

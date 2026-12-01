@@ -6,7 +6,7 @@ import { useState } from 'react'
 
 export const ROLES = [
   { key: 'inventory', label: 'Inventory', help: "Reports its own computer: hardware, security settings, software, and the SBOM with its CVEs." },
-  { key: 'sensor', label: 'Sensor', help: 'Listens passively on its network for the devices there (ARP, mDNS, NetBIOS, DHCP, SSDP).' },
+  { key: 'sensor', label: 'Sensor', help: 'Listens passively on its network for the devices there (ARP, mDNS, NetBIOS, DHCP, SSDP, LLDP/CDP).' },
   { key: 'scanner', label: 'Scanner', help: 'Runs the active scans the dashboard sends it (New scan, new-device investigations).' },
   { key: 'collector', label: 'Collector', help: 'A network agent: reads the routers and switches over SNMP (ARP and MAC tables, CDP/LLDP neighbours) to find every device and the switch port it is on.' },
 ]
@@ -30,7 +30,7 @@ export const GROUPS = [
   {
     title: 'Passive listening',
     settings: [
-      { key: 'passive', label: 'Listen for devices on its network', help: 'ARP, mDNS, NetBIOS, DHCP and SSDP: it sends nothing.' },
+      { key: 'passive', label: 'Listen for devices on its network', help: 'ARP, mDNS, NetBIOS, DHCP, SSDP and LLDP/CDP: it sends nothing.' },
       { key: 'passive_interval', label: 'Upload what was heard every', unit: 's', format: hours, advanced: true },
     ],
   },

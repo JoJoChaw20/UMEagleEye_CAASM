@@ -24,6 +24,8 @@ export interface RouteAgent {
   last_heartbeat: string | null
   /** the networks it is the discovery sensor of (lib/discoverySensor.ts): it gets their scans first */
   sensor_for?: string[]
+  /** 'host' (a computer's agent) or 'network' (the network agent, a discovery sensor since 8b) */
+  kind?: string | null
 }
 
 export interface Cidr { net: number; prefix: number; text: string }

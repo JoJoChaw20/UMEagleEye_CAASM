@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
-from eagleeye.config import ConfigError, Settings, load_settings, save_settings
+from eagleeye.config import Settings, load_settings, save_settings
 
 
 class FakeKeychain:
@@ -69,23 +67,18 @@ def test_clearing_a_secret_removes_it_from_the_keychain(tmp_path):
     assert "unregistered/fingerbank_key" not in kc.items
 
 
-def test_schedules_and_consent_roundtrip(tmp_path):
-    s = Settings(schedules=[{"subnet": "10.0.0.0/24", "mode": "interval", "hours": 4}], consent_version=1,
-                 consent_at="2026-10-11T10:00:00+08:00")
+def test_consent_roundtrip(tmp_path):
+    s = Settings(consent_version=1, consent_at="2026-10-11T10:00:00+08:00")
     loaded = load_settings(save_settings(s, tmp_path / "c.json"), env={})
-    assert loaded.schedules == s.schedules and loaded.consent_version == 1
+    assert loaded.consent_version == 1 and loaded.consent_at == s.consent_at
 
 
-def test_bad_schedules_are_reported():
-    s = Settings(api_url="http://x", api_key="k", agent_id="a", schedules=[{"subnet": "10.0.0.0/8"}])
-    assert any(p.startswith("schedule 10.0.0.0/8:") for p in s.problems())
-
-
-def test_schedules_must_be_a_list_of_objects(tmp_path):
+def test_a_config_file_from_before_8b_still_loads(tmp_path):
+    # local scan schedules and the scan engine were settings once: an old file keeps them, unread
     path = tmp_path / "c.json"
-    path.write_text(json.dumps({"schedules": "daily"}))
-    with pytest.raises(ConfigError, match="schedules"):
-        load_settings(path, env={})
+    path.write_text(json.dumps({"schedules": [{"subnet": "10.0.0.0/24"}], "scan_engine": "nmap", "passive": True}))
+    loaded = load_settings(path, env={})
+    assert loaded.passive is True and not hasattr(loaded, "schedules") and not hasattr(loaded, "scan_engine")
 
 
 def test_two_agents_never_share_a_credential_entry(tmp_path):

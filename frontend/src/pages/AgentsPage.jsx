@@ -174,7 +174,14 @@ function Roles({ a }) {
 
 // What the agent looks after: its computer, or (a network agent) the routers and switches.
 function Where({ a }) {
-  if (a.kind === 'network') return <span className="text-[11px] text-dark-500">routers and switches{a.host ? ` · from ${a.host.hostname || a.host.ip_address}` : ''}</span>
+  if (a.kind === 'network') {
+    return (
+      <span className="text-[11px] text-dark-500">
+        routers and switches{a.host ? ` · from ${a.host.hostname || a.host.ip_address}` : ''}
+        {a.networks?.length > 0 && <span className="font-mono"> · {a.networks.join(', ')}</span>}
+      </span>
+    )
+  }
   if (a.host) {
     return (
       <span className="text-[11px] text-dark-400 inline-flex items-center gap-1">

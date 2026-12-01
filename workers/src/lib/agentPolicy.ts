@@ -58,11 +58,14 @@ export const POLICY_KEYS = Object.keys(POLICY_SPECS) as PolicyKey[]
 // Which settings each kind of agent has: a computer's own agent, the network agent, and the phone
 // agent (mobile-agent/, Android): a phone only reports its own inventory (apps only when allowed).
 const NETWORK_KEYS = ['network_poll', 'network_seeds', 'network_ranges', 'network_depth', 'network_interval'] as const
+// Since 8b a network agent can be the discovery sensor of the segment it sits on (lib/discoverySensor.ts):
+// it is sent the network scans and listens, like a computer's agent (agent netagent/service.py)
+const NETWORK_SENSOR_KEYS = ['scanner', 'scan_ports', 'passive', 'passive_interval'] as const
 const MOBILE_KEYS = ['inventory', 'inventory_interval', 'inventory_user_software'] as const
 const NOT_HOST: readonly string[] = [...NETWORK_KEYS, 'inventory_user_software']
 export const KIND_KEYS: Record<string, readonly PolicyKey[]> = {
   host: POLICY_KEYS.filter((k) => !NOT_HOST.includes(k)),
-  network: NETWORK_KEYS,
+  network: [...NETWORK_SENSOR_KEYS, ...NETWORK_KEYS],
   mobile: MOBILE_KEYS,
 }
 export const AGENT_KINDS = Object.keys(KIND_KEYS)

@@ -98,13 +98,13 @@ def test_inventory_always_includes_user_software_and_never_admin_names(tmp_path)
 
 def test_a_new_agent_starts_from_the_defaults_and_keeps_what_belongs_to_the_computer():
     old = Settings(api_url="https://a/api/v1", agent_id="old-id", api_key="k1", passive=True, inventory_interval=86400,
-                   schedules=[{"subnet": "10.0.0.0/24"}], scan_ports="wide", passive_interface="Ethernet 2",
+                   scan_ports="wide", passive_interface="Ethernet 2",
                    sbom_extra_paths="D:/Tools", fingerbank_key="fb", consent_version=6, kind="host")
     same = with_credentials(old, "https://a/api/v1/", "OLD-ID", "k2")           # a new key for the same agent
-    assert same is old and (same.api_key, same.passive, same.schedules) == ("k2", True, [{"subnet": "10.0.0.0/24"}])
+    assert same is old and (same.api_key, same.passive) == ("k2", True)
     new = with_credentials(old, "https://a/api/v1", "new-id", "k3")
     assert (new.api_url, new.agent_id, new.api_key) == ("https://a/api/v1", "new-id", "k3")
-    assert (new.passive, new.inventory_interval, new.schedules, new.scan_ports) == (False, 21600, [], "base")
+    assert (new.passive, new.inventory_interval, new.scan_ports) == (False, 21600, "base")
     kept = (new.passive_interface, new.sbom_extra_paths, new.fingerbank_key, new.consent_version)
     assert kept == ("Ethernet 2", "D:/Tools", "fb", 6)
     assert with_credentials(old, "https://b/api/v1", "old-id", "k").passive is False   # another server

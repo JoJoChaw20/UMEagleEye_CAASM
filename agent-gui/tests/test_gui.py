@@ -14,7 +14,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from eagleeye.config import Settings  # noqa: E402
 from eagleeye.gui import app as gui_app  # noqa: E402
-from eagleeye.schedule import Schedule  # noqa: E402
 from eagleeye.gui.consent import ConsentDialog, needs_consent  # noqa: E402
 from eagleeye.privacy import CONSENT_VERSION  # noqa: E402
 from tests.test_keychain import FakeKeychain  # noqa: E402
@@ -128,21 +127,11 @@ def test_connection_code_fills_the_server_fields(window):
     assert page.test_result.property("tone") == "error" and page.api_url.text() == EXPECTED[0]   # fields kept
 
 
-def test_schedules_page_is_hidden_while_schedules_are_off(window):
+def test_there_is_no_schedules_page(window):
     names = [window.nav.item(i).text() for i in range(window.nav.count())]
-    assert "Schedules" not in names and window.schedules_page is None
+    assert "Schedules" not in names and not hasattr(window, "schedules_page")
     window.show_page(window.settings_page)
     assert window.stack.currentWidget() is window.settings_page
-
-
-@pytest.mark.skipif(not gui_app.SCHEDULES_ENABLED, reason="local schedules are switched off for now")
-def test_schedules_page_adds_and_validates(window):
-    page = window.schedules_page
-    page._save([Schedule(subnet="192.168.50.0/24", mode="interval", hours=4)])
-    assert window.store.settings.schedules[0]["subnet"] == "192.168.50.0/24"
-    assert page.table.rowCount() == 1 and page.table.item(0, 1).text() == "Every 4 hours"
-    subnets = [window.status_page.subnet.itemText(i) for i in range(window.status_page.subnet.count())]
-    assert "192.168.50.0/24" in subnets
 
 
 def test_app_icon_has_sizes(qapp):

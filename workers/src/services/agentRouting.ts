@@ -12,12 +12,19 @@ import { agentLiveness } from '../lib/agentLiveness'
 type Db = ReturnType<typeof getDb>
 const ONLINE_MS = 2 * 60_000
 
-// A network agent is left out: it runs no scans (it refuses them) and listens to no network,
-// so it neither takes a scan nor covers a network here (Discovery shows its crawls apart).
+/** The networks an agent reported it is directly on (2.5.1+; network agents since 8b). */
+function reportedNetworkList(a: Parameters<typeof reportedOf>[0]): string[] {
+  const n = (reportedOf(a) as { networks?: unknown }).networks
+  return Array.isArray(n) ? n.filter((x): x is string => typeof x === 'string') : []
+}
+
+// A network agent takes part since 8b: it runs the scans it is sent and listens on its own segment.
+// One that reports no networks (a build before 8b) covers none and is chosen for none.
 // opts.ignoreDiscovery: without the discovery roles (choosing the sensors themselves needs no more).
 export async function routeAgents(db: Db, tenantId: string, opts: { ignoreDiscovery?: boolean } = {}): Promise<RouteAgent[]> {
-  const rows = await db.select().from(agents).where(and(eq(agents.tenantId, tenantId), isNull(agents.retiredAt),
-    sql`${agents.kind} IS DISTINCT FROM 'network'`))
+  const all = await db.select().from(agents).where(and(eq(agents.tenantId, tenantId), isNull(agents.retiredAt)))
+  // not even a network guessed from its address (lib/agentRouting.ts agentNetworks): it would refuse the scan
+  const rows = all.filter((a) => a.kind !== 'network' || reportedNetworkList(a).length > 0)
   if (!rows.length) return []
   const tenant = (await tenantPolicies(db, [tenantId])).get(tenantId) ?? null
   // Each network's discovery sensor (services/discoverySensor.ts): scans go to it first, and its role
@@ -35,12 +42,9 @@ export async function routeAgents(db: Db, tenantId: string, opts: { ignoreDiscov
   const busy = new Set(queued.map((q) => q.agentId))
   const now = Date.now()
   return rows.map((a) => {
-    const reportedNets = (reportedOf(a) as { networks?: unknown }).networks
     const role = opts.ignoreDiscovery ? null : discoveryRole({ agent_id: a.agentId, local_ip: a.gatewayIp,
-      networks: Array.isArray(reportedNets) ? reportedNets.filter((n): n is string => typeof n === 'string') : [] },
-      sensors.map((s) => ({ network: s.network, agent_id: s.agentId })))
+      networks: reportedNetworkList(a) }, sensors.map((s) => ({ network: s.network, agent_id: s.agentId })))
     const effective = policyOf(a, tenant, role).effective
-    const reported = reportedOf(a) as { networks?: unknown }
     return {
       agent_id: a.agentId,
       name: a.name,
@@ -48,11 +52,12 @@ export async function routeAgents(db: Db, tenantId: string, opts: { ignoreDiscov
       liveness: agentLiveness(a.lastHeartbeat, a.kind, now),
       scanner: typeof effective.scanner === 'boolean' ? effective.scanner : null,
       passive: typeof effective.passive === 'boolean' ? effective.passive : null,
-      networks: Array.isArray(reported.networks) ? reported.networks.filter((n): n is string => typeof n === 'string') : [],
+      networks: reportedNetworkList(a),
       local_ip: a.gatewayIp,                 // the column has always held the agent's own address
       busy: busy.has(a.agentId),
       last_heartbeat: a.lastHeartbeat ? new Date(a.lastHeartbeat).toISOString() : null,
       sensor_for: sensors.filter((s) => s.agentId === a.agentId).map((s) => s.network),
+      kind: a.kind,
     }
   })
 }

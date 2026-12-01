@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import sys
 from dataclasses import fields as dataclass_fields
@@ -10,22 +9,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
-from PySide6.QtCore import Qt, QTime, QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QRadioButton, QScrollArea, QSpinBox,
-    QTableWidget, QTableWidgetItem, QTextBrowser, QTimeEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QPlainTextEdit, QScrollArea,
+    QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .. import deps
 from ..api import AgentClient
 from ..config import Settings, with_credentials
 from ..enrol import ConnectionCodeError, credentials_from_code
-from ..netinfo import local_ip, local_network
 from ..pipeline import EventKind, Pipeline, PipelineContext, PipelineEvent
 from ..privacy import NOTICE_HTML
-from ..schedule import Schedule
 from ..stages import InventoryDryRunStage, LocalInventoryStage
 from . import theme
 from .controller import run_in_thread
@@ -34,8 +31,8 @@ from .widgets import FieldGrid, Notice, PageHeader, Panel, TraceLoader, button, 
 if TYPE_CHECKING:
     from .app import MainWindow
 
-TRIGGERS = {"dashboard": "Dashboard", "schedule": "Schedule", "manual": "Scan now / button", "auto": "Automatic",
-            "new_device": "New device found"}
+TRIGGERS = {"dashboard": "Dashboard", "schedule": "Daily / weekly", "manual": "Button in this window",
+            "auto": "Automatic", "new_device": "New device found"}
 TASKS = {"active": "Active scan", "passive": "Passive upload", "inventory": "Inventory", "sbom": "SBOM + CVE check"}
 
 
@@ -104,16 +101,6 @@ def _footer(*widgets: QWidget) -> QWidget:
     return bar
 
 
-def _row(*widgets: QWidget, stretch_last: bool = False) -> QHBoxLayout:
-    h = QHBoxLayout()
-    h.setSpacing(10)
-    for w in widgets:
-        h.addWidget(w)
-    if not stretch_last:
-        h.addStretch(1)
-    return h
-
-
 NUMERIC = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 
 
@@ -175,30 +162,6 @@ def _indent(widget: QWidget, px: int = 26) -> QWidget:
     h.setContentsMargins(px, 0, 0, 0)
     h.addWidget(widget)
     return holder
-
-
-# Larger networks are offered, but not first: Nmap needs hours for thousands of addresses.
-DEFAULT_SCAN_MIN_PREFIX = 22
-
-
-def scan_targets() -> list[str]:
-    """Scan ranges to offer, the default first: the network this computer is on (as
-    configured, e.g. a /22 office LAN) when it has at most 1024 addresses, else the /24
-    around this computer followed by the whole network."""
-    try:
-        network = local_network()
-        ip = network.get("local_ip") or local_ip()
-        around = str(ipaddress.ip_network(f"{ip}/24", strict=False))
-        subnet = network.get("subnet") or around
-        if ipaddress.ip_network(subnet).prefixlen >= DEFAULT_SCAN_MIN_PREFIX:
-            return list(dict.fromkeys([subnet, around]))
-        return [around, subnet]
-    except ValueError:
-        return ["192.168.1.0/24"]
-
-
-def default_subnet() -> str:
-    return scan_targets()[0]
 
 
 # ── Status ────────────────────────────────────────────────────────────────
@@ -365,156 +328,6 @@ class StatusPage(QWidget):
             for col, item in enumerate(cells):
                 self.table.setItem(i, col, item)
         fit_height(self.table)
-
-
-# ── Schedules ─────────────────────────────────────────────────────────────
-class ScheduleDialog(QDialog):
-    def __init__(self, schedule: Schedule, parent=None) -> None:  # type: ignore[no-untyped-def]
-        super().__init__(parent)
-        self.setWindowTitle("Scan schedule")
-        self.schedule = schedule
-        self.subnet = QLineEdit(schedule.subnet or default_subnet())
-        self.subnet.setProperty("mono", True)
-        self.daily = QRadioButton("Every day at")
-        self.interval = QRadioButton("Every")
-        self.time = QTimeEdit(QTime.fromString(schedule.time, "HH:mm") if schedule.time else QTime(2, 0))
-        self.time.setDisplayFormat("HH:mm")
-        self.hours = QSpinBox()
-        self.hours.setRange(1, 168)
-        self.hours.setSuffix(" hours")
-        self.hours.setValue(max(1, min(168, schedule.hours)))
-        theme.inset(self.hours)
-        theme.inset(self.time)
-        (self.daily if schedule.mode == "daily" else self.interval).setChecked(True)
-        self.enabled = QCheckBox("Enabled")
-        self.enabled.setChecked(schedule.enabled)
-
-        grid = FieldGrid(1)
-        grid.add("Network (IPv4 or CIDR)", self.subnet)
-        d = QWidget()
-        dl = QVBoxLayout(d)
-        dl.setContentsMargins(0, 0, 0, 0)
-        dl.addLayout(_row(self.daily, self.time))
-        dl.addLayout(_row(self.interval, self.hours))
-        grid.add("When", d)
-        grid.add("", self.enabled)
-        self.error = QLabel()
-        self.error.setProperty("role", "error")
-        self.error.setWordWrap(True)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Save).setProperty("role", "primary")
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 20)
-        layout.setSpacing(14)
-        layout.addWidget(label("Scan schedule", "title"))
-        layout.addLayout(grid)
-        layout.addWidget(_hint("A missed run (computer off or agent stopped) runs once when the agent is next running."))
-        layout.addWidget(self.error)
-        layout.addWidget(buttons)
-
-    def _save(self) -> None:
-        s = Schedule(
-            subnet=self.subnet.text().strip(),
-            mode="daily" if self.daily.isChecked() else "interval",
-            time=self.time.time().toString("HH:mm"),
-            hours=self.hours.value(),
-            enabled=self.enabled.isChecked(),
-            id=self.schedule.id,
-        )
-        problems = s.problems()
-        if problems:
-            self.error.setText(problems[0])
-            return
-        self.schedule = s
-        self.accept()
-
-
-class SchedulesPage(QWidget):
-    def __init__(self, win: "MainWindow") -> None:
-        super().__init__()
-        self.win = win
-        actions = [button("Add...", None, "plus", self._add), button("Edit...", None, "pencil", self._edit),
-                   button("Remove", "danger", "trash-2", self._remove)]
-        box = Panel("Scan schedules", actions, flush=True)
-        self.table = _table(["Network", "When", "Next run", "Status"])
-        self.empty = _hint("No schedules yet. Add one to scan a network on a timetable.")
-        self.empty.setContentsMargins(19, 4, 19, 19)
-        self.empty.hide()
-        self.table.doubleClicked.connect(lambda _: self._edit())
-        box.add(self.empty, self.table)
-        _root(self, _scroll(PageHeader(
-            "Schedules",
-            "Active scans this agent runs by itself. Administrators can still start scans from the "
-            "dashboard. Only one active scan runs at a time; a schedule that comes due during another "
-            "scan waits for it. Schedules pause while your administrator has turned off scans started "
-            "on this computer, and run again when they allow them."), box))
-        self.refresh()
-
-    def _schedules(self) -> list[Schedule]:
-        return [Schedule.from_dict(raw) for raw in self.win.store.settings.schedules]
-
-    def _save(self, schedules: list[Schedule]) -> None:
-        self.win.store.settings.schedules = [s.to_dict() for s in schedules]
-        self.win.store.save()
-        self.win.controller.apply_live(self.win.store.settings)
-        self.win.status_page.reload_subnets()
-        self.refresh()
-
-    def _selected(self) -> Optional[int]:
-        rows = self.table.selectionModel().selectedRows()
-        return rows[0].row() if rows else None
-
-    def _add(self) -> None:
-        dlg = ScheduleDialog(Schedule(subnet=""), self)
-        if dlg.exec():
-            self._save(self._schedules() + [dlg.schedule])
-
-    def _edit(self) -> None:
-        idx = self._selected()
-        if idx is None:
-            return
-        items = self._schedules()
-        dlg = ScheduleDialog(items[idx], self)
-        if dlg.exec():
-            items[idx] = dlg.schedule
-            self._save(items)
-
-    def _remove(self) -> None:
-        idx = self._selected()
-        if idx is None:
-            return
-        items = self._schedules()
-        if QMessageBox.question(self, "Remove schedule", f"Remove the schedule for {items[idx].subnet}?") \
-                == QMessageBox.StandardButton.Yes:
-            del items[idx]
-            self._save(items)
-
-    def refresh(self) -> None:
-        svc = self.win.controller.service if self.win.controller.running else None
-        upcoming = {s.id: nxt for s, nxt in svc.next_scheduled()} if svc else {}
-        items = self._schedules()
-        self.table.setRowCount(len(items))
-        for i, s in enumerate(items):
-            if not s.enabled:
-                nxt = "-"
-            elif svc is None:
-                nxt = "when the agent runs"
-            else:
-                when = upcoming.get(s.id)
-                nxt = _fmt(when) if when else "-"
-            problems = "; ".join(s.problems())
-            status = "Off" if not s.enabled else (problems or "On")
-            tone = "muted" if not s.enabled else "error" if problems else "ok"
-            for col, item in enumerate([_item(s.subnet, mono=True), _item(s.describe()), _item(nxt), _item(status, tone)]):
-                self.table.setItem(i, col, item)
-        self.table.setVisible(bool(items))
-        self.empty.setVisible(not items)
-        fit_height(self.table)
-
-    def restyle(self) -> None:
-        self.refresh()
 
 
 # ── Settings ──────────────────────────────────────────────────────────────
@@ -936,5 +749,4 @@ class LogPage(QWidget):
 
 
 def all_pages(win: "MainWindow") -> Iterable[QWidget]:
-    return [w for w in (win.status_page, win.schedules_page, win.settings_page, win.privacy_page,
-                        win.log_page) if w is not None]
+    return [w for w in (win.status_page, win.settings_page, win.privacy_page, win.log_page) if w is not None]

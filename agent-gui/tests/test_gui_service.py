@@ -108,7 +108,7 @@ def test_a_declined_prompt_saves_nothing(machine_dir, monkeypatch):
 
 def test_the_status_reads_like_the_in_app_agent():
     svc = remote.RemoteService(STATUS)
-    assert svc.last_heartbeat_ok and svc.last_heartbeat_at.hour == 19 and not svc.local_scans_allowed
+    assert svc.last_heartbeat_ok and svc.last_heartbeat_at.hour == 19
     assert svc.suite.listening_on.startswith("Ethernet0") and svc.suite.arp is not None
     assert svc.history[0].pipeline == "inventory" and svc.managed == {"passive": True}
 

@@ -17,8 +17,8 @@ from eagleeye.engine.scan import Probes, run_own_scan
 from eagleeye.pipeline import PipelineContext
 from eagleeye.pipeline.record import HostRecord
 from eagleeye.pipeline.runner import Cancelled
-from eagleeye.stages import scan_nmap, scan_own
-from eagleeye.stages.scan_own import CompareScanStage, OwnScanStage, active_scan_stage, compare_hosts
+from eagleeye.stages import scan_own
+from eagleeye.stages.scan_own import OwnScanStage, active_scan_stage
 
 LAB = ipaddress.ip_network("192.168.36.0/24")
 
@@ -243,48 +243,49 @@ def _host(ip, mac=None, ports=(), name=None):
                       ports=[{"port": p, "protocol": "tcp", "service": s, "product": "", "version": ""} for p, s in ports])
 
 
-def test_compare_hosts_counts_agreement():
-    own = [_host("192.168.0.1", "98:48:27:CB:55:6C", [(80, "http")]), _host("192.168.0.113", "FC:31:5D:79:3C:3D"),
-           _host("192.168.0.139", "14:13:33:c3:f6:03", [(139, "netbios-ssn"), (443, "https")])]
-    ref = [_host("192.168.0.1", "98:48:27:CB:55:6C", [(80, "http")]), _host("192.168.0.186", "9C:B8:B4:B8:73:0A"),
-           _host("192.168.0.139", "14:13:33:C3:F6:03", [(139, "netbios-ssn"), (445, "microsoft-ds"), (443, "ssl/http")])]
-    r = compare_hosts(own, ref)
-    assert r["hosts"] == {"own": 3, "ref": 3, "both": 2, "only_own": ["192.168.0.113"], "only_ref": ["192.168.0.186"]}
-    assert r["ports"] == {"both": 3, "union": 4, "agreement": 0.75}
-    assert r["macs"] == {"compared": 2, "same": 2, "own_only": 0, "ref_only": 0}      # case does not matter
-    pc = {h["ip"]: h for h in r["per_host"]}["192.168.0.139"]
-    assert pc["ports_only_ref"] == [445] and pc["services"]["443"]["same_service"] is True
-
-
-def test_compare_stage_keeps_the_own_hosts_and_writes_a_report(monkeypatch, tmp_path):
+def test_stage_scores_against_a_truth_list_and_writes_the_report(monkeypatch, tmp_path):
     from eagleeye.engine.scan import EngineStats
-    monkeypatch.setattr(scan_own, "run_own_scan", lambda *a, **k: ([_host("192.168.36.50", ports=[(22, "ssh")])], EngineStats(tier="base")))
-
-    def nmap_run(self, ctx):
-        ctx.hosts = [_host("192.168.36.50", ports=[(22, "ssh"), (80, "http")])]
-        ctx.summary["scanner"] = "nmap"
-    monkeypatch.setattr(scan_nmap.NmapScanStage, "run", nmap_run)
+    monkeypatch.setattr(scan_own, "run_own_scan", lambda *a, **k: ([_host("192.168.36.50", "00:0C:29:04:6C:77", [(22, "ssh")])],
+                                                                    EngineStats(tier="base")))
+    truth = tmp_path / "lab.csv"
+    truth.write_text("ip,mac,name,device,os,services\n192.168.36.50,00:0C:29:04:6C:77,lab,VM,Ubuntu,22 OpenSSH\n"
+                     "192.168.36.60,?,win,VM,Windows,\n", encoding="utf-8")
     ctx = PipelineContext("active", subnet="192.168.36.0/24")
-    CompareScanStage("192.168.36.0/24", "base", tmp_path).run(ctx)
-    assert ctx.summary["scanner"] == "own" and [p["port"] for p in ctx.hosts[0].ports] == [22]
-    report = json.loads(next(tmp_path.glob("compare-*.json")).read_text())
-    assert report["ref"]["scanner"] == "nmap" and report["ports"]["agreement"] == 0.5
+    OwnScanStage("192.168.36.0/24", "base", truth=truth, out_dir=tmp_path).run(ctx)
+    t = ctx.summary["truth"]
+    assert (t["devices"], t["found"], t["mac_right"], t["ports_found"]) == (2, 1, 1, 1)
+    report = json.loads(next(tmp_path.glob("truth-*.json")).read_text())
+    assert report["score"]["missing"] == ["192.168.36.60"]
 
 
-@pytest.mark.parametrize("engine, kind", [("auto", "OwnScanStage"), ("nmap", "NmapScanStage"),
-                                          ("own", "OwnScanStage"), ("compare", "CompareScanStage")])
-def test_active_scan_stage_follows_the_setting(engine, kind):
-    stage = active_scan_stage("192.168.36.0/24", Settings(scan_engine=engine, scan_ports="consumer"))
-    assert type(stage).__name__ == kind
-    if kind != "NmapScanStage":
-        assert stage.tier == "consumer"
+def test_active_scan_stage_is_the_own_engine_with_the_agents_tier():
+    stage = active_scan_stage("192.168.36.0/24", Settings(scan_ports="consumer"), communities=["lab-ro"])
+    assert isinstance(stage, OwnScanStage) and stage.tier == "consumer" and stage.communities == ["lab-ro"]
 
 
-def test_settings_refuse_unknown_engine_and_tier():
-    s = Settings(api_url="https://x", api_key="k", agent_id="a", scan_engine="masscan", scan_ports="all")
-    problems = " ".join(s.problems())
-    assert "scan_engine" in problems and "scan_ports" in problems
-    assert Settings().scan_engine == "auto" and Settings().scan_ports == "base"   # old behaviour by default
+def test_settings_refuse_an_unknown_tier():
+    s = Settings(api_url="https://x", api_key="k", agent_id="a", scan_ports="all")
+    assert "scan_ports" in " ".join(s.problems()) and Settings().scan_ports == "base"
+
+
+# ── target validation (one limit: a /20, the dashboard's too) ──
+@pytest.mark.parametrize("value", ["192.168.1.0/24", "10.0.0.5", " 172.16.0.0/20 ", "192.168.1.5/24"])
+def test_valid_targets(value):
+    assert scan_own.validate_target(value) == value.strip()
+
+
+@pytest.mark.parametrize("value", [
+    "", "example.com", "192.168.1.0/24; calc", "-sS 10.0.0.1", "192.168.1.0/24 --script x",
+    "10.0.0.0/8", "::1", "192.168.1.1-50", "192.168.1.0/33",
+])
+def test_rejected_targets(value):
+    with pytest.raises(ValueError):
+        scan_own.validate_target(value)
+
+
+def test_a_range_larger_than_a_slash_20_is_refused_with_a_split_hint():
+    with pytest.raises(ValueError, match="split it into smaller ranges"):
+        scan_own.validate_target("172.16.0.0/19")
 
 
 # ── MAC vendors ──

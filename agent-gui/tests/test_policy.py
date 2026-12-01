@@ -28,8 +28,8 @@ def test_managed_values_are_checked_and_applied_over_a_copy():
 
 
 def test_the_report_has_this_computers_own_values():
-    report = policy.local_report(settings(passive=True, scan_engine="nmap", inventory_interval=7200))
-    assert report["passive"] is True and report["inventory_interval"] == 7200 and "scan_engine" not in report
+    report = policy.local_report(settings(passive=True, inventory_interval=7200))
+    assert report["passive"] is True and report["inventory_interval"] == 7200
     assert set(report) == set(policy.FIELDS)
 
 
@@ -56,7 +56,7 @@ def test_heartbeat_sends_the_report_and_reads_the_managed_settings(monkeypatch):
     assert c.send_heartbeat({"kind": "host", "settings": {"passive": False}, "policy_version": "ffffffff"})
     sent = json.loads(session.calls[0][2]["data"])
     assert sent["kind"] == "host" and sent["settings"] == {"passive": False} and sent["policy_version"] == "ffffffff"
-    assert (c.policy_managed, c.policy_version, c.local_scans_allowed) == ({"passive": True}, "0a1b2c3d", False)
+    assert (c.policy_managed, c.policy_version) == ({"passive": True}, "0a1b2c3d")
     assert c.send_heartbeat()                                           # a server before 2.4.0: kept as it was
     assert (c.policy_managed, c.policy_version) == ({"passive": True}, "0a1b2c3d")
 

@@ -10,7 +10,7 @@ they differ. The Malay follows the official terms of the Act and the Commissione
 
 from __future__ import annotations
 
-CONSENT_VERSION = 8     # 2: software packages (SBOM) added; 3: SSDP/UPnP device announcements (passive);
+                        # 2: software packages (SBOM) added; 3: SSDP/UPnP device announcements (passive);
                         # 4: automatic scan of newly heard devices (tenant setting), dashboard inventory requests;
                         # 5: the administrator sets what is collected from the dashboard (agent settings);
                         # 6: the inventory always includes software users installed for themselves, and
@@ -18,6 +18,10 @@ CONSENT_VERSION = 8     # 2: software packages (SBOM) added; 3: SSDP/UPnP device
                         # 7: threat sightings (DNS answers and connections checked on the computer)
                         # 8: in Bahasa Melayu and English (PDPA s.7(3)); USB storage settings in the inventory;
                         #    threat sightings also check the fingerprints of running programs
+                        # 9: the computer may be chosen as its network's discovery sensor (listens, runs the
+                        #    network scans, a weekly one); devices asked to describe themselves (UPnP,
+                        #    WS-Discovery, SNMP with the organisation's community); IPv6 addresses; LLDP/CDP
+CONSENT_VERSION = 9
 
 NOTICE_TITLE = "Apa yang dikumpulkan oleh ejen ini / What this agent collects"
 
@@ -28,16 +32,26 @@ milik organisasi anda sendiri, dan hanya pentadbir organisasi anda boleh melihat
 dihantar kepada pihak lain.</p>
 
 <h3>Penemuan rangkaian</h3>
-<p>Apabila pentadbir memulakan imbasan dari papan pemuka, ejen mengimbas julat rangkaian yang
-dipilih dan merekodkan peranti yang ditemui: alamat IP dan MAC, nama peranti, port terbuka,
-perkhidmatan di sebalik port itu, dan anggaran sistem pengendalian.</p>
+<p>EagleEye organisasi anda mungkin memilih komputer ini sebagai <b>penderia penemuan</b> bagi
+rangkaiannya: satu ejen di rangkaian itu yang mencari peranti yang tiada ejen (pelayan atau komputer
+meja diutamakan berbanding komputer riba). Pentadbir boleh melihat dan menukar pilihan itu di papan
+pemuka. Komputer ini kemudiannya mendengar rangkaian (lihat Pendengaran pasif) dan menjalankan imbasan
+rangkaian: apabila pentadbir memulakannya dari papan pemuka, dan imbasan penuh seminggu sekali jika
+organisasi anda menghidupkannya. Komputer lain dalam rangkaian itu hanya melaporkan inventori mereka
+sendiri.</p>
+<p>Imbasan merekodkan peranti yang ditemui: alamat IP dan MAC (serta alamat IPv6), nama peranti, port
+terbuka, perkhidmatan di sebalik port itu, dan anggaran sistem pengendalian. Untuk mengetahui jenis
+sesuatu peranti, ejen juga meminta peranti dalam rangkaian menerangkan diri mereka (UPnP, WS-Discovery
+dan, jika organisasi anda menetapkan nama komuniti, SNMP) dan hanya membaca pengeluar, model dan nama
+yang diberikan. Ejen tidak sekali-kali log masuk ke mana-mana peranti.</p>
 <p>Jika organisasi anda menghidupkannya, peranti yang kali pertama didengar melalui pendengaran
 pasif akan diimbas dengan cara yang sama beberapa minit kemudian, pada alamat peranti itu sahaja,
 supaya pentadbir dapat mengetahui jenis peranti tersebut.</p>
 
-<h3>Pendengaran pasif (pilihan, dimatikan secara lalai)</h3>
-<p>Hanya membaca mesej penemuan yang disiarkan (ARP, mDNS, NetBIOS, DHCP, SSDP/UPnP) untuk mengetahui
-nama dan alamat peranti, serta jenis peranti yang dinyatakan oleh setiap peranti. Ejen tidak
+<h3>Pendengaran pasif (pilihan; dihidupkan bagi penderia penemuan)</h3>
+<p>Hanya membaca mesej penemuan yang disiarkan (ARP, mDNS, NetBIOS, DHCP, SSDP/UPnP) dan apa yang
+diumumkan oleh suis rangkaian, titik akses atau telefon IP pada kabel tentang dirinya (LLDP/CDP), untuk
+mengetahui nama dan alamat peranti, serta jenis peranti yang dinyatakan oleh setiap peranti. Ejen tidak
 sekali-kali membaca kandungan trafik sesiapa.</p>
 
 <h3>Pengesanan ancaman (pilihan, dimatikan secara lalai)</h3>
@@ -88,16 +102,26 @@ EagleEye server only, where your organisation's administrators can see it. Nothi
 sent to anyone else.</p>
 
 <h3>Network discovery</h3>
-<p>When an administrator starts a scan from the dashboard, the agent scans the chosen network
-range and records the devices it finds: IP and MAC addresses, device names, open ports, the
-services behind them, and an operating-system guess.</p>
+<p>Your organisation's EagleEye may choose this computer as its network's <b>discovery sensor</b>:
+the one agent there that finds the devices which have no agent (a server or desktop is preferred to
+a laptop). An administrator can see and change the choice on the dashboard. This computer then
+listens to the network (see Passive listening) and runs the network scans: when an administrator
+starts one from the dashboard, and a full scan once a week if your organisation has turned it on.
+The other computers on the network only report their own inventory.</p>
+<p>A scan records the devices it finds: IP and MAC addresses (and IPv6 addresses), device names,
+open ports, the services behind them, and an operating-system guess. To tell what a device is,
+the agent also asks the devices on the network to describe themselves (UPnP, WS-Discovery and, if
+your organisation set a community name, SNMP) and reads only the maker, model and name they give.
+It never logs in to any device.</p>
 <p>If your organisation has turned it on, a device that passive listening hears for the
 first time is scanned the same way a few minutes later, on that device's own address only,
 so administrators can see what it is.</p>
 
-<h3>Passive listening (optional, off by default)</h3>
-<p>Reads only broadcast discovery messages (ARP, mDNS, NetBIOS, DHCP, SSDP/UPnP) to learn device
-names, addresses and what kind of device each one says it is. It never reads the contents of anyone's traffic.</p>
+<h3>Passive listening (optional; on for the discovery sensor)</h3>
+<p>Reads only broadcast discovery messages (ARP, mDNS, NetBIOS, DHCP, SSDP/UPnP) and what the
+network switch, access point or IP phone on the cable announces about itself (LLDP/CDP), to learn
+device names, addresses and what kind of device each one says it is. It never reads the contents of
+anyone's traffic.</p>
 
 <h3>Threat sightings (optional, off by default)</h3>
 <p>Your organisation keeps a list of domains, internet addresses and file fingerprints (hashes)

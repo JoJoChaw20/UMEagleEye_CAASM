@@ -92,12 +92,16 @@ test('the networks an agent reports are kept only when they look like IPv4 range
   assert.deepEqual(cleanReport({}).networks, [])
 })
 
-test('a network agent has its own settings and the Collector role', () => {
-  assert.ok(kindKeys('network').includes('network_ranges') && !kindKeys('network').includes('passive'))
+test('a network agent has its own settings and the Collector role, and can be a discovery sensor (8b)', () => {
+  assert.ok(kindKeys('network').includes('network_ranges') && kindKeys('network').includes('passive'))
+  assert.ok(!kindKeys('network').includes('sbom') && !kindKeys('network').includes('inventory'))
   assert.ok(!kindKeys('host').includes('network_seeds'))
   const r = resolvePolicy({ kind: 'network', overrides: { network_seeds: ['10.99.0.1'] } })
-  assert.deepEqual(r.roles, { collector: true })
-  assert.deepEqual(r.managed, { network_poll: true, network_seeds: ['10.99.0.1'], network_ranges: [], network_depth: 3, network_interval: 900 })
+  // it runs the scans it is sent; it listens only as its network's discovery sensor (or when set)
+  assert.deepEqual(r.roles, { sensor: false, scanner: true, collector: true })
+  assert.deepEqual(r.managed, { scanner: true, scan_ports: 'base', passive: false, passive_interval: 300,
+    network_poll: true, network_seeds: ['10.99.0.1'], network_ranges: [], network_depth: 3, network_interval: 900 })
+  assert.equal(resolvePolicy({ kind: 'network', discovery: 'sensor' }).effective.passive, true)
   assert.deepEqual(Object.keys(resolvePolicy({}).roles).sort(), ['inventory', 'scanner', 'sensor'])
   assert.match(jobRefusal({ network_poll: false }, 'snmp')!, /Collector role/)
   assert.equal(jobRefusal({ network_poll: true }, 'snmp'), null)
@@ -116,7 +120,9 @@ test('address and range lists are checked and written the same way', () => {
     assert.match(applyChange({}, { network_ranges: bad }, keys).errors[0]!, /ranges/)
   }
   assert.deepEqual(cleanPolicy({ network_ranges: ['10.0.0.0/8', 'nope'] }, keys), {})   // a stored bad list is dropped
-  assert.deepEqual(cleanReport({ kind: 'network', settings: { network_depth: 3, passive: true } }).settings, { network_depth: 3 })
+  // a network agent's own listening setting counts since 8b; a computer's SBOM setting does not
+  assert.deepEqual(cleanReport({ kind: 'network', settings: { network_depth: 3, passive: true, sbom: false } }).settings,
+    { network_depth: 3, passive: true })
 })
 
 test('an agent own choices become its settings once, without overriding the admin', () => {
@@ -139,7 +145,7 @@ test('tenant defaults are kept apart per kind of agent', () => {
   const flat = { inventory: false, passive: true, network_depth: 2 }
   assert.deepEqual(tenantDefaultsFor(flat, 'host'), { inventory: false, passive: true })
   assert.deepEqual(tenantDefaultsFor(flat, 'mobile'), { inventory: false })
-  assert.deepEqual(tenantDefaultsFor(flat, 'network'), { network_depth: 2 })
+  assert.deepEqual(tenantDefaultsFor(flat, 'network'), { passive: true, network_depth: 2 })
   assert.deepEqual(tenantDefaultsFor(null, 'host'), {})
   assert.deepEqual(tenantDefaultsFor([1], 'host'), {})
 })

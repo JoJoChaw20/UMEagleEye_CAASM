@@ -8,8 +8,7 @@ restart before the first heartbeat still follows them. The local values are left
 are: when the admin clears a setting, this computer's own choice applies again. The GUI
 shows a managed setting read-only.
 
-Two settings are the server's alone: `scanner` (whether the dashboard sends this agent
-scans) and `local_scans` (whether it may start its own, delivered as before).
+One setting is the server's alone: `scanner` (whether the dashboard sends this agent scans).
 """
 
 from __future__ import annotations
@@ -41,17 +40,21 @@ FIELDS: dict[str, tuple[str, Any]] = {
     "scan_ports": ("enum", ("base", "consumer", "wide")),
 }
 
-# Not settings any more (2.6): the service always scans with the agent's own engine and listens
-# with the built-in capture; the command line can still choose others for evaluation.
-PRODUCT = {"scan_engine": "auto", "passive_backend": "auto"}
+# Not a setting any more (2.6): the service listens with the built-in capture; the command line
+# can still choose Npcap for evaluation.
+PRODUCT = {"passive_backend": "auto"}
 
-# The network agent's settings (kind "network", netagent/service.py): what it reads.
+# The network agent's settings (kind "network", netagent/service.py): what it reads, and since 8b
+# what it does as a discovery sensor of its own segment (listening, and the scans it is sent).
 NETWORK_FIELDS: dict[str, tuple[str, Any]] = {
     "network_poll": ("bool", None),
     "network_seeds": ("list", ("ip", 16)),
     "network_ranges": ("list", ("cidr", 32)),
     "network_depth": ("int", (0, 6)),
     "network_interval": ("int", (300, 86400)),
+    "passive": ("bool", None),
+    "passive_interval": ("int", (10, 3600)),
+    "scan_ports": ("enum", ("base", "consumer", "wide")),
 }
 KIND_FIELDS = {"host": FIELDS, "network": NETWORK_FIELDS}
 
@@ -63,7 +66,7 @@ def fields_of(kind: str) -> dict[str, tuple[str, Any]]:
 LABELS = {
     "passive": "Passive listening", "passive_interval": "Passive upload interval",
     "passive_backend": "Packet capture", "inventory": "Inventory", "inventory_interval": "Inventory interval",
-    "sbom": "SBOM", "sbom_interval": "SBOM interval", "sightings": "Threat sightings", "openscap": "OpenSCAP", "scan_engine": "Scan engine", "scan_ports": "Scan ports",
+    "sbom": "SBOM", "sbom_interval": "SBOM interval", "sightings": "Threat sightings", "openscap": "OpenSCAP", "scan_ports": "Scan ports",
     "network_poll": "Read the network", "network_seeds": "Seed devices", "network_ranges": "Allowed ranges",
     "network_depth": "Crawl depth", "network_interval": "Crawl interval",
 }
@@ -118,8 +121,6 @@ def local_report(settings: Settings, kind: str = "host") -> dict[str, Any]:
     table = fields_of(kind)
     for key in table:
         value = getattr(settings, key)
-        if key == "scan_engine" and value == "nmap":
-            value = "auto"                      # the same engine under its old name
         if _valid(key, value, table):
             out[key] = value
     return out
@@ -134,7 +135,6 @@ def capabilities() -> dict[str, Any]:
     try:
         from . import deps
         out["admin"] = bool(deps.is_admin())
-        out["nmap"] = deps.find_nmap() is not None
         from . import sbom
         out["sbom_tools"] = not sbom.missing_tools()        # the dashboard warns when SBOM is on without them
     except Exception:  # noqa: BLE001 - optional information

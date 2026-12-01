@@ -139,11 +139,10 @@ def test_service_enrol_as_another_agent_starts_from_the_defaults(tmp_path, monke
     monkeypatch.setattr(serviceinstall, "MachineSecrets", secrets)
     monkeypatch.setattr(serviceinstall, "secure", lambda *a, **k: None)
     save_settings(Settings(api_url="https://old/api/v1", agent_id="2f5d3fee-ebef-4904-b404-b6a8a18d835a", api_key="old",
-                           passive=True, inventory_interval=86400, schedules=[{"subnet": "192.168.100.0/24"}],
-                           sbom_extra_paths="D:/Tools"), target, keychain=secrets())
+                           passive=True, inventory_interval=86400, sbom_extra_paths="D:/Tools"), target, keychain=secrets())
     new_id = "bc9323f6-3fab-408a-aa4f-732850bc81ff"
     body = json.dumps({"u": "https://new/api/v1", "i": new_id, "k": "new-key"}).encode()
     serviceinstall.enrol("EE1." + base64.urlsafe_b64encode(body).decode().rstrip("="))
     s = load_settings(target, env={}, keychain=secrets())
     assert (s.api_url, s.agent_id, s.api_key) == ("https://new/api/v1", new_id, "new-key")
-    assert (s.passive, s.inventory_interval, s.schedules, s.sbom_extra_paths) == (False, 21600, [], "D:/Tools")
+    assert (s.passive, s.inventory_interval, s.sbom_extra_paths) == (False, 21600, "D:/Tools")

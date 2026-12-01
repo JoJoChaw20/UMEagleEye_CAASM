@@ -1,11 +1,7 @@
-"""The own engine as a pipeline stage, the side-by-side comparison with the Nmap stage, and
-the choice between them (Settings.scan_engine):
-
-    auto, nmap   the Nmap stage as before (Nmap, or the built-in sweep without it)
-    own          the own engine (engine/)
-    compare      both, one after the other on the same target; the own engine's hosts are
-                 the result, and a report of where the two agree is written locally
-"""
+"""The active scan stage: the agent's own engine (engine/), the only one since step 8b (the Nmap
+stage and the side-by-side comparison with it were removed). `eagleeye scan --truth lab.csv`
+also scores the scan against a ground-truth list and writes the report locally (the lab
+evaluation)."""
 
 from __future__ import annotations
 
@@ -14,36 +10,68 @@ import ipaddress
 import json
 import logging
 import re
-import time
+import socket
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from .. import netinfo
 from ..engine import run_own_scan
 from ..engine.ports import ports_for
 from ..pipeline.record import HostRecord
 from ..pipeline.runner import PipelineContext, Stage
-from .scan_nmap import NmapScanStage, fill_own_host, validate_target
 
 log = logging.getLogger("eagleeye.scan")
 
-ENGINES = ("auto", "nmap", "own", "compare")
-OWN_MAX_HOSTS = 4096     # the own engine ARPs/pings every address: a /20 at most
+# The engine ARPs or pings every address: a /20 at most (the dashboard's limit too,
+# workers/src/lib/scanTarget.ts MIN_SCAN_PREFIX).
+OWN_MAX_HOSTS = 4096
+
+
+def validate_target(target: str, max_hosts: int = OWN_MAX_HOSTS) -> str:
+    """An IPv4 address or CIDR range of at most `max_hosts` addresses; anything else is refused."""
+    value = (target or "").strip()
+    try:
+        net = ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        raise ValueError(
+            f"invalid scan target {target!r}: expected an IPv4 address or CIDR range such as 192.168.1.0/24"
+        ) from None
+    if net.version != 4:
+        raise ValueError("only IPv4 targets are supported")
+    if net.num_addresses > max_hosts:
+        raise ValueError(f"target {value} has {net.num_addresses:,} addresses; a scan covers at most "
+                         f"{max_hosts:,} (a /20): split it into smaller ranges")
+    return value
+
+
+def fill_own_host(hosts: list[HostRecord]) -> None:
+    """Give this computer, if the scan found it, its own adapter's MAC and its computer name, so
+    it matches the asset its inventory already made instead of becoming a MAC-less one."""
+    mine = {netinfo.local_ip(), netinfo.lan_ip()}       # a lab VM: its lab address too, not only NAT's
+    for host in hosts:
+        if host.ip in mine:
+            host.mac = host.mac or netinfo.own_mac(host.ip)
+            host.hostname = host.hostname or socket.gethostname() or None
+            return
 
 
 class OwnScanStage(Stage):
     name = "scan"
     label = "Discover and fingerprint hosts"
 
-    def __init__(self, subnet: str, tier: str = "base", communities: Optional[list[str]] = None) -> None:
+    def __init__(self, subnet: str, tier: str = "base", communities: Optional[list[str]] = None,
+                 truth: Optional[Path] = None, out_dir: Optional[Path] = None) -> None:
         self.subnet = subnet
         self.tier = tier
         # SNMP v2c communities the administrator set (from the scan job; kept only for this scan)
         self.communities = list(communities or [])
+        self.truth = truth          # a ground-truth CSV to score the scan against (command line only)
+        self.out_dir = out_dir
 
     def run(self, ctx: PipelineContext) -> None:
-        target = validate_target(self.subnet, max_hosts=OWN_MAX_HOSTS)
-        ctx.progress(f"Scanning {target} with the own engine ({self.tier} ports"
+        target = validate_target(self.subnet)
+        ctx.progress(f"Scanning {target} ({self.tier} ports"
                      f"{', SNMP v2c with the dashboard community' if self.communities else ''})")
         hosts, stats = run_own_scan(target, self.tier, ctx.progress, ctx.cancelled, communities=self.communities)
         fill_own_host(hosts)
@@ -52,57 +80,16 @@ class OwnScanStage(Stage):
         ctx.summary["engine"] = stats.as_dict()
         # The ports this scan checked: the server closes an exposure alert only for a port it checked.
         ctx.summary["scanned_ports"] = list(ports_for(self.tier))
+        if self.truth:
+            ctx.summary["truth"] = write_truth_report(hosts, stats.as_dict(), target, self.truth, self.out_dir)
         ctx.progress(f"{len(hosts)} host(s) up", len(hosts), None)
 
 
-# ── comparison ──────────────────────────────────────────────────────────────
-
-def _norm_service(name: str) -> str:
-    """Treat the two engines' names for the same thing as equal (Nmap says http for a TLS
-    port it identified; IANA says https)."""
-    n = (name or "").lower().replace("ssl/", "")
-    return {"https": "http", "http-alt": "http", "http-proxy": "http", "pcsync-https": "http",
-            "https-alt": "http", "mongod": "mongodb", "epmap": "msrpc"}.get(n, n)
-
-
-def compare_hosts(own: list[HostRecord], ref: list[HostRecord]) -> dict[str, Any]:
-    """Where the own engine and the reference agree: hosts, MACs, open ports, names."""
-    a = {h.ip: h for h in own}
-    b = {h.ip: h for h in ref}
-    both = sorted(set(a) & set(b), key=lambda ip: tuple(int(x) for x in ip.split(".")))
-    per_host = []
-    port_same = port_union = mac_same = mac_both = 0
-    for ip in both:
-        pa = {p["port"]: p for p in a[ip].ports}
-        pb = {p["port"]: p for p in b[ip].ports}
-        port_same += len(set(pa) & set(pb))
-        port_union += len(set(pa) | set(pb))
-        if a[ip].mac and b[ip].mac:
-            mac_both += 1
-            mac_same += a[ip].mac.upper() == b[ip].mac.upper()
-        per_host.append({
-            "ip": ip,
-            "mac": {"own": a[ip].mac, "ref": b[ip].mac},
-            "hostname": {"own": a[ip].hostname, "ref": b[ip].hostname},
-            "ports_only_own": sorted(set(pa) - set(pb)),
-            "ports_only_ref": sorted(set(pb) - set(pa)),
-            "ports_both": sorted(set(pa) & set(pb)),
-            "services": {str(port): {"own": [pa[port].get("service"), pa[port].get("product"), pa[port].get("version")],
-                                     "ref": [pb[port].get("service"), pb[port].get("product"), pb[port].get("version")],
-                                     "same_service": _norm_service(pa[port].get("service", "")) == _norm_service(pb[port].get("service", ""))}
-                         for port in sorted(set(pa) & set(pb))},
-            "os": {"own": a[ip].os, "ref": b[ip].os},
-        })
-    return {
-        "hosts": {"own": len(a), "ref": len(b), "both": len(both),
-                  "only_own": sorted(set(a) - set(b)), "only_ref": sorted(set(b) - set(a))},
-        "ports": {"both": port_same, "union": port_union,
-                  "agreement": round(port_same / port_union, 3) if port_union else 1.0},
-        "macs": {"compared": mac_both, "same": mac_same,
-                 "own_only": sum(1 for ip in both if a[ip].mac and not b[ip].mac),
-                 "ref_only": sum(1 for ip in both if b[ip].mac and not a[ip].mac)},
-        "per_host": per_host,
-    }
+def active_scan_stage(subnet: str, settings: Any, truth: Optional[Path] = None,
+                      communities: Optional[list[str]] = None) -> Stage:
+    """The scan stage, with this agent's port tier (Settings.scan_ports, "Scan depth" on the dashboard)."""
+    tier = getattr(settings, "scan_ports", "base") or "base"
+    return OwnScanStage(subnet, tier, communities, truth=truth)
 
 
 # ── scoring against a ground-truth list (the lab's lab-devices.csv) ─────────
@@ -135,7 +122,7 @@ def load_truth(path: Path) -> dict[str, dict[str, Any]]:
     return truth
 
 
-# A ground-truth list names a service the way people do ("RDP"); an engine names the
+# A ground-truth list names a service the way people do ("RDP"); the engine names the
 # product ("Microsoft Terminal Services") or the service ("ms-wbt-server"). Equal for both.
 PRODUCT_SYNONYMS = {"rdp": ("terminal services", "rdp", "ms-wbt-server"),
                     "smb": ("smb", "samba", "microsoft-ds", "netbios-ssn"),
@@ -153,7 +140,7 @@ def _known(value: str) -> bool:
 
 
 def score_against_truth(hosts: list[HostRecord], truth: dict[str, dict[str, Any]], target: str) -> dict[str, Any]:
-    """How much of the truth one engine got right, for the truth devices inside `target`."""
+    """How much of the truth a scan got right, for the truth devices inside `target`."""
     net = ipaddress.ip_network(target, strict=False)
     found = {h.ip: h for h in hosts}
     c = {"devices": 0, "found": 0, "mac_checked": 0, "mac_right": 0, "name_checked": 0, "name_right": 0,
@@ -206,58 +193,15 @@ def report_dir() -> Path:
     return default_config_path().parent / "compare"
 
 
-class CompareScanStage(Stage):
-    name = "scan"
-    label = "Discover hosts with both engines and compare"
-
-    def __init__(self, subnet: str, tier: str = "base", out_dir: Optional[Path] = None,
-                 truth: Optional[Path] = None) -> None:
-        self.subnet = subnet
-        self.tier = tier
-        self.out_dir = out_dir
-        self.truth = truth
-
-    def run(self, ctx: PipelineContext) -> None:
-        own_ctx = PipelineContext(ctx.pipeline, subnet=self.subnet, cancelled=ctx.cancelled, _emit=ctx._emit, _stage=ctx._stage)
-        OwnScanStage(self.subnet, self.tier).run(own_ctx)
-        ref_ctx = PipelineContext(ctx.pipeline, subnet=self.subnet, cancelled=ctx.cancelled, _emit=ctx._emit, _stage=ctx._stage)
-        started = time.monotonic()
-        NmapScanStage(self.subnet).run(ref_ctx)
-        ref_seconds = round(time.monotonic() - started, 2)
-        report = {
-            "when": datetime.now().isoformat(timespec="seconds"),
-            "target": self.subnet,
-            "own": own_ctx.summary.get("engine"),
-            "ref": {"scanner": ref_ctx.summary.get("scanner"), "seconds": ref_seconds},
-            **compare_hosts(own_ctx.hosts, ref_ctx.hosts),
-        }
-        if self.truth:
-            truth = load_truth(self.truth)
-            report["truth"] = {"file": str(self.truth),
-                               "own": score_against_truth(own_ctx.hosts, truth, self.subnet),
-                               "ref": score_against_truth(ref_ctx.hosts, truth, self.subnet)}
-        out_dir = self.out_dir or report_dir()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        path = out_dir / f"compare-{datetime.now():%Y%m%d-%H%M%S}.json"
-        path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
-        ctx.hosts = own_ctx.hosts
-        ctx.summary.update(own_ctx.summary)
-        ctx.summary["compare"] = {"report": str(path), "hosts": report["hosts"], "ports": report["ports"],
-                                  "ref_scanner": report["ref"]["scanner"], "ref_seconds": ref_seconds,
-                                  "truth": {k: {n: v for n, v in report["truth"][k].items() if n not in ("missing", "wrong")}
-                                            for k in ("own", "ref")} if "truth" in report else None}
-        log.info("Engine comparison written to %s", path)
-
-
-def active_scan_stage(subnet: str, settings: Any, truth: Optional[Path] = None,
-                      communities: Optional[list[str]] = None) -> Stage:
-    """The scan stage Settings.scan_engine asks for (`truth`: a ground-truth CSV for compare).
-    The agent's own engine unless the command line asks for Nmap (2.6: nmap and compare are
-    evaluation tools, `eagleeye scan --engine nmap|compare`)."""
-    engine = getattr(settings, "scan_engine", "auto") or "auto"
-    tier = getattr(settings, "scan_ports", "base") or "base"
-    if engine == "nmap":
-        return NmapScanStage(subnet)
-    if engine == "compare":
-        return CompareScanStage(subnet, tier, truth=truth)
-    return OwnScanStage(subnet, tier, communities)
+def write_truth_report(hosts: list[HostRecord], engine: dict[str, Any], target: str, truth_path: Path,
+                       out_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Score the scan against the truth CSV, write the full report, return the counts and its path."""
+    score = score_against_truth(hosts, load_truth(truth_path), target)
+    folder = out_dir or report_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"truth-{datetime.now():%Y%m%d-%H%M%S}.json"
+    report = {"when": datetime.now().isoformat(timespec="seconds"), "target": target, "truth": str(truth_path),
+              "engine": engine, "score": score}
+    path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    log.info("Truth report written to %s", path)
+    return {**{k: v for k, v in score.items() if k not in ("missing", "wrong")}, "report": str(path)}

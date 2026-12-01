@@ -132,11 +132,6 @@ class ServiceHost:
                 svc.request_sbom()
             elif what == "crawl":
                 svc.request_crawl()
-            elif what == "scan":
-                subnet = str(request.get("subnet") or "")
-                if not subnet:
-                    raise ValueError("a scan needs a subnet")
-                svc.request_scan(subnet)
             else:
                 raise ValueError(f"unknown request {what!r}")
             return {"queued": what}
@@ -167,7 +162,6 @@ class ServiceHost:
             "active_running": bool(getattr(svc, "active_running", False)),
             "inventory_running": bool(getattr(svc, "inventory_running", False)),
             "sbom_running": bool(getattr(svc, "sbom_running", False)),
-            "local_scans_allowed": bool(getattr(svc, "local_scans_allowed", True)),
             "managed": dict(getattr(svc, "managed", {}) or {}),
             "applied_policy_version": getattr(svc, "applied_policy_version", None),
             "passive": None if suite is None else {

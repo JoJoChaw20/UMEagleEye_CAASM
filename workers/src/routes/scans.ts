@@ -768,14 +768,19 @@ app.post('/active', authMiddleware, requireAction('scan.active.run', 'scan.passi
       agent_id = decision.agent_id
     }
     if (agent_id) {
-      const [agent] = await db.select({ tenantId: agents.tenantId, retiredAt: agents.retiredAt, kind: agents.kind })
+      const [agent] = await db.select({ tenantId: agents.tenantId, retiredAt: agents.retiredAt, kind: agents.kind, reported: agents.reported })
         .from(agents).where(eq(agents.agentId, agent_id)).limit(1)
       if (!agent || agent.retiredAt || !effectiveTenantId || agent.tenantId !== effectiveTenantId) {
         return c.json({ detail: 'Agent not found' }, 404)
       }
-      // It would only refuse the job (netagent/service.py): it reads routers, it does not port-scan.
-      if (agent.kind === 'network') {
-        return c.json({ detail: 'A network agent reads routers and switches; it does not run scans. Choose a computer agent.' }, 409)
+      // A network agent scans and listens since 8b, and reports its networks since then; an older
+      // build would only refuse the job (netagent/service.py)
+      const reportedNets = (agent.reported as { networks?: unknown } | null)?.networks
+      if (agent.kind === 'network' && !(Array.isArray(reportedNets) && reportedNets.length)) {
+        return c.json({ detail: 'This network agent is too old to run scans: update it, or choose a computer agent.' }, 409)
+      }
+      if (agent.kind === 'mobile') {
+        return c.json({ detail: 'A phone does not run scans. Choose a computer or network agent.' }, 409)
       }
       const refusal = jobRefusal((await agentPolicy(db, agent_id))?.resolved.effective ?? {}, effectiveScanType)
       if (refusal) return c.json({ detail: `${refusal} Choose another agent, or change it on the Agents page.` }, 409)
