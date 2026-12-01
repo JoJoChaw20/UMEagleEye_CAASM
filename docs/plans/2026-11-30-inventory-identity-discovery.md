@@ -715,7 +715,12 @@ SSDP search + UPnP description, WS-Discovery + ONVIF scopes, SNMP v2c with tenan
 added only to active jobs as they are handed out, IPv6 neighbours, LLDP/CDP listener; hint rules and asset-page facts);
 8b-2 the Nmap stage, the installer downloader, local scans, schedules and the comparison stage removed (ground-truth
 scoring kept as `scan --truth`), privacy notice v9, and the network agent as a discovery sensor: it reports its
-networks, ranks first in the sensor choice, runs the network scans and listens, and names the ARP-table devices.)
+networks, ranks first in the sensor choice, runs the network scans and listens, and names the ARP-table devices.
+8c built 2 Dec: lib/identification.ts identify() (computed on read, no migration): type, maker, model, OS each with
+High / Medium / Low and the evidence; the agent, a type set by hand, the device's own answers (UPnP, LLDP/CDP, ONVIF,
+SMB), the deviceHints rules, Recog (now also web page titles, TLS certificate subjects and DHCP vendor classes), the
+port classifier and the MAC maker; two agreeing sources raise medium to high, two disagreeing at one level lower it;
+`open` lists the fields left for the AI step 9. Asset page Identification card for devices with no agent.)
 - Discovery sensor chosen automatically per network (D5), with *Change*; other agents do inventory only.
 - Passive listening on for the sensor; weekly full scan per network; new devices investigated automatically (D8).
 - Network agent can also scan and listen on its own segment, and looks up names of devices from ARP tables.

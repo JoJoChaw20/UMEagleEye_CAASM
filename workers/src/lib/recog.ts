@@ -3,7 +3,8 @@
 // pass Recog's own examples in JavaScript). One database per kind of banner.
 import bundle from './recog/fingerprints.json'
 
-export type RecogDb = 'ssh' | 'http_server' | 'ftp' | 'smtp' | 'telnet' | 'snmp'
+// The last three identify devices (lib/identification.ts, step 8c)
+export type RecogDb = 'ssh' | 'http_server' | 'ftp' | 'smtp' | 'telnet' | 'snmp' | 'html_title' | 'x509_subject' | 'dhcp_vendor_class'
 
 interface Fingerprint { p: string; f: string; a: [string, number, string | null][] }
 interface Compiled { re: RegExp; a: Fingerprint['a'] }

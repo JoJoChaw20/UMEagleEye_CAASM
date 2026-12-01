@@ -28,6 +28,7 @@ import { clearFrameworkCache } from '../services/frameworkMeasures'
 import { automaticDeviceType } from '../lib/deviceClassify'
 import { planScanLogPurge } from '../lib/scanLog'
 import type { DeviceTypeHint } from '../lib/deviceHints'
+import { identify } from '../lib/identification'
 import { normalizeMac } from '../lib/mac'
 import { sbomObjectKey } from '../lib/sbomStore'
 import { matchIocs } from '../services/iocMatch'
@@ -880,6 +881,12 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
       removable_media: asset.endpointInventory && (asset.endpointInventory as { platform?: string }).platform !== 'android'
         ? removableMediaState(asset.endpointInventory) : null,
       baseline: baseline && { ...baseline, target: baselineTarget, rmit: { issue: RMIT_ISSUE, groups: RMIT_GROUPS } },
+      // type, maker, model and OS with confidence and evidence (lib/identification.ts, computed on read)
+      identification: identify({
+        hostname: asset.hostname, mac: asset.macAddress, macVendor: asset.hardwareVendor,
+        osInfo: asset.osInfo as Record<string, unknown> | null, deviceType: asset.deviceType,
+        deviceTypeSource: asset.deviceTypeSource, inventory: asset.endpointInventory as Record<string, unknown> | null,
+      }),
     })
   } catch (err) {
     console.error('assets GET /:assetId error:', err)

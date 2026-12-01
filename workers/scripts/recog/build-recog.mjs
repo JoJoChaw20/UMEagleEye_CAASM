@@ -11,10 +11,13 @@ import { join } from 'node:path'
 
 const ROOT = new URL('../../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 const OUT = join(ROOT, 'src/lib/recog')
+// The last three identify devices (step 8c, lib/identification.ts): a web page's title, a TLS
+// certificate's subject, a DHCP vendor class (Recog has no UPnP/SSDP database)
 const DBS = { ssh: 'ssh_banners', http_server: 'http_servers', ftp: 'ftp_banners', smtp: 'smtp_banners',
-  telnet: 'telnet_banners', snmp: 'snmp_sysdescr' }
+  telnet: 'telnet_banners', snmp: 'snmp_sysdescr', html_title: 'html_title',
+  x509_subject: 'x509_subjects', dhcp_vendor_class: 'dhcp_vendor_class' }
 const RAW = 'https://raw.githubusercontent.com/rapid7/recog/main'
-const KEEP = /^(service|os|hw)\.(vendor|product|family|version|cpe23|device)$/      // the params EagleEye uses
+const KEEP = /^(service|os|hw)\.(vendor|product|family|model|version|cpe23|device)$/      // the params EagleEye uses
 
 const dirArg = process.argv.indexOf('--dir')
 const dir = dirArg > 0 ? process.argv[dirArg + 1] : null

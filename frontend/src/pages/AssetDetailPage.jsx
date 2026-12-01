@@ -22,6 +22,7 @@ import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import { NetworkDeviceSection, NetworkLocationField } from '../components/assets/NetworkSections'
 import BaselineSection, { OpenScapSection } from '../components/assets/BaselineSection'
 import SourcesSection from '../components/assets/SourcesSection'
+import IdentificationSection from '../components/assets/IdentificationSection'
 import MergeHistory from '../components/assets/MergeHistory'
 import DriftSection, { SetDriftBaselineModal } from '../components/assets/DriftSection'
 import ImportanceSection from '../components/assets/ImportanceSection'
@@ -606,6 +607,9 @@ export default function AssetDetailPage() {
             <p className="mt-3 text-xs text-dark-300"><span className="text-eagle-400/80 font-medium mr-1">AI:</span>{os.ai_description}</p>
           )}
         </Section>
+
+        {/* What it is, for a device with no agent: type, maker, model, OS with confidence and evidence (8c) */}
+        {!inv && <IdentificationSection identification={asset.identification} />}
 
         {/* What connected tools say about this device (only when one lists it) */}
         <SourcesSection asset={asset} inv={inv} />
