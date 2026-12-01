@@ -36,6 +36,8 @@ import {
   resolveAgentDeviceType, storedInventory, type BindingCandidate, type InventoryPayload,
 } from '../lib/endpointInventory'
 import { hardwareUuidForms, machineIdentifiers } from '../lib/machineIdentity'
+import { originPatch, trustedUpdate } from '../lib/fieldTrust'
+import { sourcesStatement } from '../services/assetSources'
 import {
   INSTALL_KINDS, cleanBuildReport, cleanManifest, updateState, type InstallKind, type PackageManifest, type UpdateState,
 } from '../lib/agentUpdate'
@@ -713,6 +715,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
     const hardwareUuid = identifiers.find(i => i.kind === 'hardware_uuid')?.value ?? null
     const osInstallId = identifiers.find(i => i.kind === 'os_install_id')?.value ?? null
     const serial = identifiers.find(i => i.kind === 'serial')?.value ?? null
+    const machineModel = typeof inv.hardware?.['model'] === 'string' ? (inv.hardware['model'] as string).trim().slice(0, 128) || null : null
     const hostname = inv.identity.hostname?.trim() || null
     const vendor = inv.hardware?.manufacturer?.trim() || null
     const ip = ips[0] ?? null
@@ -792,12 +795,19 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
         deviceType: assets.deviceType, deviceTypeSource: assets.deviceTypeSource, baselineState: assets.baselineState,
         hostname: assets.hostname, owner: assets.owner, osInfo: assets.osInfo, isInternetFacing: assets.isInternetFacing,
         internetFacingOverride: assets.internetFacingOverride,
+        serialNumber: assets.serialNumber, model: assets.model, fieldOrigin: assets.fieldOrigin,
       }).from(assets).where(eq(assets.assetId, assetId)).limit(1)
       if (!cur) return c.json({ detail: 'Asset disappeared while storing the inventory; retry' }, 409)
       const dt = resolveAgentDeviceType(cur, reportedType)
+      // Serial and model: the machine's own reading, unless a person set them (lib/fieldTrust.ts)
+      const own = trustedUpdate({ serial_number: cur.serialNumber, model: cur.model }, cur.fieldOrigin,
+        { serial_number: serial, model: machineModel }, 'agent', now)
       const set: Record<string, unknown> = {
         deviceType: dt.deviceType,
         deviceTypeSource: dt.deviceTypeSource,
+        ...(own.set.serial_number ? { serialNumber: own.set.serial_number } : {}),
+        ...(own.set.model ? { model: own.set.model } : {}),
+        ...(Object.keys(own.origin).length ? { fieldOrigin: sql`${assets.fieldOrigin} || ${JSON.stringify(own.origin)}::jsonb` } : {}),
         criticalityScore: scoreAsset({
           deviceType: dt.deviceType, deviceTypeSource: dt.deviceTypeSource, isInternetFacing: cur.isInternetFacing,
           internetFacingOverride: cur.internetFacingOverride, hostname: cur.hostname ?? hostname,
@@ -864,6 +874,8 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
             hostname, owner: null, osInfo: {}, agentRole,
           }, criticalityModel),
           criticalityModel,
+          serialNumber: serial, model: machineModel,
+          fieldOrigin: originPatch([...(serial ? ['serial_number' as const] : []), ...(machineModel ? ['model' as const] : [])], 'agent', now),
           source: 'agent', inMyAssets: true, lastScanned: now, createdAt: now, updatedAt: now,
         }),
         db.insert(assetAddresses).values({
@@ -910,6 +922,8 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       // instead of staying on the Agents page as offline duplicates.
       ...(agent.kind === 'mobile' ? [db.update(agents).set({ retiredAt: now }).where(and(
         eq(agents.hostAssetId, assetId), eq(agents.kind, 'mobile'), ne(agents.agentId, agentId), isNull(agents.retiredAt)))] : []),
+      // "Seen by": this agent (services/assetSources.ts, at most one write an hour)
+      sourcesStatement(db, [{ assetId, tenantId, kind: 'agent', ref: agentId, at: now }])!,
       // Any inventory from this agent answers its dashboard "Collect inventory" jobs.
       db.update(scanResults).set({ status: 'completed', completedAt: now, failureReason: null })
         .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'inventory'),

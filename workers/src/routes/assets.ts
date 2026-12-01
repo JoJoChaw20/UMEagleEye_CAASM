@@ -8,11 +8,15 @@ import { getDb } from '../db/client'
 import { agentLiveness } from '../lib/agentLiveness'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
-import { assets, assetAddresses, assetIdentifiers, assetSoftware, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema'
-import { closeReviewedNewDevices } from '../services/alertHygiene'
+import { assets, assetAddresses, assetIdentifiers, assetSoftware, assetSources, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema'
+import { closeReviewedNewDevices, closeOutOfServiceAlerts } from '../services/alertHygiene'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { ACTIVE_MODEL, agentRoleOf, rescoreAssets, scoreAsset, scoreDetail, scoreInputOf } from '../lib/rescore'
 import { matchedRowFields } from '../lib/csvImport'
+import { originPatch, type TrackedField } from '../lib/fieldTrust'
+import { LIFECYCLES, STALE_DAYS, inService, inServiceValue, isLifecycle, lastSeenExpr } from '../lib/assetLifecycle'
+import { isSourceKind } from '../lib/assetSources'
+import { recordSources, seenByOf } from '../services/assetSources'
 import { postureColumns } from '../lib/endpointPosture'
 import { baselineColumns, evaluateBaseline } from '../lib/baseline'
 import { tenantTarget } from '../services/securityBaseline'
@@ -58,6 +62,21 @@ function mergeOpToStmts(db: ReturnType<typeof getDb>, op: MergeOp, ctx: { userId
         ? [db.update(assetSoftware).set({ assetId: op.survivorId }).where(eq(assetSoftware.assetId, op.keepAssetId))]
         : []),
     ]
+    // "Seen by": the survivor keeps every source of the copies. A source both have takes the earliest
+    // first and latest last sighting; the copies' duplicate rows go, the rest move over.
+    case 'moveSources': {
+      const sameSource = (alias: string) => sql.raw(`${alias}.source_kind = "asset_sources"."source_kind" AND ${alias}.source_ref = "asset_sources"."source_ref"`)
+      return [
+        db.update(assetSources).set({
+          firstSeen: sql`LEAST("asset_sources"."first_seen", (SELECT min(l.first_seen) FROM asset_sources l WHERE l.asset_id IN ${op.loserIds} AND ${sameSource('l')}))`,
+          lastSeen: sql`GREATEST("asset_sources"."last_seen", (SELECT max(l.last_seen) FROM asset_sources l WHERE l.asset_id IN ${op.loserIds} AND ${sameSource('l')}))`,
+        }).where(and(eq(assetSources.assetId, op.survivorId),
+          sql`EXISTS (SELECT 1 FROM asset_sources l WHERE l.asset_id IN ${op.loserIds} AND ${sameSource('l')})`)),
+        db.delete(assetSources).where(and(inArray(assetSources.assetId, op.loserIds), sql`EXISTS (SELECT 1 FROM asset_sources b
+          WHERE ${sameSource('b')} AND (b.asset_id = ${op.survivorId}::uuid OR (b.asset_id IN ${op.loserIds} AND b.asset_id < "asset_sources"."asset_id")))`)),
+        db.update(assetSources).set({ assetId: op.survivorId }).where(inArray(assetSources.assetId, op.loserIds)),
+      ]
+    }
     // Drop loser rows whose (kind, value) the survivor (or an earlier loser row) already
     // has, so the move cannot hit the (asset, kind, value) unique index.
     case 'moveIdentifiers': return [
@@ -208,6 +227,13 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
         ilike(assets.hostname, likeT) as SQL,
         ilike(assets.hardwareVendor, likeT) as SQL,
         ilike(assets.ipAddress, likeT) as SQL,
+        // what the organisation knows: serial, asset tag, model, location, department, owner
+        ilike(assets.serialNumber, likeT) as SQL,
+        ilike(assets.assetTag, likeT) as SQL,
+        ilike(assets.model, likeT) as SQL,
+        ilike(assets.location, likeT) as SQL,
+        ilike(assets.department, likeT) as SQL,
+        ilike(assets.owner, likeT) as SQL,
       ]
       const assetMac = macColMatch(assets.macAddress); if (assetMac) rowConds.push(assetMac)
       rowFieldMatch = or(...rowConds)!
@@ -242,7 +268,9 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
       conditions.push(sql`(${assets.deviceType} = 'unknown'
         OR (COALESCE(${assets.hardwareVendor}, '') = '' AND COALESCE(${assets.hostname}, '') = ''))`)
     } else if (gap === 'stale') {
-      conditions.push(sql`${assets.source} <> 'manual' AND (${assets.lastScanned} IS NULL OR ${assets.lastScanned} < ${weekAgo})`)
+      // "Not seen for 30 days": the one Last seen (newest sensor sighting, lib/assetLifecycle.ts)
+      const staleSince = new Date(Date.now() - STALE_DAYS * 86400000)
+      conditions.push(sql`${assets.source} <> 'manual' AND (${lastSeenExpr()} IS NULL OR ${lastSeenExpr()} < ${staleSince})`)
     } else if (gap === 'no_sbom') {
       conditions.push(sql`${assets.deviceType} IN ('server', 'workstation')
         AND NOT EXISTS (SELECT 1 FROM ${sboms} WHERE ${sboms.assetId} = ${assets.assetId})`)
@@ -280,24 +308,36 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     if (source === 'manual' || source === 'scan_active' || source === 'scan_passive' || source === 'agent' || source === 'scan_network') {
       conditions.push(eq(assets.source, source))
     }
+    // "Seen by" (asset_sources): any source that has ever reported the asset
+    const seenBy = c.req.query('seen_by')
+    if (isSourceKind(seenBy)) {
+      conditions.push(sql`EXISTS (SELECT 1 FROM ${assetSources} s WHERE s.asset_id = ${assets.assetId} AND s.source_kind = ${seenBy})`)
+    }
+    // Lifecycle: retired, lost and disposed assets are hidden unless asked for (lib/assetLifecycle.ts);
+    // a deep link to one asset always finds it.
+    const lifecycleParam = c.req.query('lifecycle')
+    if (isLifecycle(lifecycleParam)) conditions.push(eq(assets.lifecycle, lifecycleParam))
+    else if (lifecycleParam === 'out_of_service') conditions.push(sql`NOT (${inService()})`)
+    else if (lifecycleParam !== 'all' && !assetIdParam) conditions.push(inService())
 
     const whereClause = and(...conditions, typeCond, checkCond)
 
     // When searching: current-field matches (hostname/IP/MAC) before history-only,
-    // exact before partial, then last_scanned desc. Otherwise last_scanned desc.
+    // exact before partial, then last seen desc. Otherwise last seen desc.
     const orderByClause: SQL[] = (search && rowFieldMatch)
       ? [
           sql`CASE WHEN ${rowFieldMatch} THEN 0 ELSE 1 END`,
           sql`CASE WHEN ${assets.ipAddress} = ${search} OR lower(${assets.hostname}) = ${search.toLowerCase()}${normMac ? sql` OR ${assets.macAddress} = ${normMac}` : sql``} THEN 0 ELSE 1 END`,
-          sql`${assets.lastScanned} DESC NULLS LAST`,
+          sql`${lastSeenExpr()} DESC NULLS LAST`,
           desc(assets.createdAt) as SQL,
         ]
-      : [sql`${assets.lastScanned} DESC NULLS LAST`, desc(assets.createdAt) as SQL]
+      : [sql`${lastSeenExpr()} DESC NULLS LAST`, desc(assets.createdAt) as SQL]
 
     // The endpoint inventory blob is only needed on the detail page; keep list rows light.
     const { endpointInventory: _inventory, ...listColumns } = getTableColumns(assets)
     const [rows, countRows] = await Promise.all([
-      db.select(listColumns).from(assets).where(whereClause).orderBy(...orderByClause).limit(limit).offset(offset),
+      // mapWith: read back as a Date like the timestamp columns (JSON gives ISO), not Postgres' text form
+      db.select({ ...listColumns, lastSeen: lastSeenExpr().mapWith(assets.lastScanned) }).from(assets).where(whereClause).orderBy(...orderByClause).limit(limit).offset(offset),
       db.select({ count: sql<number>`count(*)::int` }).from(assets).where(whereClause),
     ])
 
@@ -322,16 +362,19 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
 
     // The connected tools listing each asset of the page (one query; empty without integrations)
     const chips = await sourceChips(db, pageIds)
+    // "Seen by" of the page's assets (one query)
+    const seen = await seenByOf(db, pageIds)
 
     const items = rows.map(r => {
       const rowsForAsset = addrByAsset.get(r.assetId) ?? []
       const addressCount = rowsForAsset.length
       const sources = chips.get(r.assetId) ?? []
+      const seenBy = seen.get(r.assetId) ?? []
       if (search) {
         const { matches, matchedAddressCount } = computeMatches(r as MatchAsset, rowsForAsset, search)
-        return { ...r, addressCount, matches, matchedAddressCount, sources }
+        return { ...r, addressCount, matches, matchedAddressCount, sources, seenBy }
       }
-      return { ...r, addressCount, matches: [], matchedAddressCount: 0, sources }
+      return { ...r, addressCount, matches: [], matchedAddressCount: 0, sources, seenBy }
     })
 
     // Within the returned page, current-field matches before history-only (ties keep
@@ -676,8 +719,12 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
     const personalDataReasonsHere = personalDataReasons({
       hostname: asset.hostname, deviceType: asset.deviceType, vendor: asset.hardwareVendor, ports: extractPorts(asset.osInfo as Record<string, unknown>),
     })
+    // "Seen by" and the one Last seen (newest sensor sighting, lib/assetLifecycle.ts)
+    const seenBy = (await seenByOf(db, [assetId])).get(assetId) ?? []
+    const times = [asset.lastScanned, asset.inventoryCollectedAt].filter((t): t is Date => !!t).map((t) => new Date(t).getTime())
     return c.json({
       ...asset, agents_here: agentsHere, personal_data_reasons: personalDataReasonsHere,
+      seenBy, lastSeen: times.length ? new Date(Math.max(...times)).toISOString() : null,
       // USB storage on this computer, from its agent's facts (lib/removableMedia.ts; PDP Standard 4.1(9), 6.1(7));
       // none for a phone, whose app does not report it (the PDPA tab counts computers only, too)
       removable_media: asset.endpointInventory && (asset.endpointInventory as { platform?: string }).platform !== 'android'
@@ -811,8 +858,48 @@ app.get('/:assetId/addresses', authMiddleware, requireAction('asset.view'), asyn
   }
 })
 
+// What the organisation knows about an asset (set by a person here; lib/fieldTrust.ts keeps a
+// sensor or tool from overwriting it). An emptied text field means "not known" (NULL).
+const organisationFields = {
+  serial_number: z.string().max(64).optional(),
+  model: z.string().max(128).optional(),
+  asset_tag: z.string().max(64).optional(),
+  location: z.string().max(128).optional(),
+  department: z.string().max(128).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  lifecycle: z.enum(LIFECYCLES).optional(),
+}
+type OrganisationBody = { [K in keyof typeof organisationFields]?: z.infer<typeof organisationFields[K]> }
+
+/** The assets column of each field that field_origin tracks. */
+const FIELD_COLUMN = {
+  hostname: 'hostname', serial_number: 'serialNumber', model: 'model', owner: 'owner', location: 'location',
+  department: 'department', asset_tag: 'assetTag', lifecycle: 'lifecycle', tags: 'tags',
+} as const satisfies Record<TrackedField, keyof typeof assets.$inferInsert>
+const isFilled = (v: unknown) => v != null && !(Array.isArray(v) && v.length === 0)
+
+/** The columns and field_origin entries a person's values set (POST and PATCH). */
+function organisationUpdate(body: OrganisationBody, now: Date): { set: Partial<typeof assets.$inferInsert>; fields: TrackedField[] } {
+  const set: Partial<typeof assets.$inferInsert> = {}
+  const fields: TrackedField[] = []
+  const text = (v: string | undefined, col: 'serialNumber' | 'model' | 'assetTag' | 'location' | 'department', field: TrackedField) => {
+    if (v === undefined) return
+    set[col] = field === 'serial_number' ? (v.trim().toUpperCase() || null) : (v.trim() || null)
+    fields.push(field)
+  }
+  text(body.serial_number, 'serialNumber', 'serial_number')
+  text(body.model, 'model', 'model')
+  text(body.asset_tag, 'assetTag', 'asset_tag')
+  text(body.location, 'location', 'location')
+  text(body.department, 'department', 'department')
+  if (body.tags !== undefined) { set.tags = [...new Set(body.tags)]; fields.push('tags') }
+  if (body.lifecycle !== undefined) { set.lifecycle = body.lifecycle; set.lifecycleAt = now; fields.push('lifecycle') }
+  return { set, fields }
+}
+
 // ── POST / ───────────────────────────────────────────────────────
 const createAssetSchema = z.object({
+  ...organisationFields,
   ip_address: z.string().min(1).max(45),
   hostname: z.string().max(255).nullish(),
   mac_address: z.string().max(17).nullish(),
@@ -899,6 +986,15 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
         updateData.osInfo = { ...(existing.osInfo as Record<string, unknown> ?? {}), ...body.os_info }
       }
       if (body.is_internet_facing !== undefined) updateData.isInternetFacing = body.is_internet_facing
+      // The organisation's fields the person filled in (empty ones leave the asset's own)
+      {
+        const org = organisationUpdate(body, updateData.updatedAt as Date)
+        const filled = org.fields.filter((f) => isFilled(org.set[FIELD_COLUMN[f]]))
+        for (const f of filled) updateData[FIELD_COLUMN[f]] = org.set[FIELD_COLUMN[f]]
+        if (filled.includes('lifecycle')) updateData.lifecycleAt = org.set.lifecycleAt
+        const named = [...filled, ...(body.hostname != null ? ['hostname' as const] : []), ...(body.owner != null ? ['owner' as const] : [])]
+        if (named.length) updateData.fieldOrigin = sql`${assets.fieldOrigin} || ${JSON.stringify(originPatch(named, 'manual', updateData.updatedAt as Date))}::jsonb`
+      }
       // Seed a baseline only if the adopted asset has none — never overwrite one.
       if (!existing.baselineState || Object.keys(existing.baselineState as Record<string, unknown>).length === 0) {
         updateData.baselineState = buildManualBaseline({
@@ -911,9 +1007,13 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
       }
       const [updated] = await db.update(assets).set(updateData).where(eq(assets.assetId, existing.assetId)).returning()
       await recordManualAddress(db, { assetId: existing.assetId, tenantId: targetTenantId, ip: body.ip_address, mac: normalizedMac ?? null })
+      await recordSources(db, [{ assetId: existing.assetId, tenantId: targetTenantId, kind: 'manual', at: new Date() }])
       await rematch(db, existing.assetId)
       return c.json(updated, 200)
     }
+    const newOrg = organisationUpdate(body, new Date())
+    const newNamed: TrackedField[] = [...newOrg.fields.filter((f) => isFilled(newOrg.set[FIELD_COLUMN[f]])),
+      ...(body.hostname ? ['hostname' as const] : []), ...(body.owner ? ['owner' as const] : [])]
 
     // Create new (rule 6, or rule 5 where a reused unscoped IP had a different MAC)
     if (resolution.endAddressId) {
@@ -937,11 +1037,14 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
         source: body.source ?? 'manual',
         inMyAssets: true,              // created by hand → a My Assets member
         tenantId: targetTenantId,
+        ...newOrg.set,
+        fieldOrigin: originPatch(newNamed, 'manual', new Date()),
       })
       .returning()
 
     if (asset) {
       await recordManualAddress(db, { assetId: asset.assetId, tenantId: targetTenantId, ip: body.ip_address, mac: normalizedMac ?? null })
+      await recordSources(db, [{ assetId: asset.assetId, tenantId: targetTenantId, kind: 'manual', at: new Date() }])
       await rematch(db, asset.assetId)
     }
     refreshRelationshipsLater(c, targetTenantId)                 // the relationships, in the background
@@ -972,6 +1075,7 @@ const updateAssetSchema = z.object({
   // When true, merge the edited drift-tracked fields into the existing baseline in
   // the same update, so the edit is not flagged as drift at the next audit.
   update_baseline: z.boolean().optional(),
+  ...organisationFields,
 })
 
 app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('json', updateAssetSchema), async (c) => {
@@ -1037,6 +1141,20 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
     }
     if (body.source !== undefined) updateData.source = body.source
     if (body.in_my_assets !== undefined) updateData.inMyAssets = body.in_my_assets
+    // What the organisation knows, set by a person: marked 'manual' in field_origin so no sensor or
+    // tool overwrites it; a field emptied by a person goes back to whoever reports it next.
+    {
+      const org = organisationUpdate(body, updateData.updatedAt as Date)
+      Object.assign(updateData, org.set)
+      const touched: TrackedField[] = [...org.fields, ...(body.hostname !== undefined ? ['hostname' as const] : []), ...(body.owner !== undefined ? ['owner' as const] : [])]
+      const kept = touched.filter((f) => isFilled(updateData[FIELD_COLUMN[f]]))
+      const cleared = touched.filter((f) => !isFilled(updateData[FIELD_COLUMN[f]]))
+      if (touched.length) {
+        // cleared holds only names from TRACKED_FIELDS, so it is safe to inline
+        const base = cleared.length ? sql`(${assets.fieldOrigin} - ARRAY[${sql.raw(cleared.map((f) => `'${f}'`).join(','))}]::text[])` : sql`${assets.fieldOrigin}`
+        updateData.fieldOrigin = sql`${base} || ${JSON.stringify(originPatch(kept, 'manual', updateData.updatedAt as Date))}::jsonb`
+      }
+    }
 
     // Criticality is always computed, never set by hand: the SAME single-asset scorer as
     // the nightly rescore, from the asset's own facts only (no topology).
@@ -1103,6 +1221,26 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
         previousState: { device_type: existing.deviceType, device_type_source: existing.deviceTypeSource },
         newState: { device_type: updated.deviceType, device_type_source: updated.deviceTypeSource },
       })
+    }
+
+    // Audit a lifecycle change (retired, lost and disposed assets leave the counts, and their
+    // open alerts close with them, services/alertHygiene.ts)
+    if (body.lifecycle !== undefined && body.lifecycle !== existing.lifecycle) {
+      await db.insert(auditLogs).values({
+        userId: user.userId,
+        tenantId: existing.tenantId,
+        actionType: 'asset.lifecycle',
+        targetEntity: assetId,
+        previousState: { lifecycle: existing.lifecycle },
+        newState: { lifecycle: body.lifecycle },
+      })
+      if (!inServiceValue(body.lifecycle)) {
+        try {
+          await closeOutOfServiceAlerts(db, { assetIds: [existing.assetId] })
+        } catch (err) {
+          console.error('assets PATCH: closing the alerts of an out-of-service asset failed:', err)
+        }
+      }
     }
 
     // Audit My Assets add/remove (one row, only when the flag actually changes).
@@ -1583,6 +1721,11 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
     // Matched assets: criticality from their own facts with the row's changes applied
     const matchedIds = [...new Set(perRow.filter(g => g.kind === 'update').map(g => g.assetId))]
     if (matchedIds.length > 0) await rescoreAssets(db, targetTenantId, matchedIds)
+    // "Seen by": listed in the organisation's spreadsheet (a listing, not a sighting)
+    const listedIds = [...new Set(perRow.map(g => g.assetId))]
+    for (let i = 0; i < listedIds.length; i += 500) {
+      await recordSources(db, listedIds.slice(i, i + 500).map(assetId => ({ assetId, tenantId: targetTenantId, kind: 'spreadsheet' as const, at: new Date() })))
+    }
     if (imported > 0) refreshRelationshipsLater(c, targetTenantId)
     return c.json({ imported, updated, errors })
   } catch (err) {

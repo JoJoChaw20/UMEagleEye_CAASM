@@ -25,6 +25,7 @@ import { checkTenantAddresses, listPublicAddresses } from '../services/publicAdd
 import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from '../services/agentPolicy'
 import { cleanSelf, pickHostAsset, selfIdentifierMac } from '../lib/networkAgentHost'
+import { sourcesStatement } from '../services/assetSources'
 import { closeReviewedNewDevices } from '../services/alertHygiene'
 import { MAP_DAYS, loadMapNetworks, loadNetworkMap } from '../services/networkMap'
 import { normalizeMac } from '../lib/mac'
@@ -102,6 +103,8 @@ async function bindOwnMachine(db: Db, agent: typeof agents.$inferSelect, tenantI
   if (!assetId) return
   const ownMac = selfIdentifierMac(self)
   const statements = [
+    // "Seen by": the machine runs this network agent (at most one write an hour)
+    sourcesStatement(db, [{ assetId, tenantId, kind: 'agent', ref: agent.agentId, at: now }])!,
     ...(assetId !== agent.hostAssetId ? [db.update(agents).set({ hostAssetId: assetId }).where(eq(agents.agentId, agent.agentId))] : []),
     ...(self.hostname ? [db.update(assets).set({ hostname: self.hostname })
       .where(and(eq(assets.assetId, assetId), sql`NULLIF(trim(${assets.hostname}), '') IS NULL`))] : []),

@@ -23,6 +23,8 @@ import { buildCrawls, buildNetworks, crawlSubnetsOf, networkOf, passiveNetworkOf
 import { aiEvidenceKey, resolveVendors, reusableDescription } from '../lib/hostEvidence'
 import { isGenericHostname, newDeviceSeverity, pickHostname } from '../lib/hostnames'
 import { agentIpsOf } from '../lib/endpointInventory'
+import { scanSourceKind } from '../lib/assetSources'
+import { recordSources } from '../services/assetSources'
 import { resolveNetworkScope } from '../lib/networkScope'
 import { expireStaleActiveScans, pendingJobsFor } from '../services/pendingJobs'
 import { chooseAgent, countIn, coverageOf, withLeft } from '../lib/agentRouting'
@@ -1421,6 +1423,16 @@ Example:
     // alerts (services/drift.ts sightingFor); a passive upload or a crawl sees no ports.
     if (scan_type === 'active' && upsertedAssetIds.length) {
       await db.update(assets).set({ portsSeenAt: new Date() }).where(inArray(assets.assetId, [...new Set(upsertedAssetIds)]))
+    }
+    // "Seen by" (lib/assetSources.ts): this kind of sighting, through this agent; at most one write
+    // per device an hour, so the 5-minute passive uploads add almost nothing.
+    {
+      const seenAt = new Date()
+      const ids = [...new Set(upsertedAssetIds)]
+      for (let i = 0; i < ids.length; i += 500) {
+        await recordSources(db, ids.slice(i, i + 500).map(assetId =>
+          ({ assetId, tenantId: tenantId ?? null, kind: scanSourceKind(scan_type), ref: agent_id ?? '', at: seenAt })))
+      }
     }
 
     // Mark scan completed — unified for active, dashboard-triggered passive, and

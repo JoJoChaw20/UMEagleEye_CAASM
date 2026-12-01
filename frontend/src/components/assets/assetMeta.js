@@ -9,13 +9,31 @@ export const DEVICE_TYPE_META = {
   unknown:     { icon: '❓', label: 'Unknown' },
 }
 
-// source = the LAST observation method only (membership is in_my_assets).
-export const SOURCE_META = {
-  manual:       { label: 'Manual',       cls: 'bg-dark-600/40 text-dark-300 border-dark-500/30' },
-  scan_active:  { label: 'Active scan',  cls: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
-  scan_passive: { label: 'Passive scan', cls: 'bg-dark-600/40 text-dark-400 border-dark-500/30' },
-  scan_network: { label: 'Found by network agent', cls: 'bg-dark-600/40 text-dark-300 border-dark-500/30' },
-  agent:        { label: 'Agent',        cls: 'bg-eagle-500/15 text-eagle-400 border-eagle-500/30' },
+// "Seen by" (asset_sources): our sensors see the device; the rest list it. Same kinds as
+// workers/src/lib/assetSources.ts.
+export const SEEN_BY_META = {
+  agent:         { label: 'Agent',              sensor: true,  cls: 'bg-eagle-500/15 text-eagle-400 border-eagle-500/30' },
+  active_scan:   { label: 'Network scan',       sensor: true,  cls: 'bg-blue-500/15 text-blue-400 border-blue-500/30' },
+  passive:       { label: 'Listening',          sensor: true,  cls: 'bg-dark-600/40 text-dark-300 border-dark-500/30' },
+  network_agent: { label: 'Router and switch reading', sensor: true, cls: 'bg-dark-600/40 text-dark-300 border-dark-500/30' },
+  integration:   { label: 'Connected tool',     sensor: false, cls: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
+  spreadsheet:   { label: 'Spreadsheet',        sensor: false, cls: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
+  manual:        { label: 'Added by hand',      sensor: false, cls: 'bg-dark-600/40 text-dark-300 border-dark-500/30' },
+}
+
+// Where the asset is in its life (assets.lifecycle). Retired, lost and disposed leave the counts.
+export const LIFECYCLE_META = {
+  in_use:    { label: 'In use',    inService: true },
+  in_stock:  { label: 'In stock',  inService: true },
+  in_repair: { label: 'In repair', inService: true },
+  retired:   { label: 'Retired',   inService: false },
+  lost:      { label: 'Lost or stolen', inService: false },
+  disposed:  { label: 'Disposed',  inService: false },
+}
+
+// Which source set a field (assets.field_origin), in words
+export const ORIGIN_LABEL = {
+  manual: 'set by hand', agent: 'from the agent', integration: 'from a connected tool', spreadsheet: 'from the spreadsheet', scan: 'from a scan',
 }
 
 export const SCOPES = {

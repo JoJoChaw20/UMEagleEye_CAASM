@@ -8,6 +8,7 @@
  * only, with no device names (a role limited to status and score, and the Platform Superadmin).
  */
 import { and, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm'
+import { inService } from '../lib/assetLifecycle'
 import type { getDb } from '../db/client'
 import { advisories, agents, assets, events, scanResults } from '../db/schema'
 import { agentLiveness } from '../lib/agentLiveness'
@@ -63,7 +64,7 @@ export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now(
       total: sql<number>`count(*)::int`,
       critical: sql<number>`count(*) filter (where ${assets.criticalityScore} >= 8)::int`,
       internet: sql<number>`count(*) filter (where COALESCE(${assets.internetFacingOverride}, ${assets.isInternetFacing}))::int`,
-    }).from(assets).where(assetScope),
+    }).from(assets).where(and(assetScope, inService())),   // retired, lost and disposed assets do not count
     db.select({ kind: agents.kind, lastHeartbeat: agents.lastHeartbeat }).from(agents)
       .where(and(scope.tenantId ? eq(agents.tenantId, scope.tenantId) : undefined, isNull(agents.retiredAt))),
     db.select({

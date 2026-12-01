@@ -2,13 +2,60 @@
 import { useState, useEffect, useRef } from 'react'
 import { Plus, X, Save, ToggleLeft, ToggleRight, Upload, Download, FileText } from 'lucide-react'
 import client from '../../api/client'
-import { DEVICE_TYPE_META } from './assetMeta'
+import { DEVICE_TYPE_META, LIFECYCLE_META } from './assetMeta'
 
 // Built from DEVICE_TYPE_META so a new type (e.g. mobile) can never be missing here: a
 // value the list lacks makes the browser show the first option instead, and saving then
 // silently writes the old value back.
 function DeviceTypeOptions() {
   return Object.entries(DEVICE_TYPE_META).map(([value, m]) => <option key={value} value={value}>{m.label}</option>)
+}
+
+// What the organisation knows about an asset (serial, tag, where it is, its status). Kept in the
+// form as text; tags as one comma-separated line.
+const ORG_FIELDS = [
+  ['serial_number', 'serialNumber', 'Serial number', '5CG1234XYZ'],
+  ['model', 'model', 'Model', 'HP EliteBook 840 G8'],
+  ['asset_tag', 'assetTag', 'Asset tag', 'UM-IT-0042'],
+  ['department', 'department', 'Department', 'Finance'],
+  ['location', 'location', 'Location', 'Level 3, Kuala Lumpur office'],
+]
+const orgForm = (asset) => ({
+  ...Object.fromEntries(ORG_FIELDS.map(([k, col]) => [k, asset?.[col] ?? ''])),
+  tags: (asset?.tags ?? []).join(', '),
+  lifecycle: asset?.lifecycle ?? 'in_use',
+})
+const tagList = (text) => [...new Set(text.split(',').map((t) => t.trim()).filter(Boolean))]
+
+function OrganisationFields({ form, set, showStatus = true }) {
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-dark-700/70 p-3">
+      <legend className="px-1 text-xs text-dark-400">What your organisation knows</legend>
+      {showStatus && (
+        <div>
+          <label className="block text-xs text-dark-400 mb-1">Status</label>
+          <select value={form.lifecycle} onChange={set('lifecycle')} className="input-field w-full text-sm">
+            {Object.entries(LIFECYCLE_META).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
+          </select>
+          {!LIFECYCLE_META[form.lifecycle]?.inService && (
+            <p className="mt-1 text-[11px] text-dark-300">Left out of the counts and scores, and its open alerts close. If it is still seen on the network, an alert says so.</p>
+          )}
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3">
+        {ORG_FIELDS.map(([k, , label, ph]) => (
+          <div key={k} className={k === 'location' ? 'col-span-2' : ''}>
+            <label className="block text-xs text-dark-400 mb-1">{label}</label>
+            <input type="text" value={form[k]} onChange={set(k)} placeholder={ph} className="input-field w-full text-sm" />
+          </div>
+        ))}
+      </div>
+      <div>
+        <label className="block text-xs text-dark-400 mb-1">Tags <span className="text-dark-500">(separate with commas)</span></label>
+        <input type="text" value={form.tags} onChange={set('tags')} placeholder="payroll, branch-penang" className="input-field w-full text-sm" />
+      </div>
+    </fieldset>
+  )
 }
 
 // ── Add Asset Modal ───────────────────────────────────────────────
@@ -20,6 +67,7 @@ export function AddAssetModal({ onClose, onSave }) {
     owner: '',
     device_type: 'unknown',
     is_internet_facing: false,
+    ...orgForm(null),
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
@@ -30,7 +78,12 @@ export function AddAssetModal({ onClose, onSave }) {
     setSaving(true)
     setError(null)
     try {
-      await onSave(form)
+      // Empty organisation fields are left out (they would only say "not known")
+      const { tags, lifecycle, ...rest } = form
+      const body = Object.fromEntries(Object.entries(rest).filter(([k, v]) => !ORG_FIELDS.some(([f]) => f === k) || String(v).trim()))
+      if (tagList(tags).length) body.tags = tagList(tags)
+      if (lifecycle !== 'in_use') body.lifecycle = lifecycle
+      await onSave(body)
       onClose()
     } catch (err) {
       setError(err?.response?.data?.detail || 'Failed to create asset')
@@ -43,7 +96,7 @@ export function AddAssetModal({ onClose, onSave }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-dark-950/70 p-4">
-      <div className="glass-card w-full max-w-md p-6 space-y-4">
+      <div className="glass-card w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold text-dark-50">Add Asset</h2>
           <button onClick={onClose} className="text-dark-400 hover:text-dark-50 transition-colors">
@@ -120,6 +173,8 @@ export function AddAssetModal({ onClose, onSave }) {
             </button>
           </div>
 
+          <OrganisationFields form={form} set={set} />
+
           <div className="flex gap-3 pt-2">
             <button type="button" onClick={onClose} className="btn-secondary flex-1 text-sm">Cancel</button>
             <button type="submit" disabled={saving} className="btn-primary flex-1 text-sm flex items-center justify-center gap-2">
@@ -140,6 +195,7 @@ export function EditAssetModal({ asset, onClose, onSave }) {
     device_type: asset.deviceType ?? 'unknown',
     hostname: asset.hostname ?? '',
     is_internet_facing: !!asset.isInternetFacing,
+    ...orgForm(asset),
   })
   const [updateBaseline, setUpdateBaseline] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -165,6 +221,11 @@ export function EditAssetModal({ asset, onClose, onSave }) {
       if (form.device_type !== (asset.deviceType ?? 'unknown')) changes.device_type = form.device_type
       if (form.hostname !== (asset.hostname ?? '')) changes.hostname = form.hostname
       if (form.is_internet_facing !== !!asset.isInternetFacing) changes.is_internet_facing = form.is_internet_facing
+      // what the organisation knows: a person's value (an emptied field means "not known")
+      const was = orgForm(asset)
+      for (const [k] of ORG_FIELDS) if (form[k].trim() !== String(was[k]).trim()) changes[k] = form[k]
+      if (tagList(form.tags).join(',') !== tagList(was.tags).join(',')) changes.tags = tagList(form.tags)
+      if (form.lifecycle !== was.lifecycle) changes.lifecycle = form.lifecycle
       if (Object.keys(changes).length) {
         await onSave({ ...changes, ...(showBaselineOption ? { update_baseline: updateBaseline } : {}) })
       }
@@ -234,6 +295,8 @@ export function EditAssetModal({ asset, onClose, onSave }) {
               {form.is_internet_facing ? <ToggleRight className="w-7 h-7 text-eagle-400" /> : <ToggleLeft className="w-7 h-7" />}
             </button>
           </div>
+
+          <OrganisationFields form={form} set={set} />
 
           {/* Read-only: criticality is always computed, never set by hand. */}
           <div className="rounded-lg border border-dark-700/70 bg-dark-900/40 px-3 py-2.5">

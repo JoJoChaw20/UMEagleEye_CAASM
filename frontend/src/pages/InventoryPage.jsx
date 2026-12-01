@@ -10,7 +10,7 @@ import TenantSelector from '../components/common/TenantSelector'
 import CriticalityBadge from '../components/common/CriticalityBadge'
 import { AddressCellInfo, AddressTimelineRow } from '../components/common/AssetAddressInfo'
 import { AddAssetModal, EditAssetModal, ImportModal } from '../components/assets/AssetModals'
-import { DEVICE_TYPE_META, SOURCE_META, SCOPES, assetName, buildMatchIndex } from '../components/assets/assetMeta'
+import { DEVICE_TYPE_META, LIFECYCLE_META, SEEN_BY_META, SCOPES, assetName, buildMatchIndex } from '../components/assets/assetMeta'
 import AdoptMatchModal from '../components/assets/AdoptMatchModal'
 import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import DuplicatesPanel from '../components/common/DuplicatesPanel'
@@ -68,6 +68,13 @@ function readLinkFilter(sp) {
   // PDPA (Frameworks page): assets a person marked as holding personal data
   if (params.personal_data) parts.push(params.personal_data === 'sensitive' ? 'Holds sensitive personal data' : 'Holds personal data')
   return { params, label: parts.join(' · ') }
+}
+
+// "Seen by" from the URL; an older link's ?source= (the last observation method) maps onto it
+const LEGACY_SOURCE = { agent: 'agent', scan_active: 'active_scan', scan_passive: 'passive', scan_network: 'network_agent', manual: 'manual' }
+function readSeenBy(sp) {
+  const v = sp.get('seen_by') ?? LEGACY_SOURCE[sp.get('source')] ?? ''
+  return SEEN_BY_META[v] ? v : ''
 }
 
 function readScope(sp) {
@@ -130,7 +137,9 @@ export default function InventoryPage() {
   const [linkFilter, setLinkFilter] = useState(() => readLinkFilter(searchParams))
   const [search, setSearch] = useState(() => searchParams.get('q') ?? '')
   const [deviceTypeFilter, setDeviceTypeFilter] = useState(() => searchParams.get('device_type') ?? '')
-  const [sourceFilter, setSourceFilter] = useState(() => searchParams.get('source') ?? '')
+  const [sourceFilter, setSourceFilter] = useState(() => readSeenBy(searchParams))
+  // '' = in service (the default: retired, lost and disposed hidden), 'out_of_service', 'all' or one lifecycle
+  const [lifecycleFilter, setLifecycleFilter] = useState(() => searchParams.get('lifecycle') ?? '')
   const [tenantFilter, setTenantFilter] = useState(() => searchParams.get('tenant_id') ?? '')
   const [page, setPage] = useState(1)
 
@@ -163,7 +172,8 @@ export default function InventoryPage() {
     if (readScope(searchParams) === 'any') setShowAllTab(true)
     setSearch(searchParams.get('q') ?? '')
     setDeviceTypeFilter(searchParams.get('device_type') ?? '')
-    setSourceFilter(searchParams.get('source') ?? '')
+    setSourceFilter(readSeenBy(searchParams))
+    setLifecycleFilter(searchParams.get('lifecycle') ?? '')
     setTenantFilter(searchParams.get('tenant_id') ?? '')
     setPage(1)
   }, [searchParams])
@@ -218,7 +228,8 @@ export default function InventoryPage() {
       if (scope !== 'any') params.in_my_assets = SCOPES[scope].inMyAssets
       if (search) params.search = search
       if (deviceTypeFilter) params.device_type = deviceTypeFilter
-      if (sourceFilter) params.source = sourceFilter
+      if (sourceFilter) params.seen_by = sourceFilter
+      if (lifecycleFilter) params.lifecycle = lifecycleFilter
       if (tenantFilter) params.tenant_id = tenantFilter
       if (sourceCheck) params.source_check = sourceCheck
       Object.assign(params, linkFilter?.params)
@@ -231,7 +242,7 @@ export default function InventoryPage() {
     } finally {
       setLoading(false)
     }
-  }, [page, scope, search, deviceTypeFilter, sourceFilter, tenantFilter, linkFilter, sourceCheck])
+  }, [page, scope, search, deviceTypeFilter, sourceFilter, lifecycleFilter, tenantFilter, linkFilter, sourceCheck])
 
   // Unfiltered totals for the scope tabs (limit=1: only the count is used).
   const loadScopeCounts = useCallback(async () => {
@@ -330,7 +341,7 @@ export default function InventoryPage() {
   }
 
   const clearFilters = () => {
-    setSearch(''); setDeviceTypeFilter(''); setSourceFilter(''); setPage(1)
+    setSearch(''); setDeviceTypeFilter(''); setSourceFilter(''); setLifecycleFilter(''); setPage(1)
     if (linkFilter || sourceCheck) clearLinkFilter()      // both live in the URL; the tab is kept
   }
 
@@ -348,12 +359,13 @@ export default function InventoryPage() {
 
   const activeFilterBits = []
   if (deviceTypeFilter) activeFilterBits.push(`type ${DEVICE_TYPE_META[deviceTypeFilter]?.label ?? deviceTypeFilter}`)
-  if (sourceFilter) activeFilterBits.push(`source ${SOURCE_META[sourceFilter]?.label ?? sourceFilter}`)
+  if (sourceFilter) activeFilterBits.push(`seen by ${SEEN_BY_META[sourceFilter]?.label ?? sourceFilter}`)
+  if (lifecycleFilter) activeFilterBits.push(LIFECYCLE_META[lifecycleFilter]?.label ?? (lifecycleFilter === 'all' ? 'any status' : 'retired, lost or disposed'))
   const filterSummary = activeFilterBits.join(', ')
-  const hasFilters = !!(search || deviceTypeFilter || sourceFilter || sourceCheck)
+  const hasFilters = !!(search || deviceTypeFilter || sourceFilter || lifecycleFilter || sourceCheck)
 
-  const subtitle = scope === 'mine' ? 'Assets you manage and track'
-    : scope === 'discovered' ? 'Found by scans and not yet adopted. Review them and adopt the ones you manage.'
+  const subtitle = scope === 'mine' ? 'Assets you manage and track: computers with the agent, what you added, and devices you approved'
+    : scope === 'discovered' ? 'Found by scans and listening, not yet added to My Assets. Add the ones that are yours.'
       : scope === 'listed' ? 'Listed by your connected tools, not seen by UMEagleEye'
         : 'Linked results from both My Assets and Discovered'
   const tabs = [
@@ -431,19 +443,21 @@ export default function InventoryPage() {
       {/* One filter bar, as on the Threat Intelligence pages: search, type chips, the source, the checks
           against connected tools (chips, only once a tool is connected), Clear and the total */}
       <FilterBar>
-        <SearchBox value={search} onChange={(v) => { setSearch(v); setPage(1) }} placeholder="Hostname, vendor, IP or MAC" label="Search assets" />
+        <SearchBox value={search} onChange={(v) => { setSearch(v); setPage(1) }} placeholder="Name, IP, MAC, serial, asset tag, owner or location" label="Search assets" />
         <FilterChip pressed={!deviceTypeFilter} onClick={() => changeDeviceType('')}
           count={counts ? Object.values(counts.types).reduce((n, v) => n + v, 0) : null}>All types</FilterChip>
         {Object.entries(DEVICE_TYPE_META).filter(([k]) => (counts?.types?.[k] ?? 0) > 0 || deviceTypeFilter === k).map(([k, m]) => (
           <FilterChip key={k} pressed={deviceTypeFilter === k} onClick={() => changeDeviceType(deviceTypeFilter === k ? '' : k)} count={counts?.types?.[k] ?? 0}>{m.label}</FilterChip>
         ))}
-        <select value={sourceFilter} onChange={(e) => { setSourceFilter(e.target.value); setPage(1) }} className="input-field w-40 py-1.5 text-sm" aria-label="Last seen by">
-          <option value="">All sources</option>
-          <option value="agent">Agent</option>
-          <option value="scan_active">Active scan</option>
-          <option value="scan_passive">Passive scan</option>
-          <option value="scan_network">Network agent</option>
-          <option value="manual">Manual</option>
+        <select value={sourceFilter} onChange={(e) => { setSourceFilter(e.target.value); setPage(1) }} className="input-field w-44 py-1.5 text-sm" aria-label="Seen by">
+          <option value="">Seen by: any source</option>
+          {Object.entries(SEEN_BY_META).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
+        </select>
+        <select value={lifecycleFilter} onChange={(e) => { setLifecycleFilter(e.target.value); setPage(1) }} className="input-field w-44 py-1.5 text-sm" aria-label="Status">
+          <option value="">In service</option>
+          {Object.entries(LIFECYCLE_META).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
+          <option value="out_of_service">Retired, lost or disposed</option>
+          <option value="all">Any status</option>
         </select>
         {hasTools && counts?.checks && (
           <>
@@ -480,7 +494,7 @@ export default function InventoryPage() {
                 <th>Owner</th>
                 <th>Vendor</th>
                 <th className="criticality-col">Criticality</th>
-                <th>Source</th>
+                <th>Seen by</th>
                 <th>First / Last seen</th>
                 {showActions && <th className="actions-col">Actions</th>}
               </tr>
@@ -488,10 +502,12 @@ export default function InventoryPage() {
             <tbody>
               {assets.map((a) => {
                 const deviceMeta = DEVICE_TYPE_META[a.deviceType] ?? DEVICE_TYPE_META.unknown
-                const srcMeta = SOURCE_META[a.source] ?? SOURCE_META.scan_passive
+                // our sensors here; connected tools have their own chips below (with their status)
+                const seen = (a.seenBy ?? []).filter((s) => s.kind !== 'integration')
                 const matches = a.inMyAssets ? [] : myAssetMatches(a.assetId)
                 const first = formatSeen(a.createdAt)
-                const last = formatSeen(a.lastScanned, { nullText: 'Never scanned' })
+                const last = formatSeen(a.lastSeen, { nullText: 'Not seen yet' })
+                const lifecycle = LIFECYCLE_META[a.lifecycle]
                 const stop = (fn) => (e) => { e.stopPropagation(); fn() }
                 return (
                   <Fragment key={a.assetId}>
@@ -512,6 +528,9 @@ export default function InventoryPage() {
                         </Link>
                         <div className="font-mono text-xs text-accent-cyan">{a.ipAddress}</div>
                         <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                          {lifecycle && a.lifecycle !== 'in_use' && (
+                            <span className={`text-[11px] px-1.5 py-0.5 rounded border ${lifecycle.inService ? 'bg-dark-600/40 text-dark-300 border-dark-500/30' : 'bg-red-500/10 text-red-300 border-red-500/30'}`}>{lifecycle.label}</span>
+                          )}
                           {a.isInternetFacing && (
                             <span className="text-[11px] px-1.5 py-0.5 rounded border bg-yellow-500/10 text-yellow-400 border-yellow-500/30">Internet-facing</span>
                           )}
@@ -531,7 +550,10 @@ export default function InventoryPage() {
                           <AddressCellInfo asset={a} searchTerm={search} expanded={expandedId === a.assetId} onToggle={() => setExpandedId((cur) => (cur === a.assetId ? null : a.assetId))} />
                         </div>
                       </td>
-                      <td className="text-sm text-dark-200 max-w-[160px] break-words">{a.owner || <span className="text-dark-500">—</span>}</td>
+                      <td className="text-sm text-dark-200 max-w-[160px] break-words">
+                        {a.owner || <span className="text-dark-500">—</span>}
+                        {(a.department || a.location) && <div className="text-[11px] text-dark-400">{[a.department, a.location].filter(Boolean).join(' · ')}</div>}
+                      </td>
                       <td className="text-dark-300 text-sm max-w-[180px] break-words">
                         {a.hardwareVendor
                           ? a.hardwareVendor
@@ -544,7 +566,15 @@ export default function InventoryPage() {
                         <CriticalityBadge score={a.criticalityScore} assetId={a.assetId} footer="computed" />
                       </td>
                       <td className="whitespace-nowrap">
-                        <span className={`text-xs px-2 py-0.5 rounded-md border font-medium ${srcMeta.cls}`}>{srcMeta.label}</span>
+                        <div className="flex flex-wrap gap-1">
+                          {seen.length ? seen.map((s) => {
+                            const m = SEEN_BY_META[s.kind] ?? { label: s.kind, cls: SEEN_BY_META.manual.cls }
+                            return (
+                              <span key={`${s.kind}|${s.ref}`} title={`${m.label}${s.name ? ` (${s.name})` : ''}: last ${formatSeen(s.lastSeen).text}`}
+                                className={`text-[11px] px-1.5 py-0.5 rounded border font-medium ${m.cls}`}>{m.label}</span>
+                            )
+                          }) : <span className="text-dark-500 text-xs">—</span>}
+                        </div>
                         {/* Connected tools listing it too; amber when one says retired or lost */}
                         {(a.sources ?? []).length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-1">

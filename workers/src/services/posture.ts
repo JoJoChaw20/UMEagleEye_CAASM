@@ -2,6 +2,7 @@ import type { DB } from '../db/client'
 import { assets, events, advisories, postureMetrics } from '../db/schema'
 import { eq, and, inArray, sql } from 'drizzle-orm'
 import { isOpenEvent, postureScore } from '../lib/eventStatus'
+import { inService } from '../lib/assetLifecycle'
 
 interface PostureResult {
   overallScore: number
@@ -18,7 +19,7 @@ export async function computePosture(db: DB, tenantId?: string): Promise<Posture
     .select({ assetId: assets.assetId, ipAddress: assets.ipAddress, hostname: assets.hostname,
                criticalityScore: assets.criticalityScore, tenantId: assets.tenantId })
     .from(assets)
-    .where(assetFilter)
+    .where(and(assetFilter, inService()))   // retired, lost and disposed assets do not count
 
   const totalAssets = allAssets.length
   const criticalAssets = allAssets.filter(a => (a.criticalityScore ?? 0) >= 8)

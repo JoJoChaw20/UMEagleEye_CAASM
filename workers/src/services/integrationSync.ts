@@ -16,6 +16,7 @@ import { fetchAzure, type AzureSettings } from '../lib/integrations/azure'
 import { fetchSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
 import { syncRetiredAlerts, type RetiredAlertCounts } from './sourceChecks'
+import { recordSources } from './assetSources'
 
 export const REMOVED_KEEP_DAYS = 30
 const LOCK_SECONDS = 300
@@ -133,6 +134,12 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string): 
     const purged = await db.delete(sourceRecords)
       .where(and(eq(sourceRecords.integrationId, integrationId), isNotNull(sourceRecords.removedAt), lt(sourceRecords.removedAt, cutoff)))
       .returning({ id: sourceRecords.recordId })
+
+    // "Seen by": the tool lists these assets (a listing, not a sighting: Last seen does not move)
+    const listed = [...new Set([...records.keys()].map((ext) => matchRecord(records.get(ext)!, index)?.assetId).filter((id): id is string => !!id))]
+    for (let i = 0; i < listed.length; i += 500) {
+      await recordSources(db, listed.slice(i, i + 500).map((assetId) => ({ assetId, tenantId: row.tenantId, kind: 'integration', ref: integrationId, at: now })))
+    }
 
     const counts = { records: records.size, matched, added: inserts.length, changed, removed: goneIds.length }
     await db.update(integrations).set({ lastSyncAt: now, lastSyncOk: true, lastError: null, lastCounts: counts, updatedAt: now })

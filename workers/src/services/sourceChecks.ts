@@ -7,6 +7,7 @@ import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import { assets, events, integrations, sourceRecords } from '../db/schema'
 import { OPEN_STATUSES } from '../lib/eventStatus'
+import { inService } from '../lib/assetLifecycle'
 import {
   COMPUTER_TYPES, NOT_SEEN_DAYS, REGISTER_DEVICE_TYPES, REGISTER_KINDS, RETIRED_STATUSES, SEEN_RECENT_DAYS,
   confirmedPercent, lastSeenOf, planRetiredAlert, type LinkedRecord, type SourceCheck,
@@ -67,13 +68,14 @@ export async function sourceSummary(db: DB, tenantId: string | undefined): Promi
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const recScope = tenantId ? eq(sourceRecords.tenantId, tenantId) : undefined
   const [[a], [l], [i]] = await Promise.all([
+    // Retired, lost and disposed assets leave every count except the check that is about them
     db.select({
-      total: sql<number>`count(*)::int`,
-      confirmed: sql<number>`count(*) filter (where ${sourceCheckSql('confirmed')})::int`,
-      not_seen: sql<number>`count(*) filter (where ${sourceCheckSql('not_seen')})::int`,
-      not_in_register: sql<number>`count(*) filter (where ${sourceCheckSql('not_in_register')})::int`,
+      total: sql<number>`count(*) filter (where ${inService()})::int`,
+      confirmed: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('confirmed')})::int`,
+      not_seen: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('not_seen')})::int`,
+      not_in_register: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('not_in_register')})::int`,
       retired_active: sql<number>`count(*) filter (where ${sourceCheckSql('retired_active')})::int`,
-      no_agent: sql<number>`count(*) filter (where ${sourceCheckSql('no_agent')})::int`,
+      no_agent: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('no_agent')})::int`,
     }).from(assets).where(scope),
     db.select({
       total: sql<number>`count(*)::int`,

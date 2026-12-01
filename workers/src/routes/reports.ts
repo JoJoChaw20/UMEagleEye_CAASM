@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { eq, and, gte, sql, or, desc } from 'drizzle-orm'
+import { inService } from '../lib/assetLifecycle'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
@@ -251,7 +252,7 @@ app.post('/snapshot', authMiddleware, requireAction('report.snapshot'), async (c
     const assetRows = await db
       .select({ assetId: assets.assetId, criticalityScore: assets.criticalityScore })
       .from(assets)
-      .where(tenantCondition)
+      .where(and(tenantCondition, inService()))   // retired, lost and disposed assets do not count
 
     const total_assets = assetRows.length
     const total_critical_assets = assetRows.filter((a) => (a.criticalityScore ?? 0) >= 8).length

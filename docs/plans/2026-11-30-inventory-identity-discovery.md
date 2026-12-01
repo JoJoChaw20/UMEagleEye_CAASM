@@ -606,7 +606,10 @@ fallback runs for at most 10 hosts after a database clash.)
   scan; reset phone); duplicates and resolver must agree on every row.
 - Measure on staging: assets created, groups flagged, before vs after (for the report).
 
-**Step 3a: Inventory fields and sources** (migration, backfill)
+**Step 3a: Inventory fields and sources** (migration 0053, backfill; built 1 Dec on staging. Not in it: the agent's
+hostname stays fill-only for now, since moving a name would raise a hostname drift alert, so it is left for step 6
+with drift; the spreadsheet's trust order comes with D2 in step 4; the owner-to-user link with the registers in
+step 4. Retired assets' open alerts close when they are retired, so alert counts need no lifecycle filter.)
 - New columns: serial, manufacturer, model, asset tag, location, department, tags, lifecycle, owner user link.
 - `asset_sources` (who saw each asset, first and last seen) and `field_origin` (where each key field came from),
   written by every path through one trust order (`lib/fieldTrust.ts`).

@@ -11,7 +11,7 @@ import BlastRadiusModal from '../components/common/BlastRadiusModal'
 import DuplicatesPanel from '../components/common/DuplicatesPanel'
 import { EditAssetModal } from '../components/assets/AssetModals'
 import AdoptMatchModal from '../components/assets/AdoptMatchModal'
-import { DEVICE_TYPE_META, SOURCE_META, assetName, buildMatchIndex } from '../components/assets/assetMeta'
+import { DEVICE_TYPE_META, LIFECYCLE_META, ORIGIN_LABEL, SEEN_BY_META, assetName, buildMatchIndex } from '../components/assets/assetMeta'
 import { Section, Field, Empty, fmtDateTime } from '../components/assets/DetailParts'
 import {
   AgentOsFields, HardwareSection, InterfacesSection, ListeningSection, PatchesSection, SecuritySection, SoftwareSection, isPhone,
@@ -64,6 +64,32 @@ const OS_FIELDS = [
   ['snmp_sysobjectid', 'SNMP object ID'],
   ['snmp_interfaces', 'SNMP interfaces', (v) => (Array.isArray(v) ? `${v.length} interface${v.length === 1 ? '' : 's'}` : String(v))],
 ]
+
+// Where a field's value came from (assets.field_origin): "from the agent", "set by hand"
+function Origin({ asset, field }) {
+  const o = asset.fieldOrigin?.[field]
+  if (!o?.from) return null
+  return <span className="block text-[11px] text-dark-400">{ORIGIN_LABEL[o.from] ?? o.from}</span>
+}
+
+// "Seen by": each source with its last time; our sensors first, then what the organisation told us
+function SeenByList({ seenBy }) {
+  if (!seenBy?.length) return null
+  return (
+    <span className="flex flex-col gap-0.5">
+      {seenBy.map((s) => {
+        const m = SEEN_BY_META[s.kind] ?? { label: s.kind }
+        return (
+          <span key={`${s.kind}|${s.ref}`} className="text-xs">
+            <span className="text-dark-100">{m.label}</span>
+            {s.name && <span className="text-dark-400"> · {s.name}</span>}
+            <span className="text-dark-500"> · {m.sensor ? 'last seen' : 'listed'} {fmtDateTime(s.lastSeen)}</span>
+          </span>
+        )
+      })}
+    </span>
+  )
+}
 
 export default function AssetDetailPage() {
   const { assetId } = useParams()
@@ -321,8 +347,9 @@ export default function AssetDetailPage() {
 
   const os = (asset.osInfo ?? {})
   const deviceMeta = DEVICE_TYPE_META[asset.deviceType] ?? DEVICE_TYPE_META.unknown
-  const srcMeta = SOURCE_META[asset.source] ?? SOURCE_META.scan_passive
-  const lastSeen = formatSeen(asset.lastScanned, { nullText: 'Never scanned' })
+  const lifecycle = LIFECYCLE_META[asset.lifecycle]
+  // the one Last seen: the newest sighting by any of our sensors (scans, listening, the agent)
+  const lastSeen = formatSeen(asset.lastSeen, { nullText: 'Not seen yet' })
   const services = Array.isArray(os.services) && os.services.length
     ? os.services
     : (Array.isArray(os.ports) ? os.ports.map((p) => {
@@ -362,7 +389,10 @@ export default function AssetDetailPage() {
                   {asset.inMyAssets ? 'My Assets' : 'Discovered'}
                 </span>
                 <span className="text-xs px-2 py-0.5 rounded-md border font-medium bg-dark-700/40 text-dark-200 border-dark-600/40">{deviceMeta.label}</span>
-                <span className={`text-xs px-2 py-0.5 rounded-md border font-medium ${srcMeta.cls}`}>{srcMeta.label}</span>
+                {lifecycle && asset.lifecycle !== 'in_use' && (
+                  <span className={`text-xs px-2 py-0.5 rounded-md border font-medium ${lifecycle.inService ? 'bg-dark-700/40 text-dark-200 border-dark-600/40' : 'bg-red-500/10 text-red-300 border-red-500/30'}`}
+                    title={lifecycle.inService ? undefined : 'Left out of the counts and scores; an alert says so if it is still seen on the network'}>{lifecycle.label}</span>
+                )}
                 {asset.isInternetFacing && (
                   <span className="text-xs px-2 py-0.5 rounded-md border font-medium bg-yellow-500/10 text-yellow-400 border-yellow-500/30">Internet-facing</span>
                 )}
@@ -495,7 +525,17 @@ export default function AssetDetailPage() {
               <span className="block text-[11px] text-dark-400">{typeSourceText(asset)}</span>
               <TypeSuggestion asset={asset} canConfirm={canEditAsset} onConfirm={handleConfirmType} />
             </Field>
-            <Field label="Owner">{asset.owner}</Field>
+            <Field label="Owner">{asset.owner}<Origin asset={asset} field="owner" /></Field>
+            {/* What the organisation knows; each says where it came from (field_origin) */}
+            {asset.serialNumber && <Field label="Serial number"><span className="font-mono">{asset.serialNumber}</span><Origin asset={asset} field="serial_number" /></Field>}
+            {asset.model && <Field label="Model">{asset.model}<Origin asset={asset} field="model" /></Field>}
+            {asset.assetTag && <Field label="Asset tag"><span className="font-mono">{asset.assetTag}</span><Origin asset={asset} field="asset_tag" /></Field>}
+            {asset.department && <Field label="Department">{asset.department}<Origin asset={asset} field="department" /></Field>}
+            {asset.location && <Field label="Location">{asset.location}<Origin asset={asset} field="location" /></Field>}
+            {(asset.tags ?? []).length > 0 && <Field label="Tags">
+              <span className="flex flex-wrap gap-1">{asset.tags.map((t) => <span key={t} className="text-[11px] px-1.5 py-0.5 rounded border bg-dark-700/40 text-dark-200 border-dark-600/40">{t}</span>)}</span>
+            </Field>}
+            <Field label="Status">{lifecycle?.label ?? asset.lifecycle}<Origin asset={asset} field="lifecycle" /></Field>
             {!phoneHides(asset.hostKey) && <Field label="Host key">{asset.hostKey}</Field>}
             <Field label="Internet-facing">
               {asset.isInternetFacing ? 'Yes' : 'No'}
@@ -504,7 +544,8 @@ export default function AssetDetailPage() {
             <PersonalDataField key={asset.assetId} asset={asset} canEdit={canEditAsset} onSaved={() => setNotice('Personal data marking saved.')} />
             <UsbStorageField asset={asset} />
             <Field label="First seen">{fmtDateTime(asset.createdAt)}</Field>
-            <Field label="Last scanned">{asset.lastScanned ? fmtDateTime(asset.lastScanned) : 'Never'}</Field>
+            <Field label="Last seen">{asset.lastSeen ? fmtDateTime(asset.lastSeen) : 'Not seen yet'}</Field>
+            <Field label="Seen by"><SeenByList seenBy={asset.seenBy} /></Field>
           </dl>
           {os.ai_description && (
             <p className="mt-3 text-xs text-dark-300"><span className="text-eagle-400/80 font-medium mr-1">AI:</span>{os.ai_description}</p>

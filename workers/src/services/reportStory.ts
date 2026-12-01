@@ -23,6 +23,7 @@ import { isPackageAlert } from '../lib/packageAlerts'
 import { ACTIVE_ADVISORY_STATUSES, advisoryInTenant } from '../lib/advisoryScope'
 import { shortDate, type Lang } from '../lib/language'
 import { storyText, type StoryText } from '../lib/storyText'
+import { inService } from '../lib/assetLifecycle'
 
 const STALE_DAYS = 14
 
@@ -166,7 +167,7 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
       with_agent: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = assets.asset_id))::int`,
       not_seen_recently: sql<number>`count(*) FILTER (WHERE GREATEST(${assets.lastScanned}, ${assets.inventoryCollectedAt}) < ${staleCut} OR (${assets.lastScanned} IS NULL AND ${assets.inventoryCollectedAt} IS NULL))::int`,
       no_owner: sql<number>`count(*) FILTER (WHERE NULLIF(trim(${assets.owner}), '') IS NULL)::int`,
-    }).from(assets).where(af),
+    }).from(assets).where(and(af, inService())),   // retired, lost and disposed assets do not count
     // remediation progress
     db.select({ status: advisories.status, n: sql<number>`count(*)::int` }).from(advisories)
       .where(advTenant).groupBy(advisories.status),

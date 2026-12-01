@@ -5,7 +5,8 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
+import { inService } from '../lib/assetLifecycle'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
@@ -43,7 +44,7 @@ router.get('/pdpa/systems', requireAction('asset.view'), async (c) => {
     asset_id: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, device_type: assets.deviceType,
     vendor: assets.hardwareVendor, ports: sql<unknown>`${assets.osInfo}->'ports'`, personal_data: assets.personalData,
     personal_data_at: assets.personalDataAt,
-  }).from(assets).where(tenantId ? eq(assets.tenantId, tenantId) : undefined).limit(5000)
+  }).from(assets).where(and(tenantId ? eq(assets.tenantId, tenantId) : undefined, inService())).limit(5000)
   const withReasons = rows.map(({ ports, ...r }) => ({
     ...r, reasons: personalDataReasons({ hostname: r.hostname, deviceType: r.device_type, vendor: r.vendor, ports: portsOf(ports) }),
   }))

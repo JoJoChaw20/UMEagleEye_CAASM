@@ -41,6 +41,15 @@ export interface MergeAsset {
   securityBaselineAt?: string | Date | null
   /** Formula that produced criticalityScore. */
   criticalityModel?: number
+  /** What the organisation knows (migration 0053): kept when the survivor has none. */
+  serialNumber?: string | null
+  model?: string | null
+  assetTag?: string | null
+  location?: string | null
+  department?: string | null
+  tags?: string[] | null
+  lifecycle?: string | null
+  fieldOrigin?: Record<string, unknown> | null
 }
 export interface MergeAddress {
   addressId: string
@@ -85,6 +94,8 @@ export type MergeOp =
   | { k: 'moveIdentifiers'; loserIds: string[]; survivorId: string }
   // An agent bound to a loser now reports into the survivor.
   | { k: 'moveAgentBinding'; loserIds: string[]; survivorId: string }
+  // "Seen by" rows: the survivor keeps every source, with the earliest first and latest last sighting
+  | { k: 'moveSources'; loserIds: string[]; survivorId: string }
   | { k: 'deleteRelationships'; ids: string[] }
   | { k: 'updateRelationship'; id: string; sourceAssetId: string; targetAssetId: string }
   | { k: 'deleteTopologyNodes'; ids: string[] }
@@ -188,6 +199,30 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     macAddress: latest.macAddress,          // "latest seen"
     updatedAt: now,
   }
+  // What the organisation knows: the survivor's, else the first copy that has it; tags
+  // together; the survivor's lifecycle; each field's origin follows the value kept.
+  if (all.some(a => a.fieldOrigin !== undefined || a.serialNumber !== undefined)) {
+    const origin: Record<string, unknown> = {}
+    for (const col of ['serialNumber', 'model', 'assetTag', 'location', 'department'] as const) {
+      const v = firstNonEmpty(col)
+      mergedFields[col] = v ?? null
+      const from = [survivor, ...all].find(a => nonEmpty(a[col]) && a[col] === v)
+      const key = ({ serialNumber: 'serial_number', assetTag: 'asset_tag' } as Record<string, string>)[col] ?? col
+      const o = (from?.fieldOrigin as Record<string, unknown> | null | undefined)?.[key]
+      if (o) origin[key] = o
+    }
+    for (const key of ['hostname', 'owner'] as const) {
+      const from = [survivor, ...all].find(a => nonEmpty(a[key]) && a[key] === mergedFields[key])
+      const o = (from?.fieldOrigin as Record<string, unknown> | null | undefined)?.[key]
+      if (o) origin[key] = o
+    }
+    mergedFields.tags = [...new Set(all.flatMap(a => a.tags ?? []))]
+    mergedFields.lifecycle = survivor.lifecycle ?? 'in_use'
+    const so = survivor.fieldOrigin as Record<string, unknown> | null | undefined
+    if (so?.['lifecycle']) origin['lifecycle'] = so['lifecycle']
+    if ((mergedFields.tags as string[]).length) origin['tags'] = all.map(a => (a.fieldOrigin as Record<string, unknown> | null | undefined)?.['tags']).find(Boolean)
+    mergedFields.fieldOrigin = Object.fromEntries(Object.entries(origin).filter(([, v]) => v != null))
+  }
   // The baseline describes the merged device, so its identity fields take the merged
   // values: a survivor whose baseline held another copy's (private) MAC raised a false
   // "MAC address changed" alert at the next drift audit.
@@ -248,6 +283,7 @@ export function planMerge(survivor: MergeAsset, losers: MergeAsset[], related: M
     const keepAssetId = newestInventory?.assetId ?? survivorId
     ops.push({ k: 'keepSoftware', keepAssetId, dropAssetIds: all.map(a => a.assetId).filter(id => id !== keepAssetId), survivorId })
     ops.push({ k: 'moveIdentifiers', loserIds, survivorId })
+    ops.push({ k: 'moveSources', loserIds, survivorId })
     ops.push({ k: 'moveAgentBinding', loserIds, survivorId })
   }
 

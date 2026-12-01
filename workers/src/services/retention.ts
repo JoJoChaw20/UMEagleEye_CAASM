@@ -11,6 +11,7 @@ const RETIRED = sql.join(RETIRED_SOURCES.map((s) => sql`${s}`), sql`, `)
 const CTI_MAX_AGE_DAYS = 90
 const EVENT_MAX_AGE_DAYS = 365
 const SCAN_MAX_AGE_DAYS = 180     // Discovery records and finished jobs (scan_results)
+const HISTORY_MAX_AGE_DAYS = 365  // ended addresses and identifiers not reported again (asset history)
 const BATCH_SIZE = 5000
 const MAX_BATCHES = 6   // per table, per run
 
@@ -88,6 +89,38 @@ async function purgeOldScans(db: DB): Promise<number> {
   return res.rows.length
 }
 
+/** Delete an asset's address history rows that ended more than HISTORY_MAX_AGE_DAYS ago. Current
+ *  addresses are never touched; the history only explains where a device was. */
+async function purgeOldAddresses(db: DB): Promise<number> {
+  const res = await db.execute(sql`
+    DELETE FROM asset_addresses
+    WHERE address_id IN (
+      SELECT address_id FROM asset_addresses
+      WHERE ended_at IS NOT NULL AND ended_at < now() - make_interval(days => ${HISTORY_MAX_AGE_DAYS})
+      LIMIT ${BATCH_SIZE}
+    )
+    RETURNING 1
+  `)
+  return res.rows.length
+}
+
+/** Delete machine identifiers (an old MAC, a previous OS installation) no agent has reported for
+ *  HISTORY_MAX_AGE_DAYS. An asset keeps at least its newest identifier of each kind, so an agent that
+ *  stopped reporting can still be recognised when it comes back. */
+async function purgeOldIdentifiers(db: DB): Promise<number> {
+  const res = await db.execute(sql`
+    DELETE FROM asset_identifiers
+    WHERE identifier_id IN (
+      SELECT i.identifier_id FROM asset_identifiers i
+      WHERE i.last_seen < now() - make_interval(days => ${HISTORY_MAX_AGE_DAYS})
+        AND EXISTS (SELECT 1 FROM asset_identifiers n WHERE n.asset_id = i.asset_id AND n.kind = i.kind AND n.last_seen > i.last_seen)
+      LIMIT ${BATCH_SIZE}
+    )
+    RETURNING 1
+  `)
+  return res.rows.length
+}
+
 /** Run a batched purge until a batch comes back short or MAX_BATCHES is reached. */
 export async function drain(purge: (db: DB) => Promise<number>, db: DB): Promise<number> {
   let total = 0
@@ -99,11 +132,13 @@ export async function drain(purge: (db: DB) => Promise<number>, db: DB): Promise
   return total
 }
 
-export async function purgeOldData(db: DB): Promise<{ cti: number; events: number; scans: number; findings: number; publicAddresses: number }> {
+export async function purgeOldData(db: DB): Promise<{ cti: number; events: number; scans: number; findings: number; publicAddresses: number; addresses: number; identifiers: number }> {
   const cti = await drain(purgeStaleCti, db)
   const events = await drain(purgeClosedEvents, db)
   const scans = await drain(purgeOldScans, db)
   const findings = await drain(purgeFixedFindings, db)
   const publicAddresses = await pruneUnusedPublicAddresses(db)
-  return { cti, events, scans, findings, publicAddresses }
+  const addresses = await drain(purgeOldAddresses, db)
+  const identifiers = await drain(purgeOldIdentifiers, db)
+  return { cti, events, scans, findings, publicAddresses, addresses, identifiers }
 }

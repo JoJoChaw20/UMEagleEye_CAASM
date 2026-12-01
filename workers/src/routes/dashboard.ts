@@ -23,6 +23,7 @@ import { agentLiveness } from '../lib/agentLiveness'
 import { fixTimeSummary } from '../services/fixTime'
 import { baselineSummary } from '../services/securityBaseline'
 import { LIST_DAYS } from '../services/publicAddresses'
+import { inService } from '../lib/assetLifecycle'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -77,7 +78,8 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
           // the table named: in a one-table select drizzle writes bare "tenant_id", which here would mean t's own
           baselineTarget: sql<number | null>`(SELECT t.security_baseline_target FROM tenants t WHERE t.tenant_id = "assets"."tenant_id")`,
         })
-        .from(assets).where(assetScope),
+        // retired, lost and disposed assets leave the counts (lib/assetLifecycle.ts)
+        .from(assets).where(and(assetScope, inService())),
       db.selectDistinct({ assetId: sboms.assetId })
         .from(sboms).innerJoin(assets, eq(sboms.assetId, assets.assetId)).where(assetScope),
       db.select({ assetId: events.assetId, severity: events.severity, count: sql<number>`count(*)::int` })

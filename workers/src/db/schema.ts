@@ -67,6 +67,9 @@ export const agentStatusEnum = pgEnum('agent_status', ['online', 'offline', 'deg
 // 'agent' = created from an EagleEye agent's endpoint inventory of its own machine.
 // 'scan_network' = seen by a network agent in the routers' and switches' tables (SNMP).
 export const assetSourceEnum = pgEnum('asset_source', ['manual', 'scan_active', 'scan_passive', 'agent', 'scan_network'])
+// Where an asset is in its life. Retired, lost and disposed assets leave the scores and counts
+// (lib/assetLifecycle.ts); if one is still seen on the network it raises "Retired but active".
+export const assetLifecycleEnum = pgEnum('asset_lifecycle', ['in_use', 'in_stock', 'in_repair', 'retired', 'lost', 'disposed'])
 export const topologyNodeTypeEnum = pgEnum('topology_node_type', [
   'gateway', 'router', 'switch', 'access_point', 'host'
 ])
@@ -267,6 +270,20 @@ export const assets = pgTable('assets', {
   // PDPA: whether it holds personal data, and when a person said so (never set by a scan)
   personalData: personalDataEnum('personal_data'),
   personalDataAt: timestamp('personal_data_at', { withTimezone: true }),
+  // What the organisation knows about the asset (its agent, its register, a spreadsheet or a person).
+  // Which source set each of these, and the other multi-source fields, is in field_origin.
+  serialNumber: varchar('serial_number', { length: 64 }),
+  model: varchar('model', { length: 128 }),
+  assetTag: varchar('asset_tag', { length: 64 }),
+  location: varchar('location', { length: 128 }),
+  department: varchar('department', { length: 128 }),
+  tags: text('tags').array().notNull().default(sql`'{}'::text[]`),
+  lifecycle: assetLifecycleEnum('lifecycle').notNull().default('in_use'),
+  lifecycleAt: timestamp('lifecycle_at', { withTimezone: true }),
+  // { <field>: { from: <source kind>, at: ISO time } } for the fields several sources can set
+  // (lib/fieldTrust.ts): hostname, serial_number, model, owner, location, department, asset_tag,
+  // lifecycle, tags. A field set by a person ('manual') is never overwritten by a sensor.
+  fieldOrigin: jsonb('field_origin').notNull().default({}),
   baselineState: jsonb('baseline_state'),
   isInternetFacing: boolean('is_internet_facing').notNull().default(false),
   // Analyst-confirmed exposure. NULL = not confirmed, so scans keep inferring it.
@@ -306,6 +323,24 @@ export const assets = pgTable('assets', {
   index('idx_assets_host_key').on(t.tenantId, t.hostKey),
   // Partial index for My Assets list/graph filters (eq in_my_assets = true).
   index('idx_assets_in_my_assets').on(t.tenantId).where(sql`in_my_assets`),
+])
+
+// ─── Asset sources ("Seen by") ──────────────────────────────────
+// Every source that has reported an asset, with first and last time: our sensors (agent,
+// active_scan, passive, network_agent) and what the organisation told us (integration,
+// spreadsheet, manual). source_ref = the agent, connection or upload it came through ('' when
+// none). last_seen moves at most once an hour per row (services/assetSources.ts), so the table
+// costs almost no writes. Replaces the single, overwritten assets.source for display.
+export const assetSources = pgTable('asset_sources', {
+  assetId: uuid('asset_id').notNull().references(() => assets.assetId, { onDelete: 'cascade' }),
+  tenantId: uuid('tenant_id').references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  sourceKind: varchar('source_kind', { length: 16 }).notNull(),
+  sourceRef: varchar('source_ref', { length: 64 }).notNull().default(''),
+  firstSeen: timestamp('first_seen', { withTimezone: true }).notNull().default(now()),
+  lastSeen: timestamp('last_seen', { withTimezone: true }).notNull().default(now()),
+}, (t) => [
+  primaryKey({ columns: [t.assetId, t.sourceKind, t.sourceRef] }),
+  index('idx_asset_sources_tenant_kind').on(t.tenantId, t.sourceKind),
 ])
 
 // ─── Table 3b: Asset Addresses (device/address split) ───────────

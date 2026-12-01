@@ -75,6 +75,34 @@ export async function closeReviewedNewDevices(db: DB, s: Scope = {}): Promise<nu
   return Number((res.rows[0] as { n?: number } | undefined)?.n ?? 0)
 }
 
+/** Open alerts of assets marked retired, lost or disposed (lib/assetLifecycle.ts): the asset left the
+ *  counts, so its alerts close with it, except "Retired but active", which is about exactly that. An
+ *  alert a scan raises again later (the device is still online) is a real one. */
+export async function closeOutOfServiceAlerts(db: DB, s: Scope = {}): Promise<number> {
+  const res = await db.execute(sql`
+    WITH closed AS (
+      UPDATE events e SET status = 'resolved', resolved_at = now(), updated_at = now(),
+        resolution_note = 'Auto-resolved: the asset was marked ' || a.lifecycle::text
+      FROM assets a
+      WHERE a.asset_id = e.asset_id AND ${scopeSql(s)}
+        AND a.lifecycle IN ('retired', 'lost', 'disposed')
+        AND e.status IN ('open', 'in_progress') AND e.event_type <> 'retired_active'
+      RETURNING e.event_id, a.tenant_id, e.resolution_note
+    ),
+    log AS (
+      INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
+      SELECT NULL, tenant_id, 'alert_auto', event_id::text, jsonb_build_object('status', 'open'),
+             jsonb_build_object('status', 'resolved', 'note', regexp_replace(resolution_note, '^Auto-resolved: ', ''))
+      FROM closed
+      RETURNING 1
+    )
+    SELECT count(*)::int AS n FROM closed
+  `)
+  const n = Number((res.rows[0] as { n?: number } | undefined)?.n ?? 0)
+  if (n > 0) await resolveAdvisoriesOfClosedEvents(db, { tenantId: s.tenantId }).catch(() => {})
+  return n
+}
+
 /** New-device alerts closed unreviewed because the device was not seen (UNSEEN_NOTE) are
  *  reopened when it is seen again and still nobody has dealt with it (not in My Assets,
  *  no owner, no agent): nobody ever looked at it, so its return needs a look. Called by
@@ -106,10 +134,11 @@ export async function reopenReturnedNewDevices(db: DB, assetIds: string[]): Prom
   return Number((res.rows[0] as { n?: number } | undefined)?.n ?? 0)
 }
 
-export async function runAlertHygiene(db: DB, s: Scope = {}): Promise<{ cve: number; newDevices: number; advisories: number }> {
+export async function runAlertHygiene(db: DB, s: Scope = {}): Promise<{ cve: number; newDevices: number; outOfService: number; advisories: number }> {
   const cve = await closeOrphanCveAlerts(db, s)
   const newDevices = await closeReviewedNewDevices(db, s)
+  const outOfService = await closeOutOfServiceAlerts(db, s)
   // Also catches every other path that closes alerts in SQL (retention, drift, SBOM).
   const advisories = s.assetIds ? 0 : await resolveAdvisoriesOfClosedEvents(db, { tenantId: s.tenantId })
-  return { cve, newDevices, advisories }
+  return { cve, newDevices, outOfService, advisories }
 }

@@ -19,11 +19,14 @@ import { evaluateFramework } from '../lib/frameworks/measures'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import { PDPA } from '../lib/frameworks/pdpa'
 import { frameworkMeasures } from './frameworkMeasures'
+import { inService } from '../lib/assetLifecycle'
 import type { Lang } from '../lib/language'
 
 /** kv: KV_CACHE, for the RMiT section's sources line and last Monthly report (null: shown as unknown). */
 export async function buildReportData(db: DB, tenantId: string | undefined, reportType: string, kv: KVNamespace | null = null, lang: Lang = 'en') {
   const af   = tenantId ? eq(assets.tenantId, tenantId) : undefined
+  // the asset counts: retired, lost and disposed assets leave them (lib/assetLifecycle.ts)
+  const inUse = and(af, inService())
   const pmf  = tenantId ? eq(postureMetrics.tenantId, tenantId) : isNull(postureMetrics.tenantId)   // platform-wide: the platform snapshots only
   const sf   = tenantId ? eq(scanResults.tenantId, tenantId) : undefined
   const now  = new Date()
@@ -46,11 +49,11 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
     db.select().from(postureMetrics).where(pmf).orderBy(desc(postureMetrics.timestamp)).limit(1),
     db.select().from(postureMetrics).where(pmf).orderBy(desc(postureMetrics.timestamp)).limit(2),
     // Asset counts
-    db.select({ count: sql<number>`count(*)::int` }).from(assets).where(af),
+    db.select({ count: sql<number>`count(*)::int` }).from(assets).where(inUse),
     db.select({ deviceType: assets.deviceType, count: sql<number>`count(*)::int` })
-      .from(assets).where(af).groupBy(assets.deviceType),
+      .from(assets).where(inUse).groupBy(assets.deviceType),
     db.select({ count: sql<number>`count(*)::int` })
-      .from(assets).where(af ? and(af, eq(assets.isInternetFacing, true)) : eq(assets.isInternetFacing, true)),
+      .from(assets).where(and(inUse, eq(assets.isInternetFacing, true))),
     // Event severity counts (join assets for tenant isolation)
     db.select({ count: sql<number>`count(*)::int` }).from(events)
       .innerJoin(assets, eq(events.assetId, assets.assetId))
@@ -87,7 +90,7 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
     db.select({ hostname: assets.hostname, ipAddress: assets.ipAddress,
       deviceType: assets.deviceType, criticalityScore: assets.criticalityScore,
       isInternetFacing: assets.isInternetFacing, owner: assets.owner })
-      .from(assets).where(af).orderBy(desc(assets.criticalityScore)).limit(10),
+      .from(assets).where(inUse).orderBy(desc(assets.criticalityScore)).limit(10),
     // Top CVE events by risk score (tenant-scoped via asset join)
     db.select({ eventId: events.eventId, details: events.details,
       compositeRiskScore: events.compositeRiskScore, timestamp: events.timestamp })

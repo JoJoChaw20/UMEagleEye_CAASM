@@ -20,6 +20,7 @@ import { breachDeadlines, readDpo } from '../lib/breach'
 import { personalDataReasons, portsOf } from '../lib/personalData'
 import { lastSeenOf, seenWithin } from '../lib/sourceChecks'
 import { removableMediaState } from '../lib/removableMedia'
+import { inService, inServiceValue } from '../lib/assetLifecycle'
 import { ACTIVE_NETWORK_DAYS, ASSESSMENT_DAYS, UNSEEN_DAYS, type Measures } from '../lib/frameworks/measures'
 import { fixTimeSummary } from './fixTime'
 import { baselineSummary, tenantTarget } from './securityBaseline'
@@ -65,7 +66,7 @@ async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefin
         select 1 from jsonb_array_elements(case when jsonb_typeof(${assets.securityBaseline}->'checks') = 'array'
           then ${assets.securityBaseline}->'checks' else '[]'::jsonb end) c
         where c->>'id' like '%.os_supported' and c->>'state' = 'fail'))::int`,
-    }).from(assets).where(inTenant),
+    }).from(assets).where(and(inTenant, inService())),   // retired, lost and disposed assets do not count
     db.select({
       newDevices: sql<number>`count(*) filter (where ${events.eventType} = 'new_device')::int`,
       exploited: sql<number>`count(*) filter (where ${KEV_ALERT})::int`,
@@ -187,6 +188,7 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
       // only the USB storage facts of the agent's inventory, not the whole document
       hasInventory: sql<boolean>`${assets.endpointInventory} is not null`,
       removable: sql<unknown>`${assets.endpointInventory}->'baseline'->'removable_media'`,
+      lifecycle: assets.lifecycle,
     }).from(assets).where(inTenant),
     db.select({
       exploited: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${KEV_ALERT})::int`,
@@ -207,16 +209,19 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
     tenantId ? db.select({ dpo: tenants.dpo }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1) : Promise.resolve([]),
   ])
 
-  const marked = assetRows.filter((a) => a.personalData === 'personal' || a.personalData === 'sensitive')
+  // Retired, lost and disposed assets leave the counts, except the one row that is about them
+  const markedAll = assetRows.filter((a) => a.personalData === 'personal' || a.personalData === 'sensitive')
+  const inUse = assetRows.filter((a) => inServiceValue(a.lifecycle))
+  const marked = markedAll.filter((a) => inServiceValue(a.lifecycle))
   const assessed = marked.filter((a) => a.baselinePercent != null)
   const deadlines = breaches.map((b) => breachDeadlines({ ...b, harmCriteria: Array.isArray(b.harmCriteria) ? b.harmCriteria as string[] : [] }, now))
-  const usb = assetRows.filter((a) => a.hasInventory && (a.deviceType === 'server' || a.deviceType === 'workstation'))
+  const usb = inUse.filter((a) => a.hasInventory && (a.deviceType === 'server' || a.deviceType === 'workstation'))
     .map((a) => removableMediaState({ baseline: { removable_media: a.removable } }).state)
   const usbCount = (s: string) => usb.filter((x) => x === s).length
   return {
     marked: marked.length,
     sensitive: marked.filter((a) => a.personalData === 'sensitive').length,
-    suggested: assetRows.filter((a) => a.personalData == null && personalDataReasons({
+    suggested: inUse.filter((a) => a.personalData == null && personalDataReasons({
       hostname: a.hostname, deviceType: a.deviceType, vendor: a.vendor, ports: portsOf(a.ports),
     }).length > 0).length,
     marked_assessed: assessed.length,
@@ -226,7 +231,7 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
     marked_overdue: alertRow?.overdue ?? 0,
     marked_internet_facing: marked.filter((a) => a.internetFacing).length,
     marked_exposure_alerts: alertRow?.exposure ?? 0,
-    marked_retired_active: marked.filter((a) => a.retiredActive).length,
+    marked_retired_active: markedAll.filter((a) => a.retiredActive).length,
     marked_unseen_30d: marked.filter((a) => !seenWithin(lastSeenOf(a.lastScanned, a.inventoryAt), UNSEEN_DAYS, now)).length,
     compromise_open: alertRow?.compromise ?? 0,
     compromise_on_marked: alertRow?.compromiseMarked ?? 0,

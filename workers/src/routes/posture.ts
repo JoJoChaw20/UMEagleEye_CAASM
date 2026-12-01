@@ -5,6 +5,7 @@ import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { assets, events } from '../db/schema'
 import { isOpenEvent, postureScore } from '../lib/eventStatus'
+import { inService } from '../lib/assetLifecycle'
 import { weeklyView } from '../services/weekly'
 import { compareWeeks, isoWeek } from '../lib/weekly'
 
@@ -30,7 +31,7 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
         criticalityScore: assets.criticalityScore,
       })
       .from(assets)
-      .where(tenantCondition)
+      .where(and(tenantCondition, inService()))   // retired, lost and disposed assets do not count
 
     const total_assets = assetRows.length
     const total_critical_assets = assetRows.filter((a) => (a.criticalityScore ?? 0) >= 8).length
@@ -122,7 +123,7 @@ app.get('/history', authMiddleware, requireAction('dashboard.view'), async (c) =
     const [allAssets, seriousEvents] = await Promise.all([
       db.select({ criticalityScore: assets.criticalityScore, createdAt: assets.createdAt })
         .from(assets)
-        .where(tenantCondition),
+        .where(and(tenantCondition, inService())),
       db.select({ severity: events.severity, firstSeen: events.firstSeen, resolvedAt: events.resolvedAt })
         .from(events)
         .innerJoin(assets, eq(events.assetId, assets.assetId))

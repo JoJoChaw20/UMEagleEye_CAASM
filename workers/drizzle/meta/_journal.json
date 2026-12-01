@@ -372,6 +372,13 @@
       "when": 1796096579212,
       "tag": "0052_agent_assets_in_my_assets",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796099589014,
+      "tag": "0053_inventory_fields",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,7 @@ import { OPEN_STATUSES } from '../lib/eventStatus'
 import { baselineColumns, DEFAULT_TARGET, planBaselineAlert, type StoredBaseline } from '../lib/baseline'
 import { sameJson } from '../lib/rescore'
 import { RMIT_GROUPS, rmitOf, type RmitGroup } from '../lib/rmitMap'
+import { inService } from '../lib/assetLifecycle'
 
 // Security baseline (lib/baseline.ts), aligned with BNM RMiT (lib/rmitMap.ts): the score is stored on each computer from its inventory
 // (routes/agents.ts), and one security_baseline alert is kept per computer under its tenant's target.
@@ -90,7 +91,7 @@ export async function baselineSummary(db: DB, tenantId: string | undefined): Pro
     assetId: assets.assetId, hostname: assets.hostname, stored: assets.securityBaseline, target: tenants.securityBaselineTarget,
   }).from(assets)
     .innerJoin(tenants, eq(tenants.tenantId, assets.tenantId))
-    .where(and(isNotNull(assets.securityBaseline), tenantId ? eq(assets.tenantId, tenantId) : undefined))
+    .where(and(isNotNull(assets.securityBaseline), tenantId ? eq(assets.tenantId, tenantId) : undefined, inService()))
   const pct = (p: number, j: number) => (j ? Math.floor((1000 * p) / j) / 10 : null)
   const scored = rows.map(r => ({ ...r, b: r.stored as StoredBaseline })).filter(r => r.b?.assessed && r.b.percent != null)
   const byOs: BaselineSummary['by_os'] = {}
