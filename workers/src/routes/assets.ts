@@ -26,7 +26,7 @@ import { normalizeMac } from '../lib/mac'
 import { sbomObjectKey } from '../lib/sbomStore'
 import { matchIocs } from '../services/iocMatch'
 import { computeMatches, matchRank, looksMacFragment, type AddrRow, type MatchAsset } from '../lib/addressSearch'
-import { classifyMac, matchAsset, prefetchIdentity, resolveAssetIdentity, type CandidateAddress } from '../lib/identity'
+import { classifyMac, identityMac, manualAddressTarget, manualIpCandidates, matchAsset, prefetchIdentity, resolveAssetIdentity, type CandidateAddress } from '../lib/identity'
 import { findDuplicateGroups, pairKey, type DupAsset, type DupAddress, type DupDismissal, type DupIdentifier } from '../lib/duplicates'
 import { planMerge, type MergeAsset, type MergeOp, type MergeRelated } from '../lib/merge'
 import { buildBaseline, buildManualBaseline, extractPorts, extractOsVersion, mergeBaselineFields, portsKnownFor, type AssetBaseline } from '../services/drift'
@@ -115,20 +115,22 @@ function mergeOpToStmt(db: ReturnType<typeof getDb>, op: Exclude<MergeOp, { k: '
 }
 
 // Record/refresh an asset's current address for the manual write paths (POST,
-// PATCH, CSV import). Updates the most-recently-seen current address in place —
-// so an IP/MAC edit moves it — else inserts a new unscoped (network_key NULL)
-// row. Never clears a stored MAC.
+// PATCH, CSV import), by lib/identity.ts manualAddressTarget: the address it already
+// has at that IP is refreshed; else its typed-in (unscoped) address moves to the IP;
+// else a new unscoped row is inserted. An address a scan or agent recorded on a
+// network is never moved by hand. Never clears a stored MAC.
 async function recordManualAddress(
   db: ReturnType<typeof getDb>,
   p: { assetId: string; tenantId: string | null; ip: string; mac: string | null },
 ): Promise<void> {
   const now = new Date()
-  const [current] = await db
-    .select({ addressId: assetAddresses.addressId, macAddress: assetAddresses.macAddress })
+  const rows = await db
+    .select({ addressId: assetAddresses.addressId, networkKey: assetAddresses.networkKey, ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress })
     .from(assetAddresses)
     .where(and(eq(assetAddresses.assetId, p.assetId), isNull(assetAddresses.endedAt)))
     .orderBy(desc(assetAddresses.lastSeen))
-    .limit(1)
+  const target = manualAddressTarget(rows, p.ip)
+  const current = target.addressId ? rows.find(r => r.addressId === target.addressId) : undefined
   if (current) {
     await db.update(assetAddresses).set({
       ipAddress: p.ip, lastSeen: now, macAddress: current.macAddress ?? p.mac ?? null,
@@ -1474,9 +1476,11 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
 
     // Batched identity resolution (prefetch → resolve in memory → db.batch), so a
     // large CSV stays within the Worker subrequest limit instead of ~3 queries per
-    // row. Unscoped (manual): match by MAC (rule 1) then IP (rule 4); idempotent on
-    // re-import. The in-memory working store lets duplicate rows in one CSV dedupe.
-    const csvMacs = [...new Set(parsed.map(r => classifyMac(r.macAddress ?? null).mac).filter((m): m is string => !!m))]
+    // row. Unscoped (manual): the same rules as a manual add (resolveAssetIdentity): MAC (rule 1,
+    // including MACs an agent reported for its machine and ended addresses), then IP (rule 4, also
+    // the one scanned device at that IP); idempotent on re-import. The in-memory working store lets
+    // duplicate rows in one CSV dedupe. A shared virtual MAC (VRRP, VMware host-only) counts as none.
+    const csvMacs = [...new Set(parsed.map(r => identityMac(r.macAddress ?? null).mac).filter((m): m is string => !!m))]
     const csvIps = [...new Set(parsed.map(r => r.ipAddress))]
     const prefetch = await prefetchIdentity(db, targetTenantId, csvMacs, csvIps, [])
     // Whether each prefetched asset already has a baseline (to fill-if-null on adopt).
@@ -1496,11 +1500,19 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
     const perRow: { row: typeof parsed[number]; kind: 'insert' | 'update'; assetId: string; stmts: unknown[] }[] = []
     for (const r of parsed) {
       const now = new Date()
-      const { mac, macClass } = classifyMac(r.macAddress ?? null)
+      const { mac, macClass } = identityMac(r.macAddress ?? null)
       const usableMac = macClass === 'global' || macClass === 'local'
       const macAddresses = (usableMac && mac) ? workAddrs.filter(w => !w.ended && w.macAddress === mac) : []
-      const netIpAddresses = workAddrs.filter(w => !w.ended && w.ipAddress === r.ipAddress && w.networkKey === null)
-      const decision = matchAsset({ macClass, mac, ip: r.ipAddress, hostKey: null, networkKey: null }, { macAddresses, hostKeyAssetIds: [], netIpAddresses })
+      // A typed IP may also match the one device a scan or agent holds it for (lib/identity.ts)
+      const netIpAddresses = manualIpCandidates(workAddrs.filter(w => !w.ended), r.ipAddress, usableMac ? mac : null)
+      const agentMacAssetIds = macClass === 'global' && mac
+        ? [...new Set((prefetch.agentMacs ?? []).filter(a => a.mac === mac).map(a => a.assetId))] : []
+      const pastMacAddresses = macClass === 'global' && mac
+        ? (prefetch.pastMacAddresses ?? []).filter(a => a.macAddress === mac)
+            .map(a => ({ addressId: a.addressId, assetId: a.assetId, networkKey: a.networkKey, ipAddress: a.ipAddress, macAddress: a.macAddress, assetDeviceType: a.deviceType }))
+        : []
+      const decision = matchAsset({ macClass, mac, ip: r.ipAddress, hostKey: null, networkKey: null },
+        { macAddresses, hostKeyAssetIds: [], netIpAddresses, agentMacAssetIds, pastMacAddresses })
       const stmts: unknown[] = []
       if (decision.assetId) {
         stmts.push(db.update(assets).set({
@@ -1514,7 +1526,9 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
           updatedAt: now,
         }).where(eq(assets.assetId, decision.assetId)))
         assetHasBaseline.set(decision.assetId, true)   // another CSV row won't re-seed it
-        const curAddr = workAddrs.find(w => !w.ended && w.assetId === decision.assetId && w.networkKey === null)
+        const mine = workAddrs.filter(w => !w.ended && w.assetId === decision.assetId)
+        const { addressId: targetId } = manualAddressTarget(mine, r.ipAddress)
+        const curAddr = targetId ? mine.find(w => w.addressId === targetId) : undefined
         if (curAddr) {
           const filledMac = curAddr.macAddress ?? r.macAddress ?? null
           stmts.push(db.update(assetAddresses).set({ ipAddress: r.ipAddress, lastSeen: now, macAddress: filledMac }).where(eq(assetAddresses.addressId, curAddr.addressId)))

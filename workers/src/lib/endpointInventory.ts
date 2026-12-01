@@ -6,7 +6,8 @@
  * software list. Tested by scripts/endpoint-inventory-demo.ts.
  */
 import { addressesToEnd, classifyMac, identityMac, sanitizeHostKey } from './identity'
-import { differentHardware, physicalMacs } from './machineIdentity'
+import { physicalMacs } from './machineIdentity'
+import { identityConflict, mayOverride, type IdentityFacts, type Strength } from './identityEvidence'
 
 // ── Payload (validated by the route's zod schema) ────────────────
 export interface InventorySoftware {
@@ -62,6 +63,14 @@ export function inventoryHostKey(inv: InventoryPayload): string | null {
   return sanitizeHostKey(inv.identity.hostname ?? null)
 }
 
+/** The IPv4 addresses a stored inventory listed on the machine's cards (every card, as
+ *  lib/identity.ts prefetchIdentity reads agentIps), for addressesToEnd's ownIps. */
+export function agentIpsOf(storedInventory: unknown): string[] {
+  const nics = (storedInventory as { network?: { interfaces?: unknown } } | null)?.network?.interfaces
+  if (!Array.isArray(nics)) return []
+  return nics.flatMap((nic: { ipv4?: unknown }) => Array.isArray(nic?.ipv4) ? nic.ipv4.filter((v): v is string => typeof v === 'string') : [])
+}
+
 /** IPv4 addresses of the physical NICs, primary first. The primary is left out when it
  *  sits on a virtual adapter: before the Wi-Fi is up, Windows may route through one (the
  *  GNS3 KM-TEST loopback, 28 Oct: 142.19.0.1), and the machine would move to that address. */
@@ -89,6 +98,8 @@ export interface BindingCandidate {
   hardwareUuids?: string[]
   /** OS install ids an agent reported for this asset (MachineGuid, machine-id, phone id hash). */
   osInstallIds?: string[]
+  /** Serial numbers recorded for this asset (its agent, later a connected register). */
+  serials?: string[]
 }
 export interface BindingInput {
   /** Asset the agent was bound to last time, if it still exists in the tenant. */
@@ -97,15 +108,18 @@ export interface BindingInput {
   boundHardwareUuids?: string[]
   /** This machine's hardware UUID (placeholders already dropped), if known. */
   hardwareUuid?: string | null
+  /** This machine's serial number (placeholders already dropped), if known. */
+  serial?: string | null
   /** This machine's OS install id, if known. */
   osInstallId?: string | null
   hardwareUuidMatches?: BindingCandidate[]
+  serialMatches?: BindingCandidate[]
   osInstallIdMatches?: BindingCandidate[]
   macMatches: BindingCandidate[]
   hostKeyMatches: BindingCandidate[]
   ipMatches: BindingCandidate[]
 }
-export type MatchedBy = 'bound' | 'hardware_uuid' | 'os_install_id' | 'mac' | 'hostname' | 'ip'
+export type MatchedBy = 'bound' | 'hardware_uuid' | 'serial' | 'os_install_id' | 'mac' | 'hostname' | 'ip'
 export interface BindingDecision { assetId: string; matchedBy: MatchedBy }
 export interface BindingResult {
   decision: BindingDecision | null
@@ -124,26 +138,29 @@ function best(cands: BindingCandidate[]): BindingCandidate {
 const uniq = (cands: BindingCandidate[]) => [...new Map(cands.map(c => [c.assetId, c])).values()]
 
 /**
- * Which asset is this machine?
+ * Which asset is this machine? The evidence standard of lib/identityEvidence.ts, in order:
  *   1. the asset it was bound to before (stable across DHCP and renames);
  *   2. the same hardware UUID (the strongest evidence; survives OS reinstalls);
- *   3. the same OS install id (MachineGuid / machine-id);
- *   4. a physical NIC's global MAC;
- *   5. the same specific hostname, only when exactly one asset has it;
- *   6. the same IP, only when exactly one asset has it AND that asset has no MAC on
+ *   3. the same serial number (what a register lists; survives a new mainboard on a laptop);
+ *   4. the same OS install id (MachineGuid / machine-id / phone id);
+ *   5. a physical NIC's global MAC (medium);
+ *   6. the same specific hostname, only when exactly one asset has it (weak);
+ *   7. the same IP, only when exactly one asset has it AND that asset has no MAC on
  *      record (otherwise a MAC rule would have matched, so a different MAC = a
- *      different device that reused the IP).
- * Several matches for 2-4 = duplicates: pick the My Assets / most recent one.
+ *      different device that reused the IP) (weak).
+ * Several matches for 2-5 = duplicates: pick the My Assets / most recent one (duplicate
+ * review flags the others, since the same key is SAFE evidence there).
  *
- * VM-clone guard: a candidate whose recorded hardware UUID differs from this
- * machine's is a different machine, whatever else matches (a clone keeps the OS
- * install id, hostname and often the MACs). That includes the bound asset: an agent
- * copied along with its VM must not keep writing into the original's asset.
- * OS-install guard: a hostname or IP match (weak evidence) never wins over a different
- * recorded OS install id. A phone has no MAC or hardware UUID to send, and its default
- * name is "Manufacturer Model", so without this a second phone of the same model (or one
- * reset) would be written into the first phone's asset. MAC matches are not guarded: a
- * reinstalled OS on the same computer keeps its MACs.
+ * Conflicts (identityConflict): a candidate whose recorded keys of one kind all differ from
+ * this machine's is another device, and only stronger evidence may still join them:
+ *  - a different hardware UUID: nothing (a clone keeps the OS install id, hostname and often
+ *    the MACs). That includes the bound asset: an agent copied along with its VM must not keep
+ *    writing into the original's asset.
+ *  - a different serial: only a strong key (a USB dock's MAC moves between laptops).
+ *  - a different OS install id: a MAC still joins (a reinstall keeps the cards), a hostname or
+ *    IP does not. A phone has no MAC or hardware UUID to send, and its default name is
+ *    "Manufacturer Model", so a second phone of the same model would otherwise be written into
+ *    the first phone's asset.
  * decision null = no match: the caller creates a new asset.
  */
 export function chooseBinding(input: BindingInput): BindingDecision | null {
@@ -152,31 +169,37 @@ export function chooseBinding(input: BindingInput): BindingDecision | null {
 
 export function bindMachine(input: BindingInput): BindingResult {
   const hw = input.hardwareUuid ? [input.hardwareUuid] : []
-  const conflicts = new Set<string>()
-  const sameMachine = (cands: BindingCandidate[]) => uniq(cands).filter(c => {
-    if (differentHardware(hw, c.hardwareUuids)) { conflicts.add(c.assetId); return false }
-    return true
+  const self: IdentityFacts = {
+    hardwareUuids: hw, serials: input.serial ? [input.serial] : [], osInstallIds: input.osInstallId ? [input.osInstallId] : [],
+  }
+  const hwConflicts = new Set<string>()
+  const allowed = (cands: BindingCandidate[], strength: Strength) => uniq(cands).filter(c => {
+    const conflict = identityConflict(self, { hardwareUuids: c.hardwareUuids, serials: c.serials, osInstallIds: c.osInstallIds })
+    if (conflict === 'hardware_uuid') hwConflicts.add(c.assetId)
+    return mayOverride(conflict, strength)
   })
   const result = (decision: BindingDecision | null): BindingResult => {
-    if (decision) conflicts.delete(decision.assetId)
-    return { decision, differentHardware: [...conflicts].sort() }
+    if (decision) hwConflicts.delete(decision.assetId)
+    return { decision, differentHardware: [...hwConflicts].sort() }
   }
 
   if (input.boundAssetId) {
-    if (!differentHardware(hw, input.boundHardwareUuids)) return result({ assetId: input.boundAssetId, matchedBy: 'bound' })
-    conflicts.add(input.boundAssetId)
+    if (identityConflict({ hardwareUuids: hw }, { hardwareUuids: input.boundHardwareUuids }) === null) {
+      return result({ assetId: input.boundAssetId, matchedBy: 'bound' })
+    }
+    hwConflicts.add(input.boundAssetId)
   }
   const byHw = uniq(input.hardwareUuidMatches ?? [])
   if (byHw.length > 0) return result({ assetId: best(byHw).assetId, matchedBy: 'hardware_uuid' })
-  const byOs = sameMachine(input.osInstallIdMatches ?? [])
+  const bySerial = allowed(input.serialMatches ?? [], 'strong')
+  if (bySerial.length > 0) return result({ assetId: best(bySerial).assetId, matchedBy: 'serial' })
+  const byOs = allowed(input.osInstallIdMatches ?? [], 'strong')
   if (byOs.length > 0) return result({ assetId: best(byOs).assetId, matchedBy: 'os_install_id' })
-  const mac = sameMachine(input.macMatches)
+  const mac = allowed(input.macMatches, 'medium')
   if (mac.length > 0) return result({ assetId: best(mac).assetId, matchedBy: 'mac' })
-  const os = input.osInstallId ?? null
-  const sameInstall = (c: BindingCandidate) => !os || !c.osInstallIds?.length || c.osInstallIds.includes(os)
-  const host = sameMachine(input.hostKeyMatches).filter(sameInstall)
+  const host = allowed(input.hostKeyMatches, 'weak')
   if (host.length === 1) return result({ assetId: host[0]!.assetId, matchedBy: 'hostname' })
-  const ip = sameMachine(input.ipMatches).filter(c => !c.hasMac && sameInstall(c))
+  const ip = allowed(input.ipMatches, 'weak').filter(c => !c.hasMac)
   if (ip.length === 1) return result({ assetId: ip[0]!.assetId, matchedBy: 'ip' })
   return result(null)
 }

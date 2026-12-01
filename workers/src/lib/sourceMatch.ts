@@ -4,27 +4,16 @@
 //   2. serial number, with firmware placeholders ("To be filled by O.E.M.", "0") ignored;
 //   3. physical MAC (random / locally administered and shared virtual MACs ignored).
 // A key that points at two or more assets matches nothing (ambiguous). A hostname never matches on
-// its own. Tested in sourceMatch.test.ts.
+// its own. The keys and their cleaning are the shared standard (lib/identityEvidence.ts). Tested in
+// sourceMatch.test.ts and identityEvidence.test.ts.
 import { classifyMac } from './identity'
 import { normalizeHardwareUuid } from './machineIdentity'
+import { EVIDENCE, identityConflict, mayOverride, normalizeSerial } from './identityEvidence'
 import type { SourceRecord } from './integrations/types'
 
+export { normalizeSerial }
+
 export type MatchKey = 'hardware_uuid' | 'serial' | 'mac'
-
-const JUNK_SERIALS = new Set([
-  'TO BE FILLED BY O.E.M.', 'TO BE FILLED BY OEM', 'DEFAULT STRING', 'SYSTEM SERIAL NUMBER', 'CHASSIS SERIAL NUMBER',
-  'NOT SPECIFIED', 'NOT APPLICABLE', 'NONE', 'N/A', 'NA', 'NULL', 'INVALID', 'UNKNOWN', 'OEM', 'O.E.M.',
-  '123456789', '0123456789', '1234567890', 'SERIAL', 'SN', 'XXXXXXXX',
-])
-
-/** Upper-case, trimmed, placeholders and too-short values dropped; else null. */
-export function normalizeSerial(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const v = raw.trim().toUpperCase().replace(/\s+/g, ' ')
-  if (v.length < 4 || JUNK_SERIALS.has(v)) return null
-  if (/^(.)\1+$/.test(v.replace(/[\s-]/g, ''))) return null   // 0000, XXXX
-  return v
-}
 
 export function recordMacs(macs: readonly string[]): string[] {
   const out = new Set<string>()
@@ -35,14 +24,16 @@ export function recordMacs(macs: readonly string[]): string[] {
   return [...out]
 }
 
-/** Asset ids by key value, built from the tenant's assets (services/integrationSync.ts). */
+/** Asset ids by key value, built from the tenant's assets (services/integrationSync.ts), and each
+ *  asset's own strong keys for the conflict check. */
 export interface MatchIndex {
   hardware_uuid: Map<string, Set<string>>
   serial: Map<string, Set<string>>
   mac: Map<string, Set<string>>
+  strong: Map<string, { hardwareUuids: string[]; serials: string[] }>
 }
 
-export const emptyIndex = (): MatchIndex => ({ hardware_uuid: new Map(), serial: new Map(), mac: new Map() })
+export const emptyIndex = (): MatchIndex => ({ hardware_uuid: new Map(), serial: new Map(), mac: new Map(), strong: new Map() })
 
 export function addToIndex(index: MatchIndex, key: MatchKey, rawValue: unknown, assetId: string): void {
   const value = key === 'hardware_uuid' ? normalizeHardwareUuid(rawValue)
@@ -53,17 +44,32 @@ export function addToIndex(index: MatchIndex, key: MatchKey, rawValue: unknown, 
   const set = map.get(value) ?? new Set<string>()
   set.add(assetId)
   map.set(value, set)
+  if (key !== 'mac') {
+    const s = index.strong.get(assetId) ?? { hardwareUuids: [], serials: [] }
+    const list = key === 'hardware_uuid' ? s.hardwareUuids : s.serials
+    if (!list.includes(value)) list.push(value)
+    index.strong.set(assetId, s)
+  }
 }
 
 export interface MatchResult { assetId: string; matchedBy: MatchKey }
 
+/** The asset this record is: the first key, in order, that points to exactly one asset whose own
+ *  strong keys do not contradict the record's (lib/identityEvidence.ts: a register laptop with
+ *  another serial is another laptop, even if a dock's MAC says otherwise). */
 export function matchRecord(record: SourceRecord, index: MatchIndex): MatchResult | null {
+  const hw = normalizeHardwareUuid(record.hardware_uuid)
+  const serial = normalizeSerial(record.serial)
+  const mine = { hardwareUuids: hw ? [hw] : [], serials: serial ? [serial] : [] }
   const one = (key: MatchKey, values: (string | null)[]): MatchResult | null => {
     const ids = new Set<string>()
     for (const v of values) for (const id of (v ? index[key].get(v) : undefined) ?? []) ids.add(id)
-    return ids.size === 1 ? { assetId: [...ids][0]!, matchedBy: key } : null
+    if (ids.size !== 1) return null
+    const assetId = [...ids][0]!
+    const conflict = identityConflict(mine, index.strong.get(assetId) ?? {})
+    return mayOverride(conflict, EVIDENCE[key].strength) ? { assetId, matchedBy: key } : null
   }
-  return one('hardware_uuid', [normalizeHardwareUuid(record.hardware_uuid)])
-    ?? one('serial', [normalizeSerial(record.serial)])
+  return one('hardware_uuid', [hw])
+    ?? one('serial', [serial])
     ?? one('mac', recordMacs(record.macs))
 }

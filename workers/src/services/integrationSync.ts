@@ -42,13 +42,14 @@ export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number
   }
 }
 
-/** Every strong key of the tenant's assets: agent identifiers, the agent's serial, scan-seen MACs. */
+/** Every strong key of the tenant's assets: agent identifiers (hardware UUID, serial, MACs), the serial in
+ *  an inventory sent before serials were kept as identifiers, scan-seen MACs. */
 export async function loadMatchIndex(db: DB, tenantId: string): Promise<MatchIndex> {
   const index = emptyIndex()
   const ids = await db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value })
     .from(assetIdentifiers)
-    .where(and(eq(assetIdentifiers.tenantId, tenantId), inArray(assetIdentifiers.kind, ['hardware_uuid', 'mac'])))
-  for (const r of ids) addToIndex(index, r.kind === 'mac' ? 'mac' : 'hardware_uuid', r.value, r.assetId)
+    .where(and(eq(assetIdentifiers.tenantId, tenantId), inArray(assetIdentifiers.kind, ['hardware_uuid', 'serial', 'mac'])))
+  for (const r of ids) addToIndex(index, r.kind as 'hardware_uuid' | 'serial' | 'mac', r.value, r.assetId)
   const rows = await db.select({
     assetId: assets.assetId, mac: assets.macAddress,
     serial: sql<string | null>`${assets.endpointInventory} #>> '{identity,serial_number}'`,

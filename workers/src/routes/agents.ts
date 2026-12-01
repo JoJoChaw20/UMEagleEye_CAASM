@@ -654,8 +654,8 @@ router.post(
 
 // ── POST /:agentId/inventory — endpoint inventory of the agent's own machine ──
 // Agent API key auth. Binds the inventory to an asset (see lib/endpointInventory
-// bindMachine: bound > hardware UUID > OS install id > MAC > hostname > IP, with the
-// VM-clone guard), creating one in Discovered when none matches. Stores the facts and
+// bindMachine: bound > hardware UUID > serial > OS install id > MAC > hostname > IP, with the
+// conflict guards of lib/identityEvidence.ts), creating one in My Assets when none matches. Stores the facts and
 // machine identifiers, follows the machine's address and self-reported device type
 // (recomputing criticality), and syncs asset_software by diff.
 const inventorySoftware = z.object({
@@ -712,6 +712,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
     const identifiers = machineIdentifiers(inv)
     const hardwareUuid = identifiers.find(i => i.kind === 'hardware_uuid')?.value ?? null
     const osInstallId = identifiers.find(i => i.kind === 'os_install_id')?.value ?? null
+    const serial = identifiers.find(i => i.kind === 'serial')?.value ?? null
     const hostname = inv.identity.hostname?.trim() || null
     const vendor = inv.hardware?.manufacturer?.trim() || null
     const ip = ips[0] ?? null
@@ -739,9 +740,11 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'hardware_uuid')::text[]`
     const osInstallIds = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
       WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'os_install_id')::text[]`
+    const serials = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
+      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'serial')::text[]`
     const candidates = (where: SQL | undefined): Promise<BindingCandidate[]> =>
       where
-        ? db.select({ assetId: assets.assetId, inMyAssets: assets.inMyAssets, lastScanned: assets.lastScanned, hasMac, hardwareUuids, osInstallIds })
+        ? db.select({ assetId: assets.assetId, inMyAssets: assets.inMyAssets, lastScanned: assets.lastScanned, hasMac, hardwareUuids, osInstallIds, serials })
             .from(assets).where(and(eq(assets.tenantId, tenantId), where))
         : Promise.resolve([])
     // Hardware UUIDs are looked up in both byte orders (rows stored before normalisation).
@@ -752,9 +755,10 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       : undefined)
 
     const criticalityModel = ACTIVE_MODEL
-    const [bound, hardwareUuidMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches] = await Promise.all([
+    const [bound, hardwareUuidMatches, serialMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches] = await Promise.all([
       agent.hostAssetId ? candidates(eq(assets.assetId, agent.hostAssetId)) : Promise.resolve([]),
       byIdentifier('hardware_uuid', hardwareUuid),
+      byIdentifier('serial', serial),
       byIdentifier('os_install_id', osInstallId),
       candidates(macs.length ? or(
         inArray(assets.macAddress, macs),
@@ -769,7 +773,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
 
     const binding = bindMachine({
       boundAssetId: bound[0]?.assetId ?? null, boundHardwareUuids: bound[0]?.hardwareUuids ?? [],
-      hardwareUuid, osInstallId, hardwareUuidMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches,
+      hardwareUuid, serial, osInstallId, hardwareUuidMatches, serialMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches,
     })
     const decision = binding.decision
     if (binding.differentHardware.length > 0) {

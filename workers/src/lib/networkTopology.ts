@@ -8,6 +8,7 @@
 
 import { z } from 'zod'
 import { normalizeMac } from './mac'
+import { identityMac } from './identity'
 
 const name = z.string().trim().min(1).max(255)
 const port = z.string().trim().min(1).max(64)
@@ -95,15 +96,22 @@ export function linkRows(links: CrawlLink[]): LinkRow[] {
 /** A current address of one of the tenant's assets (asset_addresses, or the asset itself). */
 export interface AssetRef { assetId: string; ip: string | null; mac: string | null }
 
+/** Asset by address and by MAC. A key two different assets hold maps to '' (ambiguous: two offices
+ *  on the same private range, or duplicates), which every lookup treats as no match, as the shared
+ *  identity standard says (lib/identityEvidence.ts rule 4). */
 export interface AssetIndex { byIp: Map<string, string>; byMac: Map<string, string> }
 
 export function assetIndex(refs: AssetRef[]): AssetIndex {
   const byIp = new Map<string, string>()
   const byMac = new Map<string, string>()
+  const put = (map: Map<string, string>, key: string, assetId: string) => {
+    const had = map.get(key)
+    map.set(key, had === undefined || had === assetId ? assetId : '')
+  }
   for (const r of refs) {
-    if (r.ip && !byIp.has(r.ip)) byIp.set(r.ip, r.assetId)
+    if (r.ip) put(byIp, r.ip, r.assetId)
     const mac = normalizeMac(r.mac)
-    if (mac && !byMac.has(mac)) byMac.set(mac, r.assetId)
+    if (mac) put(byMac, mac, r.assetId)
   }
   return { byIp, byMac }
 }
@@ -116,14 +124,15 @@ export interface CrawlDevice {
   address: string; label: string; interfaces: CrawlInterface[]; addresses: { ip: string }[]
 }
 
-/** The asset of each polled device, by label: its polled address, then any of its own
- *  addresses, then any of its interfaces' MACs. */
+/** The asset of each polled device, by label: any of its interfaces' maker-assigned MACs (medium
+ *  evidence; HSRP / VRRP virtual MACs are shared by several routers and never count), then its polled
+ *  address, then any of its own addresses (weak). */
 export function deviceAssets(devices: CrawlDevice[], index: AssetIndex): Map<string, string> {
   const out = new Map<string, string>()
   for (const d of devices) {
     const ips = [d.address, ...d.addresses.map((a) => a.ip)]
-    const macs = d.interfaces.map((i) => normalizeMac(i.mac)).filter((m): m is string => !!m)
-    const id = ips.map((ip) => index.byIp.get(ip)).find(Boolean) ?? macs.map((m) => index.byMac.get(m)).find(Boolean)
+    const macs = d.interfaces.map((i) => identityMac(i.mac)).filter((m) => m.macClass === 'global').map((m) => m.mac!)
+    const id = macs.map((m) => index.byMac.get(m)).find(Boolean) ?? ips.map((ip) => index.byIp.get(ip)).find(Boolean)
     if (id) out.set(d.label, id)
   }
   return out

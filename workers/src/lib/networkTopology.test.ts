@@ -28,13 +28,26 @@ test('a cable seen from both ends is one row with both protocols', () => {
   ])
 })
 
-test('polled devices are found by address, then by MAC', () => {
+test('polled devices are found by MAC, then by address', () => {
   const index = assetIndex([
     { assetId: 'r1', ip: '10.10.1.1', mac: null },                    // R1 known by another address
     { assetId: 'sw1', ip: '10.10.99.2', mac: '0c:37:fc:de:80:63' },
     { assetId: 'sw2', ip: '10.10.99.30', mac: '0c-7c-50-61-80-63' },  // SW2's address changed
   ])
   assert.deepEqual(Object.fromEntries(deviceAssets(devices, index)), { R1: 'r1', SW1: 'sw1', SW2: 'sw2' })
+})
+
+test('an address two assets hold matches neither (two offices on one private range)', () => {
+  const index = assetIndex([
+    { assetId: 'r1-kl', ip: '10.10.1.1', mac: null },
+    { assetId: 'r1-penang', ip: '10.10.1.1', mac: null },
+    { assetId: 'sw1', ip: '10.10.99.2', mac: '0c:37:fc:de:80:63' },
+  ])
+  const found = Object.fromEntries(deviceAssets(devices, index))
+  assert.equal(found.R1, undefined)
+  assert.equal(found.SW1, 'sw1')
+  // the same asset seen twice (its own column and its address row) is still one
+  assert.equal(assetIndex([{ assetId: 'a', ip: '10.0.0.1', mac: null }, { assetId: 'a', ip: '10.0.0.1', mac: null }]).byIp.get('10.0.0.1'), 'a')
 })
 
 test('locations go to the hosts, by MAC first, never to the polled devices', () => {

@@ -7,15 +7,17 @@
  *                  the (virtual) hardware; a cloned VM gets a new one.
  *   os_install_id  Windows MachineGuid or Linux /etc/machine-id. Identifies one OS
  *                  installation; a cloned VM keeps it, a reinstall changes it.
+ *   serial         the system serial number (chassis / BIOS), as a register lists it.
  *   mac            burned-in MAC of every physical NIC.
  *
- * Firmware often ships placeholder UUIDs; those are dropped so they can never tie two
- * machines together. Tested by scripts/machine-identity-demo.ts.
+ * Firmware often ships placeholder UUIDs and serials; those are dropped so they can never
+ * tie two machines together. Tested by scripts/machine-identity-demo.ts.
  */
 import { classifyMac } from './identity'
+import { normalizeSerial } from './identityEvidence'
 import type { InventoryPayload } from './endpointInventory'
 
-export type IdentifierKind = 'hardware_uuid' | 'os_install_id' | 'mac'
+export type IdentifierKind = 'hardware_uuid' | 'os_install_id' | 'serial' | 'mac'
 export interface MachineIdentifier { kind: IdentifierKind; value: string }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -80,6 +82,8 @@ export function machineIdentifiers(inv: InventoryPayload): MachineIdentifier[] {
   if (hw) out.push({ kind: 'hardware_uuid', value: hw })
   const os = normalizeOsInstallId(id['machine_guid'] ?? id['machine_id'])
   if (os) out.push({ kind: 'os_install_id', value: os })
+  const serial = normalizeSerial(id['serial_number'])
+  if (serial) out.push({ kind: 'serial', value: serial })
   for (const mac of physicalMacs(inv)) out.push({ kind: 'mac', value: mac })
   return out
 }

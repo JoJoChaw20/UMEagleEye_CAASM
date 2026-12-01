@@ -590,7 +590,11 @@ after approval). The detailed change list per step is in 10.1; the summary table
   upload"; install guide names the real setting (`InstallTab.jsx:274`).
 - Tests: one unit test per fix.
 
-**Step 2: One matching rule set** (small migration: `identity_reviews`)
+**Step 2: One matching rule set** (built 1 Dec on staging; no migration in the end: every ambiguous or
+"possible duplicate" case shares a strong or medium key, which duplicate review already shows as a group, so no
+separate review table was needed. Serials are stored as agent identifiers, kind `serial`, from the next upload.
+The scan fallback path got the agent-address rule; its private-MAC name rule stays fast-path only, since the
+fallback runs for at most 10 hosts after a database clash.)
 - `lib/identityEvidence.ts`: every key once, strong / medium / weak, one cleaning rule each (one generic-hostname
   list, one junk-serial list); `resolveIdentity()` with the five rules of 2.2.
 - Serial number becomes a strong key everywhere (agent binding, duplicates, integrations, CSV).
@@ -682,7 +686,7 @@ Released in groups, each after the user's approval, with a Neon backup before an
 | Step | Contents | Migration | Agent change |
 |---|---|---|---|
 | **1. Quick fixes** | Agent computers go to My Assets (`agents.ts:857`, plus existing ones); CSV overwrite bug; *Set baseline* ports bug; Android `os_install_id` conflict guard; network agent self-MAC check; the three baseline text fixes from today (counts, Linux AV wording, dnf command) | no | no |
-| **2. Identity standard** | `identityEvidence.ts` + `resolveIdentity` used by all paths; one generic-name list; review items persisted; golden-table tests | small (review items) | no |
+| **2. Identity standard** | `identityEvidence.ts` (strengths, conflicts) used by agent binding, duplicates, integrations, topology, manual and CSV; serial as a strong key; one generic-name list; golden-table tests | no | no |
 | **3a. Inventory fields and sources** | new fields, `asset_sources`, `field_origin` + trust order, lifecycle, one *Last seen*; Inventory columns and filters; asset page *Seen by* | yes | no |
 | **3b. Assets without an IP** | `ip_address` nullable; every place that reads it checked | yes | no |
 | **4. Organisation's own list** | connector registry; integrations create assets; spreadsheet source with re-upload diff; Add asset v2; bulk edit; coverage findings (Part 6) | yes | no |

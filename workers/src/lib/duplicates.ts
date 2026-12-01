@@ -5,11 +5,16 @@
  * can still be split across multiple rows. This groups them (union-find) by the
  * identity evidence rules, flagging each group SAFE (auto-mergeable) or REVIEW.
  *
- * Reuses classifyMac / isSharedVirtualMac / sanitizeHostKey from identity.ts so
- * the evidence rules never diverge from the resolver. Tested by identity-demo.ts.
+ * The evidence and its strength are the shared standard (lib/identityEvidence.ts) that agent
+ * binding and integration matching use too: a strong or medium key shared = SAFE, unless the two
+ * assets' recorded strong keys conflict (identityConflict) and the shared evidence is not strong
+ * enough to overrule it, which makes it REVIEW. Reason texts never change once shipped: a "Not a
+ * duplicate" decision stores them, and a SAFE reason it does not know brings the pair back.
+ * Tested by identity-demo.ts, duplicates-demo.ts and identityEvidence.test.ts.
  */
 import { classifyMac, isSharedVirtualMac } from './identity'
-import { differentHardware, normalizeHardwareUuid } from './machineIdentity'
+import { normalizeHardwareUuid } from './machineIdentity'
+import { identityConflict, mayOverride, normalizeSerial, type IdentityFacts, type Strength } from './identityEvidence'
 import { isGenericHostname } from './hostnames'
 
 // A hostname is evidence only when someone chose it. Platform defaults ("Android",
@@ -48,7 +53,7 @@ export interface DupAddress {
 /** A machine identifier an agent reported (asset_identifiers). */
 export interface DupIdentifier {
   assetId: string
-  kind: string     // hardware_uuid | os_install_id | mac
+  kind: string     // hardware_uuid | os_install_id | serial | mac
   value: string
 }
 export interface DuplicateGroupAsset {
@@ -130,6 +135,9 @@ export function findDuplicateGroups(
   for (const a of assets) parent.set(a.assetId, a.assetId)
 
   const edges: Edge[] = []
+  // How strong each link's evidence is (lib/identityEvidence.ts), for the conflict check below
+  const strengthOf = new Map<Edge, Strength>()
+  const link = (e: Edge, strength: Strength) => { edges.push(e); strengthOf.set(e, strength) }
 
   // ── MAC-based evidence ──
   // Build mac → [{assetId, net, ip}] from every address row (any network, incl. ended).
@@ -162,9 +170,9 @@ export function findDuplicateGroups(
           const disjoint = [...xNets].every(n => !yNets.has(n))
           const crossNetwork = isNetOrServer(x) && isNetOrServer(y) && xNets.size > 0 && yNets.size > 0 && disjoint
           if (crossNetwork) {
-            edges.push({ a: x.assetId, b: y.assetId, confidence: 'review', reason: `network/server devices share global MAC ${mac} across different networks` })
+            link({ a: x.assetId, b: y.assetId, confidence: 'review', reason: `network/server devices share global MAC ${mac} across different networks` }, 'medium')
           } else {
-            edges.push({ a: x.assetId, b: y.assetId, confidence: 'safe', reason: `same global MAC ${mac}` })
+            link({ a: x.assetId, b: y.assetId, confidence: 'safe', reason: `same global MAC ${mac}` }, 'medium')
           }
         } else {
           // local MAC — same non-null network, or one unscoped with equal IP.
@@ -173,7 +181,7 @@ export function findDuplicateGroups(
             if (a.net != null && a.net === b.net) { matched = `same local MAC ${mac} on ${a.net}`; break outer }
             if ((a.net == null || b.net == null) && a.ip === b.ip) { matched = `same local MAC ${mac} at ${a.ip} (unscoped)`; break outer }
           }
-          if (matched) edges.push({ a: x.assetId, b: y.assetId, confidence: 'safe', reason: matched })
+          if (matched) link({ a: x.assetId, b: y.assetId, confidence: 'safe', reason: matched }, 'weak')
           // else: same local MAC on different networks → never grouped.
         }
       }
@@ -216,9 +224,9 @@ export function findDuplicateGroups(
       const sharedNet = [...netsOfAsset(x.assetId)].some(n => netsOfAsset(y.assetId).has(n))
       const neverTogether = !!sx && !!sy && (sx[1] < sy[0] || sy[1] < sx[0])
       if (privateMac(x.macAddress) && privateMac(y.macAddress) && sharedNet && neverTogether) {
-        edges.push({ a: x.assetId, b: y.assetId, confidence: 'safe', reason: `same name "${hn}", private MAC changed (never seen at the same time)` })
+        link({ a: x.assetId, b: y.assetId, confidence: 'safe', reason: `same name "${hn}", private MAC changed (never seen at the same time)` }, 'weak')
       } else {
-        edges.push({ a: x.assetId, b: y.assetId, confidence: 'review', reason: `same hostname "${hn}", different MACs` })
+        link({ a: x.assetId, b: y.assetId, confidence: 'review', reason: `same hostname "${hn}", different MACs` }, 'weak')
       }
     }
   }
@@ -237,7 +245,7 @@ export function findDuplicateGroups(
       const xn = netsOfAsset(uniq[i]!), yn = netsOfAsset(uniq[j]!)
       const differentNetworks = xn.size > 0 && yn.size > 0 && [...xn].every(n => !yn.has(n))
       if (!differentNetworks) continue
-      edges.push({ a: uniq[i]!, b: uniq[j]!, confidence: 'review', reason: `same host_key "${hk}" on different networks` })
+      link({ a: uniq[i]!, b: uniq[j]!, confidence: 'review', reason: `same host_key "${hk}" on different networks` }, 'weak')
     }
   }
 
@@ -247,28 +255,40 @@ export function findDuplicateGroups(
     const byValue = new Map<string, string[]>()
     for (const raw of identifiers) {
       if (raw.kind !== kind || !assetById.has(raw.assetId)) continue
-      // Hardware UUIDs group in their byte-order independent form (older rows are raw).
-      const i = kind === 'hardware_uuid' ? { ...raw, value: normalizeHardwareUuid(raw.value) ?? raw.value.toLowerCase() } : raw
+      // Hardware UUIDs group in their byte-order independent form (older rows are raw); serials
+      // in their cleaned form, placeholders never.
+      const value = kind === 'hardware_uuid' ? normalizeHardwareUuid(raw.value) ?? raw.value.toLowerCase()
+        : kind === 'serial' ? normalizeSerial(raw.value) : raw.value
+      if (!value) continue
+      const i = { ...raw, value }
       const a = byAsset.get(i.assetId) ?? []; if (!a.includes(i.value)) a.push(i.value); byAsset.set(i.assetId, a)
       const v = byValue.get(i.value) ?? []; if (!v.includes(i.assetId)) v.push(i.assetId); byValue.set(i.value, v)
     }
     return { byAsset, byValue }
   }
   const hw = idsOf('hardware_uuid')
-  const hwOf = (id: string) => hw.byAsset.get(id)
+  const serial = idsOf('serial')
+  const os = idsOf('os_install_id')
+  const factsOf = (id: string): IdentityFacts =>
+    ({ hardwareUuids: hw.byAsset.get(id), serials: serial.byAsset.get(id), osInstallIds: os.byAsset.get(id) })
   const pairs = (ids: string[], each: (x: string, y: string) => void) => {
     for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) each(ids[i]!, ids[j]!)
   }
   // Same hardware UUID = same (virtual) machine.
   for (const [value, ids] of hw.byValue) {
-    pairs(ids, (x, y) => { edges.push({ a: x, b: y, confidence: 'safe', reason: `same hardware UUID ${value}` }) })
+    pairs(ids, (x, y) => { link({ a: x, b: y, confidence: 'safe', reason: `same hardware UUID ${value}` }, 'strong') })
+  }
+  // Same serial number = same machine (what a register lists; the conflict check below keeps a
+  // cloned VM with a copied serial apart by its hardware UUID).
+  for (const [value, ids] of serial.byValue) {
+    pairs(ids, (x, y) => { link({ a: x, b: y, confidence: 'safe', reason: `same serial number ${value}` }, 'strong') })
   }
   // Same OS installation: the same machine, unless the hardware differs (cloned VM).
-  for (const [value, ids] of idsOf('os_install_id').byValue) {
+  for (const [value, ids] of os.byValue) {
     pairs(ids, (x, y) => {
-      edges.push(differentHardware(hwOf(x), hwOf(y))
+      link(identityConflict({ hardwareUuids: hw.byAsset.get(x) }, { hardwareUuids: hw.byAsset.get(y) }) === 'hardware_uuid'
         ? { a: x, b: y, confidence: 'review', reason: `same OS installation ID ${value} on different hardware (cloned VM or replaced mainboard)` }
-        : { a: x, b: y, confidence: 'safe', reason: `same OS installation ID ${value}` })
+        : { a: x, b: y, confidence: 'safe', reason: `same OS installation ID ${value}` }, 'strong')
     })
   }
   // A MAC the agent reported for its own NIC, seen on another asset by a scan or agent.
@@ -279,16 +299,26 @@ export function findDuplicateGroups(
     for (const owner of owners) {
       for (const other of others) {
         if (other === owner || (owners.includes(other) && other < owner)) continue
-        edges.push({ a: owner, b: other, confidence: 'safe', reason: `MAC ${mac} reported by the agent on this machine` })
+        link({ a: owner, b: other, confidence: 'safe', reason: `MAC ${mac} reported by the agent on this machine` }, 'medium')
       }
     }
   }
-  // VM-clone guard: two assets with different known hardware UUIDs are different
-  // machines, so no evidence makes them a safe merge.
+  // Conflict guard (lib/identityEvidence.ts): two assets whose recorded strong keys of one kind
+  // differ are different devices, and a link only stays a safe merge when its evidence is strong
+  // enough to overrule that: nothing overrules different hardware UUIDs (a cloned VM), only a
+  // strong key overrules different serials (a dock's MAC moves between laptops), a MAC overrules
+  // different OS installations (a reinstall) but a name does not (two phones of one model).
+  const BUT: Record<string, string> = {
+    hardware_uuid: ', but the hardware UUIDs differ',
+    serial: ', but the serial numbers differ',
+    os_install_id: ', but the OS installation IDs differ',
+  }
   for (const e of edges) {
-    if (e.confidence === 'safe' && differentHardware(hwOf(e.a), hwOf(e.b))) {
+    if (e.confidence !== 'safe') continue
+    const conflict = identityConflict(factsOf(e.a), factsOf(e.b))
+    if (conflict && !mayOverride(conflict, strengthOf.get(e) ?? 'weak')) {
       e.confidence = 'review'
-      e.reason += ', but the hardware UUIDs differ'
+      e.reason += BUT[conflict]
     }
   }
 

@@ -12,9 +12,12 @@
  * alert is raised for it.
  */
 
+// The ONE list of platform default names (lib/identityEvidence.ts): the scans' name choice, duplicate
+// review and the identity resolver's host key (lib/identity.ts sanitizeHostKey) all use it.
 const GENERIC_NAME_PATTERNS: RegExp[] = [
   /^android(-\d{1,2})?$/,                                           // Android's mDNS default; -2 after a name clash
   /^android-[0-9a-f]{6,}$/,                                           // android-83f59958ba7e18a1
+  /^android_[0-9a-z]{6,}$/,                                           // Android_8F3A2C1D (newer Android's DHCP default)
   /^localhost(\.localdomain)?$/,
   /^(iphone|ipad|macbook(-pro|-air)?)(-\d{1,2})?$/,               // Apple defaults; -2 after a name clash
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,   // UUID-style

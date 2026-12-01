@@ -13,6 +13,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle
 import type { DB } from '../db/client'
 import { assets, assetAddresses, assetIdentifiers } from '../db/schema'
 import { normalizeMac } from './mac'
+import { isGenericHostname } from './hostnames'
 import type { IdentityPrefetch } from './ingest-plan'
 import type { AssetBaseline } from '../services/drift'
 
@@ -78,19 +79,14 @@ export function identityMac(raw: unknown): { mac: string | null; macClass: MacCl
 }
 
 // ── Host key sanitisation ────────────────────────────────────────
-const GENERIC_HOST_PATTERNS: RegExp[] = [
-  /^android-/,                                                        // android-xxxxxxxx
-  /^localhost$/,
-  /^iphone$/, /^ipad$/,                                               // default Apple names
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,   // UUID-style
-]
-
-/** Lowercase a host identifier; return null for empty or generic/default names. */
+/** Lowercase a host identifier; return null for empty or generic/default names. The default names
+ *  are the one list in lib/hostnames.ts (it had its own, which disagreed: "MacBook-Pro" was generic
+ *  for duplicate review but a key here). */
 export function sanitizeHostKey(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const v = raw.trim().toLowerCase()
   if (!v) return null
-  if (GENERIC_HOST_PATTERNS.some(re => re.test(v))) return null
+  if (isGenericHostname(v)) return null
   return v
 }
 
@@ -343,6 +339,41 @@ export function addressesToEnd(
   return out
 }
 
+/**
+ * PURE: the addresses a typed-in IP (manual add, CSV import, no network known) may match. Unscoped
+ * rows with that IP, as before; and the current address a scan or agent recorded at that IP on a
+ * network, when exactly ONE device holds it and its MAC does not contradict a typed MAC. Before
+ * this, a typed IP never matched a scanned device on that IP, so adding a server the scans had
+ * already found made a second asset. Two offices on the same private range hold the IP twice:
+ * ambiguous, no match. A typed MAC that differs from the scanned one: another device, no match
+ * (the scanned address is left alone, not ended as rule 5 would).
+ */
+export function manualIpCandidates<T extends { assetId: string; networkKey: string | null; ipAddress: string; macAddress: string | null }>(
+  rows: readonly T[], ip: string, mac: string | null,
+): T[] {
+  const here = rows.filter(r => r.ipAddress === ip)
+  const unscoped = here.filter(r => r.networkKey === null)
+  const scoped = here.filter(r => r.networkKey !== null)
+  const holders = new Set(scoped.map(r => r.assetId))
+  const fits = holders.size === 1 && scoped.every(r => !mac || !r.macAddress || r.macAddress === mac)
+  return [...unscoped, ...(fits ? scoped : [])]
+}
+
+/**
+ * PURE: which current address a manual write (add, edit, CSV) records `ip` on: the asset's address
+ * already at that IP (refreshed), else its typed-in address (moved to the IP), else a new typed-in
+ * row (addressId null). An address a scan or agent recorded on a network belongs to that sensor and
+ * is never moved to a typed IP (it would claim the device sits at an address nobody saw it use).
+ */
+export function manualAddressTarget(
+  rows: readonly { addressId: string; networkKey: string | null; ipAddress: string }[], ip: string,
+): { addressId: string | null } {
+  const same = rows.find(r => r.ipAddress === ip)
+  if (same) return { addressId: same.addressId }
+  const typed = rows.find(r => r.networkKey === null)
+  return { addressId: typed?.addressId ?? null }
+}
+
 export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise<ResolveResult> {
   const { mac, macClass } = identityMac(input.rawMac)
   const hostKey = sanitizeHostKey(input.hostKey)
@@ -395,10 +426,11 @@ export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise
     hostKeyAssetIds = rows.map(r => r.assetId)
   }
 
-  // Candidate set 3 — current address on (network+ip), or an unscoped row with that ip.
+  // Candidate set 3 — current address on (network+ip), or an unscoped row with that ip. A typed-in
+  // IP (no network) reads every current row at the IP and keeps what manualIpCandidates allows.
   const ipScopeCond = networkKey !== null
     ? or(eq(assetAddresses.networkKey, networkKey), isNull(assetAddresses.networkKey))
-    : isNull(assetAddresses.networkKey)
+    : input.isManualSource ? undefined : isNull(assetAddresses.networkKey)
   const netIpRows = await db
     .select({
       addressId: assetAddresses.addressId,
@@ -412,7 +444,9 @@ export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise
     .innerJoin(assets, eq(assets.assetId, assetAddresses.assetId))
     .where(and(tenantCond(input.tenantId), isNull(assetAddresses.endedAt), eq(assetAddresses.ipAddress, input.ip), ipScopeCond))
     .orderBy(...tiebreak)
-  const netIpAddresses = netIpRows as CandidateAddress[]
+  const netIpAddresses = input.isManualSource && networkKey === null
+    ? manualIpCandidates(netIpRows as CandidateAddress[], input.ip, usableMac ? mac : null)
+    : netIpRows as CandidateAddress[]
 
   // Candidate set 4 — assets whose agent reported this (global) MAC.
   let agentMacAssetIds: string[] = []

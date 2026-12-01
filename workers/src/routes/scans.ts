@@ -22,6 +22,7 @@ import { PASSIVE_FOLD_MINUTES, mergePassiveHosts, resolveHostAssets, type HostAs
 import { buildCrawls, buildNetworks, crawlSubnetsOf, networkOf, passiveNetworkOf, scanKind, type ScanKind } from '../lib/discoveryNetworks'
 import { aiEvidenceKey, resolveVendors, reusableDescription } from '../lib/hostEvidence'
 import { isGenericHostname, newDeviceSeverity, pickHostname } from '../lib/hostnames'
+import { agentIpsOf } from '../lib/endpointInventory'
 import { resolveNetworkScope } from '../lib/networkScope'
 import { expireStaleActiveScans, pendingJobsFor } from '../services/pendingJobs'
 import { chooseAgent, countIn, coverageOf, withLeft } from '../lib/agentRouting'
@@ -118,6 +119,8 @@ async function recordMatchedAddress(
     ip: string
     mac: string | null
     currentAddress: { addressId: string; ipAddress: string; macAddress: string | null; networkKey: string | null } | null
+    /** Addresses the machine's own agent lists on its cards: kept current (as the fast path does). */
+    ownIps?: readonly string[]
   },
 ): Promise<void> {
   const seen = new Date()
@@ -135,7 +138,7 @@ async function recordMatchedAddress(
       )))
     : []
   const keep = currentAddress?.ipAddress === p.ip ? currentAddress.addressId : null
-  const ends = addressesToEnd(nearby, { assetId: p.assetId, networkKey: p.networkKey, ip: p.ip, mac: p.mac, keepAddressId: keep })
+  const ends = addressesToEnd(nearby, { assetId: p.assetId, networkKey: p.networkKey, ip: p.ip, mac: p.mac, keepAddressId: keep, ownIps: p.ownIps ?? null })
     .filter(id => id !== currentAddress?.addressId)
     .map(id => db.update(assetAddresses).set({ endedAt: seen }).where(eq(assetAddresses.addressId, id)))
 
@@ -1353,7 +1356,10 @@ Example:
           lastScanned: new Date(), updatedAt: new Date(),
           ...(existing?.baselineState ? (renamedBaseline ? { baselineState: renamedBaseline as typeof baselineForUpdate } : {}) : { baselineState: baselineForUpdate }),
         }).where(eq(assets.assetId, resolution.assetId))
-        await recordMatchedAddress(db, { assetId: resolution.assetId, tenantId: tenantId ?? null, networkKey, ip: p.ip, mac, currentAddress: resolution.currentAddress })
+        await recordMatchedAddress(db, {
+          assetId: resolution.assetId, tenantId: tenantId ?? null, networkKey, ip: p.ip, mac, currentAddress: resolution.currentAddress,
+          ownIps: agentIpsOf(existing?.endpointInventory),
+        })
         return resolution.assetId
       }
       const newAssetId = crypto.randomUUID()
