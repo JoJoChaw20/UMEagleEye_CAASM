@@ -181,9 +181,11 @@ export function ReasonChips({ reasons, max = 4 }) {
     good:     'border-emerald-500/30 text-emerald-300 bg-emerald-500/10',
   }
   return (
-    <span className="inline-flex flex-wrap gap-1">
+    <span className="inline-flex max-w-full flex-wrap gap-1">
+      {/* one line each, never wider than the column: a long label ends in … with the whole text on hover */}
       {reasons.slice(0, max).map(r => (
-        <span key={r.label} className={`text-[11px] px-1.5 py-0.5 rounded border whitespace-nowrap ${toneCls[r.tone] ?? toneCls.serious}`}>{r.label}</span>
+        <span key={r.label} title={r.title ?? r.label}
+          className={`max-w-full truncate text-[11px] px-1.5 py-0.5 rounded border whitespace-nowrap ${toneCls[r.tone] ?? toneCls.serious}`}>{r.label}</span>
       ))}
     </span>
   )

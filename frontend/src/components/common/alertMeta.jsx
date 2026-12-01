@@ -305,6 +305,8 @@ export function priorityTier(score, tier) {
   return { ...TIERS[t], score: score == null ? null : Math.round((Number(score) % 1000) * 10) / 10 }
 }
 
+const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t }
+
 // The facts that pushed an alert up the queue, as short chips. `e` may be a
 // queue row (asset_* fields) or a dashboard item (nested asset).
 export function riskReasons(e) {
@@ -320,7 +322,11 @@ export function riskReasons(e) {
   if (e.event_type === 'cve_detected' && d.has_cti_match) {
     const titles = Array.isArray(d.ti_event_titles) ? d.ti_event_titles : []
     if (d.kev) out.push({ label: d.kev_count > 1 ? `${d.kev_count} actively exploited (CISA KEV / MyCERT)` : 'Actively exploited (CISA KEV / MyCERT)', tone: 'critical' })
-    if (titles.length) out.push({ label: `In threat intel: ${titles[0]}${titles.length > 1 ? ` +${titles.length - 1}` : ''}`, tone: 'critical' })
+    // an advisory title can be a sentence: the chip keeps its start and the count, the full titles on hover
+    if (titles.length) out.push({
+      label: `In threat intel: ${clip(titles[0], 48)}${titles.length > 1 ? ` +${titles.length - 1}` : ''}`,
+      title: titles.join('\n'), tone: 'critical',
+    })
     if (!d.kev && !titles.length) out.push({ label: 'Named in threat intel', tone: 'critical' })
   }
   if (e.event_type === 'os_patch_missing' && d.platform === 'linux') {
