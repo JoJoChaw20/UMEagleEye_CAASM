@@ -15,8 +15,7 @@
 #
 # What it reads (seeds, allowed ranges, depth, interval) is set on the dashboard, or with
 # EAGLEEYE_NETWORK_SEEDS / _RANGES / _DEPTH / _INTERVAL. Nothing listens: it only needs UDP 161
-# to the devices and HTTPS to the server. As its segment's discovery sensor (8b) it also scans
-# (add --network host, so it sees the segment) and listens (add --user 0 --cap-add NET_RAW).
+# to the devices and HTTPS to the server.
 FROM python:3.13.5-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

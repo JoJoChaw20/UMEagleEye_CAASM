@@ -1,6 +1,6 @@
 // Discovery page › Change: choose a network's discovery sensor (backend PUT /scans/networks/sensor). A window,
-// not a drop-down, so a tenant with many agents on one network can search them and see each one's kind and
-// state before choosing. "Automatic" gives the choice back to UMEagleEye (lib/discoverySensor.ts).
+// not a drop-down, so a tenant with many agents on one network can search them and see each one's state
+// before choosing. "Automatic" gives the choice back to UMEagleEye (lib/discoverySensor.ts).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Radio, Search, X } from 'lucide-react'
@@ -71,7 +71,7 @@ export default function SensorPickerModal({ network, discovery: d, onSave, onClo
           <Option checked={choice === ''} onSelect={() => setChoice('')}>
             <span className="text-sm text-dark-100">Automatic</span>
             <span className="block text-[11px] text-dark-400">
-              UMEagleEye chooses: a network agent first, then a server, a desktop, a laptop last; the one online.
+              UMEagleEye chooses: a server first, then a desktop, a laptop last; the one online.
               {d.chosen === 'auto' && d.name && <> Now: <b className="text-dark-200">{d.name}</b>.</>}
             </span>
           </Option>
@@ -82,9 +82,6 @@ export default function SensorPickerModal({ network, discovery: d, onSave, onClo
               <Option key={c.agent_id} checked={choice === c.agent_id} disabled={disabled} onSelect={() => setChoice(c.agent_id)}>
                 <span className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm text-dark-100">{c.name}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded border border-dark-600/50 bg-dark-700/40 text-dark-300">
-                    {c.kind === 'network' ? 'Network agent' : 'Computer'}
-                  </span>
                   {c.agent_id === d.agent_id && <span className="text-[10px] text-accent-cyan">current sensor</span>}
                 </span>
                 <span className="block text-[11px] text-dark-400">

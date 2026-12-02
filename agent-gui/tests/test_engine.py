@@ -169,6 +169,18 @@ def test_engine_names_prefer_a_specific_name_and_drop_docker_ones():
     assert {h.ip: h.hostname for h in hosts}["192.168.36.50"] is None
 
 
+def test_windows_answering_this_computers_own_name_for_another_address_is_no_name():
+    me = ("jojochaw", {"192.168.0.139", "10.99.0.20"})
+    windows = lambda ip: "JOJOCHAW"                                            # noqa: E731
+    assert names.reverse_name("10.10.1.41", windows, me) is None              # a GNS3 PC behind a router
+    assert names.reverse_name("10.99.0.20", windows, me) == "JOJOCHAW"        # its own address: its own name
+    assert names.reverse_name("10.10.1.41", lambda ip: "pc41.lab.local", me) == "pc41.lab.local"
+
+    def none(ip):
+        raise OSError("host not found")
+    assert names.reverse_name("10.10.1.41", none, me) is None
+
+
 def test_a_device_with_no_open_port_is_named_by_asking_it_over_mdns():
     asked = []
     ipad = {"name": "Jojos-iPad", "services": ["_companion-link._tcp", "_rdlink._tcp"]}

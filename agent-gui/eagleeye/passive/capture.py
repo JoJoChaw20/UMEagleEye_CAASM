@@ -76,6 +76,16 @@ def resolve_backend(setting: str, platform: str = sys.platform,
 NDISCAP = uuid.UUID("2ED6006E-4729-4609-B423-3EE7BCD678EF")
 SESSION = "EagleEye-Passive"
 FRAGMENT_EVENT = 1001
+
+
+def session_name(base: str = SESSION, instance: Optional[str] = None) -> str:
+    """The ETW session of this agent: one name per agent instance (config.instance_name), so a computer's
+    own agent and a network agent run on it (lab PC, 2 Dec: "EagleEye-Passive" taken over by each in turn,
+    every 5 s) each keep their own. The default instance keeps the plain name."""
+    if instance is None:
+        from ..config import instance_name
+        instance = instance_name()
+    return f"{base}-{instance}"[:64] if instance else base
 ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS = 5, 183
 
 
@@ -257,8 +267,8 @@ class NdisSource:  # pragma: no cover - needs Windows and Administrator; checked
         handle = ctypes.c_uint64(0)
         rc = _advapi.StartTraceW(ctypes.byref(handle), self.session, _properties(self.session))
         if rc == ERROR_ALREADY_EXISTS:
-            # Left behind by an agent that did not stop cleanly (a real-time session
-            # outlives its process). Only one agent runs per computer: replace it.
+            # Left behind by this agent when it did not stop cleanly (a real-time session
+            # outlives its process; each agent instance has its own name): replace it.
             log.info("Replacing a leftover %s capture session", self.session)
             _stop_session(self.session)
             rc = _advapi.StartTraceW(ctypes.byref(handle), self.session, _properties(self.session))
@@ -283,7 +293,7 @@ class NdisSource:  # pragma: no cover - needs Windows and Administrator; checked
             return False
         handles = (ctypes.c_uint64 * 1)(self._trace)
         self._thread = threading.Thread(target=lambda: _advapi.ProcessTrace(handles, 1, None, None),
-                                        daemon=True, name="ndis-capture" if self.session == SESSION else "ndis-sightings")
+                                        daemon=True, name="ndis-sightings" if "Sightings" in self.session else "ndis-capture")
         self._thread.start()
         self.error = None
         return True
@@ -587,7 +597,7 @@ def make_source(backend: str, dns_only: bool = False) -> Any:
     takes only DNS answers (its own ETW session on Windows, its own kernel filter elsewhere)."""
     program = frames.dns_kernel_filter() if dns_only else None
     if backend == "ndis":
-        return NdisSource(SIGHTINGS_SESSION) if dns_only else NdisSource()
+        return NdisSource(session_name(SIGHTINGS_SESSION if dns_only else SESSION))
     if backend == "packet":
         return PacketSocketSource(program=program)
     if backend == "bpf":

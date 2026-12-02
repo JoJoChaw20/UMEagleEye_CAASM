@@ -30,6 +30,7 @@ import { recordSources } from '../services/assetSources'
 import { resolveNetworkScope } from '../lib/networkScope'
 import { expireStaleActiveScans, pendingJobsFor } from '../services/pendingJobs'
 import { withScanSecrets } from '../services/scanSecrets'
+import { withoutRouterInterfaces } from '../services/routerInterfaces'
 import { agentNetworks, chooseAgent, countIn, coverageOf, withLeft } from '../lib/agentRouting'
 import { chooseSensor, refreshSensors, sensorsOf } from '../services/discoverySensor'
 import { bodyLimit } from 'hono/body-limit'
@@ -388,7 +389,7 @@ app.get('/networks', authMiddleware, requireAction('scan.view'), async (c) => {
       const sensorOf = (subnet: string) => {
         const s = sensors.find((x) => x.network === subnet)
         const candidates = routing.filter((r) => agentNetworks(r).nets.some((net) => net.text === subnet))
-          .map((r) => ({ agent_id: r.agent_id, name: r.name, liveness: r.liveness ?? null, kind: r.kind ?? 'host',
+          .map((r) => ({ agent_id: r.agent_id, name: r.name, liveness: r.liveness ?? null,
             scanner: r.scanner !== false, local_ip: r.local_ip, last_heartbeat: r.last_heartbeat }))
         return s ? { agent_id: s.agent_id, name: nameOf(s.agent_id), chosen: s.manual_agent_id === s.agent_id ? 'manual' : 'auto',
           waiting_manual: s.manual_agent_id && s.manual_agent_id !== s.agent_id ? { agent_id: s.manual_agent_id, name: nameOf(s.manual_agent_id) } : null,
@@ -769,16 +770,14 @@ app.post('/active', authMiddleware, requireAction('scan.active.run', 'scan.passi
       agent_id = decision.agent_id
     }
     if (agent_id) {
-      const [agent] = await db.select({ tenantId: agents.tenantId, retiredAt: agents.retiredAt, kind: agents.kind, reported: agents.reported })
+      const [agent] = await db.select({ tenantId: agents.tenantId, retiredAt: agents.retiredAt, kind: agents.kind })
         .from(agents).where(eq(agents.agentId, agent_id)).limit(1)
       if (!agent || agent.retiredAt || !effectiveTenantId || agent.tenantId !== effectiveTenantId) {
         return c.json({ detail: 'Agent not found' }, 404)
       }
-      // A network agent scans and listens since 8b, and reports its networks since then; an older
-      // build would only refuse the job (netagent/service.py)
-      const reportedNets = (agent.reported as { networks?: unknown } | null)?.networks
-      if (agent.kind === 'network' && !(Array.isArray(reportedNets) && reportedNets.length)) {
-        return c.json({ detail: 'This network agent is too old to run scans: update it, or choose a computer agent.' }, 409)
+      // It would only refuse the job (netagent/service.py): it reads routers, it does not port-scan.
+      if (agent.kind === 'network') {
+        return c.json({ detail: 'A network agent reads routers and switches; it does not run scans. Choose a computer agent.' }, 409)
       }
       if (agent.kind === 'mobile') {
         return c.json({ detail: 'A phone does not run scans. Choose a computer or network agent.' }, 409)
@@ -970,7 +969,8 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
     const incomingKey = authHeader.slice(7)
     const incomingKeyHash = await sha256Hex(incomingKey)
 
-    const { agent_id, scan_id, scan_type, hosts, network } = c.req.valid('json')
+    const { agent_id, scan_id, scan_type, hosts: sentHosts, network } = c.req.valid('json')
+    let hosts = sentHosts
     // Seen without a port scan (passive listening, or a network agent's crawl): no port facts.
     const isPassive = scan_type !== 'active'
     const isSnmp = scan_type === 'snmp'
@@ -996,6 +996,14 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
       .where(eq(agents.agentId, agent_id))
 
     const tenantId = agent.tenantId
+
+    // A network scan that reached a polled router's or switch's own interface (each network's gateway when
+    // scanned through the router) found that device, already read over SNMP: not a new one (services/routerInterfaces.ts)
+    if (scan_type === 'active' && tenantId) {
+      const { hosts: kept, skipped } = await withoutRouterInterfaces(db, tenantId, hosts)
+      if (skipped) console.log(`[ingest] ${skipped} router/switch interface address(es) left out: those devices are read over SNMP`)
+      hosts = kept
+    }
 
     // ── Batch identity prefetch (3 queries total, constant per ingest) ──
     // Collect the batch's MACs / IPs / host_keys, then fetch all candidate

@@ -360,17 +360,11 @@ set **Start from** (the core routers/switches), **Allowed ranges** and the hops;
 15 minutes, and **Run now** (the play button) reads it at once. The same can be given at install time with
 `--network-seed` / `--network-range`, or `EAGLEEYE_NETWORK_SEEDS` / `_RANGES` (comma-separated).
 
-**5. Also the discovery sensor of its segment (optional):** the agent reports the networks it is on, and
-the server makes it their discovery sensor before any computer: it runs their network scans (the weekly
-one and New scan) and, with Passive listening, listens there. The names of the devices found in the ARP
-tables are looked up too (NetBIOS, reverse DNS; each at most every 6 hours). In Docker it needs the
-host's network to see the segment, and root to listen (scanning needs neither):
-```bash
-docker run -d --name eagleeye-network-agent --restart unless-stopped --network host \
-  --user 0 --cap-add NET_RAW ...                    # the rest as above
-```
-Under systemd it already runs as root. On a host where it must not scan or listen, switch **Scanner** off
-on its Settings: the computers' agents do discovery there instead.
+The names of the devices found in the ARP tables are looked up too (NetBIOS, then reverse DNS; each at most
+every 6 hours). The network agent only reads the network equipment: it scans and listens to nothing and
+reports no inventory. Scans and listening are a computer agent's job (its network's discovery sensor); a box
+that should do both, or show its own inventory, runs a computer agent next to the network agent, and both
+show on the same asset.
 
 ### One crawl by hand (`netpoll`)
 Reads routers and switches over SNMP (read only) with our own client (`eagleeye/netagent/`): v2c, or v3 with

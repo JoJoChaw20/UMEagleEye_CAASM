@@ -720,7 +720,10 @@ networks, ranks first in the sensor choice, runs the network scans and listens, 
 High / Medium / Low and the evidence; the agent, a type set by hand, the device's own answers (UPnP, LLDP/CDP, ONVIF,
 SMB), the deviceHints rules, Recog (now also web page titles, TLS certificate subjects and DHCP vendor classes), the
 port classifier and the MAC maker; two agreeing sources raise medium to high, two disagreeing at one level lower it;
-`open` lists the fields left for the AI step 9. Asset page Identification card for devices with no agent.)
+`open` lists the fields left for the AI step 9. Asset page Identification card for devices with no agent.
+Decided 2 Dec after the GNS3 test: the network agent stays narrow, reading routers and switches only (plus the names
+of the ARP-table devices); it neither scans nor listens, so it is never a discovery sensor. Scanning and listening are
+the computer agents' job; a box that should do both runs a computer agent next to it (one asset, both agents).)
 - Discovery sensor chosen automatically per network (D5), with *Change*; other agents do inventory only.
 - Passive listening on for the sensor; weekly full scan per network; new devices investigated automatically (D8).
 - Network agent can also scan and listen on its own segment, and looks up names of devices from ARP tables.

@@ -120,7 +120,10 @@ export default function NewScanModal({ agents: allAgents, networks, initial, can
         {error && <p className="text-red-400 text-sm bg-red-500/10 border border-red-500/30 rounded-lg p-3">{error}</p>}
 
         {canSeeAgents && online.length === 0 ? (
-          <p className="text-sm text-dark-300">No agent is online. Start the EagleEye agent on a computer in the network you want to scan.</p>
+          <p className="text-sm text-dark-300">
+            No computer agent is online. Start the EagleEye agent on a computer in the network you want to scan (a network
+            agent reads routers and switches; it does not scan).
+          </p>
         ) : (
           <form onSubmit={submit} className="space-y-4">
             {scanTypes.length > 1 && (

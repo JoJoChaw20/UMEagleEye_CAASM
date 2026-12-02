@@ -211,11 +211,6 @@ docker run -d --name eagleeye-network-agent --restart unless-stopped \\
   -e EAGLEEYE_SNMP_AUTH_KEY_FILE=/run/secrets/snmp_auth -e EAGLEEYE_SNMP_PRIV_KEY_FILE=/run/secrets/snmp_priv \\
   -v /etc/eagleeye/secrets:/run/secrets:ro -v eagleeye-netagent:/data eagleeye-network-agent`}</Commands>
           <p className="text-xs text-dark-400">Without Docker: the agent README ("Network agent") has the systemd steps.</p>
-          <p className="text-xs text-dark-400">
-            To let it be the discovery sensor of its own segment (it then runs the network scans there and can listen), add{' '}
-            <code className="font-mono">--network host</code>, and for listening also{' '}
-            <code className="font-mono">--user 0 --cap-add NET_RAW</code>.
-          </p>
         </Step>
         <Step n={4} title="Tell it where to start">
           <p>On the Agents tab, open the new network agent and set <strong>Start from</strong> (the core routers or switches) and <strong>Allowed ranges</strong>. It reads the network every 15 minutes; <strong>Run now</strong> reads it at once.</p>

@@ -52,7 +52,7 @@ export default function AgentPanel({ agent, tenantName, busy, onClose, onSaved, 
               ) : agent.local_ip ? <span className="font-mono text-dark-200">{agent.local_ip}</span>
                 : <span className="text-dark-500">{retired ? '—' : 'Not reported yet'}</span>}
             </dd>
-            {agent.networks?.length > 0 && (
+            {!network && agent.networks?.length > 0 && (
               <>
                 <dt className="text-dark-400" title="New scan sends scans of these networks to this agent">Networks</dt>
                 <dd className="font-mono text-xs text-dark-200 pt-0.5">{agent.networks.join(', ')}</dd>
@@ -138,7 +138,7 @@ function AgentSettings({ agent, onSaved }) {
   const byKey = useMemo(() => Object.fromEntries((policy?.settings ?? []).map((s) => [s.key, s])), [policy])
   const changed = (policy?.settings ?? []).filter((s) => !same(draft[s.key], s.override))
   const problems = (policy?.settings ?? []).filter((s) => invalid(s.spec, draft[s.key]))
-  const roles = ROLES.filter((r) => r.key in (policy?.roles ?? {}))   // a network agent: Collector, and since 8b Scanner and Sensor
+  const roles = ROLES.filter((r) => r.key in (policy?.roles ?? {}))   // a network agent has only Collector
   const canEdit = !!policy?.can_edit
   // A setting that switches a role needs "Assign agent roles"; sightings needs its own action.
   const roleKeys = new Set(Object.values(policy?.role_settings ?? {}).flat())
@@ -192,28 +192,19 @@ function AgentSettings({ agent, onSaved }) {
       {agent.discovery?.role === 'sensor' && (
         <p className="text-xs text-dark-300">
           <span className="text-accent-cyan font-medium">Discovery sensor for {agent.discovery.sensor_for.join(', ')}</span>: it listens
-          and runs the network scans there, and {agent.kind === 'network' ? 'reads the routers and switches' : 'reports the inventory of this computer'}.
-          Change it on the Discovery page.
+          and runs the network scans there, and reports the inventory of this computer. Change it on the Discovery page.
         </p>
       )}
       {agent.discovery?.role === 'other' && (byKey.passive?.source === 'agent' && byKey.passive?.value === true ? (
         <p className="text-xs text-amber-300">
-          Another agent does discovery on this {agent.kind === 'network' ? "agent's" : "computer's"} network, but this one still
-          listens: its Passive listening is set for this agent below, and that wins. Set it back to the default to let discovery decide.
+          Another agent does discovery on this computer's network, but this one still listens: its Passive listening is set for
+          this agent below, and that wins. Set it back to the default to let discovery decide.
         </p>
       ) : (
         <p className="text-xs text-dark-300">
-          {agent.kind === 'network' ? 'Routers and switches only' : 'Inventory of this computer'}: another agent does discovery on
-          its network, so this one does not listen (Discovery page).
+          Inventory of this computer: another agent does discovery on its network, so this one does not listen (Discovery page).
         </p>
       ))}
-      {/* A network agent listens only as root or with CAP_NET_RAW (in Docker: the host's network and --cap-add NET_RAW) */}
-      {agent.kind === 'network' && byKey.passive?.value === true && policy.capabilities?.admin === false && (
-        <p className="text-xs text-amber-300">
-          It is set to listen but does not run as root, so it cannot capture: run it as root, or in Docker with the host's
-          network and <span className="font-mono">--cap-add NET_RAW</span>.
-        </p>
-      )}
       {policy.capabilities?.lan_adapter && (
         <p className="text-xs text-dark-400">
           Network adapter: <span className="font-mono text-dark-200">{policy.capabilities.lan_adapter}</span>, pinned on the computer

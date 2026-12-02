@@ -56,10 +56,8 @@ def test_lists_come_from_the_file_and_from_variables(tmp_path):
 
 def test_the_network_settings_are_checked():
     managed = policy.clean({"network_seeds": ["10.99.0.1"], "network_ranges": ["10.0.0.0/8"], "network_depth": 9,
-                            "passive": True, "network_interval": 900, "sbom": True}, "network")
-    # since 8b it can listen too (the discovery sensor of its segment); a computer's settings stay out
-    assert managed == {"network_seeds": ["10.99.0.1"], "network_ranges": ["10.0.0.0/8"], "network_interval": 900,
-                       "passive": True}
+                            "passive": True, "network_interval": 900}, "network")
+    assert managed == {"network_seeds": ["10.99.0.1"], "network_ranges": ["10.0.0.0/8"], "network_interval": 900}
     assert policy.clean({"network_seeds": ["10.99.0"]}, "network") == {}
     assert policy.clean({"network_ranges": ["10.0.0.1"]}, "network") == {}       # a range needs its /bits
     assert policy.clean({"network_seeds": ["10.0.0.1"] * 17}, "network") == {}
@@ -140,7 +138,7 @@ def make(tmp_path, now, whoami=lambda seed: VM, name_lookup=lambda ips: {}, **kw
     client = FakeClient()
     svc = NetworkAgentService(settings(**kw), client=client, policy_path=tmp_path / "policy.json",
                               state_path=tmp_path / "state.json", open_session=lab_session, clock=lambda: now[0],
-                              whoami=whoami, name_lookup=name_lookup, networks=lambda: ["10.99.0.0/24"])
+                              whoami=whoami, name_lookup=name_lookup)
     return svc, client
 
 
@@ -364,24 +362,7 @@ def test_run_with_a_config_keeps_its_state_next_to_that_config(tmp_path, monkeyp
     assert state_path() == tmp_path / "state-netagent-staging.json" and policy_path().parent == tmp_path
 
 
-# ── the discovery sensor of its segment (8b) ──
-PC_ADAPTERS = [   # the lab PC that runs the network agent (2 Dec): GNS3 behind VMnet1, home Wi-Fi
-    {"name": "Wi-Fi", "description": "MediaTek MT7921", "ips": ["192.168.0.139"], "prefixes": {"192.168.0.139": 24}},
-    {"name": "VMware Network Adapter VMnet1", "description": "VMware Virtual Ethernet Adapter for VMnet1",
-     "ips": ["10.99.0.20", "192.168.36.1"], "prefixes": {"10.99.0.20": 24, "192.168.36.1": 24}},
-    {"name": "Loopback", "description": "Software Loopback", "ips": ["127.0.0.1"], "prefixes": {"127.0.0.1": 8}},
-]
-
-
-def test_with_allowed_ranges_it_serves_only_its_networks_inside_them_and_listens_there():
-    from eagleeye.netagent.service import segment
-    nets, adapter = segment(settings(network_ranges=["10.10.0.0/16", "10.99.0.0/24"]), PC_ADAPTERS)
-    # the lab network behind the VMware adapter, never the PC's home Wi-Fi or its other lab address
-    assert (nets, adapter) == (["10.99.0.0/24"], "VMware Network Adapter VMnet1")
-    # without ranges: the real adapters only, and the OS chooses where to listen
-    assert segment(settings(network_ranges=[]), PC_ADAPTERS) == (["192.168.0.0/24"], None)
-
-
+# ── names of the devices learned from ARP tables (8b) ──
 def test_arp_table_addresses_get_their_names_each_at_most_every_6_hours(tmp_path):
     asked = []
 
@@ -416,86 +397,13 @@ def test_names_come_from_netbios_first_then_reverse_dns():
                    "10.0.0.6": {"hostname": "pc6.lab.local", "name_source": "rdns"}}
 
 
-def test_it_reports_its_networks_and_runs_the_network_scans_it_is_sent(tmp_path, monkeypatch):
-    from eagleeye.pipeline.record import HostRecord
-    from eagleeye.stages import scan_own, upload
-    seen = []
-
-    def run(self, ctx):
-        seen.append((self.subnet, list(self.communities)))
-        ctx.hosts = [HostRecord(ip="10.99.0.30", mac="00:0C:29:00:00:30")]
-    monkeypatch.setattr(scan_own.OwnScanStage, "run", run)
-    monkeypatch.setattr(upload, "build_network_info", lambda subnet, hosts, heard_on=None: {"subnet": subnet})
+def test_it_only_reads_the_network_equipment(tmp_path):
+    # decided 2 Dec: no scans, no listening, no networks reported (a computer's agent does those)
     now = [10_000.0]
     svc, client = make(tmp_path, now, network_seeds=[])
     svc._heartbeat()
-    assert client.reports[-1]["networks"] == ["10.99.0.0/24"]
-    client.jobs = [{"scanId": "a1", "scanType": "active", "subnet": "10.99.0.0/24", "snmp_communities": ["lab-ro"]},
-                   {"scanId": "p1", "scanType": "passive"}]
+    assert "networks" not in client.reports[-1]
+    client.jobs = [{"scanId": "a1", "scanType": "active", "subnet": "10.99.0.0/24"}, {"scanId": "p1", "scanType": "passive"}]
     svc.poll_once()
-    assert seen == [("10.99.0.0/24", ["lab-ro"])] and client.running == ["a1"]
-    assert ("active", 1, "a1") in client.ingests and svc.history[-1].pipeline == "active"
-    assert client.failed == [("p1", "This network agent is not listening (Passive listening is off, "
-                                    "or it lacks root / CAP_NET_RAW)")]
-
-
-class FakeArp:
-    def __init__(self):
-        self.batches = [({"subnet": "10.99.0.0/24"}, [])]
-
-    def drain_batches(self):
-        out, self.batches = self.batches, []
-        return out
-
-    def has_news(self):
-        return bool(self.batches)
-
-    def pending(self):
-        return len(self.batches)
-
-    def restore(self, network, hosts):
-        self.batches.append((network, hosts))
-
-
-class FakeSuite:
-    def __init__(self, settings):
-        self.arp, self.started, self.stopped = FakeArp(), False, False
-        self.listening_on = "eth0 (10.99.0.20)"
-
-    def start(self):
-        self.started = True
-        return True
-
-    def stop(self):
-        self.stopped = True
-
-    def problems(self):
-        return []
-
-
-def test_it_listens_while_passive_is_on_and_uploads_what_it_heard_first_when_it_stops(tmp_path, monkeypatch):
-    from eagleeye.pipeline.record import HostRecord
-    from eagleeye.stages import upload
-    monkeypatch.setattr(upload, "build_network_info", lambda subnet, hosts, heard_on=None: heard_on or {})
-    now, suites = [10_000.0], []
-
-    def make_suite(settings):
-        suites.append(FakeSuite(settings))
-        return suites[-1]
-    client = FakeClient()
-    svc = NetworkAgentService(settings(network_seeds=[]), client=client, policy_path=tmp_path / "policy.json",
-                              state_path=tmp_path / "state.json", clock=lambda: now[0], name_lookup=lambda ips: {},
-                              make_suite=make_suite, networks=lambda: ["10.99.0.0/24"])
-    svc.poll_once()
-    assert suites == [] and svc.suite is None                           # off by default
-    client.policy_managed, client.policy_version = {"passive": True, "passive_interval": 60}, "v2"
-    svc.poll_once()
-    assert svc.suite is suites[0] and suites[0].started
-    suites[0].arp.batches = [({"subnet": "10.99.0.0/24"}, [HostRecord(ip="10.99.0.31", mac="00:0C:29:00:00:31")])]
-    now[0] += 61
-    svc.poll_once()                                                    # the interval passed: uploaded
-    assert client.ingests[-1][:2] == ("passive", 1)
-    suites[0].arp.batches = [({"subnet": "10.99.0.0/24"}, [HostRecord(ip="10.99.0.32", mac="00:0C:29:00:00:32")])]
-    client.policy_managed, client.policy_version = {"passive": False}, "v3"
-    svc.poll_once()
-    assert client.ingests[-1][:2] == ("passive", 1) and suites[0].stopped and svc.suite is None
+    assert client.failed == [("a1", "A network agent does not run active jobs"), ("p1", "A network agent does not run passive jobs")]
+    assert policy.clean({"passive": True, "scan_ports": "wide"}, "network") == {}

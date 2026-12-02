@@ -172,10 +172,14 @@ export function buildNetworks(
         continue
       }
       n.crawl_only = false
-      if (r.agentId) n.agents.add(r.agentId)
+      // A full scan from another network (through a router: the agent's own LAN is not this range) is this
+      // network's scan, but its agent was never on it (lab, 2 Dec: such cards said "Agent moved away")
+      const lan = str(info(r)['lan_subnet'])
+      const routed = kind === 'network' && lan !== null && lan !== net.subnet
+      if (r.agentId && !routed) n.agents.add(r.agentId)
       if (when > n.ownTs) {
         n.ownTs = when
-        if (r.agentId) n.latest_agent_id = r.agentId
+        if (r.agentId && !routed) n.latest_agent_id = r.agentId
       }
       if (kind === 'passive' && (!n.last_heard_at || when > Date.parse(n.last_heard_at))) {
         n.last_heard_at = iso(new Date(when))

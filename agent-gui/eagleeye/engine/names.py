@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import socket
 from concurrent.futures import ThreadPoolExecutor, wait
-from typing import Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from ..hostnames import is_generic_hostname
 
@@ -31,11 +31,40 @@ def pick_name(candidates: Iterable[tuple[Optional[str], str]]) -> tuple[Optional
     return usable_ones[0] if usable_ones else (None, None)
 
 
-def _reverse(ip: str) -> Optional[str]:
+_OWN: dict[str, Any] = {}
+
+
+def _own_identity() -> tuple[str, set[str]]:
+    """This computer's name and addresses (asked once)."""
+    if not _OWN:
+        name = socket.gethostname().lower()
+        try:
+            addrs = {str(i[4][0]) for i in socket.getaddrinfo(socket.gethostname(), None)}
+        except OSError:
+            addrs = set()
+        _OWN.update(name=name, addrs=addrs)
+    return _OWN["name"], _OWN["addrs"]
+
+
+def reverse_name(ip: str, lookup: Callable[[str], str] = lambda ip: socket.gethostbyaddr(ip)[0],
+                 own: Optional[tuple[str, set[str]]] = None) -> Optional[str]:
+    """The reverse-DNS name of `ip`, or None. Windows answers an address with no DNS record with THIS
+    computer's own name (lab PC, 2 Dec: five GNS3 PCs behind a router all named JOJOCHAW), so this
+    computer's name for an address that is not its own is no answer."""
     try:
-        return socket.gethostbyaddr(ip)[0]
+        name = lookup(ip)
     except (OSError, UnicodeError):
         return None
+    if not name or name == ip:
+        return None
+    me, mine = own or _own_identity()
+    if name.split(".")[0].lower() == me.split(".")[0] and ip not in mine:
+        return None
+    return name
+
+
+def _reverse(ip: str) -> Optional[str]:
+    return reverse_name(ip)
 
 
 def reverse_dns(ips: Iterable[str], workers: int = 32, budget: float = 8.0) -> dict[str, str]:

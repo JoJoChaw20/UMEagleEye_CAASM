@@ -152,6 +152,15 @@ def test_the_kernel_filter_is_valid_classic_bpf():
 
 # ── Microsoft's capture driver ───────────────────────────────────────────────
 
+def test_each_agent_instance_has_its_own_capture_session(monkeypatch):
+    # a computer's own agent and a network agent run on it must not take each other's session
+    assert capture.session_name(instance="") == "EagleEye-Passive"
+    assert capture.session_name(instance="netagent-staging") == "EagleEye-Passive-netagent-staging"
+    assert capture.session_name(capture.SIGHTINGS_SESSION, "netagent-staging") == "EagleEye-Sightings-netagent-staging"
+    monkeypatch.setenv("EAGLEEYE_CONFIG", r"C:\FYP-lab\netagent-staging.json")
+    assert capture.session_name() == "EagleEye-Passive-netagent-staging"
+
+
 def test_ndis_fragment_event_payload():
     frame = mdns_frame()
     data = struct.pack("<III", 2, 2, len(frame)) + frame

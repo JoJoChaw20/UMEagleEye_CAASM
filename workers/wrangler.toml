@@ -4,6 +4,14 @@ account_id = "6952d86b33a173095e02adcf78bc6fe1"
 compatibility_date = "2024-10-01"
 compatibility_flags = ["nodejs_compat"]
 
+# ── Run next to the database (Neon, AWS us-east-1; staging and production alike) ──
+# Without it the Worker ran at the edge nearest the caller (Malaysia), and each of a request's database
+# queries crossed the Pacific (~250 ms): a heartbeat took 3-12 s and the agent gave up at 15 s (2 Dec).
+# Placed there, a request crosses once. Inherited by [env.staging].
+[placement]
+mode = "targeted"
+region = "aws:us-east-1"
+
 # ── Workers Logs: keeps console output and uncaught errors of each request (dashboard → Logs) ──
 [observability]
 enabled = true

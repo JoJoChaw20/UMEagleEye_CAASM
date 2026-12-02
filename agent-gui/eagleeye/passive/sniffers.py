@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-import socket
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -1234,11 +1233,9 @@ _RDNS_BUDGET_SECONDS = 3.0
 
 
 def _gethostbyaddr(ip: str) -> Optional[str]:
-    try:
-        name = socket.gethostbyaddr(ip)[0]
-    except (socket.herror, socket.gaierror, OSError):
-        return None
-    return name if name and name != ip else None
+    # the engine's lookup: it drops Windows' answer of this computer's own name for another address
+    from ..engine.names import reverse_name
+    return reverse_name(ip)
 
 
 class ReverseDnsCache:

@@ -44,17 +44,13 @@ FIELDS: dict[str, tuple[str, Any]] = {
 # can still choose Npcap for evaluation.
 PRODUCT = {"passive_backend": "auto"}
 
-# The network agent's settings (kind "network", netagent/service.py): what it reads, and since 8b
-# what it does as a discovery sensor of its own segment (listening, and the scans it is sent).
+# The network agent's settings (kind "network", netagent/service.py): what it reads.
 NETWORK_FIELDS: dict[str, tuple[str, Any]] = {
     "network_poll": ("bool", None),
     "network_seeds": ("list", ("ip", 16)),
     "network_ranges": ("list", ("cidr", 32)),
     "network_depth": ("int", (0, 6)),
     "network_interval": ("int", (300, 86400)),
-    "passive": ("bool", None),
-    "passive_interval": ("int", (10, 3600)),
-    "scan_ports": ("enum", ("base", "consumer", "wide")),
 }
 KIND_FIELDS = {"host": FIELDS, "network": NETWORK_FIELDS}
 

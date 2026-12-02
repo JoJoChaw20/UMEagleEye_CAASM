@@ -36,6 +36,21 @@ test("a crawl adds its hosts to each network it reached, but its time and agent 
   assert.equal(far.latest_at, '2026-11-09T13:27:00.000Z')
 })
 
+test('a full scan through a router counts for that network, but its agent was never on it', () => {
+  const routed = {
+    scanId: 's1', agentId: 'ubuntu', scanType: 'active', subnet: '10.10.1.0/24', status: 'completed', hostsDiscovered: 2,
+    startedAt: '2026-12-02T07:17:00Z', completedAt: '2026-12-02T07:17:50Z',
+    networkInfo: { subnet: '10.10.1.0/24', lan_subnet: '10.99.0.0/24', gateway_ip: null },
+  }
+  const far = buildNetworks([routed], new Map(), []).find((n) => n.subnet === '10.10.1.0/24')!
+  assert.equal(far.last_full_scan?.scan_id, 's1')
+  assert.deepEqual(far.agent_ids, [], 'no "agent moved away": it scanned from 10.99.0.0/24')
+  assert.equal(far.latest_agent_id, null)
+  // a scan of its own LAN does put it there
+  const own = { ...routed, scanId: 's2', subnet: '10.99.0.0/24', networkInfo: { subnet: '10.99.0.0/24', lan_subnet: '10.99.0.0/24' } }
+  assert.deepEqual(buildNetworks([own], new Map(), [])[0]!.agent_ids, ['ubuntu'])
+})
+
 test('a network agent appears once, with its newest crawl and every network its crawls reached', () => {
   const older = { ...crawl, scanId: 'c0', startedAt: '2026-11-09T12:00:00Z', completedAt: '2026-11-09T12:01:00Z',
     networkInfo: { crawl: { devices: 2, links: 1, subnets: [{ subnet: '10.10.20.0/24', gateway: '10.10.20.1' }] } } }

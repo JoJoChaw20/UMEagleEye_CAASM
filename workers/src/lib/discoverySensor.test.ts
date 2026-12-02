@@ -24,15 +24,6 @@ test('a server first, then a desktop, a laptop last; then online, then the lates
   // offline or not allowed to scan: never
   assert.equal(pick([agent('off', { liveness: 'offline' }), agent('noscan', { scanner: false })]), undefined)
 })
-
-test('a network agent on the segment is preferred to any computer (8b)', () => {
-  assert.equal(stayScore({ kind: 'network' }), 4)
-  const pick = (list: SensorCandidate[]) => chooseSensors(list, [])[0]?.agent_id
-  assert.equal(pick([agent('srv', { osRole: 'server' }), agent('net', { kind: 'network', formFactor: null, osRole: null })]), 'net')
-  // switched off as a scanner on the dashboard: the server is chosen instead
-  assert.equal(pick([agent('srv', { osRole: 'server' }), agent('net', { kind: 'network', scanner: false })]), 'srv')
-})
-
 test('the choice stays put while it still works; a person\'s choice wins and is kept while away', () => {
   const list = [agent('a'), agent('b', { osRole: 'server' })]
   // a is the current automatic choice: kept, though b would now win
