@@ -12,6 +12,7 @@
 // Tested in oidcIssuer.test.ts.
 
 export const AZURE_AUDIENCE = 'api://AzureADTokenExchange'
+export const AWS_AUDIENCE = 'sts.amazonaws.com'
 export const ASSERTION_SECONDS = 300
 
 export const tenantSubject = (tenantId: string): string => `umeagleeye:tenant:${tenantId}`

@@ -2,12 +2,15 @@
 // Values a tool does not have are null / empty, never guessed.
 
 // 'spreadsheet': the organisation's own list, uploaded as a file (lib/spreadsheet.ts) instead of read from an API
-export type IntegrationKind = 'azure' | 'snipeit' | 'spreadsheet'
+export type IntegrationKind = 'azure' | 'aws' | 'snipeit' | 'spreadsheet'
 /** The kinds a person connects on the Integrations page (a spreadsheet is created by uploading one). */
-export const INTEGRATION_KINDS = ['azure', 'snipeit'] as const satisfies readonly IntegrationKind[]
+export const INTEGRATION_KINDS = ['azure', 'aws', 'snipeit'] as const satisfies readonly IntegrationKind[]
 
 export type RecordStatus = 'active' | 'inactive' | 'retired' | 'lost'
 export type RecordDeviceType = 'server' | 'workstation' | 'mobile' | 'network' | 'iot' | 'unknown'
+
+export type AzureCloud = { provider: 'azure'; subscription: string; resource_group: string; region: string; size: string | null }
+export type AwsCloud = { provider: 'aws'; account: string; region: string; availability_zone: string | null; vpc: string | null; size: string | null }
 
 export interface SourceRecord {
   external_id: string
@@ -32,7 +35,7 @@ export interface SourceRecord {
   /** Only a spreadsheet has these so far */
   department?: string | null
   tags?: string[]
-  cloud: { provider: 'azure'; subscription: string; resource_group: string; region: string; size: string | null } | null
+  cloud: AzureCloud | AwsCloud | null
   /** When the tool last heard from or changed the device, ISO 8601 */
   last_seen_external: string | null
   /** Link to the record in the tool */
