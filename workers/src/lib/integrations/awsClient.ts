@@ -132,16 +132,21 @@ export async function searchRegions(
 
 export async function readInstances(
   creds: AwsCredentials, account: string, regions: string[], limit: number = MAX_RECORDS, fetcher: typeof fetch = fetch,
-  maxCalls: number = SYNC_MAX_CALLS,
-): Promise<{ ok: true; records: SourceRecord[]; skipped: string[] } | { ok: false; error: string }> {
-  const budget = new Budget(maxCalls)
+  opts: { maxCalls?: number; partial?: boolean } = {},
+): Promise<{ ok: true; records: SourceRecord[]; skipped: string[]; truncated?: boolean } | { ok: false; error: string }> {
+  // partial (the Test preview): out of calls is not a failure, what was read so far is returned. A sync never
+  // sets it: a partial list there would mark the unread instances removed.
+  const budget = new Budget(opts.maxCalls ?? SYNC_MAX_CALLS)
   const records: SourceRecord[] = []
   const skipped: string[] = []
   for (const region of new Set(regions)) {
     if (records.length >= limit) break
     let token: string | null = null
     do {
-      if (!budget.take()) return { ok: false, error: TOO_MANY }
+      if (!budget.take()) {
+        if (opts.partial) return { ok: true, records: records.slice(0, limit), skipped, truncated: true }
+        return { ok: false, error: TOO_MANY }
+      }
       const params: Record<string, string> = { Action: 'DescribeInstances', MaxResults: '1000', ...stateFilter() }
       if (token) params['NextToken'] = token
       const r = await ec2(creds, region, params, fetcher)

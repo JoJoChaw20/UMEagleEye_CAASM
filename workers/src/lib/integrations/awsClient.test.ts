@@ -173,7 +173,16 @@ test('searchRegions: follows NextToken past an empty first page', async () => {
 test('readInstances: maxCalls caps the calls (Test route passes 6)', async () => {
   const { f, calls } = fake(() => xml(describeInstancesEmpty))
   const regions = ['r-a-1', 'r-b-1', 'r-c-1']
-  const r = await readInstances(CREDS, '1', regions, 50, f, 2)
+  const r = await readInstances(CREDS, '1', regions, 50, f, { maxCalls: 2 })
   assert.deepEqual(r, { ok: false, error: TOO_MANY_TEXT })
   assert.equal(calls.length, 2)
+})
+
+test('readInstances: partial stops quietly at maxCalls with what was read', async () => {
+  const { f, calls } = fake(() => xml(describeInstancesPage2))
+  const r = await readInstances(CREDS, '1', ['r-a-1', 'r-b-1', 'r-c-1'], 50, f, { maxCalls: 2, partial: true })
+  assert.ok(r.ok)
+  assert.equal(calls.length, 2)
+  assert.equal(r.records.length, 2)
+  assert.equal(r.truncated, true)
 })
