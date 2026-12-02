@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { canonicalRequest, signRequest } from './awsSign'
+import { awsQuery, canonicalRequest, signRequest } from './awsSign'
 
 const creds = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' }
 const now = new Date('2015-08-30T12:36:00Z')
@@ -36,4 +36,20 @@ test('POST body is hashed and content-type is signed', async () => {
   )
   assert.match(h['authorization'], /SignedHeaders=content-type;host;x-amz-date,/)
   assert.equal(h['content-type'], 'application/x-www-form-urlencoded')
+})
+
+test('awsQuery output is what gets signed: NextToken with + / = round-trips', async () => {
+  const q = awsQuery({ Version: '2016-11-15', Action: 'DescribeInstances', NextToken: 'a+b/c==' })
+  assert.equal(q, 'Action=DescribeInstances&NextToken=a%2Bb%2Fc%3D%3D&Version=2016-11-15')
+  const url = new URL(`https://ec2.us-east-1.amazonaws.com/?${q}`)
+  const c = await canonicalRequest('GET', url, { host: url.host }, '')
+  assert.equal(c.split('\n')[2], url.search.slice(1))
+  assert.equal(url.searchParams.get('NextToken'), 'a+b/c==')
+})
+
+test('malformed percent-encoding gives a clear Error, not a bare URIError', async () => {
+  await assert.rejects(
+    () => signRequest({ method: 'GET', url: 'https://example.amazonaws.com/?a=100%' }, creds, 'us-east-1', 'service', now),
+    (e: Error) => e.constructor === Error && /malformed query string/.test(e.message),
+  )
 })

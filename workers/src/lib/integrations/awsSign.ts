@@ -25,6 +25,15 @@ async function hmac(key: ArrayBuffer | string, data: string): Promise<ArrayBuffe
 const rfc3986 = (s: string): string =>
   encodeURIComponent(s).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 
+/** Builds the query string to put in the URL: sorted, keys and values RFC 3986-encoded, exactly as the signer canonicalises it. */
+export function awsQuery(params: Record<string, string>): string {
+  return Object.entries(params)
+    .map(([k, v]) => [rfc3986(k), rfc3986(v)] as const)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&')
+}
+
 function canonicalQuery(url: URL): string {
   const pairs: [string, string][] = []
   // Parse the raw query ourselves: URLSearchParams would turn a literal '+' into a space, but here
@@ -34,7 +43,11 @@ function canonicalQuery(url: URL): string {
     const i = part.indexOf('=')
     const k = i < 0 ? part : part.slice(0, i)
     const v = i < 0 ? '' : part.slice(i + 1)
-    pairs.push([rfc3986(decodeURIComponent(k)), rfc3986(decodeURIComponent(v))])
+    try {
+      pairs.push([rfc3986(decodeURIComponent(k)), rfc3986(decodeURIComponent(v))])
+    } catch {
+      throw new Error(`awsSign: malformed query string (bad percent-encoding in '${part}')`)
+    }
   }
   pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))
   return pairs.map(([k, v]) => `${k}=${v}`).join('&')
@@ -57,7 +70,10 @@ export async function canonicalRequest(
   ].join('\n')
 }
 
-/** Returns the headers to send: input headers (lowercased) + host, x-amz-date, x-amz-security-token, authorization. */
+/**
+ * Contract: the query in req.url must be percent-encoded (build it with awsQuery). AWS reads a literal '+' in
+ * the sent URL as a space, while this signer signs it as %2B, so an unencoded '+' would fail verification.
+ * Returns the headers to send: input headers (lowercased) + host, x-amz-date, x-amz-security-token, authorization. */
 export async function signRequest(
   req: { method: 'GET' | 'POST'; url: string; headers?: Record<string, string>; body?: string },
   creds: AwsCredentials, region: string, service: string, now: Date = new Date(),
