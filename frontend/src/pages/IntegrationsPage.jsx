@@ -89,7 +89,7 @@ function CopyField({ label, value }) {
 
 // Azure portal pages for the connect steps (the user signs in to their own Azure account there)
 const AZURE_LINKS = {
-  students: 'https://azure.microsoft.com/free/students/',
+  directories: 'https://portal.azure.com/#settings/directory',
   directory: 'https://portal.azure.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Overview',
   subscriptions: 'https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2',
   createIdentity: 'https://portal.azure.com/#create/Microsoft.ManagedIdentity',
@@ -108,13 +108,13 @@ function AzureTrust({ trust }) {
     <div className="space-y-3 rounded-lg border border-dark-700/60 p-4">
       <ol className="list-decimal space-y-1.5 pl-4 text-xs text-dark-300">
         <li>
-          <ExtLink href={AZURE_LINKS.createIdentity}>Create a user-assigned managed identity</ExtLink>: pick your subscription,
-          a resource group and a region, name it (for example <i>umeagleeye-reader</i>), then <b>Review + create</b>.
+          <ExtLink href={AZURE_LINKS.createIdentity}>Create a user-assigned managed identity</ExtLink>: pick the subscription,
+          any resource group and region, name it (for example <i>umeagleeye-reader</i>), then <b>Review + create</b>.
         </li>
         <li>
-          Open your <ExtLink href={AZURE_LINKS.subscriptions}>subscription</ExtLink> (or the resource group that holds the VMs)
-          → <b>Access control (IAM)</b> → <b>Add role assignment</b> → role <b>Reader</b> → assign access to <b>Managed identity</b> →
-          select the identity → <b>Review + assign</b>.
+          Open the <ExtLink href={AZURE_LINKS.subscriptions}>subscription</ExtLink> → <b>Access control (IAM)</b> → <b>Add role assignment</b> →
+          role <b>Reader</b> → assign access to <b>Managed identity</b> → select the identity → <b>Review + assign</b>.
+          Reader on the subscription covers every VM in it; to limit what is read, assign it on a resource group instead.
         </li>
         <li>
           Open the <ExtLink href={AZURE_LINKS.identities}>managed identity</ExtLink> → <b>Federated credentials</b> → <b>Add credential</b> →
@@ -196,15 +196,15 @@ function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
       {form.kind === 'azure' && (
         <>
           <p className="text-xs text-dark-400">
-            No Azure account? <ExtLink href={AZURE_LINKS.students}>Azure for Students</ExtLink> is free with a university email, no card needed.
-            Setting up the connection costs nothing; only running VMs use credit.
+            You need an Azure subscription and an account that can create a managed identity and assign roles on it
+            (Owner, or Contributor with User Access Administrator). The setup costs nothing and UMEagleEye only reads.
           </p>
           <Section title="Let Azure trust UMEagleEye"><AzureTrust trust={trust} /></Section>
           <Section title="Then tell UMEagleEye where to read">
             <div className="space-y-3">
               <label className="block text-sm text-dark-300">Directory (tenant) ID
                 <input className="input-field mt-1 w-full font-mono text-xs" {...field('directory_id')} placeholder="00000000-0000-0000-0000-000000000000" />
-                <span className="mt-1 block text-xs text-dark-500"><ExtLink href={AZURE_LINKS.directory}>Microsoft Entra ID</ExtLink> → Overview → <b>Tenant ID</b>.</span>
+                <span className="mt-1 block text-xs text-dark-500">Portal <ExtLink href={AZURE_LINKS.directories}>Settings → Directories + subscriptions</ExtLink> → <b>Directory ID</b>, or <ExtLink href={AZURE_LINKS.directory}>Microsoft Entra ID</ExtLink> → Overview → <b>Tenant ID</b> if you can open it.</span>
               </label>
               <label className="block text-sm text-dark-300">Managed identity client ID
                 <input className="input-field mt-1 w-full font-mono text-xs" {...field('client_id')} placeholder="00000000-0000-0000-0000-000000000000" />
