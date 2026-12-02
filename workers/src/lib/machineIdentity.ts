@@ -9,6 +9,8 @@
  *                  installation; a cloned VM keeps it, a reinstall changes it.
  *   serial         the system serial number (chassis / BIOS), as a register lists it.
  *   mac            burned-in MAC of every physical NIC.
+ *   cloud_mac      locally administered MAC of a physical NIC (what a cloud instance gets);
+ *                  matched only against a cloud connector's records, never elsewhere.
  *
  * Firmware often ships placeholder UUIDs and serials; those are dropped so they can never
  * tie two machines together. Tested by scripts/machine-identity-demo.ts.
@@ -17,7 +19,7 @@ import { classifyMac } from './identity'
 import { normalizeSerial } from './identityEvidence'
 import type { InventoryPayload } from './endpointInventory'
 
-export type IdentifierKind = 'hardware_uuid' | 'os_install_id' | 'serial' | 'mac'
+export type IdentifierKind = 'hardware_uuid' | 'os_install_id' | 'serial' | 'mac' | 'cloud_mac'
 export interface MachineIdentifier { kind: IdentifierKind; value: string }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -74,6 +76,17 @@ export function physicalMacs(inv: InventoryPayload): string[] {
   return [...out]
 }
 
+/** Locally administered MACs of the physical NICs: a cloud instance's only MACs. */
+export function cloudMacs(inv: InventoryPayload): string[] {
+  const out = new Set<string>()
+  for (const nic of inv.network.interfaces ?? []) {
+    if (!nic.physical) continue
+    const { mac, macClass } = classifyMac(nic.mac)
+    if (mac && macClass === 'local') out.add(mac)
+  }
+  return [...out]
+}
+
 /** Every identifier this inventory proves about its machine. */
 export function machineIdentifiers(inv: InventoryPayload): MachineIdentifier[] {
   const id = inv.identity as Record<string, unknown>
@@ -85,6 +98,7 @@ export function machineIdentifiers(inv: InventoryPayload): MachineIdentifier[] {
   const serial = normalizeSerial(id['serial_number'])
   if (serial) out.push({ kind: 'serial', value: serial })
   for (const mac of physicalMacs(inv)) out.push({ kind: 'mac', value: mac })
+  for (const mac of cloudMacs(inv)) out.push({ kind: 'cloud_mac', value: mac })
   return out
 }
 

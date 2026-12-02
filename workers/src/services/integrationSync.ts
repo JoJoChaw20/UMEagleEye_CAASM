@@ -55,8 +55,8 @@ export async function loadMatchIndex(db: DB, tenantId: string): Promise<MatchInd
   const index = emptyIndex()
   const ids = await db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value })
     .from(assetIdentifiers)
-    .where(and(eq(assetIdentifiers.tenantId, tenantId), inArray(assetIdentifiers.kind, ['hardware_uuid', 'serial', 'mac'])))
-  for (const r of ids) addToIndex(index, r.kind as 'hardware_uuid' | 'serial' | 'mac', r.value, r.assetId)
+    .where(and(eq(assetIdentifiers.tenantId, tenantId), inArray(assetIdentifiers.kind, ['hardware_uuid', 'serial', 'mac', 'cloud_mac'])))
+  for (const r of ids) addToIndex(index, r.kind as 'hardware_uuid' | 'serial' | 'mac' | 'cloud_mac', r.value, r.assetId)
   const rows = await db.select({
     assetId: assets.assetId, mac: assets.macAddress, serialNumber: assets.serialNumber, assetTag: assets.assetTag,
     serial: sql<string | null>`${assets.endpointInventory} #>> '{identity,serial_number}'`,
@@ -180,7 +180,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
     for (const [externalId, rec] of records) {
       const hash = await sha256(JSON.stringify(rec))
       const old = byExternal.get(externalId)
-      let m: { assetId: string; matchedBy: string } | null = matchRecord(rec, index)
+      let m: { assetId: string; matchedBy: string } | null = matchRecord(rec, index, { cloud: connectorOf(row.kind)?.category === 'cloud' })
       // Nothing matches by its keys, but the record already points at an asset (one it added, or one its
       // keys matched before): it stays with it. Without this, a record with no strong key (a row with a
       // name only) would add the same device again at every sync.
