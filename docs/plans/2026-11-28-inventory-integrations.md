@@ -8,8 +8,8 @@ Follows the RMiT plan (`2026-11-28-bnm-rmit.md`).
 
 The full design below stays as the direction; this is what gets built now.
 
-- **Connectors:** Azure VMs and Snipe-IT. AWS, GLPI, Intune, the network-agent path and the others are
-  *Later*.
+- **Connectors:** Azure VMs and Snipe-IT. AWS EC2 followed on 3 Dec 2026 (`2026-12-03-aws-integration.md`).
+  GLPI, Intune, the network-agent path and the others are *Later*.
 - **Azure signs in with no stored secret** (workload identity federation). The customer creates a
   user-assigned managed identity, gives it **Reader** on the resource group (or subscription) and adds a
   federated credential that trusts UMEagleEye's token issuer (`<api>/oidc`, RS256, key in the Worker
@@ -184,7 +184,7 @@ Each connector calls the tool's API, fetches pages and turns records into one sh
 
 | Kind | Tool | API | Usually hosted | Match keys |
 |---|---|---|---|---|
-| Cloud | **AWS EC2** | `ec2:DescribeRegions` + `ec2:DescribeInstances` only, signed requests | cloud | instance id, private IP, name, tags |
+| Cloud | **AWS EC2** (built) | `ec2:DescribeRegions` + `ec2:DescribeInstances` only; sign-in by web identity federation (no stored keys) | cloud | instance id, private IP, name, tags |
 | Cloud | **Azure VMs** | app registration with the built-in **Reader** role on the subscription | cloud | VM id (also the machine's SMBIOS UUID, checked in that step), private IP, name |
 | ITAM | **Snipe-IT** | REST `/api/v1`, Bearer token | self-hosted or Snipe-IT cloud | serial, asset tag, MAC (custom field) |
 | ITAM | **GLPI** | REST (app token + user token) | mostly on-premises | serial, MAC, name |
