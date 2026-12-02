@@ -130,3 +130,13 @@ export const stsJson = JSON.stringify({
     },
   },
 })
+
+export const stsErrorJson = (code: string): string => JSON.stringify({
+  ErrorResponse: { Error: { Code: code, Message: `${code} example`, Type: 'Sender' }, RequestId: 'example' },
+})
+
+export const ec2ErrorCode = (code: string): string =>
+  `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Errors><Error><Code>${code}</Code><Message>${code} example</Message></Error></Errors><RequestID>example</RequestID></Response>`
+
+export const describeInstancesEmpty = `<?xml version="1.0" encoding="UTF-8"?>
+<DescribeInstancesResponse xmlns="${NS}"><requestId>example</requestId><reservationSet/></DescribeInstancesResponse>`

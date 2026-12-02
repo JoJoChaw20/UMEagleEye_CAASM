@@ -1,0 +1,149 @@
+// AWS HTTP client: STS sign-in (unsigned, OIDC token in), then SigV4-signed EC2 reads per region.
+// Parsing lives in aws.ts. An unparseable 2xx body is never an empty list: it fails, so a sync
+// cannot mark every instance removed.
+import { awsQuery, signRequest, type AwsCredentials } from './awsSign'
+import { parseEc2Error, parseInstances, parseRegions, parseStsCredentials, stsErrorText, toAwsRecords } from './aws'
+import { MAX_RECORDS, readCapped, type SourceRecord } from './types'
+
+export const SEARCH_MAX_CALLS = 36
+export const SYNC_MAX_CALLS = 12
+const TOO_MANY = 'Too many regions or pages: narrow the region list'
+const STATES = ['pending', 'running', 'stopping', 'stopped']
+const CONCURRENCY = 4
+
+const stateFilter = (): Record<string, string> => ({
+  'Filter.1.Name': 'instance-state-name',
+  ...Object.fromEntries(STATES.map((s, i) => [`Filter.1.Value.${i + 1}`, s])),
+})
+
+class Budget {
+  private n = 0
+  constructor(private max: number) {}
+  take(): boolean { if (this.n >= this.max) return false; this.n++; return true }
+}
+
+export async function assumeRole(
+  roleArn: string, assertion: string, tenantId: string, fetcher: typeof fetch = fetch,
+): Promise<{ ok: true; creds: AwsCredentials } | { ok: false; error: string }> {
+  const body = new URLSearchParams({
+    Action: 'AssumeRoleWithWebIdentity',
+    Version: '2011-06-15',
+    RoleArn: roleArn,
+    RoleSessionName: 'umeagleeye-' + tenantId.slice(0, 8),
+    WebIdentityToken: assertion,
+    DurationSeconds: '900',
+  }).toString()
+  let res: Response
+  let text: string
+  try {
+    res = await fetcher('https://sts.us-east-1.amazonaws.com/', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    })
+    text = await readCapped(res)
+  } catch {
+    return { ok: false, error: 'Could not reach AWS sign-in (STS)' }
+  }
+  if (!res.ok) {
+    try {
+      const j = JSON.parse(text) as Record<string, any>
+      const code = j?.ErrorResponse?.Error?.Code ?? j?.Error?.Code
+      if (typeof code === 'string' && code) return { ok: false, error: stsErrorText(code) }
+    } catch { /* not JSON */ }
+    return { ok: false, error: `AWS sign-in failed (HTTP ${res.status})` }
+  }
+  try {
+    const { expiration: _expiration, ...creds } = parseStsCredentials(text)
+    return { ok: true, creds }
+  } catch {
+    return { ok: false, error: 'AWS sign-in returned an unreadable answer' }
+  }
+}
+
+type Ec2Call =
+  | { ok: true; xml: string }
+  | { ok: false; network: false; code: string; status: number }
+  | { ok: false; network: true }
+
+async function ec2(
+  creds: AwsCredentials, region: string, params: Record<string, string>, fetcher: typeof fetch,
+): Promise<Ec2Call> {
+  const url = `https://ec2.${region}.amazonaws.com/?${awsQuery({ ...params, Version: '2016-11-15' })}`
+  let res: Response
+  let text: string
+  try {
+    const headers = await signRequest({ method: 'GET', url }, creds, region, 'ec2')
+    res = await fetcher(url, { method: 'GET', headers })
+    text = await readCapped(res)
+  } catch {
+    return { ok: false, network: true }
+  }
+  if (!res.ok) return { ok: false, network: false, code: parseEc2Error(text)?.code ?? '', status: res.status }
+  return { ok: true, xml: text }
+}
+
+const why = (r: { code: string; status: number }) => r.code || `HTTP ${r.status}`
+
+export async function searchRegions(
+  creds: AwsCredentials, fetcher: typeof fetch = fetch,
+): Promise<{ ok: true; regions: string[]; skipped: string[] } | { ok: false; error: string }> {
+  const budget = new Budget(SEARCH_MAX_CALLS)
+  budget.take()
+  const list = await ec2(creds, 'us-east-1', { Action: 'DescribeRegions' }, fetcher)
+  if (!list.ok) return { ok: false, error: list.network ? 'Could not reach AWS to list regions' : `Could not list AWS regions (${why(list)})` }
+  if (!list.xml.includes('DescribeRegionsResponse')) return { ok: false, error: 'AWS returned an unreadable region list' }
+  const all = parseRegions(list.xml)
+  if (all.length + 1 > SEARCH_MAX_CALLS) return { ok: false, error: TOO_MANY }
+
+  const found = new Set<string>()
+  const skipped = new Set<string>()
+  let failure: string | null = null
+  let next = 0
+  const worker = async () => {
+    while (!failure && next < all.length) {
+      const region = all[next++]!
+      if (!budget.take()) { failure = TOO_MANY; return }
+      const r = await ec2(creds, region, { Action: 'DescribeInstances', MaxResults: '5', ...stateFilter() }, fetcher)
+      if (!r.ok) {
+        if (r.network) failure ??= `Could not reach AWS region ${region}`
+        else if (['UnauthorizedOperation', 'AccessDenied', 'AuthFailure'].includes(r.code)) skipped.add(region)
+        else failure ??= `AWS region ${region} failed (${why(r)})`
+        continue
+      }
+      if (!r.xml.includes('DescribeInstancesResponse')) { failure ??= `AWS region ${region} returned an unreadable answer`; continue }
+      if (parseInstances(r.xml).instances.length >= 1) found.add(region)
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker))
+  if (failure) return { ok: false, error: failure }
+  return { ok: true, regions: all.filter((r) => found.has(r)), skipped: all.filter((r) => skipped.has(r)) }
+}
+
+export async function readInstances(
+  creds: AwsCredentials, account: string, regions: string[], limit: number = MAX_RECORDS, fetcher: typeof fetch = fetch,
+): Promise<{ ok: true; records: SourceRecord[]; skipped: string[] } | { ok: false; error: string }> {
+  const budget = new Budget(SYNC_MAX_CALLS)
+  const records: SourceRecord[] = []
+  const skipped: string[] = []
+  for (const region of new Set(regions)) {
+    if (records.length >= limit) break
+    let token: string | null = null
+    do {
+      if (!budget.take()) return { ok: false, error: TOO_MANY }
+      const params: Record<string, string> = { Action: 'DescribeInstances', MaxResults: '1000', ...stateFilter() }
+      if (token) params['NextToken'] = token
+      const r = await ec2(creds, region, params, fetcher)
+      if (!r.ok) {
+        if (r.network || r.code === 'AuthFailure') return { ok: false, error: `Region ${region} is not enabled for this account` }
+        if (r.code === 'UnauthorizedOperation' || r.code === 'AccessDenied') { skipped.push(region); token = null; break }
+        return { ok: false, error: `AWS region ${region} failed (${why(r)})` }
+      }
+      if (!r.xml.includes('DescribeInstancesResponse')) return { ok: false, error: `AWS region ${region} returned an unreadable answer` }
+      const page = parseInstances(r.xml)
+      records.push(...toAwsRecords(page.instances, account, region))
+      token = page.nextToken
+    } while (token && records.length < limit)
+  }
+  return { ok: true, records: records.slice(0, limit), skipped }
+}
