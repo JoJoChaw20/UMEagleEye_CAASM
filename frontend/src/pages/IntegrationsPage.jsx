@@ -102,6 +102,53 @@ const ExtLink = ({ href, children }) => (
   </a>
 )
 
+// Snipe-IT runs at the customer's own address, so links to its pages are built from the URL typed in
+// the form (same base as the server's snipeBase: no trailing slash or /api/v1); null until it is https
+const SNIPE_DOCS = {
+  hosted: 'https://snipeitapp.com/',
+  docker: 'https://snipe-it.readme.io/docs/docker',
+  tunnel: 'https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/',
+  tokens: 'https://snipe-it.readme.io/reference/generating-api-tokens',
+}
+function snipeLink(raw, path) {
+  try {
+    const u = new URL((raw ?? '').trim())
+    if (u.protocol !== 'https:') return null
+    return `${u.origin}${u.pathname.replace(/\/+$/, '').replace(/\/api\/v1$/i, '')}${path}`
+  } catch { return null }
+}
+const SnipePage = ({ url, path, children }) => {
+  const href = snipeLink(url, path)
+  return href ? <ExtLink href={href}>{children}</ExtLink> : <b>{children}</b>
+}
+
+function SnipeGuide({ url }) {
+  return (
+    <div className="space-y-3 rounded-lg border border-dark-700/60 p-4">
+      <ol className="list-decimal space-y-1.5 pl-4 text-xs text-dark-300">
+        <li>
+          Snipe-IT must answer on <b>https://</b> with a host name, reachable from the internet: <ExtLink href={SNIPE_DOCS.hosted}>Snipe-IT hosting</ExtLink>,
+          or your own server published with a domain name (for example a <ExtLink href={SNIPE_DOCS.tunnel}>Cloudflare Tunnel</ExtLink> in front
+          of a <ExtLink href={SNIPE_DOCS.docker}>Docker install</ExtLink>). A server reachable only inside your network cannot be read yet.
+        </li>
+        <li>
+          Recommended: a read-only account. <SnipePage url={url} path="/admin/groups/create">Create a group</SnipePage> that may only
+          <b> view assets</b>, then <SnipePage url={url} path="/users/create">create a user</SnipePage> in it (for example <i>umeagleeye</i>).
+        </li>
+        <li>
+          Sign in as that user → your name → <SnipePage url={url} path="/account/api">Manage API keys</SnipePage> → <b>Create new token</b>,
+          and copy it at once: Snipe-IT shows it only once (<ExtLink href={SNIPE_DOCS.tokens}>help</ExtLink>).
+        </li>
+        <li>
+          Optional: matching uses serial number and asset tag. To match by MAC address too, add a <SnipePage url={url} path="/fields">custom field</SnipePage> whose
+          name contains <b>MAC</b> to your assets' fieldset.
+        </li>
+      </ol>
+      {!snipeLink(url, '') && <p className="text-xs text-dark-500">Type your Snipe-IT address above to turn these steps into links to your own Snipe-IT pages.</p>}
+    </div>
+  )
+}
+
 function AzureTrust({ trust }) {
   if (!trust) return <p className="text-sm text-amber-400">Azure is not set up on this server yet (no token issuer).</p>
   return (
@@ -222,12 +269,13 @@ function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
         <>
           <label className="block text-sm text-dark-300">Snipe-IT address
             <input className="input-field mt-1 w-full" {...field('url')} placeholder="https://assets.example.com" />
-            <span className="mt-1 block text-xs text-dark-500">Must be reachable from the internet over https.</span>
+            <span className="mt-1 block text-xs text-dark-500">The address you open Snipe-IT at, with https:// and a host name (not an IP address).</span>
           </label>
+          <Section title="Set up Snipe-IT"><SnipeGuide url={form.settings.url} /></Section>
           <label className="block text-sm text-dark-300">API token {existing?.has_secret && <span className="text-dark-500">(stored, ends …{existing.secret_hint}; leave empty to keep it)</span>}
             <input className="input-field mt-1 w-full font-mono text-xs" type="password" autoComplete="off" value={form.secret}
               onChange={(e) => setForm({ ...form, secret: e.target.value })} placeholder="Personal access token" />
-            <span className="mt-1 block text-xs text-dark-500">In Snipe-IT: your account → Manage API keys. A user who may only view assets is enough. Stored encrypted and never shown again.</span>
+            <span className="mt-1 block text-xs text-dark-500">The token from step 3. Stored encrypted and never shown again.</span>
           </label>
         </>
       )}
