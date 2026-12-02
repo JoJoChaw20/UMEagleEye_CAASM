@@ -11,16 +11,25 @@ import { ConfirmDialog, RowMenu, SidePanel, Spinner, StatTile, Toast, ago, useTo
 import { EmptyState, FilterBar, FilterChip, ListTotal, PanelList, plural } from '../components/common/ListParts'
 import { Badge } from '../components/threatintel/tiParts'
 import { matchedByText } from '../components/assets/ListedOnly'
+import { PERMISSIONS_POLICY, accountFromArn, trustPolicy } from '../utils/awsPolicy'
 
 const KINDS = {
   azure: { label: 'Azure virtual machines', short: 'Azure', icon: Cloud, hint: 'Your cloud servers, from Azure Resource Graph' },
+  aws: { label: 'Amazon EC2', short: 'AWS', icon: Cloud, hint: 'Your cloud servers, from the EC2 API' },
   snipeit: { label: 'Snipe-IT asset register', short: 'Snipe-IT', icon: Archive, hint: 'Your asset register: tags, owners, status' },
   // made by uploading a list on Inventory (Add asset → Import your asset list), not connected here
   spreadsheet: { label: 'Spreadsheet', short: 'Spreadsheet', icon: FileSpreadsheet, hint: 'Your own asset list, uploaded from Excel', uploaded: true },
 }
 const kindOf = (k) => KINDS[k] ?? { label: k, short: k, icon: Plug }
 const errText = (err, fallback) => err?.response?.data?.detail || fallback
+const regionList = (v) => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((r) => String(r).trim()).filter(Boolean)
+const awsWhere = (s) => {
+  const account = accountFromArn(s?.role_arn)
+  const regions = regionList(s?.regions)
+  return `${account ? `Account ${account}` : '—'}${regions.length ? ` · ${regions.join(', ')}` : ' · regions found automatically'}`
+}
 const where = (i) => (i.kind === 'azure' ? `Subscription ${i.settings?.subscription_id ?? '—'}`
+  : i.kind === 'aws' ? awsWhere(i.settings)
   : i.kind === 'spreadsheet' ? `Uploaded file${i.settings?.file_name ? ` ${i.settings.file_name}` : ''}` : i.settings?.url ?? '—')
 
 const STATUS = {
@@ -41,7 +50,15 @@ function useActions(showToast, onChanged) {
       if (what === 'test') {
         const { data } = await client.post(`/integrations/${i.integration_id}/test`)
         const names = (data.sample ?? []).map((s) => s.name || s.asset_tag || s.serial).filter(Boolean)
-        showToast(data.ok ? `${i.name}: signed in and read ${plural(data.count, 'record')}${names.length ? ` (${names.join(', ')})` : ''}.` : `${i.name}: ${data.error}`, data.ok ? 'success' : 'error')
+        let msg = data.ok ? `${i.name}: signed in and read ${plural(data.count, 'record')}${names.length ? ` (${names.join(', ')})` : ''}.` : `${i.name}: ${data.error}`
+        if (data.ok && i.kind === 'aws') {
+          const found = data.regions ?? []
+          const skipped = data.skipped ?? []
+          msg += ` Regions found: ${found.length ? found.join(', ') : 'none with servers'}.`
+          if (skipped.length) msg += ` Skipped: ${skipped.map((s) => (typeof s === 'string' ? s : s.region ?? s.name ?? JSON.stringify(s))).join(', ')}.`
+          if (data.truncated) msg += ' This is a partial sample: Sync now reads everything.'
+        }
+        showToast(msg, data.ok ? 'success' : 'error')
       } else if (what === 'sync') {
         const { data } = await client.post(`/integrations/${i.integration_id}/sync`)
         const alerts = data.alerts && (data.alerts.opened || data.alerts.resolved)
@@ -78,7 +95,7 @@ function CopyField({ label, value }) {
     <div>
       <div className="text-xs text-dark-400">{label}</div>
       <div className="mt-0.5 flex items-center gap-2">
-        <code className="min-w-0 flex-1 break-all rounded border border-dark-700 bg-dark-950/40 px-2 py-1.5 text-xs text-dark-100">{value}</code>
+        <code className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded border border-dark-700 bg-dark-950/40 px-2 py-1.5 text-xs text-dark-100">{value}</code>
         <button type="button" onClick={copy} className="btn-secondary px-2 py-1.5 text-xs" title="Copy" aria-label={`Copy ${label}`}>
           {copied ? <Check className="h-3.5 w-3.5 text-green-400" /> : <Copy className="h-3.5 w-3.5" />}
         </button>
@@ -176,6 +193,45 @@ function AzureTrust({ trust }) {
   )
 }
 
+const AWS_LINKS = {
+  provider: 'https://console.aws.amazon.com/iam/home#/identity_providers/create',
+  createRole: 'https://console.aws.amazon.com/iam/home#/roles/create',
+  roles: 'https://console.aws.amazon.com/iam/home#/roles',
+}
+
+function AwsTrust({ trust, roleArn }) {
+  if (!trust) return <p className="text-sm text-amber-400">Amazon EC2 is not set up on this server yet (no token issuer).</p>
+  const account = accountFromArn(roleArn)
+  return (
+    <div className="space-y-3 rounded-lg border border-dark-700/60 p-4">
+      <ol className="list-decimal space-y-1.5 pl-4 text-xs text-dark-300">
+        <li>
+          In IAM, <ExtLink href={AWS_LINKS.provider}>add an identity provider</ExtLink>: type <b>OpenID Connect</b>, paste the Provider URL and
+          Audience below, then <b>Add provider</b>. Do this once per AWS account.
+        </li>
+        <li>
+          <ExtLink href={AWS_LINKS.createRole}>Create a role</ExtLink> → <b>Custom trust policy</b> and paste the trust policy below
+          {account ? '' : ' (your account number fills in once you type the Role ARN in the last step)'}. Choose <b>Next</b>.
+        </li>
+        <li>
+          On the permissions page choose <b>Create policy</b>, open the <b>JSON</b> tab and paste the permissions policy below. It can only list
+          regions and read servers. Attach it to the role, name the role (for example <i>umeagleeye-reader</i>) and create it.
+        </li>
+        <li>
+          Open the <ExtLink href={AWS_LINKS.roles}>role</ExtLink> and copy its <b>ARN</b> into the Role ARN field below.
+        </li>
+      </ol>
+      <p className="text-xs text-dark-400">No password or access key is created or stored.</p>
+      <CopyField label="Provider URL (issuer)" value={trust.issuer} />
+      <CopyField label="Audience" value={trust.audience} />
+      <CopyField label="Subject (for reference; it is already in the trust policy)" value={trust.subject} />
+      <CopyField label="Trust policy" value={trustPolicy({ providerHost: trust.provider_host, audience: trust.audience, subject: trust.subject, account })} />
+      <p className="text-xs text-amber-400">The sub condition is required: without it, other UMEagleEye organisations could use this role.</p>
+      <CopyField label="Permissions policy" value={PERMISSIONS_POLICY} />
+    </div>
+  )
+}
+
 const Section = ({ title, children, right }) => (
   <section>
     <div className="mb-2 flex items-center justify-between gap-2">
@@ -186,8 +242,10 @@ const Section = ({ title, children, right }) => (
 )
 
 // ── Connect / edit: the side panel's form (Esc, the backdrop and Cancel ask before discarding) ──
-function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
-  const start = { kind: existing?.kind ?? 'azure', name: existing?.name ?? '', settings: existing?.settings ?? {}, secret: '' }
+function IntegrationForm({ existing, trust, awsTrust, onSaved, onClose, showToast }) {
+  // AWS: the regions are typed as comma separated text and sent as a list; found_regions is the server's
+  const start = { kind: existing?.kind ?? 'azure', name: existing?.name ?? '', secret: '',
+    settings: existing?.kind === 'aws' ? { role_arn: existing.settings?.role_arn ?? '', regions: regionList(existing.settings?.regions).join(', ') } : existing?.settings ?? {} }
   const [form, setForm] = useState(start)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -198,7 +256,10 @@ function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
   const save = async () => {
     setSaving(true); setError('')
     try {
-      const body = { name: form.name.trim() || meta.label, settings: form.settings, ...(form.secret ? { secret: form.secret } : {}) }
+      const settings = form.kind === 'aws'
+        ? { role_arn: (form.settings.role_arn ?? '').trim(), regions: regionList(form.settings.regions) }
+        : form.settings
+      const body = { name: form.name.trim() || meta.label, settings, ...(form.secret ? { secret: form.secret } : {}) }
       const { data } = existing
         ? await client.patch(`/integrations/${existing.integration_id}`, body)
         : await client.post('/integrations', { kind: form.kind, ...body })
@@ -211,7 +272,9 @@ function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
   }
   const ready = form.kind === 'azure'
     ? ['directory_id', 'client_id', 'subscription_id'].every((k) => (form.settings[k] ?? '').trim())
-    : (form.settings.url ?? '').trim() && (existing || form.secret.trim())
+    : form.kind === 'aws'
+      ? !!accountFromArn(form.settings.role_arn)
+      : (form.settings.url ?? '').trim() && (existing || form.secret.trim())
 
   return (
     <SidePanel title={existing ? `Edit ${existing.name}` : 'Connect a tool'} subtitle={existing ? meta.label : 'UMEagleEye only reads: nothing is written back'}
@@ -260,6 +323,26 @@ function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
               <label className="block text-sm text-dark-300">Subscription ID
                 <input className="input-field mt-1 w-full font-mono text-xs" {...field('subscription_id')} placeholder="00000000-0000-0000-0000-000000000000" />
                 <span className="mt-1 block text-xs text-dark-500"><ExtLink href={AZURE_LINKS.subscriptions}>Subscriptions</ExtLink> → <b>Subscription ID</b> of the one the VMs are in (and where you gave the Reader role).</span>
+              </label>
+            </div>
+          </Section>
+        </>
+      )}
+      {form.kind === 'aws' && (
+        <>
+          <p className="text-xs text-dark-400">
+            You need an AWS account and a user who can create an IAM identity provider and role in it. The setup costs nothing and UMEagleEye only reads.
+          </p>
+          <Section title="Let AWS trust UMEagleEye"><AwsTrust trust={awsTrust} roleArn={form.settings.role_arn} /></Section>
+          <Section title="Then tell UMEagleEye where to read">
+            <div className="space-y-3">
+              <label className="block text-sm text-dark-300">Role ARN
+                <input className="input-field mt-1 w-full font-mono text-xs" {...field('role_arn')} placeholder="arn:aws:iam::123456789012:role/umeagleeye-reader" />
+                <span className="mt-1 block text-xs text-dark-500">The <ExtLink href={AWS_LINKS.roles}>role</ExtLink> from step 4 → <b>ARN</b>. Only standard AWS accounts are supported.</span>
+              </label>
+              <label className="block text-sm text-dark-300">Regions <span className="text-dark-500">(optional)</span>
+                <input className="input-field mt-1 w-full font-mono text-xs" {...field('regions')} placeholder="eu-west-1, us-east-1" />
+                <span className="mt-1 block text-xs text-dark-500">Comma separated. Leave empty to find them automatically.</span>
               </label>
             </div>
           </Section>
@@ -344,6 +427,18 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
             <dt className="text-dark-400">Managed identity</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.client_id}</dd>
             <dt className="text-dark-400">Sign-in</dt><dd className="text-dark-100">No stored secret (Azure trusts UMEagleEye's token issuer)</dd>
           </>
+        ) : i.kind === 'aws' ? (
+          <>
+            <dt className="text-dark-400">Account</dt><dd className="break-all font-mono text-xs text-dark-100">{accountFromArn(i.settings?.role_arn) ?? '—'}</dd>
+            <dt className="text-dark-400">Role</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.role_arn}</dd>
+            <dt className="text-dark-400">Regions read</dt>
+            <dd className="text-dark-100">{regionList(i.settings?.regions).length
+              ? regionList(i.settings.regions).join(', ')
+              : regionList(i.settings?.found_regions).length ? `${regionList(i.settings.found_regions).join(', ')} (found automatically)` : 'Found automatically at the next sync'}</dd>
+            <dt className="text-dark-400">Last region check</dt>
+            <dd className="text-dark-100">{i.settings?.regions_checked_at ? ago(i.settings.regions_checked_at) : 'Not checked yet'}</dd>
+            <dt className="text-dark-400">Sign-in</dt><dd className="text-dark-100">No stored secret (AWS trusts UMEagleEye's token issuer)</dd>
+          </>
         ) : (
           <>
             <dt className="text-dark-400">Address</dt><dd className="break-all text-dark-100">{i.settings?.url}</dd>
@@ -355,6 +450,18 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
           ? <>{plural(c.records, 'record')}, {c.matched ?? 0} matched<span className="block text-xs text-dark-400">{c.added ?? 0} new · {c.changed ?? 0} changed · {c.removed ?? 0} removed</span></>
           : 'Not synced yet'}</dd>
       </dl>
+      {Array.isArray(c.warnings) && c.warnings.length > 0 && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+          <div className="mb-1 font-medium">Last sync: some parts were skipped</div>
+          <ul className="list-disc space-y-0.5 pl-4">{c.warnings.map((w, n) => <li key={n}>{w}</li>)}</ul>
+        </div>
+      )}
+      {i.kind === 'aws' && (
+        <details className="rounded-lg border border-dark-700/60 px-3 py-2">
+          <summary className="cursor-pointer text-xs text-dark-400">The values AWS trusts</summary>
+          <div className="mt-3"><AwsTrust trust={trust} roleArn={i.settings?.role_arn} /></div>
+        </details>
+      )}
       {i.kind === 'azure' && (
         <details className="rounded-lg border border-dark-700/60 px-3 py-2">
           <summary className="cursor-pointer text-xs text-dark-400">The values Azure trusts</summary>
@@ -466,7 +573,7 @@ export default function IntegrationsPage() {
         <div className="glass-card overflow-hidden">
           {!data ? <Spinner className="py-20" /> : list.length === 0 ? (
             <EmptyState icon={Plug} title="No tools connected">
-              Connect Azure to bring in your cloud servers, or Snipe-IT to bring in your asset register. Each one is checked against
+              Connect Azure or Amazon EC2 to bring in your cloud servers, or Snipe-IT to bring in your asset register. Each one is checked against
               what UMEagleEye's agents and scans see.
             </EmptyState>
           ) : (
@@ -524,12 +631,12 @@ export default function IntegrationsPage() {
       </div>
 
       {panel && 'form' in panel && (
-        <IntegrationForm existing={panel.form} trust={data?.azure_trust} showToast={showToast}
+        <IntegrationForm existing={panel.form} trust={data?.azure_trust} awsTrust={data?.aws_trust} showToast={showToast}
           onClose={() => setPanel(panel.form ? { id: panel.form.integration_id } : null)}
           onSaved={(saved) => { setPanel({ id: saved.integration_id }); load() }} />
       )}
       {open && (
-        <IntegrationDetail integration={open} trust={data?.azure_trust} actions={actions}
+        <IntegrationDetail integration={open} trust={open.kind === 'aws' ? data?.aws_trust : data?.azure_trust} actions={actions}
           onEdit={() => setPanel({ form: open })} onRemove={() => setRemoving(open)} onClose={() => setPanel(null)} />
       )}
       {removing && (
