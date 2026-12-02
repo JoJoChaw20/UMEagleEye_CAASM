@@ -144,9 +144,10 @@ export interface EvidenceInput {
   isGateway?: boolean
 }
 
-// The prompt's version (routes/scans.ts): a changed prompt describes every host once more. 2 (14
-// Nov): the hostname is sent, looked-for mDNS services are not the device, active-scan facts.
-export const AI_PROMPT_VERSION = 2
+// The prompt's version (lib/aiIdentify.ts): a changed prompt describes every host once more. 2 (14
+// Nov): the hostname is sent, looked-for mDNS services are not the device, active-scan facts. 3 (2 Dec,
+// step 9a): type, maker, model, OS and a reason, in the background after the upload.
+export const AI_PROMPT_VERSION = 3
 
 /** Fingerprint of what the LLM describes a host from. */
 export function aiEvidenceKey(h: EvidenceInput): string {

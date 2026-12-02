@@ -3,6 +3,7 @@
 // sources it rests on, and the evidence behind them. Read only; the type is set with Device type.
 import { useState } from 'react'
 import { Fingerprint } from 'lucide-react'
+import client from '../../api/client'
 import { Section, Field } from './DetailParts'
 import { DEVICE_TYPE_META } from './assetMeta'
 
@@ -19,19 +20,39 @@ function Confidence({ level }) {
   return <span className={`ml-2 text-[10px] px-1.5 py-0.5 rounded border align-middle ${c.cls}`}>{c.label}</span>
 }
 
+// The AI's answer (step 9a) fills only what no rule could tell: always marked
+const AiBadge = () => (
+  <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded border align-middle text-accent-cyan border-accent-cyan/30 bg-accent-cyan/10"
+    title="Suggested by the AI from this device's evidence; no rule could tell. Set it by hand if it is wrong.">AI</span>
+)
+
 function Value({ v, type }) {
   if (!v) return <span className="text-dark-500">Not known yet</span>
   return (
     <span>
       {type ? (DEVICE_TYPE_META[v.value]?.label ?? v.value) : v.value}
       <Confidence level={v.confidence} />
+      {v.ai && <AiBadge />}
       <span className="block text-[11px] text-dark-400 break-normal">from {v.sources.join(', ')}</span>
     </span>
   )
 }
 
-export default function IdentificationSection({ identification: id }) {
+// canAsk: may ask the AI now (asset.edit, and the device has an address); onAsked: reload the page later
+export default function IdentificationSection({ identification: id, assetId, canAsk, onAsked }) {
   const [open, setOpen] = useState(false)
+  const [asked, setAsked] = useState(null)        // null | 'asking' | 'asked' | error text
+  const ask = async () => {
+    setAsked('asking')
+    try {
+      const { data } = await client.post('/assets/ai-identify', { asset_ids: [assetId] }, { timeout: 120_000 })
+      if (!data.answered) { setAsked('The AI gave no answer this time; try again'); return }
+      setAsked(null)
+      onAsked?.()
+    } catch (err) {
+      setAsked(err?.response?.data?.detail || 'Could not ask the AI')
+    }
+  }
   if (!id) return null
   const known = ['type', 'vendor', 'model', 'os'].length - (id.open?.length ?? 0)
   return (
@@ -62,6 +83,7 @@ export default function IdentificationSection({ identification: id }) {
                   <span className="text-dark-400">{FIELD_LABEL[e.field] ?? e.field}:</span>{' '}
                   <span className="text-dark-100">{e.field === 'type' ? (DEVICE_TYPE_META[e.value]?.label ?? e.value) : e.value}</span>
                   <Confidence level={e.confidence} />
+                  {e.source.startsWith('AI suggestion') && <AiBadge />}
                   <span className="block text-dark-400">{e.source}: {e.detail}</span>
                 </li>
               ))}
@@ -69,9 +91,17 @@ export default function IdentificationSection({ identification: id }) {
           )}
         </div>
       )}
+      {canAsk && id.open?.length > 0 && (
+        <div className="mt-3 text-xs">
+          <button type="button" onClick={ask} disabled={asked === 'asking'} className="text-eagle-400 hover:underline disabled:opacity-50">
+            {asked === 'asking' ? 'Asking the AI (up to a minute)…' : `Ask the AI about ${id.open.map((f) => FIELD_LABEL[f]?.toLowerCase() ?? f).join(', ')}`}
+          </button>
+          {asked && asked !== 'asking' && <span className="block text-red-400">{asked}</span>}
+        </div>
+      )}
       <p className="mt-3 text-[11px] text-dark-500">
-        High: the device named it itself, or two sources agree. Medium: one fingerprint or rule. Low: a guess, or
-        sources that disagree.
+        High: the device named it itself, or two sources agree. Medium: one fingerprint or rule. Low: a guess, the
+        AI's suggestion where no rule could tell, or sources that disagree.
       </p>
     </Section>
   )

@@ -612,7 +612,8 @@ export default function AssetDetailPage() {
         </Section>
 
         {/* What it is, for a device with no agent: type, maker, model, OS with confidence and evidence (8c) */}
-        {!inv && <IdentificationSection identification={asset.identification} />}
+        {!inv && <IdentificationSection identification={asset.identification} assetId={asset.assetId}
+          canAsk={canEditAsset && !!asset.ipAddress} onAsked={() => loadAsset()} />}
 
         {/* What connected tools say about this device (only when one lists it) */}
         <SourcesSection asset={asset} inv={inv} />

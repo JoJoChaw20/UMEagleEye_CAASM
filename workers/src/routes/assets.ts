@@ -29,6 +29,9 @@ import { automaticDeviceType } from '../lib/deviceClassify'
 import { planScanLogPurge } from '../lib/scanLog'
 import type { DeviceTypeHint } from '../lib/deviceHints'
 import { identify } from '../lib/identification'
+import { payloadFromAsset } from '../lib/aiIdentify'
+import { aiEvidenceKey } from '../lib/hostEvidence'
+import { AI_MAX_HOSTS, AI_TIMEOUT_WAITING_MS, identifyHosts } from '../services/aiIdentify'
 import { normalizeMac } from '../lib/mac'
 import { sbomObjectKey } from '../lib/sbomStore'
 import { matchIocs } from '../services/iocMatch'
@@ -1280,6 +1283,37 @@ const bulkSchema = z.object({
   { message: 'Choose what to set: owner, location, department, status or importance' })
   .refine((b) => !b.importance || b.importance === 'auto' || (b.importance_reason ?? '').trim().length >= 5,
     { message: 'Say why these assets have this importance (at least 5 characters)' })
+
+// ── POST /ai-identify — ask the AI about these devices now (step 9a) ──
+// The AI identifies a device by itself when its evidence changes (services/aiIdentify.ts, after a scan
+// upload); this asks again for chosen devices, from what is stored about them: a device not heard lately,
+// or to fill the labelled-set evaluation (step 9c). It waits for the answers (up to ~80 s): in the
+// background a Worker has only 30 s, which the model outran (2 Dec).
+app.post('/ai-identify', authMiddleware, requireAction('asset.edit'),
+  zValidator('json', z.object({ asset_ids: z.array(z.string().uuid()).min(1).max(AI_MAX_HOSTS) })), async (c) => {
+    try {
+      if (!c.env.OPENROUTER_API_KEY) return c.json({ detail: 'The AI is not set up on this server' }, 503)
+      const user = c.get('user')
+      const db = getDb(c.env.DATABASE_URL)
+      const ids = [...new Set(c.req.valid('json').asset_ids)]
+      const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress, mac: assets.macAddress, hostname: assets.hostname,
+        vendor: assets.hardwareVendor, osInfo: assets.osInfo, deviceType: assets.deviceType, owner: assets.owner }).from(assets)
+        .where(and(inArray(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
+      if (rows.length !== ids.length) return c.json({ detail: 'Some of these assets were not found' }, 404)
+      // a device with no address yet (listed by a register only) has nothing for the AI to go on
+      const jobs = rows.filter((r) => r.ip).map((r) => {
+        const payload = payloadFromAsset({ ip: r.ip!, mac: r.mac, hostname: r.hostname, vendor: r.vendor,
+          osInfo: r.osInfo as Record<string, unknown> | null, deviceType: r.deviceType, owner: r.owner })
+        const evidenceKey = aiEvidenceKey({ hostname: r.hostname, mac: r.mac, vendor: r.vendor, ports: payload.ports, os: payload.os })
+        return { assetId: r.assetId, evidenceKey, payload }
+      })
+      const answered = await identifyHosts(c.env, jobs, fetch, AI_TIMEOUT_WAITING_MS)
+      return c.json({ asked: jobs.length, answered, skipped: rows.length - jobs.length })
+    } catch (err) {
+      console.error('assets POST /ai-identify error:', err)
+      return c.json({ detail: 'Failed to ask the AI' }, 500)
+    }
+  })
 
 app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json', bulkSchema), async (c) => {
   try {

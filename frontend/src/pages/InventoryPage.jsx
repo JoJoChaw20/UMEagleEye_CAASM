@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, Fragment } from 'rea
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Server, Plus, Upload, Filter, X, Pencil,
-  Bookmark, MinusCircle, CheckCircle, Trash2, Link2, Layers, ChevronDown, Archive, ArchiveRestore,
+  Bookmark, MinusCircle, CheckCircle, Trash2, Link2, Layers, ChevronDown, Archive, ArchiveRestore, Sparkles,
 } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
@@ -374,6 +374,22 @@ export default function InventoryPage() {
     await refreshAll()
   }
 
+  // Ask the AI to identify the ticked devices now and wait for it (up to ~80 s); its answers are on their
+  // Identification cards when this returns
+  const [askingAi, setAskingAi] = useState(false)
+  const askAi = async () => {
+    setAskingAi(true)
+    try {
+      const { data } = await client.post('/assets/ai-identify', { asset_ids: [...selected.keys()] }, { timeout: 120_000 })
+      setSelected(new Map())
+      const missed = data.asked - data.answered
+      setNotice({ text: `The AI answered for ${data.answered} of ${data.asked} device${data.asked === 1 ? '' : 's'}${data.skipped ? ` (${data.skipped} with no address skipped)` : ''}${missed ? `; ask again for the other ${missed}` : ''}. Its suggestions are on their asset pages, marked AI.` })
+      await refreshAll()
+    } catch (err) {
+      showToast(err?.response?.data?.detail || 'Could not ask the AI', 'error')
+    } finally { setAskingAi(false) }
+  }
+
   // ── Derived ──
   const showActions = canEditAsset || canRemoveAsset
   const colCount = (showActions ? 8 : 7) + (canEditAsset ? 1 : 0)
@@ -536,6 +552,12 @@ export default function InventoryPage() {
           <span className="font-medium text-dark-100">{selected.size} selected</span>
           <button type="button" onClick={() => setShowBulk(true)} className="btn-primary ml-2 flex items-center gap-1.5 py-1 text-sm">
             <Pencil className="h-3.5 w-3.5" /> Set owner, location, department, status or importance
+          </button>
+          {/* The AI identifies changed devices by itself; this asks it now (backend POST /assets/ai-identify, step 9a) */}
+          <button type="button" onClick={askAi} disabled={askingAi || selected.size > 60}
+            title={selected.size > 60 ? 'At most 60 devices at a time' : 'Ask the AI to identify these devices (type, maker, model, OS) where no rule could tell'}
+            className="btn-secondary flex items-center gap-1.5 py-1 text-sm disabled:opacity-50">
+            <Sparkles className="h-3.5 w-3.5" /> {askingAi ? 'Asking the AI (up to a minute)…' : 'Identify with AI'}
           </button>
           <button type="button" onClick={() => setSelected(new Map())} className="ml-auto inline-flex items-center gap-1 text-xs text-dark-400 hover:text-dark-100">
             <X className="h-3.5 w-3.5" /> Clear selection
