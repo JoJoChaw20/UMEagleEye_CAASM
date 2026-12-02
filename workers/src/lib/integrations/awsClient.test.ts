@@ -5,6 +5,7 @@ import {
   describeInstancesEmpty, describeInstancesPage1, describeInstancesPage2, describeRegions, ec2ErrorCode, stsErrorJson, stsJson,
 } from './fixtures/aws'
 
+const TOO_MANY_TEXT = "Too many regions or pages for one run: list the regions to read in the connection's settings"
 const CREDS = { accessKeyId: 'ASIAX', secretAccessKey: 'secret', sessionToken: 'tok' }
 const ARN = 'arn:aws:iam::123456789012:role/umeagleeye-reader'
 const xml = (body: string, status = 200) => new Response(body, { status })
@@ -133,7 +134,7 @@ test('readInstances: 13 regions stops at SYNC_MAX_CALLS', async () => {
   const { f, calls } = fake(() => xml(describeInstancesEmpty))
   const r = await readInstances(CREDS, '1', regions, 50, f)
   assert.ok(!r.ok)
-  assert.match(r.error, /Too many regions or pages/)
+  assert.equal(r.error, TOO_MANY_TEXT)
   assert.equal(calls.length, SYNC_MAX_CALLS)
 })
 
@@ -146,4 +147,25 @@ test('readInstances: AuthFailure and DNS failure mean region not enabled', async
   const r2 = await readInstances(CREDS, '1', ['zz-nope-1'], 50, b.f)
   assert.ok(!r2.ok)
   assert.equal(r2.error, 'Region zz-nope-1 is not enabled for this account')
+})
+
+test('searchRegions: too many regions fails with the cap text, within 36 calls', async () => {
+  const names = Array.from({ length: 36 }, (_, i) => `r-x-${i + 1}`)
+  const big = `<DescribeRegionsResponse><regionInfo>${names.map((n) => `<item><regionName>${n}</regionName></item>`).join('')}</regionInfo></DescribeRegionsResponse>`
+  const { f, calls } = fake((u) => u.searchParams.get('Action') === 'DescribeRegions' ? xml(big) : xml(describeInstancesEmpty))
+  const r = await searchRegions(CREDS, f)
+  assert.ok(!r.ok)
+  assert.equal(r.error, TOO_MANY_TEXT)
+  assert.ok(calls.length <= 36)
+})
+
+test('searchRegions: follows NextToken past an empty first page', async () => {
+  const emptyWithToken = describeInstancesEmpty.replace('<reservationSet/>', '<reservationSet/><nextToken>t2</nextToken>')
+  const { f } = fake((u) => {
+    if (u.searchParams.get('Action') === 'DescribeRegions') return xml(regionsXml)
+    if (regionOf(u) !== 'r-b-1') return xml(describeInstancesEmpty)
+    return xml(u.searchParams.get('NextToken') === 't2' ? describeInstancesPage2 : emptyWithToken)
+  })
+  const r = await searchRegions(CREDS, f)
+  assert.deepEqual(r, { ok: true, regions: ['r-b-1'], skipped: [] })
 })

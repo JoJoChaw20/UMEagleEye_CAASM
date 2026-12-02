@@ -7,7 +7,7 @@ import { MAX_RECORDS, readCapped, type SourceRecord } from './types'
 
 export const SEARCH_MAX_CALLS = 36
 export const SYNC_MAX_CALLS = 12
-const TOO_MANY = 'Too many regions or pages: narrow the region list'
+const TOO_MANY = "Too many regions or pages for one run: list the regions to read in the connection's settings"
 const STATES = ['pending', 'running', 'stopping', 'stopped']
 const CONCURRENCY = 4
 
@@ -104,15 +104,25 @@ export async function searchRegions(
     while (!failure && next < all.length) {
       const region = all[next++]!
       if (!budget.take()) { failure = TOO_MANY; return }
-      const r = await ec2(creds, region, { Action: 'DescribeInstances', MaxResults: '5', ...stateFilter() }, fetcher)
-      if (!r.ok) {
-        if (r.network) failure ??= `Could not reach AWS region ${region}`
-        else if (['UnauthorizedOperation', 'AccessDenied', 'AuthFailure'].includes(r.code)) skipped.add(region)
-        else failure ??= `AWS region ${region} failed (${why(r)})`
-        continue
-      }
-      if (!r.xml.includes('DescribeInstancesResponse')) { failure ??= `AWS region ${region} returned an unreadable answer`; continue }
-      if (parseInstances(r.xml).instances.length >= 1) found.add(region)
+      let token: string | null = null
+      let seen = false
+      do {
+        if (token !== null && !budget.take()) { failure ??= TOO_MANY; break }
+        const params: Record<string, string> = { Action: 'DescribeInstances', MaxResults: '5', ...stateFilter() }
+        if (token) params['NextToken'] = token
+        const r = await ec2(creds, region, params, fetcher)
+        if (!r.ok) {
+          if (r.network) failure ??= `Could not reach AWS region ${region}`
+          else if (['UnauthorizedOperation', 'AccessDenied', 'AuthFailure'].includes(r.code)) skipped.add(region)
+          else failure ??= `AWS region ${region} failed (${why(r)})`
+          break
+        }
+        if (!r.xml.includes('DescribeInstancesResponse')) { failure ??= `AWS region ${region} returned an unreadable answer`; break }
+        const page = parseInstances(r.xml)
+        if (page.instances.length >= 1) { seen = true; break }
+        token = page.nextToken
+      } while (token)
+      if (seen) found.add(region)
     }
   }
   await Promise.all(Array.from({ length: CONCURRENCY }, worker))
