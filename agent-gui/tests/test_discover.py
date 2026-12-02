@@ -238,6 +238,14 @@ def test_engine_adds_what_the_devices_said_and_counts_a_multicast_only_answer_as
     assert {ip for ip, _ in asked} == set(by_ip) and {c for _, c in asked} == {("lab-ro",)}
 
 
+def test_engine_takes_ipv6_from_the_mdns_answer_and_the_neighbour_table():
+    probes = lab_probes(mdns={"192.168.36.50": {"name": "umeagleeye", "ipv6": ["fe80::20c:29ff:fe04:6c77"]}},
+                        ipv6={"00:0C:29:04:6C:77": ["fe80::20c:29ff:fe04:6c77", "2001:db8::50"]})
+    hosts, _ = run_own_scan("192.168.36.0/24", "base", probes=probes)
+    ubuntu = {h.ip: h for h in hosts}["192.168.36.50"]
+    assert ubuntu.os["ipv6_addresses"] == ["fe80::20c:29ff:fe04:6c77", "2001:db8::50"]
+
+
 def test_engine_sends_no_snmp_v2c_without_a_community():
     asked: list = []
     run_own_scan("192.168.36.0/24", "base", probes=lab_probes(v2c_asked=asked))

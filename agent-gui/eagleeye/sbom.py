@@ -888,6 +888,42 @@ def grype_env() -> Optional[dict[str, str]]:
     return None if folder is None else {**os.environ, "GRYPE_DB_CACHE_DIR": str(folder)}
 
 
+# Grype refuses a database older than 5 days. Its own update before each check fails quietly (Ubuntu VM,
+# 2 Dec: 1.2 GB free, and a new database is unpacked next to the old one), so a run showed only "the
+# vulnerability database was built 1 week ago (max allowed age is 5 days)", every day.
+GRYPE_DB_NEEDS_BYTES = 3 * 2 ** 30
+
+
+def stale_grype_db(message: str) -> bool:
+    """Grype could not use its database (too old, or missing after a failed update)."""
+    return "max allowed age" in message or "failed to load vulnerability db" in message
+
+
+def grype_free_space_note() -> str:
+    """' (only 1.2 GB free in /var/lib/eagleeye/grype-db: ...)' when too little space to update; else ''."""
+    folder = grype_db_dir()
+    where = folder if folder is not None and folder.exists() else Path(tempfile.gettempdir())
+    try:
+        free = shutil.disk_usage(where).free
+    except OSError:
+        return ""
+    if free >= GRYPE_DB_NEEDS_BYTES:
+        return ""
+    return (f" (only {free / 2 ** 30:.1f} GB free in {where}; updating Grype's database needs about 3 GB: "
+            "free some disk space on this computer)")
+
+
+def update_grype_db(grype: str, cancelled: Callable[[], bool] = lambda: False) -> Optional[str]:
+    """`grype db update` once, to see why its own update failed: None when it worked, else the reason."""
+    try:
+        _run([grype, "db", "update"], GRYPE_TIMEOUT, cancelled, env=grype_env())
+        return None
+    except SbomCancelled:
+        raise
+    except (SbomError, OSError) as exc:
+        return f"{exc}{grype_free_space_note()}"
+
+
 def grype_db_summary() -> tuple[bool, str]:
     """(downloaded, a sentence) for the window's Setup page."""
     folder = grype_db_dir()

@@ -159,7 +159,8 @@ def _label(name: bytes) -> Optional[str]:
 
 
 def parse_mdns_answer(data: bytes, ip: str) -> Optional[dict[str, Any]]:
-    """{'name': ..., 'services': [...]} from a device's answer; None when it says nothing."""
+    """{'name': ..., 'fqdn': ..., 'services': [...], 'ipv6': [...]} from a device's answer; None when
+    it says nothing. `ipv6`: the AAAA records of its own name (in the answer or the additional section)."""
     msg = decode.dns(data)
     if msg is None or not msg.qr:
         return None
@@ -173,7 +174,7 @@ def parse_mdns_answer(data: bytes, ip: str) -> Optional[dict[str, Any]]:
         if owner == reverse and "name" not in out:
             name = _label(rr.rdata)
             if name:
-                out["name"] = name
+                out["name"], out["fqdn"] = name, rr.rdata.lower()
         elif owner == SERVICES.lower():
             stype = rr.rdata.decode("utf-8", "replace").rstrip(".")
             stype = stype[:-6] if stype.lower().endswith(".local") else stype
@@ -181,9 +182,43 @@ def parse_mdns_answer(data: bytes, ip: str) -> Optional[dict[str, Any]]:
                 services.add(stype)
     if services:
         out["services"] = sorted(services)
+    v6 = aaaa_of(msg, out.get("fqdn"))
+    if v6:
+        out["ipv6"] = v6
     return out or None
+
+
+def aaaa_of(msg: Any, fqdn: Optional[bytes]) -> list[str]:
+    """The usable IPv6 addresses an answer gives for the name `fqdn` (b'umeagleeye.local.')."""
+    if msg is None or not fqdn:
+        return []
+    found: list[str] = []
+    for rr in msg.an + msg.ar:
+        if rr.type == 28 and rr.rrname.lower() == fqdn and isinstance(rr.rdata, str):
+            try:
+                addr = ipaddress.IPv6Address(rr.rdata)
+            except ValueError:
+                continue
+            if not (addr.is_multicast or addr.is_loopback or addr.is_unspecified) and str(addr) not in found:
+                found.append(str(addr))
+    return found[:8]
+
+
+def mdns_aaaa_request(fqdn: bytes) -> bytes:
+    """One AAAA question for a device's own name ("legacy unicast", RFC 6762 6.7)."""
+    return struct.pack(">HHHHHH", MDNS_ID, 0, 1, 0, 0, 0) + _qname(fqdn.decode("utf-8", "replace")) + struct.pack(">HH", 28, 1)
 
 
 def mdns_query(ip: str, timeout: float = 1.0) -> Optional[dict[str, Any]]:
     data = _ask(ip, 5353, mdns_request(ip), timeout)
-    return parse_mdns_answer(data, ip) if data else None
+    out = parse_mdns_answer(data, ip) if data else None
+    if out and out.get("fqdn") and not out.get("ipv6"):
+        # its IPv6 addresses: the neighbour table knows a device only after IPv6 traffic, its own name
+        # answers at once (avahi, Apple, Android, Windows 10+)
+        again = _ask(ip, 5353, mdns_aaaa_request(out["fqdn"]), timeout)
+        v6 = aaaa_of(decode.dns(again), out["fqdn"]) if again else []
+        if v6:
+            out["ipv6"] = v6
+    if out:
+        out.pop("fqdn", None)
+    return out

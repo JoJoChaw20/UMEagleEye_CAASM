@@ -90,6 +90,14 @@ def test_mdns_a_record_in_answers(mdns):
     assert mdns.get_mac_info("4a:15:f7:3b:8c:29")["hostname"] == "Jos-iPhone"
 
 
+def test_a_device_announcing_over_ipv4_also_gives_its_own_ipv6_addresses(mdns):
+    mdns.feed(mdns4("192.168.100.149", "4a:15:f7:3b:8c:29", qr=1, aa=1, an=[
+        DNSRR(rrname="Jos-iPhone.local.", type="A", rdata="192.168.100.149"),
+        DNSRR(rrname="Jos-iPhone.local.", type="AAAA", rdata="fe80::1c2b:3a4d:5e6f:7081"),
+        DNSRR(rrname="Other.local.", type="AAAA", rdata="fe80::99")]))           # not its own name
+    assert mdns.get_mac_info("4a:15:f7:3b:8c:29")["ipv6_addresses"] == ["fe80::1c2b:3a4d:5e6f:7081"]
+
+
 def test_mdns_a_record_in_additional_section(mdns):
     mdns.feed(mdns4("192.168.100.21", "60:fb:00:7b:7e:44", qr=1, aa=1,
                     an=[DNSRR(rrname="_googlecast._tcp.local.", type="PTR", rdata="TVBox._googlecast._tcp.local.")],

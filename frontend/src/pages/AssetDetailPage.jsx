@@ -18,6 +18,7 @@ import {
 import { RISKY_PORTS, SevBadge, StatusBadge, alertLabel, renderDetail, timeAgo } from '../components/common/alertMeta'
 import { formatSeen } from '../utils/time'
 import { isLocallyAdministeredMac } from '../utils/mac'
+import { groupSeenBy } from '../utils/seenBy'
 import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import { NetworkDeviceSection, NetworkLocationField } from '../components/assets/NetworkSections'
 import BaselineSection, { OpenScapSection } from '../components/assets/BaselineSection'
@@ -102,18 +103,20 @@ function Origin({ asset, field }) {
   return <span className="block text-[11px] text-dark-400">{ORIGIN_LABEL[o.from] ?? o.from}</span>
 }
 
-// "Seen by": each source with its last time; our sensors first, then what the organisation told us
+// "Seen by": one line per kind of source (utils/seenBy.js) with who saw it and the newest time; our
+// sensors first, then what the organisation told us
 function SeenByList({ seenBy }) {
-  if (!seenBy?.length) return null
+  const groups = groupSeenBy(seenBy)
+  if (!groups.length) return null
   return (
     <span className="flex flex-col gap-0.5">
-      {seenBy.map((s) => {
-        const m = SEEN_BY_META[s.kind] ?? { label: s.kind }
+      {groups.map((g) => {
+        const m = SEEN_BY_META[g.kind] ?? { label: g.kind }
         return (
-          <span key={`${s.kind}|${s.ref}`} className="text-xs">
+          <span key={g.key} className="text-xs">
             <span className="text-dark-100">{m.label}</span>
-            {s.name && <span className="text-dark-400"> · {s.name}</span>}
-            <span className="text-dark-500"> · {m.sensor ? 'last seen' : 'listed'} {fmtDateTime(s.lastSeen)}</span>
+            {g.names.length > 0 && <span className="text-dark-400"> · {g.names.join(', ')}</span>}
+            <span className="text-dark-500"> · {m.sensor ? 'last seen' : 'listed'} {fmtDateTime(g.lastSeen)}</span>
           </span>
         )
       })}

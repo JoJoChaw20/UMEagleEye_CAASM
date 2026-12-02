@@ -389,6 +389,14 @@ def _valid_ip(ip: Optional[str]) -> bool:
     return bool(ip) and not ip.startswith("0.") and ip != "0.0.0.0"
 
 
+def _usable_ipv6(addr: str) -> bool:
+    try:
+        a = ipaddress.IPv6Address(addr)
+    except ValueError:
+        return False
+    return not (a.is_multicast or a.is_loopback or a.is_unspecified)
+
+
 def _is_multicast_mac(mac: str) -> bool:
     try:
         return bool(int(mac.split(":")[0], 16) & 1)
@@ -639,10 +647,16 @@ class MdnsNetbiosSniffer(_Sniffer):
                     if not clean or not _valid_ip(ip):
                         continue
                     self._set_name(ip, clean, from_mdns=True)
-                    own = (src_ip is not None and ip == src_ip) or \
-                          (src_ip6 is not None and src_ip6 in aaaa_by_name.get(rrname.rstrip(".").lower(), set()))
+                    own_aaaa = aaaa_by_name.get(rrname.rstrip(".").lower(), set())
+                    own = (src_ip is not None and ip == src_ip) or (src_ip6 is not None and src_ip6 in own_aaaa)
                     if mac and own:
-                        self._mac_entry(mac)["mdns_name"] = clean
+                        entry = self._mac_entry(mac)
+                        entry["mdns_name"] = clean
+                        # the IPv6 addresses it announces for its own name, also when it speaks IPv4
+                        known6 = entry.setdefault("ipv6", set())
+                        for addr in sorted(own_aaaa):
+                            if len(known6) < _MAX_IPV6 and _usable_ipv6(addr):
+                                known6.add(addr)
                 elif rtype in (12, 33, 16):                        # PTR / SRV / TXT
                     candidates = [rrname] + ([_text(getattr(rr, "rdata", ""))] if rtype == 12 else [])
                     for candidate in candidates:

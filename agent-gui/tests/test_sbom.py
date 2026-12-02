@@ -165,6 +165,49 @@ def test_dry_run_pipeline_builds_checks_and_hands_over_slim_documents(monkeypatc
     assert {f["cve_id"] for f in holder["findings"]} >= {"CVE-2018-18074"}
 
 
+STALE = "grype exited with code 1: [0070] ERROR failed to load vulnerability db: the vulnerability database was built 1 week ago (max allowed age is 5 days)"
+
+
+def _grype_ctx():
+    ctx = PipelineContext("sbom", scan_type="sbom")
+    ctx.summary.update(grype="grype", sbom=doc(pkg("requests", "2.19.0", "pkg:pypi/requests@2.19.0")))
+    return ctx
+
+
+def test_a_stale_grype_database_is_updated_once_and_the_check_runs_again():
+    calls, updates = [], []
+
+    def runner(cmd, timeout):
+        calls.append(cmd)
+        if len(calls) == 1:
+            raise sbom.SbomError(STALE)
+        return json.dumps(GRYPE)
+    stage = CveCheckStage(runner=runner, updater=lambda grype, cancelled: updates.append(grype))
+    ctx = _grype_ctx()
+    stage.run(ctx)
+    assert updates == ["grype"] and len(calls) == 2 and ctx.summary["findings"]
+
+
+def test_a_grype_database_that_cannot_be_updated_says_why():
+    stage = CveCheckStage(runner=lambda cmd, timeout: (_ for _ in ()).throw(sbom.SbomError(STALE)),
+                          updater=lambda grype, cancelled: "grype exited with code 1: no space left on device (only 1.2 GB free)")
+    with pytest.raises(StageError, match="out of date and could not be updated: .*no space left"):
+        stage.run(_grype_ctx())
+    # any other failure is not retried
+    other = CveCheckStage(runner=lambda cmd, timeout: (_ for _ in ()).throw(sbom.SbomError("grype exited with code 2: bad sbom")),
+                          updater=lambda grype, cancelled: pytest.fail("not a database problem"))
+    with pytest.raises(StageError, match="bad sbom"):
+        other.run(_grype_ctx())
+
+
+def test_the_free_space_note_appears_only_when_space_is_short(monkeypatch, tmp_path):
+    monkeypatch.setattr(sbom, "grype_db_dir", lambda: tmp_path)
+    monkeypatch.setattr(sbom.shutil, "disk_usage", lambda p: type("U", (), {"free": int(1.2 * 2 ** 30)})())
+    assert "only 1.2 GB free" in sbom.grype_free_space_note()
+    monkeypatch.setattr(sbom.shutil, "disk_usage", lambda p: type("U", (), {"free": 10 * 2 ** 30})())
+    assert sbom.grype_free_space_note() == ""
+
+
 def test_run_stops_the_tool_when_cancelled():
     import sys as _sys, time as _time
     started = _time.monotonic()

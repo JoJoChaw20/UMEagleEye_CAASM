@@ -388,7 +388,8 @@ app.get('/networks', authMiddleware, requireAction('scan.view'), async (c) => {
       const sensorOf = (subnet: string) => {
         const s = sensors.find((x) => x.network === subnet)
         const candidates = routing.filter((r) => agentNetworks(r).nets.some((net) => net.text === subnet))
-          .map((r) => ({ agent_id: r.agent_id, name: r.name, liveness: r.liveness ?? null }))
+          .map((r) => ({ agent_id: r.agent_id, name: r.name, liveness: r.liveness ?? null, kind: r.kind ?? 'host',
+            scanner: r.scanner !== false, local_ip: r.local_ip, last_heartbeat: r.last_heartbeat }))
         return s ? { agent_id: s.agent_id, name: nameOf(s.agent_id), chosen: s.manual_agent_id === s.agent_id ? 'manual' : 'auto',
           waiting_manual: s.manual_agent_id && s.manual_agent_id !== s.agent_id ? { agent_id: s.manual_agent_id, name: nameOf(s.manual_agent_id) } : null,
           candidates } : { agent_id: null, candidates }

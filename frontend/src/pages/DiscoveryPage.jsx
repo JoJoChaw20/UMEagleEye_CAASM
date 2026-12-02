@@ -7,6 +7,7 @@ import TenantSelector from '../components/common/TenantSelector'
 import { Tabs, Toast, useToast, Spinner, Pager, ago } from '../components/common/PageParts'
 import HostsPanel from '../components/discovery/HostsPanel'
 import NewScanModal from '../components/discovery/NewScanModal'
+import SensorPickerModal from '../components/discovery/SensorPickerModal'
 import { KIND_LABEL, KIND_HINT, crawlSummary } from '../components/discovery/discoveryMeta'
 
 // Asset Discovery: the networks the agents have been on (and whether each has been
@@ -100,12 +101,10 @@ function SensorLine({ n, canChoose, onChanged }) {
       onChanged?.()
     } catch (err) { setError(err?.response?.data?.detail || 'Could not change the agent\'s setting') } finally { setFreeing(false) }
   }
+  // the window shows a failed save itself (it rethrows to stay open)
   const save = async (agentId) => {
-    setError(null)
-    try {
-      await client.put('/scans/networks/sensor', { network: n.subnet, agent_id: agentId || null })
-      setEditing(false); onChanged?.()
-    } catch (err) { setError(err?.response?.data?.detail || 'Could not change the discovery sensor') }
+    await client.put('/scans/networks/sensor', { network: n.subnet, agent_id: agentId || null })
+    setEditing(false); onChanged?.()
   }
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-dark-300">
@@ -118,11 +117,7 @@ function SensorLine({ n, canChoose, onChanged }) {
         <button type="button" onClick={() => setEditing(true)} className="text-eagle-400 hover:underline">Change</button>
       )}
       {editing && (
-        <select autoFocus defaultValue={d.chosen === 'manual' ? d.agent_id : ''} onChange={(e) => save(e.target.value)}
-          onBlur={() => setEditing(false)} className="input-field py-0.5 text-xs w-56" aria-label="Discovery sensor">
-          <option value="">Automatic (UMEagleEye chooses)</option>
-          {d.candidates.map((c) => <option key={c.agent_id} value={c.agent_id}>{c.name}{c.liveness === 'offline' ? ' (offline)' : ''}</option>)}
-        </select>
+        <SensorPickerModal network={n.subnet} discovery={d} onSave={save} onClose={() => setEditing(false)} />
       )}
       {d.agent_id && extra.length > 0 && (
         <span className="basis-full text-dark-400">

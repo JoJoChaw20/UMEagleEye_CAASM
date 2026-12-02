@@ -208,9 +208,36 @@ def test_an_mdns_answer_gives_the_name_and_the_offered_services():
         return udp._qname(owner) + struct.pack(">HHIH", 12, 1, 120, len(udp._qname(target))) + udp._qname(target)
     answer = struct.pack(">HHHHHH", udp.MDNS_ID, 0x8400, 0, 3, 0, 0) + rr("215.100.168.192.in-addr.arpa", "Jojos-iPad.local") \
         + rr("_services._dns-sd._udp.local", "_companion-link._tcp.local") + rr("_services._dns-sd._udp.local", "_rdlink._tcp.local")
-    assert udp.parse_mdns_answer(answer, ip) == {"name": "Jojos-iPad", "services": ["_companion-link._tcp", "_rdlink._tcp"]}
+    assert udp.parse_mdns_answer(answer, ip) == {"name": "Jojos-iPad", "fqdn": b"jojos-ipad.local.",
+                                                 "services": ["_companion-link._tcp", "_rdlink._tcp"]}
     assert udp.parse_mdns_answer(answer[:20], ip) is None                      # malformed
     assert udp.parse_mdns_answer(req, ip) is None                              # a question, not an answer
+
+
+def _aaaa(owner, addr):
+    raw = ipaddress.IPv6Address(addr).packed
+    return udp._qname(owner) + struct.pack(">HHIH", 28, 1, 120, len(raw)) + raw
+
+
+def test_the_ipv6_addresses_of_its_own_name_come_with_the_mdns_answer_or_a_second_question(monkeypatch):
+    ip = "192.168.100.215"
+    ptr = udp._qname("215.100.168.192.in-addr.arpa") + struct.pack(">HHIH", 12, 1, 120, len(udp._qname("Jojos-iPad.local"))) \
+        + udp._qname("Jojos-iPad.local")
+    # in the additional section of the first answer (someone else's AAAA is not its own)
+    first = struct.pack(">HHHHHH", udp.MDNS_ID, 0x8400, 0, 1, 0, 2) + ptr + _aaaa("Jojos-iPad.local", "fe80::10ac:16e0:5fe2:520d") \
+        + _aaaa("other.local", "fe80::1")
+    assert udp.parse_mdns_answer(first, ip)["ipv6"] == ["fe80::10ac:16e0:5fe2:520d"]
+    # not there: asked for once more, by name
+    plain = struct.pack(">HHHHHH", udp.MDNS_ID, 0x8400, 0, 1, 0, 0) + ptr
+    second = struct.pack(">HHHHHH", udp.MDNS_ID, 0x8400, 0, 1, 0, 0) + _aaaa("Jojos-iPad.local", "2001:db8::215")
+    asked = []
+
+    def ask(dst, port, payload, timeout):
+        asked.append(payload)
+        return plain if len(asked) == 1 else second
+    monkeypatch.setattr(udp, "_ask", ask)
+    assert udp.mdns_query(ip) == {"name": "Jojos-iPad", "ipv6": ["2001:db8::215"]}
+    assert asked[1] == udp.mdns_aaaa_request(b"jojos-ipad.local.") and asked[1].endswith(struct.pack(">HH", 28, 1))
 
 
 def test_pick_name_ranking():

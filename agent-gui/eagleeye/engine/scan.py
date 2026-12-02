@@ -260,8 +260,10 @@ def host_facts(machine: Optional[dict[str, Any]], snmp: Optional[dict[str, Any]]
     for key in ("snmp_sysname", "snmp_vendor"):
         if (snmp_system or {}).get(key):
             out[key] = snmp_system[key]  # type: ignore[index]
-    if ipv6:
-        out["ipv6_addresses"] = list(ipv6)
+    # its IPv6 addresses: what its own name answers over mDNS, and this computer's neighbour table
+    v6 = list(dict.fromkeys([*((mdns or {}).get("ipv6") or []), *(ipv6 or [])]))[:8]
+    if v6:
+        out["ipv6_addresses"] = v6
     if snmp:
         out["snmp_engine"] = {k: snmp[k] for k in SNMP_ENGINE_KEYS if snmp.get(k) is not None}
     if netbios:

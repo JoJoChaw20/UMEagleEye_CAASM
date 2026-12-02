@@ -18,6 +18,7 @@ import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import DuplicatesPanel from '../components/common/DuplicatesPanel'
 import { RISKY_PORTS } from '../components/common/alertMeta'
 import { formatSeen } from '../utils/time'
+import { groupSeenBy } from '../utils/seenBy'
 import { isLocallyAdministeredMac } from '../utils/mac'
 import { Spinner, Tabs, Toast, useToast } from '../components/common/PageParts'
 import { ClearFilters, FilterBar, FilterChip, ListPager, ListTotal, pageWithin } from '../components/common/ListParts'
@@ -573,7 +574,8 @@ export default function InventoryPage() {
                 // our sensors here; connected tools have their own chips below (with their status)
                 // our sensors and hand entries here; connected tools and spreadsheets have their own chips
                 // below (one per tool or list, with its status), so they are not shown twice
-                const seen = (a.seenBy ?? []).filter((s) => s.kind !== 'integration' && s.kind !== 'spreadsheet')
+                // one badge per kind (utils/seenBy.js): several agents scanning it are one "Network scan"
+                const seen = groupSeenBy((a.seenBy ?? []).filter((s) => s.kind !== 'integration' && s.kind !== 'spreadsheet'))
                 const matches = a.inMyAssets ? [] : myAssetMatches(a.assetId)
                 const first = formatSeen(a.createdAt)
                 const last = formatSeen(a.lastSeen, { nullText: 'Not seen yet' })
@@ -649,11 +651,13 @@ export default function InventoryPage() {
                       </td>
                       <td className="whitespace-nowrap">
                         <div className="flex flex-wrap gap-1">
-                          {seen.length ? seen.map((s) => {
-                            const m = SEEN_BY_META[s.kind] ?? { label: s.kind, cls: SEEN_BY_META.manual.cls }
+                          {seen.length ? seen.map((g) => {
+                            const m = SEEN_BY_META[g.kind] ?? { label: g.kind, cls: SEEN_BY_META.manual.cls }
                             return (
-                              <span key={`${s.kind}|${s.ref}`} title={`${m.label}${s.name ? ` (${s.name})` : ''}: last ${formatSeen(s.lastSeen).text}`}
-                                className={`text-[11px] px-1.5 py-0.5 rounded border font-medium ${m.cls}`}>{m.label}</span>
+                              <span key={g.key} title={`${m.label}${g.names.length ? ` by ${g.names.join(', ')}` : ''}: last ${formatSeen(g.lastSeen).text}`}
+                                className={`text-[11px] px-1.5 py-0.5 rounded border font-medium ${m.cls}`}>
+                                {m.label}{g.names.length > 1 && <span className="opacity-70"> ×{g.names.length}</span>}
+                              </span>
                             )
                           }) : (a.seenBy ?? []).length
                             ? <span className="text-[11px] px-1.5 py-0.5 rounded border bg-amber-500/10 text-amber-300 border-amber-500/30"

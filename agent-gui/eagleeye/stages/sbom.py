@@ -70,19 +70,38 @@ class CveCheckStage(Stage):
     name = "grype"
     label = "Check packages for known vulnerabilities (Grype)"
 
-    def __init__(self, runner: Optional[Callable[[list[str], int], str]] = None) -> None:
+    def __init__(self, runner: Optional[Callable[[list[str], int], str]] = None,
+                 updater: Optional[Callable[[str, Callable[[], bool]], Optional[str]]] = None) -> None:
         self.runner = runner
+        # `grype db update`, when Grype says its database is too old (sbom.update_grype_db)
+        self.updater = updater or sbom.update_grype_db
 
     def run(self, ctx: PipelineContext) -> None:
         downloaded = sbom.grype_db_summary()[0] if sbom.grype_db_dir() is not None else True
         ctx.progress("Checking packages against Grype's vulnerability database" + (
             "" if downloaded else " (downloading it first, about 3 GB: this takes a few minutes)"))
+        report = self._grype(ctx, retry=True)
+        findings = sbom.findings_from_grype(report)
+        ctx.summary["findings"] = findings
+        ctx.progress(f"{len(findings)} vulnerability finding(s)")
+
+    def _grype(self, ctx: PipelineContext, retry: bool) -> dict:
         try:
-            report = sbom.run_grype(ctx.summary["grype"], ctx.summary["sbom"], self.runner, ctx.cancelled)
+            return sbom.run_grype(ctx.summary["grype"], ctx.summary["sbom"], self.runner, ctx.cancelled)
         except sbom.SbomCancelled as exc:
             raise Cancelled(str(exc)) from exc
         except (sbom.SbomError, ValueError, OSError) as exc:
-            raise StageError(f"Grype failed: {exc}") from exc
+            if not (retry and sbom.stale_grype_db(str(exc))):
+                raise StageError(f"Grype failed: {exc}") from exc
+            # Its own update failed quietly: update it once here, to fix it or to say why it cannot be
+            ctx.progress("Grype's vulnerability database is out of date: updating it")
+            try:
+                reason = self.updater(ctx.summary["grype"], ctx.cancelled)
+            except sbom.SbomCancelled as cancel:
+                raise Cancelled(str(cancel)) from cancel
+            if reason:
+                raise StageError(f"Grype's vulnerability database is out of date and could not be updated: {reason}") from exc
+            return self._grype(ctx, retry=False)
         findings = sbom.findings_from_grype(report)
         ctx.summary["findings"] = findings
         ctx.progress(f"{len(findings)} vulnerability finding(s)")
