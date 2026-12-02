@@ -101,3 +101,9 @@ test('0055 adds the switch, on for new connections and off for existing ones', (
   assert.match(code, /UPDATE "integrations" SET "create_assets" = false;/)
   assert.doesNotMatch(code, /^\s*DELETE\b|\bDROP\b/im)
 })
+
+test('a cloud record keeps its locally administered MACs as cloud_mac; a register record does not', () => {
+  const r = rec({ macs: ['0a:1b:2c:3d:4e:5f', '00:0d:3a:12:34:56'] })
+  assert.deepEqual(listedAsset(r, 'aws', now).identifiers.filter(i => i.kind === 'cloud_mac'), [{ kind: 'cloud_mac', value: '0a:1b:2c:3d:4e:5f' }])
+  assert.deepEqual(listedAsset(rec({ macs: ['0a:1b:2c:3d:4e:5f'] }), 'snipeit', now).identifiers, [])
+})

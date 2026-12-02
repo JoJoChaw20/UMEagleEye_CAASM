@@ -117,10 +117,13 @@ export interface BindingInput {
   serialMatches?: BindingCandidate[]
   osInstallIdMatches?: BindingCandidate[]
   macMatches: BindingCandidate[]
+  /** Assets a cloud connector lists (asset_identifiers kind cloud_mac, source 'integration' ONLY) with one of
+   *  this machine's locally administered MACs: an EC2 instance the connector listed before its agent came. */
+  cloudMacMatches?: BindingCandidate[]
   hostKeyMatches: BindingCandidate[]
   ipMatches: BindingCandidate[]
 }
-export type MatchedBy = 'bound' | 'hardware_uuid' | 'serial' | 'os_install_id' | 'mac' | 'hostname' | 'ip'
+export type MatchedBy = 'bound' | 'hardware_uuid' | 'serial' | 'os_install_id' | 'mac' | 'cloud_mac' | 'hostname' | 'ip'
 export interface BindingDecision { assetId: string; matchedBy: MatchedBy }
 export interface BindingResult {
   decision: BindingDecision | null
@@ -198,6 +201,9 @@ export function bindMachine(input: BindingInput): BindingResult {
   if (byOs.length > 0) return result({ assetId: best(byOs).assetId, matchedBy: 'os_install_id' })
   const mac = allowed(input.macMatches, 'medium')
   if (mac.length > 0) return result({ assetId: best(mac).assetId, matchedBy: 'mac' })
+  // a local MAC proves nothing between two agents; only a connector's listing of it counts, and only when exactly one asset has it
+  const cloud = allowed(input.cloudMacMatches ?? [], 'medium')
+  if (cloud.length === 1) return result({ assetId: cloud[0]!.assetId, matchedBy: 'cloud_mac' })
   const host = allowed(input.hostKeyMatches, 'weak')
   if (host.length === 1) return result({ assetId: host[0]!.assetId, matchedBy: 'hostname' })
   const ip = allowed(input.ipMatches, 'weak').filter(c => !c.hasMac)

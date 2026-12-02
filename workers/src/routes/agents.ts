@@ -39,7 +39,7 @@ import {
   bindMachine, deviceTypeFor, diffSoftware, identityMacs, inventoryHostKey, inventoryIps, planAgentAddress, primaryMac,
   resolveAgentDeviceType, storedInventory, type BindingCandidate, type InventoryPayload,
 } from '../lib/endpointInventory'
-import { hardwareUuidForms, machineIdentifiers } from '../lib/machineIdentity'
+import { cloudMacs, hardwareUuidForms, machineIdentifiers } from '../lib/machineIdentity'
 import { originPatch, trustedUpdate } from '../lib/fieldTrust'
 import { sourcesStatement } from '../services/assetSources'
 import {
@@ -789,8 +789,9 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
           inArray(assetIdentifiers.value, kind === 'hardware_uuid' ? hardwareUuidForms(value) : [value]))))
       : undefined)
 
+    const cloudMacList = cloudMacs(inv)
     const criticalityModel = ACTIVE_MODEL
-    const [bound, hardwareUuidMatches, serialMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches] = await Promise.all([
+    const [bound, hardwareUuidMatches, serialMatches, osInstallIdMatches, macMatches, cloudMacMatches, hostKeyMatches, ipMatches] = await Promise.all([
       agent.hostAssetId ? candidates(eq(assets.assetId, agent.hostAssetId)) : Promise.resolve([]),
       byIdentifier('hardware_uuid', hardwareUuid),
       // a serial an agent reported, or the one a person or register put on the asset
@@ -807,13 +808,17 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
         inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
           .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'mac'), inArray(assetIdentifiers.value, macs)))),
       ) : undefined),
+      // locally administered MACs: only assets a cloud connector listed (source 'integration'), never another agent's
+      candidates(cloudMacList.length ? inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
+        .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'cloud_mac'),
+          eq(assetIdentifiers.source, 'integration'), inArray(assetIdentifiers.value, cloudMacList)))) : undefined),
       candidates(hostKey ? or(eq(assets.hostKey, hostKey), sql`lower(${assets.hostname}) = ${hostKey}`) : undefined),
       candidates(ips.length ? inArray(assets.ipAddress, ips) : undefined),
     ])
 
     const binding = bindMachine({
       boundAssetId: bound[0]?.assetId ?? null, boundHardwareUuids: bound[0]?.hardwareUuids ?? [],
-      hardwareUuid, serial, osInstallId, hardwareUuidMatches, serialMatches, osInstallIdMatches, macMatches, hostKeyMatches, ipMatches,
+      hardwareUuid, serial, osInstallId, hardwareUuidMatches, serialMatches, osInstallIdMatches, macMatches, cloudMacMatches, hostKeyMatches, ipMatches,
     })
     const decision = binding.decision
     if (binding.differentHardware.length > 0) {

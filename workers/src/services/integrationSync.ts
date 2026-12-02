@@ -138,6 +138,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
   const [row] = await db.select().from(integrations).where(eq(integrations.integrationId, integrationId)).limit(1)
   if (!row) return { ok: false, error: 'Integration not found', ...empty }
   const uploaded = connectorOf(row.kind)?.uploaded ?? false
+  const cloud = connectorOf(row.kind)?.category === 'cloud'
   if (uploaded && !opts.records) return { ok: false, error: 'A spreadsheet is updated by uploading a new version of the file', ...empty }
   const lockKey = `integration-sync:${integrationId}`
   if (!opts.dryRun) {
@@ -180,7 +181,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
     for (const [externalId, rec] of records) {
       const hash = await sha256(JSON.stringify(rec))
       const old = byExternal.get(externalId)
-      let m: { assetId: string; matchedBy: string } | null = matchRecord(rec, index, { cloud: connectorOf(row.kind)?.category === 'cloud' })
+      let m: { assetId: string; matchedBy: string } | null = matchRecord(rec, index, { cloud })
       // Nothing matches by its keys, but the record already points at an asset (one it added, or one its
       // keys matched before): it stays with it. Without this, a record with no strong key (a row with a
       // name only) would add the same device again at every sync.
