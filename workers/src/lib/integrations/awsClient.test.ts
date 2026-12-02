@@ -169,3 +169,11 @@ test('searchRegions: follows NextToken past an empty first page', async () => {
   const r = await searchRegions(CREDS, f)
   assert.deepEqual(r, { ok: true, regions: ['r-b-1'], skipped: [] })
 })
+
+test('readInstances: maxCalls caps the calls (Test route passes 6)', async () => {
+  const { f, calls } = fake(() => xml(describeInstancesEmpty))
+  const regions = ['r-a-1', 'r-b-1', 'r-c-1']
+  const r = await readInstances(CREDS, '1', regions, 50, f, 2)
+  assert.deepEqual(r, { ok: false, error: TOO_MANY_TEXT })
+  assert.equal(calls.length, 2)
+})

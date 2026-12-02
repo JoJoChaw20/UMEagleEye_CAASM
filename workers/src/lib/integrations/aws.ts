@@ -18,6 +18,13 @@ export function awsSettingsError(s: Partial<AwsSettings>): string | null {
   return null
 }
 
+/** The regions a sync reads: the person's list, else the search's. null = none known yet (Test must run);
+ *  [] = the search found no instances anywhere (a sync succeeds with 0 records). */
+export function regionsToRead(s: AwsSettings): string[] | null {
+  if (s.regions?.length) return s.regions
+  return Array.isArray(s.found_regions) ? s.found_regions : null
+}
+
 const REGION = /^[a-z]{2}(-[a-z]+)+-\d$/
 export function cleanRegions(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []

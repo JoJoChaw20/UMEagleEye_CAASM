@@ -15,7 +15,7 @@ import { openSecret } from '../lib/secretBox'
 import { addToIndex, emptyIndex, matchRecord, type MatchIndex } from '../lib/sourceMatch'
 import { fetchAzure, type AzureSettings } from '../lib/integrations/azure'
 import { readInstances } from '../lib/integrations/awsClient'
-import { accountOf, type AwsSettings } from '../lib/integrations/aws'
+import { accountOf, regionsToRead, type AwsSettings } from '../lib/integrations/aws'
 import { awsCredentials } from './awsRegions'
 import { fetchSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
@@ -44,7 +44,7 @@ export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number
     if (row.kind === 'aws') {
       const settings = row.settings as AwsSettings
       // person-chosen regions, else the ones the region search found (found_regions: [] = none have servers)
-      const regions = settings.regions?.length ? settings.regions : settings.found_regions
+      const regions = regionsToRead(settings)
       if (!regions) return { ok: false, error: 'Run Test to find the regions with servers' }
       const a = await awsCredentials(env, row)
       if (!a.ok) return a

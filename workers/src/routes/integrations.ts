@@ -148,6 +148,7 @@ router.post('/:id/test', zValidator('param', idParam), async (c) => {
   const row = await ownIntegration(c, c.req.valid('param').id)
   if (!row) return c.json({ detail: 'Integration not found' }, 404)
   if (row.kind === 'aws') {
+    try {
     // One sign-in; the region search (when no regions are chosen) and the read share its credentials
     const a = await awsCredentials(c.env, row)
     if (!a.ok) return c.json({ ok: false, error: a.error })
@@ -159,10 +160,13 @@ router.post('/:id/test', zValidator('param', idParam), async (c) => {
       if (!f.ok) return c.json({ ok: false, error: f.error })
       regions = f.regions; skipped = f.skipped
     }
-    const read = regions.length ? await readInstances(a.creds, accountOf(settings.role_arn), regions, 50) : { ok: true as const, records: [], skipped: [] }
+    const read = regions.length ? await readInstances(a.creds, accountOf(settings.role_arn), regions, 50, fetch, 6) : { ok: true as const, records: [], skipped: [] }
     if (!read.ok) return c.json({ ok: false, error: read.error })
     return c.json({ ok: true, count: read.records.length, regions, skipped: [...new Set([...skipped, ...read.skipped])],
       sample: read.records.slice(0, 5).map((x) => ({ name: x.name, asset_tag: x.asset_tag, status: x.status, serial: x.serial })) })
+    } catch (err) {
+      return c.json({ ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 300) })
+    }
   }
   const r = await fetchRecords(c.env, row, 50)
   if (!r.ok) return c.json({ ok: false, error: r.error })

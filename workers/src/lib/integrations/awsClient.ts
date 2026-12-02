@@ -132,8 +132,9 @@ export async function searchRegions(
 
 export async function readInstances(
   creds: AwsCredentials, account: string, regions: string[], limit: number = MAX_RECORDS, fetcher: typeof fetch = fetch,
+  maxCalls: number = SYNC_MAX_CALLS,
 ): Promise<{ ok: true; records: SourceRecord[]; skipped: string[] } | { ok: false; error: string }> {
-  const budget = new Budget(SYNC_MAX_CALLS)
+  const budget = new Budget(maxCalls)
   const records: SourceRecord[] = []
   const skipped: string[] = []
   for (const region of new Set(regions)) {
