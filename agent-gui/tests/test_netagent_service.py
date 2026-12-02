@@ -365,6 +365,23 @@ def test_run_with_a_config_keeps_its_state_next_to_that_config(tmp_path, monkeyp
 
 
 # ── the discovery sensor of its segment (8b) ──
+PC_ADAPTERS = [   # the lab PC that runs the network agent (2 Dec): GNS3 behind VMnet1, home Wi-Fi
+    {"name": "Wi-Fi", "description": "MediaTek MT7921", "ips": ["192.168.0.139"], "prefixes": {"192.168.0.139": 24}},
+    {"name": "VMware Network Adapter VMnet1", "description": "VMware Virtual Ethernet Adapter for VMnet1",
+     "ips": ["10.99.0.20", "192.168.36.1"], "prefixes": {"10.99.0.20": 24, "192.168.36.1": 24}},
+    {"name": "Loopback", "description": "Software Loopback", "ips": ["127.0.0.1"], "prefixes": {"127.0.0.1": 8}},
+]
+
+
+def test_with_allowed_ranges_it_serves_only_its_networks_inside_them_and_listens_there():
+    from eagleeye.netagent.service import segment
+    nets, adapter = segment(settings(network_ranges=["10.10.0.0/16", "10.99.0.0/24"]), PC_ADAPTERS)
+    # the lab network behind the VMware adapter, never the PC's home Wi-Fi or its other lab address
+    assert (nets, adapter) == (["10.99.0.0/24"], "VMware Network Adapter VMnet1")
+    # without ranges: the real adapters only, and the OS chooses where to listen
+    assert segment(settings(network_ranges=[]), PC_ADAPTERS) == (["192.168.0.0/24"], None)
+
+
 def test_arp_table_addresses_get_their_names_each_at_most_every_6_hours(tmp_path):
     asked = []
 

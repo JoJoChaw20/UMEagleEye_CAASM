@@ -15,6 +15,7 @@ Docker container. Its SNMP credentials come from its own settings and never leav
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import socket
@@ -96,7 +97,7 @@ class NetworkAgentService:
         self._last_flush = 0.0
         self._name_lookup = name_lookup or (lambda ips: endpoint_names(ips, names_mod.reverse_dns, udp.netbios_status))
         self._names: dict[str, tuple[float, Optional[dict[str, Any]]]] = {}    # ip -> (looked up at, result)
-        self._networks = networks or _connected_networks
+        self._networks = networks or (lambda: segment(self.settings)[0])
         self._requested = False
         # For a container's health check (health.py): written after every heartbeat.
         self.status_path = state_path.with_name("netagent-status.json") if state_path else None
@@ -403,12 +404,36 @@ class NetworkAgentService:
             self.suite = None
 
 
+def segment(settings: Settings, adapters: Optional[list[dict[str, Any]]] = None) -> tuple[list[str], Optional[str]]:
+    """The networks this network agent serves as a discovery sensor, and the adapter it listens on.
+    With Allowed ranges set: the networks it is directly on inside them, virtual adapters included (a
+    lab's VMware or GNS3 adapter, a container's interface), and the first adapter holding one; so a
+    network agent run on a PC never becomes the sensor of that PC's office or home Wi-Fi. Without
+    ranges: its real adapters' networks (passive/adapters.py connected_networks), the OS's adapter."""
+    from ..passive.adapters import connected_networks, list_adapters
+    try:
+        ranges = [r for r in parse_ranges(settings.network_ranges) if r.version == 4]
+    except ValueError:
+        ranges = []
+    if not ranges:
+        return connected_networks(adapters), None
+    nets: list[str] = []
+    adapter: Optional[str] = None
+    for a in adapters if adapters is not None else list_adapters():
+        for ip in a.get("ips") or []:
+            prefix = (a.get("prefixes") or {}).get(ip)
+            if ip.startswith(("127.", "169.254.")) or prefix is None or not 8 <= prefix <= 30:
+                continue
+            net = ipaddress.ip_network(f"{ip}/{prefix}", strict=False)
+            if any(net.subnet_of(r) for r in ranges):          # type: ignore[arg-type]
+                if str(net) not in nets:
+                    nets.append(str(net))
+                adapter = adapter or a.get("name")
+    return nets[:16], adapter
+
+
 def _passive_suite(settings: Settings) -> Any:
     from ..passive import PassiveSuite
-    return PassiveSuite(settings.passive_interface or None, settings.fingerbank_key or None,
+    # it listens on its segment's adapter, not on the one the OS uses to reach the internet
+    return PassiveSuite(settings.passive_interface or segment(settings)[1] or None, settings.fingerbank_key or None,
                         backend=settings.passive_backend)
-
-
-def _connected_networks() -> list[str]:
-    from ..passive.adapters import connected_networks
-    return connected_networks()
