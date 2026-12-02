@@ -10,11 +10,13 @@ import { authMiddleware, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { audit } from '../services/audit'
 import { assets, integrations, sourceRecords } from '../db/schema'
-import { AZURE_AUDIENCE, tenantSubject } from '../lib/oidcIssuer'
+import { AWS_AUDIENCE, AZURE_AUDIENCE, tenantSubject } from '../lib/oidcIssuer'
 import { sealSecret, secretHint } from '../lib/secretBox'
-import { azureSettingsError } from '../lib/integrations/azure'
-import { snipeBase, snipeUrlError } from '../lib/integrations/snipeit'
-import { INTEGRATION_KINDS, type IntegrationKind } from '../lib/integrations/types'
+import { accountOf, type AwsSettings } from '../lib/integrations/aws'
+import { readInstances } from '../lib/integrations/awsClient'
+import { cleanSettings } from '../lib/integrations/settings'
+import { awsCredentials, refreshAwsRegions } from '../services/awsRegions'
+import { INTEGRATION_KINDS } from '../lib/integrations/types'
 import { CONNECTORS, connectorOf } from '../lib/integrations/registry'
 import { fetchRecords, recordState, syncIntegration } from '../services/integrationSync'
 import { syncRetiredAlerts } from '../services/sourceChecks'
@@ -31,22 +33,6 @@ const out = (r: Row) => ({
   last_sync_at: r.lastSyncAt, last_sync_ok: r.lastSyncOk, last_error: r.lastError, last_counts: r.lastCounts,
   created_at: r.createdAt, updated_at: r.updatedAt,
 })
-
-/** Checks and cleans one kind's settings; the error is for the person filling the form. */
-function cleanSettings(kind: IntegrationKind, raw: Record<string, unknown>): { ok: true; settings: Record<string, string> } | { ok: false; error: string } {
-  if (kind === 'azure') {
-    const s = {
-      directory_id: String(raw['directory_id'] ?? '').trim().toLowerCase(),
-      client_id: String(raw['client_id'] ?? '').trim().toLowerCase(),
-      subscription_id: String(raw['subscription_id'] ?? '').trim().toLowerCase(),
-    }
-    const error = azureSettingsError(s)
-    return error ? { ok: false, error } : { ok: true, settings: s }
-  }
-  const url = String(raw['url'] ?? '').trim()
-  const error = snipeUrlError(url)
-  return error ? { ok: false, error } : { ok: true, settings: { url: snipeBase(url) } }
-}
 
 async function ownIntegration(c: { env: Env; get: (k: 'user') => { tenantId?: string } }, id: string): Promise<Row | null> {
   const tenantId = c.get('user').tenantId
@@ -67,6 +53,9 @@ router.get('/', async (c) => {
     integrations: rows.map(out),
     azure_trust: c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY
       ? { issuer: c.env.OIDC_ISSUER, subject: tenantSubject(tenantId), audience: AZURE_AUDIENCE }
+      : null,
+    aws_trust: c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY
+      ? { issuer: c.env.OIDC_ISSUER, audience: AWS_AUDIENCE, subject: tenantSubject(tenantId), provider_host: c.env.OIDC_ISSUER.replace(/^https:\/\//, '') }
       : null,
   })
 })
@@ -90,7 +79,9 @@ router.post('/', zValidator('json', createSchema), async (c) => {
   const cleaned = cleanSettings(body.kind, body.settings)
   if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
   if (body.kind === 'snipeit' && !body.secret) return c.json({ detail: 'Snipe-IT needs an API token' }, 400)
-  if (body.kind === 'azure' && !(c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY)) return c.json({ detail: 'Azure integrations are not set up on this server' }, 400)
+  if ((body.kind === 'azure' || body.kind === 'aws') && !(c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY)) {
+    return c.json({ detail: `${body.kind === 'aws' ? 'AWS' : 'Azure'} integrations are not set up on this server` }, 400)
+  }
   const db = getDb(c.env.DATABASE_URL)
   const secret = body.kind === 'snipeit' && body.secret ? await sealSecret(body.secret, c.env.INTEGRATION_KEY) : null
   const [row] = await db.insert(integrations).values({
@@ -123,7 +114,7 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
   if (body.create_assets !== undefined) set.createAssets = body.create_assets
   // a spreadsheet has no connection settings (its file name is kept by an upload)
   if (body.settings && !connectorOf(row.kind)?.uploaded) {
-    const cleaned = cleanSettings(row.kind as IntegrationKind, body.settings)
+    const cleaned = cleanSettings(row.kind, body.settings, row.settings as Record<string, unknown>)
     if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
     set.settings = cleaned.settings
   }
@@ -156,6 +147,23 @@ router.delete('/:id', zValidator('param', idParam), async (c) => {
 router.post('/:id/test', zValidator('param', idParam), async (c) => {
   const row = await ownIntegration(c, c.req.valid('param').id)
   if (!row) return c.json({ detail: 'Integration not found' }, 404)
+  if (row.kind === 'aws') {
+    // One sign-in; the region search (when no regions are chosen) and the read share its credentials
+    const a = await awsCredentials(c.env, row)
+    if (!a.ok) return c.json({ ok: false, error: a.error })
+    const settings = row.settings as AwsSettings
+    let regions = settings.regions ?? []
+    let skipped: string[] = []
+    if (!regions.length) {
+      const f = await refreshAwsRegions(c.env, getDb(c.env.DATABASE_URL), row, a.creds)
+      if (!f.ok) return c.json({ ok: false, error: f.error })
+      regions = f.regions; skipped = f.skipped
+    }
+    const read = regions.length ? await readInstances(a.creds, accountOf(settings.role_arn), regions, 50) : { ok: true as const, records: [], skipped: [] }
+    if (!read.ok) return c.json({ ok: false, error: read.error })
+    return c.json({ ok: true, count: read.records.length, regions, skipped: [...new Set([...skipped, ...read.skipped])],
+      sample: read.records.slice(0, 5).map((x) => ({ name: x.name, asset_tag: x.asset_tag, status: x.status, serial: x.serial })) })
+  }
   const r = await fetchRecords(c.env, row, 50)
   if (!r.ok) return c.json({ ok: false, error: r.error })
   return c.json({ ok: true, count: r.records.length, sample: r.records.slice(0, 5).map((x) => ({ name: x.name, asset_tag: x.asset_tag, status: x.status, serial: x.serial })) })

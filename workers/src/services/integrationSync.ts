@@ -14,6 +14,9 @@ import { AZURE_AUDIENCE, signAssertion, tenantSubject } from '../lib/oidcIssuer'
 import { openSecret } from '../lib/secretBox'
 import { addToIndex, emptyIndex, matchRecord, type MatchIndex } from '../lib/sourceMatch'
 import { fetchAzure, type AzureSettings } from '../lib/integrations/azure'
+import { readInstances } from '../lib/integrations/awsClient'
+import { accountOf, type AwsSettings } from '../lib/integrations/aws'
+import { awsCredentials } from './awsRegions'
 import { fetchSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
 import { RECORD_LISTED_ONLY, RECORD_MATCHED, syncRetiredAlerts, type RetiredAlertCounts } from './sourceChecks'
@@ -38,6 +41,17 @@ export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number
       })
       return await fetchAzure(row.settings as AzureSettings, assertion, limit)
     }
+    if (row.kind === 'aws') {
+      const settings = row.settings as AwsSettings
+      // person-chosen regions, else the ones the region search found (found_regions: [] = none have servers)
+      const regions = settings.regions?.length ? settings.regions : settings.found_regions
+      if (!regions) return { ok: false, error: 'Run Test to find the regions with servers' }
+      const a = await awsCredentials(env, row)
+      if (!a.ok) return a
+      if (!regions.length) return { ok: true, records: [] }
+      const r = await readInstances(a.creds, accountOf(settings.role_arn), regions, limit)
+      return r.ok ? { ok: true, records: r.records, skippedRegions: r.skipped } : r
+    }
     if (row.kind === 'snipeit') {
       if (!row.secret) return { ok: false, error: 'No API token stored' }
       return await fetchSnipe(row.settings as SnipeSettings, await openSecret(row.secret, env.INTEGRATION_KEY), limit)
@@ -47,6 +61,14 @@ export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number
   } catch (err) {
     return { ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 300) }
   }
+}
+
+/** Records to mark removed: not listed now, not already removed, and not in a region the sync could not read
+ *  (access denied there says nothing about its instances). */
+export function goneRecordIds(stored: { recordId: string; externalId: string; removedAt: Date | null; region: string | null }[],
+  present: Set<string>, skippedRegions: string[]): string[] {
+  const skipped = new Set(skippedRegions)
+  return stored.filter((s) => !s.removedAt && !present.has(s.externalId) && !(s.region && skipped.has(s.region))).map((s) => s.recordId)
 }
 
 /** Every strong key of the tenant's assets: agent identifiers (hardware UUID, serial, MACs), the serial in
@@ -125,6 +147,7 @@ export interface SyncSummary {
   /** a preview's rows tied to an asset no sensor has seen yet (one added before from this list) */
   listed_matched?: number
   alerts?: RetiredAlertCounts
+  warnings?: string[]
 }
 
 /**
@@ -167,6 +190,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
     const stored = await db.select({
       recordId: sourceRecords.recordId, externalId: sourceRecords.externalId, hash: sourceRecords.hash,
       assetId: sourceRecords.assetId, matchedBy: sourceRecords.matchedBy, removedAt: sourceRecords.removedAt,
+      region: sql<string | null>`${sourceRecords.data} #>> '{cloud,region}'`,
     }).from(sourceRecords).where(eq(sourceRecords.integrationId, integrationId))
     const byExternal = new Map(stored.map((s) => [s.externalId, s]))
 
@@ -210,7 +234,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
       if (old.removedAt) set.removedAt = null
       if (Object.keys(set).length) updates.push({ recordId: old.recordId, set })
     }
-    const goneIds = stored.filter((s) => !s.removedAt && !records.has(s.externalId)).map((s) => s.recordId)
+    const goneIds = goneRecordIds(stored, new Set(records.keys()), fetched.skippedRegions ?? [])
     // The preview of an upload: what applying would do, nothing written
     if (opts.dryRun) {
       // "matched" as applying will count it (RECORD_MATCHED): tied to a device UMEagleEye has seen
@@ -268,7 +292,9 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
     // to the inventory is listed only until a sensor sees it)
     const [seen] = await db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords)
       .where(and(eq(sourceRecords.integrationId, integrationId), RECORD_MATCHED))
-    const counts = { records: records.size, matched: seen?.n ?? 0, added: inserts.length, changed, removed: goneIds.length, assets_created: created.length, assets_updated: enriched }
+    const warnings = (fetched.skippedRegions ?? []).map((r) => `Skipped ${r}: access denied`)
+    const counts = { records: records.size, matched: seen?.n ?? 0, added: inserts.length, changed, removed: goneIds.length, assets_created: created.length, assets_updated: enriched,
+      ...(warnings.length ? { warnings } : {}) }
     await db.update(integrations).set({ lastSyncAt: now, lastSyncOk: true, lastError: null, lastCounts: counts, updatedAt: now })
       .where(eq(integrations.integrationId, integrationId))
     // A record now says retired / lost (or no longer does): the device's alert follows at once.

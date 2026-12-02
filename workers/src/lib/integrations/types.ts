@@ -49,7 +49,7 @@ export const emptyRecord = (external_id: string): SourceRecord => ({
 })
 
 /** A connector's fetch: every record the tool lists now, or an error a person can act on. */
-export type FetchResult = { ok: true; records: SourceRecord[] } | { ok: false; error: string }
+export type FetchResult = { ok: true; records: SourceRecord[]; skippedRegions?: string[] } | { ok: false; error: string }
 
 /** Longest answer read from a tool (each page), so a wrong URL cannot fill the Worker's memory. */
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024

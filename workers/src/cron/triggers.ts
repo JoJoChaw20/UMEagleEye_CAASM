@@ -9,6 +9,7 @@ import { runAlertHygiene } from '../services/alertHygiene'
 import { rescoreAssets } from '../lib/rescore'
 import { refreshTenantBaselines } from '../services/securityBaseline'
 import { syncAllIntegrations } from '../services/integrationSync'
+import { searchOneStaleAwsConnection } from '../services/awsRegions'
 import { syncRetiredAlerts } from '../services/sourceChecks'
 import { archiveStaleDiscovered } from '../services/assetArchive'
 import { queueWeeklyScans, refreshSensors } from '../services/discoverySensor'
@@ -28,6 +29,7 @@ function getCronName(cron: string): string {
     '0 */6 * * *':  'drift-audit',
     '0 22 * * *':   'cti-ingestion',
     '0 16 * * *':   'posture-snapshot',
+    '30 15 * * *':  'aws-regions',
   }
   return names[cron] ?? cron
 }
@@ -73,6 +75,12 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
             return r.ok ? `${r.windows} performance window(s) stored` : `Performance history not pulled (${r.reason})`
           })
         }
+        break
+      }
+
+      case 'aws-regions': {
+        // 11:30 PM MYT, its own run: the search over every region uses most of a Worker run's subrequests
+        await step(env, 'aws-regions', () => searchOneStaleAwsConnection(env, db))
         break
       }
 
