@@ -13,6 +13,8 @@ test('settings: role ARN checks', () => {
   assert.match(awsSettingsError({ role_arn: 'arn:aws-cn:iam::123456789012:role/x' })!, /partition/)
   assert.ok(awsSettingsError({ role_arn: 'arn:aws:iam::12345:role/x' }))
   assert.ok(awsSettingsError({}))
+  assert.ok(awsSettingsError({ role_arn: 'arn:aws:iam::123456789012:role/' + 'a'.repeat(513) }))
+  assert.equal(awsSettingsError({ role_arn: 'arn:aws:iam::123456789012:role/' + 'a'.repeat(512) }), null)
   assert.equal(accountOf(ARN), '123456789012')
 })
 
@@ -42,8 +44,8 @@ test('toAwsRecords maps a running instance', () => {
   assert.equal(web!.os, 'Linux/UNIX')
   assert.equal(web!.owner, 'alice@example.com')
   assert.equal(web!.asset_tag, null)
-  assert.equal(web!.hardware_uuid, 'i-0aaaaaaaaaaaaaaa1')
-  assert.equal(web!.serial, 'i-0aaaaaaaaaaaaaaa1')
+  assert.equal(web!.hardware_uuid, null)
+  assert.equal(web!.serial, null)
   assert.deepEqual(web!.cloud, {
     provider: 'aws', account: '123456789012', region: 'ap-southeast-5', availability_zone: 'ap-southeast-5a',
     vpc: 'vpc-0123456789abcdef0', size: 't3.micro',

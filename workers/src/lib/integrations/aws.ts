@@ -9,7 +9,7 @@ import { emptyRecord, str, type SourceRecord } from './types'
 
 export interface AwsSettings { role_arn: string; regions?: string[]; found_regions?: string[]; regions_checked_at?: string }
 
-const ROLE_ARN = /^arn:aws:iam::(\d{12}):role\/[\w+=,.@/-]+$/
+const ROLE_ARN = /^arn:aws:iam::\d{12}:role\/[\w+=,.@\/-]{1,512}$/
 export function awsSettingsError(s: Partial<AwsSettings>): string | null {
   const arn = s.role_arn ?? ''
   if (!arn) return 'Role ARN is required'
@@ -26,7 +26,7 @@ export function cleanRegions(raw: unknown): string[] {
 }
 
 export function accountOf(roleArn: string): string {
-  return ROLE_ARN.exec(roleArn)?.[1] ?? ''
+  return ROLE_ARN.test(roleArn) ? roleArn.split(':')[4]! : ''
 }
 
 export interface Ec2Instance {
@@ -132,9 +132,6 @@ export function toAwsRecords(instances: Ec2Instance[], account: string, region: 
     if (!status) continue
     const r = emptyRecord(i.instanceId)
     r.name = str(i.tags['Name']) ?? str(i.privateDnsName) ?? i.instanceId
-    r.hardware_uuid = i.instanceId
-    r.serial = i.instanceId
-    r.manufacturer = 'Amazon Web Services'
     r.model = str(i.instanceType)
     r.macs = [...new Set(i.macs.map((m) => normalizeMac(m)).filter((m): m is string => !!m))]
     r.ips = [...new Set(i.privateIps)]
@@ -143,7 +140,6 @@ export function toAwsRecords(instances: Ec2Instance[], account: string, region: 
     r.owner = str(i.tags['Owner'])
     r.status = status
     r.status_label = i.state
-    r.location = region
     r.cloud = { provider: 'aws', account, region, availability_zone: str(i.availabilityZone), vpc: str(i.vpcId), size: str(i.instanceType) }
     r.last_seen_external = str(i.launchTime)
     r.url = `https://${region}.console.aws.amazon.com/ec2/home?region=${region}#InstanceDetails:instanceId=${i.instanceId}`
