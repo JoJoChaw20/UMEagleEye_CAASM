@@ -5,7 +5,7 @@
 // UMEagleEye's token issuer) and Snipe-IT (API token, stored encrypted, never shown again). Read-only.
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Archive, Check, Cloud, Copy, Database, FileSpreadsheet, FlaskConical, Link2, ListX, Pause, Pencil, Play, Plug, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { Archive, Check, Cloud, Copy, Database, ExternalLink, FileSpreadsheet, FlaskConical, Link2, ListX, Pause, Pencil, Play, Plug, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import client from '../api/client'
 import { ConfirmDialog, RowMenu, SidePanel, Spinner, StatTile, Toast, ago, useToast } from '../components/common/PageParts'
 import { EmptyState, FilterBar, FilterChip, ListTotal, PanelList, plural } from '../components/common/ListParts'
@@ -87,15 +87,41 @@ function CopyField({ label, value }) {
   )
 }
 
+// Azure portal pages for the connect steps (the user signs in to their own Azure account there)
+const AZURE_LINKS = {
+  students: 'https://azure.microsoft.com/free/students/',
+  directory: 'https://portal.azure.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Overview',
+  subscriptions: 'https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2',
+  createIdentity: 'https://portal.azure.com/#create/Microsoft.ManagedIdentity',
+  identities: 'https://portal.azure.com/#browse/Microsoft.ManagedIdentity%2FuserAssignedIdentities',
+}
+
+const ExtLink = ({ href, children }) => (
+  <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-cyan hover:underline">
+    {children}<ExternalLink className="h-3 w-3" aria-hidden="true" />
+  </a>
+)
+
 function AzureTrust({ trust }) {
   if (!trust) return <p className="text-sm text-amber-400">Azure is not set up on this server yet (no token issuer).</p>
   return (
     <div className="space-y-3 rounded-lg border border-dark-700/60 p-4">
-      <p className="text-xs text-dark-300">
-        In Azure: create a <b>user-assigned managed identity</b>, give it the <b>Reader</b> role on the resource group or subscription
-        to read, then open it → <b>Federated credentials</b> → <b>Add credential</b> → scenario <b>Other</b>, and paste these three values.
-        No password or secret is created or stored.
-      </p>
+      <ol className="list-decimal space-y-1.5 pl-4 text-xs text-dark-300">
+        <li>
+          <ExtLink href={AZURE_LINKS.createIdentity}>Create a user-assigned managed identity</ExtLink>: pick your subscription,
+          a resource group and a region, name it (for example <i>umeagleeye-reader</i>), then <b>Review + create</b>.
+        </li>
+        <li>
+          Open your <ExtLink href={AZURE_LINKS.subscriptions}>subscription</ExtLink> (or the resource group that holds the VMs)
+          → <b>Access control (IAM)</b> → <b>Add role assignment</b> → role <b>Reader</b> → assign access to <b>Managed identity</b> →
+          select the identity → <b>Review + assign</b>.
+        </li>
+        <li>
+          Open the <ExtLink href={AZURE_LINKS.identities}>managed identity</ExtLink> → <b>Federated credentials</b> → <b>Add credential</b> →
+          scenario <b>Other issuer</b>, and paste these three values exactly.
+        </li>
+      </ol>
+      <p className="text-xs text-dark-400">No password or secret is created or stored.</p>
       <CopyField label="Issuer URL" value={trust.issuer} />
       <CopyField label="Subject identifier" value={trust.subject} />
       <CopyField label="Audience" value={trust.audience} />
@@ -169,17 +195,24 @@ function IntegrationForm({ existing, trust, onSaved, onClose, showToast }) {
       </label>
       {form.kind === 'azure' && (
         <>
+          <p className="text-xs text-dark-400">
+            No Azure account? <ExtLink href={AZURE_LINKS.students}>Azure for Students</ExtLink> is free with a university email, no card needed.
+            Setting up the connection costs nothing; only running VMs use credit.
+          </p>
           <Section title="Let Azure trust UMEagleEye"><AzureTrust trust={trust} /></Section>
           <Section title="Then tell UMEagleEye where to read">
             <div className="space-y-3">
               <label className="block text-sm text-dark-300">Directory (tenant) ID
                 <input className="input-field mt-1 w-full font-mono text-xs" {...field('directory_id')} placeholder="00000000-0000-0000-0000-000000000000" />
+                <span className="mt-1 block text-xs text-dark-500"><ExtLink href={AZURE_LINKS.directory}>Microsoft Entra ID</ExtLink> → Overview → <b>Tenant ID</b>.</span>
               </label>
               <label className="block text-sm text-dark-300">Managed identity client ID
                 <input className="input-field mt-1 w-full font-mono text-xs" {...field('client_id')} placeholder="00000000-0000-0000-0000-000000000000" />
+                <span className="mt-1 block text-xs text-dark-500">The <ExtLink href={AZURE_LINKS.identities}>managed identity</ExtLink> from step 1 → Overview → <b>Client ID</b> (not the Object ID).</span>
               </label>
               <label className="block text-sm text-dark-300">Subscription ID
                 <input className="input-field mt-1 w-full font-mono text-xs" {...field('subscription_id')} placeholder="00000000-0000-0000-0000-000000000000" />
+                <span className="mt-1 block text-xs text-dark-500"><ExtLink href={AZURE_LINKS.subscriptions}>Subscriptions</ExtLink> → <b>Subscription ID</b> of the one the VMs are in (and where you gave the Reader role).</span>
               </label>
             </div>
           </Section>
