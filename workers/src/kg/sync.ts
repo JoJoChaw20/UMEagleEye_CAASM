@@ -35,7 +35,8 @@ const SOURCES: Record<string, Source> = {
             endpoint_inventory -> 'os' AS inv_os, criticality_score, posture_score, security_baseline_percent,
             (SELECT t.security_baseline_target FROM tenants t WHERE t.tenant_id = assets.tenant_id) AS security_baseline_target,
             is_internet_facing, internet_facing_override,
-            source, in_my_assets, last_scanned
+            source, in_my_assets, last_scanned,
+            serial_number, model, asset_tag, location, department, tags, lifecycle, archived_at, inventory_collected_at, network_location
           FROM assets WHERE asset_id = ANY($1::uuid[])`,
   },
   asset_addresses: {
