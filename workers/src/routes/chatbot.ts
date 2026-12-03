@@ -3,7 +3,9 @@ import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
-import { graphReply, graphStream, modelFor } from '../kg/agent'
+import { chatJson, chatStream, modelList, nameSession } from '../kg/chatRun'
+import { pickModel } from '../kg/llm/catalog'
+import { Meter } from '../kg/llm/meter'
 import { kgQuery } from '../kg/store'
 import { loadAdvisoryContext } from '../kg/advisoryContext'
 import { intelRunner, overviewRunner } from '../kg/intelRunner'
@@ -30,47 +32,7 @@ async function overChatLimit(env: Env, userId: string): Promise<boolean> {
   return false
 }
 
-async function askAI(
-  env: Env,
-  question: string,
-  history: Array<{ role: 'user' | 'assistant'; content: string }> = [],
-): Promise<string> {
-  const useDeepSeek = !!env.DEEPSEEK_API_KEY
-  const apiKey = useDeepSeek ? env.DEEPSEEK_API_KEY : env.OPENROUTER_API_KEY
-  const baseUrl = useDeepSeek
-    ? 'https://api.deepseek.com/chat/completions'
-    : 'https://openrouter.ai/api/v1/chat/completions'
-  const model = useDeepSeek ? 'deepseek-chat' : (env.OPENROUTER_MODEL ?? 'deepseek/deepseek-chat')
-
-  console.log(`[chatbot] askAI → ${model} via ${baseUrl}`)
-  const res = await fetch(baseUrl, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You are a cybersecurity assistant for the UMEagleEye CAASM platform. ' +
-            'Give actionable security advice. Use bullet points for steps. Focus on practical remediation. ' +
-            'When the user asks follow-up questions, answer in the context of the ongoing security discussion.',
-        },
-        ...history,
-        { role: 'user', content: question },
-      ],
-      max_tokens: 2048,
-    }),
-  })
-  if (!res.ok) throw new Error(`AI API error: ${res.status}`)
-  const data = await res.json() as { choices?: { message?: { content?: string } }[] }
-  return data.choices?.[0]?.message?.content ?? 'No response from AI.'
-}
-
-// ── POST /categorize — AI names an advisory session ──────────────
+// ── POST /categorize — a free model names an advisory session; the summary names it when none answers ──
 app.post(
   '/categorize',
   authMiddleware,
@@ -81,30 +43,14 @@ app.post(
   })),
   async (c) => {
     const { summary, recommendedAction } = c.req.valid('json')
-    if (!c.env.DEEPSEEK_API_KEY && !c.env.OPENROUTER_API_KEY) {
-      return c.json({ name: 'Security Advisory', category: 'Security', emoji: '🔴' })
-    }
-    const prompt =
-      `You are categorising a security advisory for a CAASM dashboard.\n` +
-      `Summary: ${summary}\n` +
-      `Action: ${recommendedAction.slice(0, 300)}\n\n` +
-      `Reply with ONLY valid JSON (no markdown) in this exact shape:\n` +
-      `{"name":"<4 words max>","category":"<CVE Vulnerability|Network Issue|Config Drift|Access Control|Malware|Other>","emoji":"<one emoji>"}`
-    try {
-      const raw = await askAI(c.env, prompt)
-      const parsed = JSON.parse(raw.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()) as {
-        name?: string; category?: string; emoji?: string
-      }
-      return c.json({
-        name:     parsed.name     ?? 'Security Advisory',
-        category: parsed.category ?? 'Security',
-        emoji:    parsed.emoji    ?? '🔴',
-      })
-    } catch {
-      return c.json({ name: 'Security Advisory', category: 'Security', emoji: '🔴' })
-    }
+    return c.json(await nameSession(c.env, summary, recommendedAction))
   },
 )
+
+// ── GET /models — the chatbot's model picker: free models only, with today's availability ──
+app.get('/models', authMiddleware, requireAction('chatbot.use'), async (c) => {
+  return c.json({ models: modelList(c.env, await Meter.load(c.env.KV_CACHE, c.env)) })
+})
 
 /** A one-message event stream: the chatbot's way of refusing in stream mode. */
 function sseError(text: string): Response {
@@ -129,9 +75,11 @@ app.post(
     tenant_id: z.string().optional(),
     stream: z.boolean().optional(),
     advisory_id: z.string().uuid().optional(),
+    // the picker's choice; an unknown or not-allowed id gets the default free model
+    model: z.string().max(80).optional(),
   })),
   async (c) => {
-    const { message, history = [], tenant_id, stream: wantStream = false, advisory_id } = c.req.valid('json')
+    const { message, history = [], tenant_id, stream: wantStream = false, advisory_id, model } = c.req.valid('json')
     const user = c.get('user')
 
     // The Platform Superadmin never debugs an advisory: refused in fixed words, with no model call.
@@ -139,8 +87,7 @@ app.post(
       return wantStream ? sseError(SUPERADMIN_ADVISORY_REFUSAL) : c.json({ type: 'text', content: SUPERADMIN_ADVISORY_REFUSAL }, 403)
     }
 
-    const ai = modelFor(c.env)
-    if (!ai) {
+    if (!pickModel(c.env, model)) {
       const text = 'AI assistant is not configured on this instance.'
       return wantStream ? sseError(text) : c.json({ type: 'text', content: text })
     }
@@ -159,9 +106,11 @@ app.post(
       // The company comes from the signed-in user; accessFor honours tenant_id for a superadmin only.
       // the answer comes in the caller's language (users.language, lib/language.ts)
       const [me] = await getDb(c.env.DATABASE_URL).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
-      const ctx = { query: kgQuery(c.env), env: c.env, ai, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), lang: langOf(me?.language) }
-      if (wantStream) return graphStream(ctx, message, history)
-      const { body, status } = await graphReply(ctx, message, history)
+      const ctx = { query: kgQuery(c.env), env: c.env, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), lang: langOf(me?.language) }
+      // The model call goes through the free models (kg/llm/router.ts); none left gives the evidence-only answer.
+      const run = { ctx, meter: await Meter.load(c.env.KV_CACHE, c.env), model, waitUntil: (p: Promise<unknown>) => c.executionCtx.waitUntil(p) }
+      if (wantStream) return chatStream(run, message, history)!
+      const { body, status } = (await chatJson(run, message, history))!
       return c.json(body, status)
     } catch (err) {
       console.error('[chatbot]', err instanceof Error ? err.message : err)

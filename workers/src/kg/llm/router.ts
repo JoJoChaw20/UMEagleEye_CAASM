@@ -6,7 +6,7 @@ import type { Env } from '../../types'
 import type { ChatMessage, ModelCall, ModelOptions, ModelReply } from '../guard'
 import { fallbackOrder, type CatalogModel } from './catalog'
 import { Meter, estimateTokens } from './meter'
-import { callModel, type Outcome } from './providers'
+import { CALL_TIMEOUT_MS, callModel, type Outcome } from './providers'
 
 export class NoModelAvailable extends Error {
   constructor() { super('no free model available') }
@@ -19,9 +19,11 @@ export interface Routed {
   flush(): Promise<void>
 }
 
-type Call = (m: CatalogModel, env: Env, messages: ChatMessage[], tools: unknown[] | undefined, opts: ModelOptions & { signal?: AbortSignal }) => Promise<Outcome>
+export type Call = (m: CatalogModel, env: Env, messages: ChatMessage[], tools: unknown[] | undefined, opts: ModelOptions & { signal?: AbortSignal }) => Promise<Outcome>
 
 const OUT_ESTIMATE = 1200
+// A fallback with less time than this is not started: it could not answer anyway.
+const MIN_ATTEMPT_MS = 5_000
 const REASON = {
   limit: 'the free daily limit was reached',
   busy: 'it is busy right now',
@@ -42,10 +44,14 @@ export function routedModel(env: Env, meter: Meter, chosen: CatalogModel, signal
       inTokens: estimateTokens(messages) + (tools?.length ? Math.ceil(JSON.stringify(tools).length / 4) : 0),
       outTokens: opts.maxTokens ?? OUT_ESTIMATE,
     }
+    // The caller's time limit covers the whole chain of tries, not each one.
+    const end = Date.now() + (opts.timeoutMs ?? CALL_TIMEOUT_MS)
     let why: string | null = null
     for (const m of fallbackOrder(env, current)) {
       if (!meter.allows(m, est)) { why ??= REASON.limit; continue }
-      const out = await call(m, env, messages, tools, { ...opts, signal })
+      const left = end - Date.now()
+      if (left < MIN_ATTEMPT_MS) { why ??= REASON.slow; break }
+      const out = await call(m, env, messages, tools, { ...opts, timeoutMs: left, signal })
       if (signal?.aborted) throw aborted()
       if (out.kind === 'ok') {
         meter.record(m, out.usage)

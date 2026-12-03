@@ -129,3 +129,23 @@ test('router: flush saves the usage of the models that answered', async () => {
   await r.flush()
   assert.equal(JSON.parse(kv.store.get(`llm:use:groq:${new Date().toISOString().slice(0, 10)}`)!).requests, 1)
 })
+
+test('router: fallbacks share one time limit, so a chain never outlasts the call it serves', async () => {
+  const e = env()
+  const meter = await Meter.load(fakeKv(), e)
+  const given: number[] = []
+  let t = 0
+  const realNow = Date.now
+  Date.now = () => realNow() + t
+  try {
+    const call = async (m: CatalogModel, _e: Env, _m: unknown, _t: unknown, o: { timeoutMs?: number }): Promise<Outcome> => {
+      given.push(o.timeoutMs ?? -1)
+      t += o.timeoutMs ?? 0 // each model uses its whole allowance, then times out
+      return { kind: 'timeout', detail: m.id }
+    }
+    const r = routedModel(e, meter, pickModel(e, 'wa:gpt-oss-20b')!, undefined, call as any)
+    await assert.rejects(r.ai(MSGS, undefined, { timeoutMs: 30_000 }), NoModelAvailable)
+    assert.equal(given.reduce((a, b) => a + b, 0) <= 30_000, true)
+    assert.ok(given.every((ms) => ms >= 5_000))
+  } finally { Date.now = realNow }
+})

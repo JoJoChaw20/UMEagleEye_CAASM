@@ -29,6 +29,7 @@ export interface Env {
   MAIL_FROM?: string       // sender address; with EMAIL, turns email on (services/mailer.ts)
   OIDC_ISSUER?: string     // this Worker's token issuer URL, <api>/oidc; absent = Azure integrations off
   OPENROUTER_FREE_MODELS?: string   // comma list of OpenRouter ids ending in ":free" (chatbot picker)
+  CHAT_DEADLINE_MS?: string         // whole chat answer time limit in ms (20000-180000); unset keeps 180 s
   WA_DAILY_NEURONS_CAP?: string     // chatbot's daily Workers AI neurons (default 7000 of the free 10,000)
   GROQ_DAILY_REQUESTS_CAP?: string  // chatbot's daily Groq requests (default 400)
   OR_DAILY_REQUESTS_CAP?: string    // chatbot's daily OpenRouter free requests (default 40 of 50)

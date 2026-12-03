@@ -136,6 +136,8 @@ export interface GraphCtx {
   overview?: () => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
+  /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
+  deadlineMs?: number
   /** The caller's language (users.language, lib/language.ts): the model answers in it. Set by the route. */
   lang?: Lang
 }
@@ -1058,7 +1060,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
   const result: GraphResult = { kind: 'system', content: '', sources: [], proposal: null, tools: [], catchingUp: false, failed: false }
   const budget = new Budget(ROUTE_SUBREQUESTS + (unmetered.advisoryContext ? ADVISORY_CONTEXT_SUBREQUESTS : 0))
   const clock = unmetered.now ?? Date.now
-  const deadline = clock() + ANSWER_DEADLINE_MS
+  const limitMs = unmetered.deadlineMs ?? ANSWER_DEADLINE_MS
+  const deadline = clock() + limitMs
   const { ctx, fetchFn, dropProposal } = metered(unmetered, budget, deadline)
   // Set once the run has its state, so a time-out can still remove a close proposal it made.
   let state: RunState | null = null
@@ -1221,7 +1224,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
   } catch (err) {
     // Out of time (a call refused, or one cut by the time left): "I don't know", never an unchecked answer.
     if (err instanceof AnswerDeadline) {
-      console.warn(`[kg-agent] answer time limit reached (${Math.round(ANSWER_DEADLINE_MS / 1000)} s): ${err instanceof Error ? err.message : err}`)
+      console.warn(`[kg-agent] answer time limit reached (${Math.round(limitMs / 1000)} s): ${err instanceof Error ? err.message : err}`)
       try {
         if (state) await discardProposal(state)
         result.proposal = null
