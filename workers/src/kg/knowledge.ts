@@ -27,6 +27,7 @@ export const ALLOWED_SOURCE_HOSTS: readonly string[] = [
   'www.debian.org', 'wiki.debian.org', 'manpages.debian.org',
   'access.redhat.com', 'docs.redhat.com',
   'www.openssh.com', 'httpd.apache.org', 'nginx.org',
+  'docs.aws.amazon.com', 'support.apple.com', 'source.android.com', 'www.bnm.gov.my',
 ]
 
 export const GUIDANCE_MAX = 900
