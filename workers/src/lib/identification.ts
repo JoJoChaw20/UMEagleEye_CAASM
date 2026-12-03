@@ -84,7 +84,7 @@ const recogType = (device: string): HintType | null => RECOG_DEVICE.find(([re]) 
 // MAC makers that make the network chip, not the device around it (Wi-Fi cards, Wi-Fi and cellular modules)
 const CHIP_MAKERS = /\b(AzureWave|Intel Corporate|Fugui|Hon Hai|Foxconn|AMPAK|Bilian|Quectel|Earda|Realtek|MediaTek|Liteon|Lite-On|Espressif|Tuya|Universal Global Scientific|USI|Murata|Broadcom|Qualcomm|Sierra Wireless|Fibocom|Telit)\b/i
 // IEEE entries that name no maker (a block registered as "Private", e.g. GNS3's VPCS 00:50:79)
-const NOT_A_MAKER = /^(private|ieee registration authority|unknown)$/i
+const NOT_A_MAKER = /^(private\b.*|ieee registration authority|unknown)$/i
 // OS makers that say nothing about the device's maker
 const GENERAL_OS_VENDOR = /^(Linux|Microsoft|Apple|Google|FreeBSD|OpenBSD|NetBSD|Debian|Ubuntu|Red Hat|Canonical|Oracle|SUSE|Wind River|BusyBox)$/i
 
@@ -211,6 +211,8 @@ export function identify(input: IdentifyInput): Identification {
   const ai = obj(os['ai_identification'])
   const aiFill = (field: IdField, value: unknown): IdValue | null => {
     if (typeof value !== 'string' || !value.trim()) return null
+    // the AI may echo "Private" from a randomised MAC: that names no maker or model (3 Dec, lab network)
+    if ((field === 'vendor' || field === 'model') && NOT_A_MAKER.test(value.trim())) return null
     const source = `AI suggestion (${str(ai?.['by']) || 'model'})`
     add(field, value, 'low', source, str(ai?.['reason']) || 'no reason given', 'ai')
     return { value: clip(value.trim()), confidence: 'low', sources: [source], ai: true }

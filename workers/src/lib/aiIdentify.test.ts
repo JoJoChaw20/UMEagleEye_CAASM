@@ -68,4 +68,7 @@ test('stored on the device with the evidence key, then used by the Identificatio
   const bare = identify({ osInfo: { ai_identification: { type: 'mobile', vendor: null, reason: 'private MAC, no ports', by: 'm' } } })
   assert.deepEqual([bare.type?.value, bare.type?.confidence, bare.confidence], ['mobile', 'low', 'low'])
   assert.deepEqual(bare.open, ['vendor', 'model', 'os'])
+  // "Private" (the IEEE name of a randomised MAC block) is not a maker, whoever says it
+  const priv = identify({ osInfo: { ai_identification: { type: 'workstation', vendor: 'Private', model: 'Private (randomized)', by: 'm' } } })
+  assert.deepEqual([priv.type?.value, priv.vendor, priv.model_name], ['workstation', null, null])
 })
