@@ -207,7 +207,8 @@ function AwsTrust({ trust, roleArn }) {
       <ol className="list-decimal space-y-1.5 pl-4 text-xs text-dark-300">
         <li>
           In IAM, <ExtLink href={AWS_LINKS.provider}>add an identity provider</ExtLink>: type <b>OpenID Connect</b>, paste the Provider URL and
-          Audience below, then <b>Add provider</b>. Do this once per AWS account.
+          Audience below, then <b>Add provider</b>. Do this once per AWS account. Do not pick a provider template (such as
+          Okta) and leave <b>Identity propagation</b> off: UMEagleEye does not use it, and AWS then refuses the sign-in.
         </li>
         <li>
           <ExtLink href={AWS_LINKS.createRole}>Create a role</ExtLink> → <b>Custom trust policy</b> and paste the trust policy below
