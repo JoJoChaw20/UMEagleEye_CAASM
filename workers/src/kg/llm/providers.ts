@@ -140,7 +140,7 @@ async function callWorkersAi(m: CatalogModel, env: Env, messages: ChatMessage[],
 function keyFor(m: CatalogModel, env: Env): string | undefined {
   if (m.provider === 'groq') return env.GROQ_API_KEY
   if (m.provider === 'openrouter') return env.OPENROUTER_FREE_API_KEY
-  if (m.provider === 'paid') return env.DEEPSEEK_API_KEY || env.OPENROUTER_API_KEY
+  if (m.provider === 'paid') return m.via === 'openrouter' ? env.OPENROUTER_API_KEY : env.DEEPSEEK_API_KEY || env.OPENROUTER_API_KEY
   return undefined
 }
 
@@ -149,9 +149,10 @@ async function callOpenAiCompatible(m: CatalogModel, env: Env, messages: ChatMes
   if (!key || m.provider === 'workers-ai') return { kind: 'error', detail: 'no key' }
   // Paid DeepSeek goes the way the original chatbot did (agent.ts endpointFor): DeepSeek's own API when its key
   // is set, otherwise DeepSeek through paid OpenRouter with OPENROUTER_MODEL.
-  const viaOpenRouter = m.provider === 'openrouter' || (m.provider === 'paid' && !env.DEEPSEEK_API_KEY)
+  // A paid model with its own OpenRouter id (CHAT_PAID_MODELS) always goes through paid OpenRouter.
+  const viaOpenRouter = m.provider === 'openrouter' || (m.provider === 'paid' && (m.via === 'openrouter' || !env.DEEPSEEK_API_KEY))
   const url = m.provider === 'paid' && viaOpenRouter ? ENDPOINTS.openrouter : ENDPOINTS[m.provider]
-  const model = m.provider === 'paid' && viaOpenRouter ? env.OPENROUTER_MODEL ?? 'deepseek/deepseek-chat' : m.model
+  const model = m.provider === 'paid' && viaOpenRouter && m.via !== 'openrouter' ? env.OPENROUTER_MODEL ?? 'deepseek/deepseek-chat' : m.model
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? CALL_TIMEOUT_MS)
   const signal = opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout
   let res: Response

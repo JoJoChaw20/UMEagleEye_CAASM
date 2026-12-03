@@ -20,6 +20,8 @@ export interface CatalogModel {
   tools: boolean
   neuronsPerMIn?: number
   neuronsPerMOut?: number
+  /** A paid model reached through paid OpenRouter under its own id (CHAT_PAID_MODELS) */
+  via?: 'openrouter'
 }
 
 export const DEFAULT_MODEL_ID = 'wa:gpt-oss-20b'
@@ -40,6 +42,22 @@ const PAID: CatalogModel[] = [
   { id: 'paid:deepseek-chat', provider: 'paid', model: 'deepseek-chat', label: 'DeepSeek (paid)', free: false, tools: true },
 ]
 
+// Readable names for the paid OpenRouter models CHAT_PAID_MODELS may list; any other id is shown as it is.
+const PAID_LABELS: Record<string, string> = {
+  'anthropic/claude-haiku-5.5': 'Claude Haiku 5.5',
+  'openai/gpt-6-luna': 'GPT-6 Luna',
+  'deepseek/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
+}
+
+/** Paid models reached through paid OpenRouter (CHAT_PAID_MODELS: comma-separated OpenRouter ids, never ":free"). */
+function paidOpenRouter(env: Env): CatalogModel[] {
+  return (env.CHAT_PAID_MODELS ?? '').split(',').map((s) => s.trim()).filter((s) => /^[\w.-]+\/[\w.:-]+$/.test(s) && !s.endsWith(':free'))
+    .map((model) => ({ id: `paid:${model}`, provider: 'paid' as const, model, label: `${PAID_LABELS[model] ?? model} (paid)`, free: false, tools: true, via: 'openrouter' as const }))
+}
+
+/** Model ids CHAT_HIDDEN_MODELS takes out of the picker and the fallbacks. */
+const hiddenIn = (env: Env) => new Set((env.CHAT_HIDDEN_MODELS ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+
 function openRouterFree(env: Env): CatalogModel[] {
   return (env.OPENROUTER_FREE_MODELS ?? '').split(',').map((s) => s.trim()).filter((s) => /^[\w.-]+\/[\w.:-]+:free$/.test(s))
     .map((model) => ({ id: `or:${model}`, provider: 'openrouter' as const, model, label: `${model.replace(/:free$/, '')} (OpenRouter free)`, free: true, tools: true }))
@@ -47,13 +65,15 @@ function openRouterFree(env: Env): CatalogModel[] {
 
 /** The models this instance can use, in fallback order: Workers AI, Groq, OpenRouter free (then paid, if allowed). */
 export function catalogFor(env: Env): CatalogModel[] {
+  const hidden = hiddenIn(env)
   return [
     ...(env.AI ? WORKERS_AI : []),
     ...(env.GROQ_API_KEY ? GROQ : []),
     ...(env.OPENROUTER_FREE_API_KEY ? openRouterFree(env) : []),
     // DeepSeek's own key, or the paid OpenRouter key the original chatbot falls back to (agent.ts endpointFor)
     ...(env.CHAT_ALLOW_PAID === '1' && (env.DEEPSEEK_API_KEY || env.OPENROUTER_API_KEY) ? PAID : []),
-  ]
+    ...(env.CHAT_ALLOW_PAID === '1' && env.OPENROUTER_API_KEY ? paidOpenRouter(env) : []),
+  ].filter((m) => !hidden.has(m.id))
 }
 
 /** The requested model, or the default when the id is unknown or not allowed; null when no model is configured. */
@@ -72,8 +92,12 @@ function baseModel(env: Env): CatalogModel | undefined {
 export function fallbackOrder(env: Env, first: CatalogModel): CatalogModel[] {
   const base = baseModel(env)
   const free = catalogFor(env).filter((m) => m.free && m.id !== first.id)
-  // A paid base model: it and the free models back each other up
-  if (base && !base.free) return first.id === base.id ? [first, ...free] : first.free ? [first, ...free, base] : [first]
+  // A paid base model: the paid models back each other up (the base first), then the free ones; a chat on
+  // a free model tries the other free models, then the paid ones.
+  if (base && !base.free) {
+    const paid = [base, ...catalogFor(env).filter((m) => !m.free && m.id !== base.id)].filter((m) => m.id !== first.id)
+    return first.free ? [first, ...free, ...paid] : [first, ...paid, ...free]
+  }
   if (!first.free) return [first]
   return [first, ...free]
 }
