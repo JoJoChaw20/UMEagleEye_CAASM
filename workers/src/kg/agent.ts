@@ -15,6 +15,7 @@
  * history are untrusted data: they go to the model marked as such and are never obeyed.
  * The one action, propose_resolve_advisory, only stores a proposal; nothing here changes an advisory.
  */
+import { readModelReply } from './llm/providers'
 import { z } from 'zod'
 import type { Env } from '../types'
 import { ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix } from '../lib/advisoryScope'
@@ -1274,15 +1275,8 @@ export function modelFor(env: Env): ModelCall | null {
   }
 }
 
-/** A whole (non-streamed) chat completion as a ModelReply. Anything but a normal end is treated as cut off. */
-export function readModelReply(body: unknown): ModelReply {
-  const choice = (body as { choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string | null }> })?.choices?.[0]
-  const toolCalls = (choice?.message?.tool_calls ?? []).filter(tc => tc?.function?.name).map((tc, i): ToolCall => ({
-    id: tc.id || `call_${i}`, type: 'function', function: { name: String(tc.function!.name), arguments: tc.function!.arguments || '{}' },
-  }))
-  const finish = choice?.finish_reason ?? ''
-  return { text: typeof choice?.message?.content === 'string' ? choice.message.content : '', toolCalls, truncated: finish !== 'stop' && finish !== 'tool_calls' }
-}
+// A whole (non-streamed) chat completion as a ModelReply: one copy, in the provider calls.
+export { readModelReply }
 
 /** Assembles a streamed model reply. Nothing is forwarded: text is released after verification. */
 export async function readModelStream(body: ReadableStream<Uint8Array>): Promise<ModelReply> {
