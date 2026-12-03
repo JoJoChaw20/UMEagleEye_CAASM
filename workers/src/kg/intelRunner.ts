@@ -11,6 +11,7 @@ import { canUse, type ToolContext, type ToolUser } from '../mcp/tools'
 import type { GraphCtx, IntelToolName } from './agent'
 import { analystAccess } from './access'
 import { loadOverview } from './overview'
+import { coverageFindings, type CoverageFindings } from '../services/coverageFindings'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -53,6 +54,25 @@ export function overviewRunner(env: Env, user: ToolUser, pickedTenant: string | 
     } catch (err) {
       console.error('[kg-overview] failed:', err instanceof Error ? err.message : err)
       return { error: 'The overview failed; answer without it.' }
+    }
+  }
+}
+
+type CoverageLoad = (env: Env, tenantId: string | undefined) => Promise<CoverageFindings>
+const loadCoverage: CoverageLoad = (env, tenantId) => coverageFindings(getDb(env.DATABASE_URL), tenantId)
+
+/** The chat's get_coverage: the Inventory's coverage findings for the caller's company (a superadmin: the
+ *  picked one, or all as counts). The uncovered networks' subnets only for analyst roles, as the overview. */
+export function coverageRunner(env: Env, user: ToolUser, pickedTenant: string | null | undefined, load: CoverageLoad = loadCoverage): NonNullable<GraphCtx['coverage']> {
+  return async () => {
+    if (user.role !== 'superadmin' && !user.tenantId) return { error: 'No organisation.' }
+    try {
+      const r = await load(env, intelTenant(user, pickedTenant))
+      const detail = user.role !== 'superadmin' && analystAccess(user)
+      return detail ? r : { counts: r.counts, confirmed: r.confirmed, register_connected: r.register_connected }
+    } catch (err) {
+      console.error('[kg-coverage] failed:', err instanceof Error ? err.message : err)
+      return { error: 'Coverage failed; answer without it.' }
     }
   }
 }

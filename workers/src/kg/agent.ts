@@ -15,6 +15,7 @@
  * history are untrusted data: they go to the model marked as such and are never obeyed.
  * The one action, propose_resolve_advisory, only stores a proposal; nothing here changes an advisory.
  */
+import { readModelReply } from './llm/providers'
 import { z } from 'zod'
 import type { Env } from '../types'
 import { ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix } from '../lib/advisoryScope'
@@ -32,6 +33,8 @@ import type { AdvisoryContext } from './advisoryContext'
 import { searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
+// get_coverage: the findings counts, plus the networks check (scans, agent routing, owned addresses)
+const COVERAGE_SUBREQUESTS = 6
 import { CONTINUE_PROMPT, MAX_ANSWER_TOKENS, MAX_CONTINUATIONS, joinContinuation } from './continuation'
 import { CHAT_DRAIN_REQUESTS, drainOutbox, signalKgSyncSafe } from './sync'
 import { answerLanguage, type Lang } from '../lib/language'
@@ -133,8 +136,13 @@ export interface GraphCtx {
   /** The dashboard's overall status for the caller's scope (kg/overview.ts), set by the route. Counts only when
    *  the caller may not see individual devices. Without it, get_overview is not offered. */
   overview?: () => Promise<unknown>
+  /** The Inventory's coverage findings for the caller's scope (services/coverageFindings.ts), set by the route.
+   *  Without it, get_coverage is not offered. */
+  coverage?: () => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
+  /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
+  deadlineMs?: number
   /** The caller's language (users.language, lib/language.ts): the model answers in it. Set by the route. */
   lang?: Lang
 }
@@ -307,7 +315,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview'
+  needs?: 'intel' | 'overview' | 'coverage'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -482,7 +490,7 @@ const TOOLS: ToolSpec[] = [
     description: 'The exact number of records of one type, with exact-match property filters, optionally grouped by a property, or listed. For open alerts use type event with {"open":true}; closed alerts also count unless you filter. For open advisories use type advisory with {"active":true}.',
     parameters: { type: 'object', additionalProperties: false, required: ['type'], properties: {
       type: stringProp('The node type, such as asset, event or advisory.'),
-      where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality. agent: status, retired, kind. scan: status, scanType.' },
+      where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality, inService (assets are counted in service only, as on the dashboard; inService false counts retired, lost, disposed or archived ones). agent: status, retired, kind. scan: status, scanType.' },
       group_by: stringProp('A property name to group the count by.'),
     } },
     args: CountArgs,
@@ -510,6 +518,21 @@ const TOOLS: ToolSpec[] = [
       const result = await s.ctx.overview()
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       return { ref: s.book.add(`overview:${s.countAccess.tenantId ?? 'all'}`, 'Overall status (dashboard)', 'overview'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'get_coverage', title: 'Checking inventory coverage',
+    description: 'Inventory coverage findings as the Inventory and dashboard show them, with exact counts: retired_active (retired, lost or disposed but still seen), not_seen (My Assets not seen in 30 days), no_agent (computers or servers in My Assets without an agent), not_in_register (seen but in no register, MDM or spreadsheet; counted only when one is connected), no_owner (My Assets without an owner), waiting (in Discovered for over 7 days), unidentified (device type unknown), network (networks with your assets and no agent, or no full scan in 90 days, listed), and the share of My Assets confirmed by two or more sources. Call it for coverage, blind spots, unmanaged or unknown devices, missing agents or owners.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    args: z.object({}).strict(),
+    cost: COVERAGE_SUBREQUESTS,
+    live: true,
+    needs: 'coverage',
+    run: async (_args: Record<string, never>, s) => {
+      if (!s.ctx.coverage) return { error: 'Coverage is not available here.' }
+      const result = await s.ctx.coverage()
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      return { ref: s.book.add(`coverage:${s.countAccess.tenantId ?? 'all'}`, 'Inventory coverage (dashboard)', 'coverage'), ...(result as Record<string, unknown>) }
     },
   },
   {
@@ -1057,7 +1080,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
   const result: GraphResult = { kind: 'system', content: '', sources: [], proposal: null, tools: [], catchingUp: false, failed: false }
   const budget = new Budget(ROUTE_SUBREQUESTS + (unmetered.advisoryContext ? ADVISORY_CONTEXT_SUBREQUESTS : 0))
   const clock = unmetered.now ?? Date.now
-  const deadline = clock() + ANSWER_DEADLINE_MS
+  const limitMs = unmetered.deadlineMs ?? ANSWER_DEADLINE_MS
+  const deadline = clock() + limitMs
   const { ctx, fetchFn, dropProposal } = metered(unmetered, budget, deadline)
   // Set once the run has its state, so a time-out can still remove a close proposal it made.
   let state: RunState | null = null
@@ -1112,6 +1136,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
       }
       if (problems.length > 0) {
         console.warn(`[kg-agent] general answer refused after one retry: ${problems.length} item(s) about the company's environment`)
+        // Staging holds only test data, so it may log the values themselves: they show whether the check was right.
+        if (ctx.env.APP_ENV === 'staging') console.warn(`[kg-agent] staging: refused general values: ${problems.slice(0, 20).map(p => clip(p, 80)).join(' | ')}`)
         return await release(IDK)
       }
       const safe = await safetyGate(ctx.ai, messages, reply, { question, review: false, recheck: r => generalAnswerProblems(r.text), finish: (m, r) => finish(m, r, 0), staging: ctx.env.APP_ENV === 'staging' })
@@ -1220,7 +1246,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
   } catch (err) {
     // Out of time (a call refused, or one cut by the time left): "I don't know", never an unchecked answer.
     if (err instanceof AnswerDeadline) {
-      console.warn(`[kg-agent] answer time limit reached (${Math.round(ANSWER_DEADLINE_MS / 1000)} s): ${err instanceof Error ? err.message : err}`)
+      console.warn(`[kg-agent] answer time limit reached (${Math.round(limitMs / 1000)} s): ${err instanceof Error ? err.message : err}`)
       try {
         if (state) await discardProposal(state)
         result.proposal = null
@@ -1274,15 +1300,8 @@ export function modelFor(env: Env): ModelCall | null {
   }
 }
 
-/** A whole (non-streamed) chat completion as a ModelReply. Anything but a normal end is treated as cut off. */
-export function readModelReply(body: unknown): ModelReply {
-  const choice = (body as { choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string | null }> })?.choices?.[0]
-  const toolCalls = (choice?.message?.tool_calls ?? []).filter(tc => tc?.function?.name).map((tc, i): ToolCall => ({
-    id: tc.id || `call_${i}`, type: 'function', function: { name: String(tc.function!.name), arguments: tc.function!.arguments || '{}' },
-  }))
-  const finish = choice?.finish_reason ?? ''
-  return { text: typeof choice?.message?.content === 'string' ? choice.message.content : '', toolCalls, truncated: finish !== 'stop' && finish !== 'tool_calls' }
-}
+// A whole (non-streamed) chat completion as a ModelReply: one copy, in the provider calls.
+export { readModelReply }
 
 /** Assembles a streamed model reply. Nothing is forwarded: text is released after verification. */
 export async function readModelStream(body: ReadableStream<Uint8Array>): Promise<ModelReply> {

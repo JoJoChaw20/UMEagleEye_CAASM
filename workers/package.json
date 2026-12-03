@@ -19,6 +19,7 @@
     "db:staging:sanitize:apply": "node scripts/db/staging.mjs sanitize --apply",
     "deploy:staging": "wrangler deploy --env staging && node scripts/kg/build-system-graph.mjs staging",
     "test": "node scripts/test/run.mjs",
+    "eval:free-llm": "esbuild scripts/kg/free-llm-eval.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/free-llm-eval.mjs --log-level=warning && node node_modules/.cache/free-llm-eval.mjs",
     "eval:identification": "esbuild scripts/evaluate-identification.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/eval-identification.mjs --log-level=warning && node node_modules/.cache/eval-identification.mjs",
     "msrc:build": "node scripts/msrc/build-msrc.mjs --out .msrc-out",
     "msrc:upload:staging": "node scripts/msrc/upload-msrc.mjs .msrc-out staging",

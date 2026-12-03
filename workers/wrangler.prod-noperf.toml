@@ -73,6 +73,10 @@ SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://umeagleeye.csnet.my"
 OIDC_ISSUER = "https://umeagleeye-api.syntaxch404.workers.dev/oidc"
+# Chatbot free-model daily caps (kg/llm/meter.ts), each below the provider's free allowance
+WA_DAILY_NEURONS_CAP = "7000"
+GROQ_DAILY_REQUESTS_CAP = "400"
+OR_DAILY_REQUESTS_CAP = "40"
 
 [ai]
 binding = "AI"
@@ -105,6 +109,10 @@ OPENROUTER_MODEL = "deepseek/deepseek-v4-pro"
 SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://staging.umeagleeye.pages.dev"
+# Chatbot free-model daily caps (kg/llm/meter.ts), each below the provider's free allowance
+WA_DAILY_NEURONS_CAP = "7000"
+GROQ_DAILY_REQUESTS_CAP = "400"
+OR_DAILY_REQUESTS_CAP = "40"
 
 [[env.staging.r2_buckets]]
 binding = "REPORTS_BUCKET"

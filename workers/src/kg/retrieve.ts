@@ -122,7 +122,10 @@ export async function countNodes(q: Q, a: Access, input: { type: string; where?:
   if (Object.keys(filter).some(k => !SAFE_FIELD.test(k))) return { error: 'Invalid filter name.' }
   if (input.groupBy && !SAFE_FIELD.test(input.groupBy)) return { error: 'Invalid group name.' }
   const params: unknown[] = [input.type, JSON.stringify(filter)]
-  const where = `n.type = $1 AND n.props @> $2::jsonb AND ${accessSql(a, 'n', params)}`
+  // Assets out of service (retired, lost, disposed, archived: extract.ts inService) are not counted unless asked
+  // for, as on the dashboard (kg/overview.ts). Nodes synced before inService existed have none and still count.
+  const inServiceOnly = input.type === 'asset' && !('inService' in filter) ? ` AND NOT (n.props @> '{"inService":false}'::jsonb)` : ''
+  const where = `n.type = $1 AND n.props @> $2::jsonb AND ${accessSql(a, 'n', params)}${inServiceOnly}`
   const [countRow] = await q(`SELECT count(*)::int AS total FROM kg_nodes n WHERE ${where}`, params)
   const result: CountResult = { total: Number(countRow?.total ?? 0), items: [], shown: 0 }
   if (input.groupBy) {

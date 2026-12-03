@@ -79,13 +79,27 @@ function osName(r: Row): string {
   return clip(`${o.name ?? o.os_name ?? ''} ${o.os_version ?? o.version ?? ''}`, 100)
 }
 
+const LIFECYCLE_OUT = ['retired', 'lost', 'disposed']
+
+/** Where the device plugs in (assets.network_location, lib/networkTopology.ts), or ''. */
+function placeOf(loc: unknown): string {
+  const l = (loc ?? {}) as Row
+  if (!l.switch && l.vlan == null) return ''
+  return `Connected to${l.switch ? ` switch ${clip(l.switch, 60)}` : ''}${l.port ? ` port ${clip(l.port, 30)}` : ''}${l.vlan != null ? `${l.switch ? ',' : ''} VLAN ${clip(l.vlan, 10)}` : ''}.`
+}
+
 export function extractAsset(r: Row): GraphDelta {
   if (!r.tenant_id) return EMPTY
   const services = servicesOf(r.os_info)
+  // archived, as the asset lists count it (lib/assetLifecycle.ts isArchived): not seen since it was archived
+  const seen = Math.max(...[r.last_scanned, r.inventory_collected_at].map((v) => (v ? new Date(v).getTime() : -Infinity)))
+  const archived = Boolean(r.archived_at) && seen <= new Date(r.archived_at).getTime()
+  const inService = !LIFECYCLE_OUT.includes(r.lifecycle ?? 'in_use') && !archived
+  const tags = Array.isArray(r.tags) ? (r.tags as unknown[]).filter(scalar).slice(0, 10).map(t => clip(t, 40)) : []
   const internetFacing = r.internet_facing_override ?? r.is_internet_facing ?? false
   const os = osName(r)
   const body = [
-    `Device ${label(r)}, IP ${r.ip_address}, type ${r.device_type}.`,
+    `Device ${label(r)}, ${r.ip_address ? `IP ${r.ip_address}` : 'no IP address recorded'}, type ${r.device_type}.`,
     r.mac_address ? `MAC ${r.mac_address}.` : '',
     os ? `Operating system: ${os}.` : 'Operating system unknown.',
     // Importance, the on-screen name of criticality (the number stays in the KG facts for its rules)
@@ -99,6 +113,15 @@ export function extractAsset(r: Row): GraphDelta {
     r.in_my_assets ? 'Tracked in My Assets.' : 'Not in My Assets.',
     r.owner ? `Owner: ${clip(r.owner, 100)}.` : '',
     r.hardware_vendor ? `Vendor: ${clip(r.hardware_vendor, 100)}.` : '',
+    r.serial_number ? `Serial ${clip(r.serial_number, 60)}.` : '',
+    r.model ? `Model ${clip(r.model, 80)}.` : '',
+    r.asset_tag ? `Asset tag ${clip(r.asset_tag, 40)}.` : '',
+    r.location ? `Location: ${clip(r.location, 100)}.` : '',
+    r.department ? `Department: ${clip(r.department, 80)}.` : '',
+    tags.length ? `Tags: ${tags.join(', ')}.` : '',
+    r.lifecycle ? `Lifecycle: ${String(r.lifecycle).replace(/_/g, ' ')}.` : '',
+    archived ? 'Archived (not counted as an active asset).' : '',
+    placeOf(r.network_location),
     `Last observed by: ${r.source}.`,
     r.last_scanned ? `Last scanned ${iso(r.last_scanned)}.` : 'Never scanned.',
     services.length ? `Open ports: ${services.map(s => `${s.port}${s.service ? ` (${s.service}${s.product ? `, ${s.product}` : ''})` : ''}`).join('; ')}.` : 'No open ports recorded.',
@@ -108,7 +131,7 @@ export function extractAsset(r: Row): GraphDelta {
       assetId: r.asset_id, hostname: r.hostname ?? null, ip: r.ip_address, deviceType: r.device_type,
       os: os || null, criticality: r.criticality_score, postureScore: r.posture_score ?? null,
       internetFacing: Boolean(internetFacing), inMyAssets: Boolean(r.in_my_assets),
-      ports: services.map(s => s.port), lastScanned: iso(r.last_scanned),
+      ports: services.map(s => s.port), lastScanned: iso(r.last_scanned), inService,
     })],
     edges: [],
   }
@@ -191,7 +214,12 @@ const FACT_KEYS = ['cve_id', 'package_name', 'package_version', 'fix_versions', 
   'cve_count', 'kev_count', 'no_fix_count', 'fix_to', 'max_cvss', 'max_epss',
   'port', 'protocol', 'service', 'match_kind', 'indicator_type', 'indicator_value', 'matched_on', 'kb', 'patch_status',
   'exploited', 'product', 'changed_attribute',
-  'from', 'to', 'package', 'old_value', 'new_value', 'description']
+  'from', 'to', 'package', 'old_value', 'new_value', 'description',
+  // exposure rules (services/exposure.ts), security baseline (lib/baseline.ts), OS patches (services/windowsPatch.ts, lib/linuxUpdates.ts)
+  'rule', 'title', 'fix', 'percent', 'target', 'build', 'latest_build', 'behind_since', 'critical', 'updates', 'packages', 'restart_pending']
+// Free text kept longer than the 120 characters of a value
+const LONG_FACTS = new Set(['description', 'fix'])
+const scalar = (x: unknown) => ['string', 'number', 'boolean'].includes(typeof x)
 
 function eventFacts(details: unknown): string {
   const d = (details ?? {}) as Row
@@ -201,9 +229,26 @@ function eventFacts(details: unknown): string {
     if (v === undefined || v === null || v === '') continue
     // Only scalars (and lists of scalars, like fix versions): an object under an allowed key
     // would carry subkeys nobody allowlisted.
-    const scalar = (x: unknown) => ['string', 'number', 'boolean'].includes(typeof x)
     if (typeof v === 'object' && !(Array.isArray(v) && v.every(scalar))) continue
-    parts.push(`${k.replace(/_/g, ' ')}: ${clip(Array.isArray(v) ? v.join(', ') : v, k === 'description' ? 300 : 120)}`)
+    parts.push(`${k.replace(/_/g, ' ')}: ${clip(Array.isArray(v) ? v.join(', ') : v, LONG_FACTS.has(k) ? 300 : 120)}`)
+  }
+  // An exposure finding's evidence: its scalar values only (a nested object is never read)
+  if (d.evidence && typeof d.evidence === 'object' && !Array.isArray(d.evidence)) {
+    const ev = Object.entries(d.evidence as Row).filter(([, v]) => scalar(v)).slice(0, 8).map(([k, v]) => `${clip(k, 30)}=${clip(v, 60)}`)
+    if (ev.length) parts.push(`evidence: ${ev.join(', ')}`)
+  }
+  // A security-baseline alert's failed checks, by their on-screen label
+  if (Array.isArray(d.failed_checks)) {
+    const checks = (d.failed_checks as Row[]).slice(0, 15).map(c => `${clip(c?.label ?? c?.id, 80)}${c?.found != null && scalar(c.found) ? ` (found ${clip(c.found, 40)})` : ''}`)
+    if (checks.length) parts.push(`failed checks: ${checks.join('; ')}`)
+  }
+  // What the targeted scan of a new device found (services/autoInvestigate.ts)
+  const inv = d.investigation as Row | undefined
+  if (inv && typeof inv === 'object' && typeof inv.status === 'string') {
+    const ports = (Array.isArray(inv.open_ports) ? inv.open_ports as Row[] : []).slice(0, 15)
+      .map(p => `${Number(p?.port)}${p?.service ? ` (${clip(p.service, 30)})` : ''}`).filter(x => !x.startsWith('NaN'))
+    parts.push(`investigation: ${[clip(inv.status, 20), inv.os ? `OS ${clip(inv.os, 60)}` : '', inv.hostname ? `hostname ${clip(inv.hostname, 60)}` : '',
+      ports.length ? `open ports ${ports.join(', ')}` : ''].filter(Boolean).join('; ')}`)
   }
   return parts.join('; ')
 }
@@ -214,8 +259,10 @@ export function extractEvent(r: Row): GraphDelta {
   const open = OPEN_EVENT.includes(r.status)
   const isCveId = (v: unknown): v is string => typeof v === 'string' && /^CVE-\d{4}-\d+$/i.test(v)
   // an SBOM package alert names its worst CVEs in top_cves (at most 10, KEV first)
+  // a vulnerable-service alert (lib/serviceIdentity.ts) lists them in cves (at most 25); an OS patch alert's cves is a count
+  const listed = (Array.isArray(d.top_cves) ? d.top_cves : Array.isArray(d.cves) ? d.cves : []) as Row[]
   const cves = isCveId(d.cve_id) ? [d.cve_id.toUpperCase()]
-    : (Array.isArray(d.top_cves) ? d.top_cves as Row[] : []).map((c) => c?.id).filter(isCveId).map((id) => id.toUpperCase()).slice(0, 10)
+    : listed.map((c) => c?.id).filter(isCveId).map((id) => id.toUpperCase()).slice(0, 10)
   const cve = cves[0] ?? null
   const facts = eventFacts(d)
   const nodes: KgNode[] = [node(r.tenant_id, key, 'event',
@@ -225,12 +272,13 @@ export function extractEvent(r: Row): GraphDelta {
       cve, assetKey: `asset:${r.asset_id}`, timestamp: iso(r.timestamp),
     })]
   const edges: KgEdge[] = [{ from: key, to: `asset:${r.asset_id}`, relation: 'ALERT_ON', tenantId: r.tenant_id }]
-  const cvssOf = (id: string) => (cves.length === 1 && d.cvss_base_score != null ? d.cvss_base_score
-    : ((d.top_cves as Row[] | undefined) ?? []).find((c) => String(c?.id).toUpperCase() === id)?.cvss)
+  const entryOf = (id: string) => listed.find((c) => String(c?.id).toUpperCase() === id)
+  const cvssOf = (id: string) => (cves.length === 1 && d.cvss_base_score != null ? d.cvss_base_score : entryOf(id)?.cvss)
   for (const id of cves) {
     const cveKey = `cve:${r.tenant_id}:${id}`
     const cvss = cvssOf(id)
-    nodes.push(node(r.tenant_id, cveKey, 'cve', id, `Vulnerability ${id}, found in this company.${cvss != null ? ` CVSS ${cvss}.` : ''}`, { cve: id }))
+    const kev = entryOf(id)?.kev === true
+    nodes.push(node(r.tenant_id, cveKey, 'cve', id, `Vulnerability ${id}, found in this company.${cvss != null ? ` CVSS ${cvss}.` : ''}${kev ? ' Known exploited (CISA KEV).' : ''}`, { cve: id }))
     edges.push({ from: key, to: cveKey, relation: 'ABOUT_CVE', tenantId: r.tenant_id })
   }
   for (const i of (Array.isArray(r.indicators) ? r.indicators : []) as Row[]) {

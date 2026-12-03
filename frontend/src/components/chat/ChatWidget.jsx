@@ -3,13 +3,14 @@ import {
   Bot, Send, User, Loader2, RotateCcw,
   Activity, Server, Bell, Shield, BarChart2, HelpCircle,
   CheckCircle2, Sparkles, ChevronDown, Maximize2, Minimize2, X,
-  Trash2, Plus, MessageCircle, FileSearch, Wrench, XCircle, ShieldAlert,
+  Trash2, Plus, MessageCircle, FileSearch, Wrench, XCircle, ShieldAlert, Square,
 } from 'lucide-react'
 import client from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { useChatbot, makeWelcome, MAX_MSG } from '../../context/ChatbotContext'
 import { useTheme } from '../../context/ThemeContext'
 import { checkWithOf, confidenceOf, isSafeRefusal, parseCitations, safeSourceUrl, sourcesByRef } from '../../utils/chatAnswer'
+import { readChatStream, titleFor, modelOptionText, CUT_OFF_TEXT, STOPPED_TEXT, TIMEOUT_TEXT } from '../../utils/chatStream'
 
 // Sessions keep their stored emoji for compatibility, but the page draws icons:
 // a speech bubble for chats, the Advisories icon for advisory debug sessions.
@@ -307,10 +308,15 @@ function MarkdownBody({ text, sources }) {
 // ── Renders a bot message ─────────────────────────────────────────
 // Everything the server sends is shown as plain text (React escapes it), never as HTML.
 function BotContent({ msg, onConfirm, canConfirm }) {
-  const { content, error, tools, proposals, sources } = msg
+  const { content, error, tools, proposals, sources, notices, model } = msg
   return (
     <div className="space-y-2">
       {tools?.length > 0 && <ToolSteps tools={tools} />}
+      {notices?.length > 0 && (
+        <div role="note" className="space-y-0.5 text-[11px] text-dark-400">
+          {notices.map((n, i) => <p key={i}>{n}</p>)}
+        </div>
+      )}
       {isSafeRefusal(content)
         ? (
           <div role="note" className="flex gap-2 rounded-lg border border-accent-amber/40 bg-accent-amber/10 px-3 py-2 text-dark-100">
@@ -326,6 +332,7 @@ function BotContent({ msg, onConfirm, canConfirm }) {
         <ProposalCard key={p.confirm_token ?? p.advisory_id} proposal={p} onConfirm={onConfirm} canConfirm={canConfirm} />
       ))}
       {sources?.length > 0 && <Sources sources={sources} />}
+      {model?.label && <p className="text-[10px] text-dark-500">Answered by {model.label}</p>}
     </div>
   )
 }
@@ -416,44 +423,9 @@ const QUICK = [
   { label: 'Fix first',   icon: HelpCircle, q: 'What should I fix first?', action: null },
 ]
 
-// Reads the answer stream (server-sent events). Calls onUpdate with everything received so far.
-// Events: token, tool, sources, proposal, error.
-async function readChatStream(res, onUpdate) {
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  const state = { content: '', error: null, tools: [], proposals: [], sources: [] }
-  let buf = ''
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      const lines = buf.split('\n')
-      buf = lines.pop() ?? ''
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue
-        const chunk = line.slice(6).trim()
-        if (chunk === '[DONE]') break
-        let parsed
-        try { parsed = JSON.parse(chunk) } catch { continue /* skip malformed chunk */ }
-        if (typeof parsed.error === 'string') state.error = state.error ? `${state.error} ${parsed.error}` : parsed.error
-        if (typeof parsed.token === 'string') state.content += parsed.token
-        if (parsed.tool) {
-          // one chip per call: "running" is replaced by its "done"
-          const last = state.tools.findLastIndex(t => t.name === parsed.tool.name && t.status === 'running')
-          if (parsed.tool.status === 'done' && last !== -1) state.tools[last] = parsed.tool
-          else state.tools.push(parsed.tool)
-        }
-        if (Array.isArray(parsed.sources)) state.sources = parsed.sources
-        if (parsed.proposal) state.proposals.push(parsed.proposal)
-        if (!(parsed.error || parsed.token || parsed.tool || parsed.sources || parsed.proposal)) continue
-        onUpdate({ content: state.content, error: state.error, tools: [...state.tools], proposals: [...state.proposals], sources: [...state.sources] })
-      }
-    }
-  } finally {
-    reader.releaseLock()
-  }
-}
+// The browser waits a little longer than the server's own answer limit (180 s), so a slow answer is
+// the server's "I don't know", not a broken request.
+const CHAT_TIMEOUT_MS = 190_000
 
 // What a failed request says to the person (429 is the per-minute question limit)
 async function failureText(res) {
@@ -574,6 +546,10 @@ export default function ChatWidget() {
   const [showSessions, setShowSessions] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [unread, setUnread] = useState(false)
+  // The model picker: free models from GET /chatbot/models; the choice is kept in this browser
+  const [models, setModels] = useState([])
+  const [chatModel, setChatModel] = useState(() => localStorage.getItem('chat_model') || '')
+  const abortRef = useRef(null)
   const bottomRef = useRef(null)
   const inputRef = useRef(null)
   const launcherRef = useRef(null)
@@ -587,6 +563,13 @@ export default function ChatWidget() {
     if (!isSuperadmin || !open || tenants.length > 0) return
     client.get('/tenants').then(res => setTenants(res.data.tenants || [])).catch(() => {})
   }, [isSuperadmin, open, tenants.length])
+
+  const refreshModels = useCallback(() => {
+    client.get('/chatbot/models').then(res => setModels(res.data.models || [])).catch(() => {})
+  }, [])
+  useEffect(() => { if (open) refreshModels() }, [open, refreshModels])
+  const selectedModel = models.find(m => m.id === chatModel)?.id ?? models.find(m => m.default)?.id ?? models[0]?.id ?? ''
+  const pickModel = (id) => { setChatModel(id); localStorage.setItem('chat_model', id) }
 
   useEffect(() => { if (open) bottomRef.current?.scrollIntoView({ block: 'end' }) }, [open, activeId, sessions, loading])
   useEffect(() => { if (open && !showSessions) inputRef.current?.focus() }, [open, activeId, showSessions])
@@ -627,6 +610,7 @@ export default function ChatWidget() {
 
   // Asks one question and streams the answer into the session. Used by the input box, the
   // quick buttons and the advisory sessions, so background generation survives navigation.
+  const modelId = selectedModel
   const streamAnswer = useCallback(async (sessionId, message, history, tenantId, advisoryId) => {
     const placeholderTs = Date.now() + 1
     const patchBot = (patch) => setSessions(prev => {
@@ -643,22 +627,36 @@ export default function ChatWidget() {
       return { ...prev, [sessionId]: { ...s, messages: [...s.messages.slice(-MAX_MSG + 1), { role: 'bot', type: 'ai', content: '', ts: placeholderTs }], updatedAt: Date.now() } }
     })
     setStreamingSessionId(sessionId)
+    // Stop (the person) or the time limit ends the request; the reason says which
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    const timer = setTimeout(() => ctl.abort('timeout'), CHAT_TIMEOUT_MS)
+    const ended = () => patchBot({ error: ctl.signal.reason === 'timeout' ? TIMEOUT_TEXT : STOPPED_TEXT })
     try {
       const apiBase = import.meta.env.VITE_API_URL || '/api/v1'
       const token = localStorage.getItem('access_token')
       const res = await fetch(`${apiBase}/chatbot`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-        body: JSON.stringify({ message, history, stream: true, ...(tenantId ? { tenant_id: tenantId } : {}), ...(advisoryId ? { advisory_id: advisoryId } : {}) }),
+        body: JSON.stringify({ message, history, stream: true, ...(tenantId ? { tenant_id: tenantId } : {}), ...(advisoryId ? { advisory_id: advisoryId } : {}), ...(modelId ? { model: modelId } : {}) }),
+        signal: ctl.signal,
       })
       if (!res.ok) { patchBot({ error: await failureText(res) }); return }
-      await readChatStream(res, patchBot)
+      const { complete } = await readChatStream(res, patchBot)
+      if (ctl.signal.aborted) ended()
+      else if (!complete) patchBot({ error: CUT_OFF_TEXT })
     } catch {
-      patchBot({ error: 'Could not reach the assistant. Please try again.' })
+      if (ctl.signal.aborted) ended()
+      else patchBot({ error: 'Could not reach the assistant. Please try again.' })
     } finally {
+      clearTimeout(timer)
+      if (abortRef.current === ctl) abortRef.current = null
       setStreamingSessionId(null)
+      refreshModels() // "about N left today" after this answer
     }
-  }, [setSessions, setStreamingSessionId])
+  }, [setSessions, setStreamingSessionId, modelId, refreshModels])
+
+  const stop = useCallback(() => { abortRef.current?.abort('stopped') }, [])
 
   const send = useCallback(async (text) => {
     const trimmed = (text ?? input).trim()
@@ -691,29 +689,28 @@ export default function ChatWidget() {
     const sessionId = `adv-${advisory.advisoryId}`
     if (sessions[sessionId]) { setActiveId(sessionId); return }
 
-    setSessions(prev => ({
-      ...prev,
-      [sessionId]: { id: sessionId, name: 'Loading…', emoji: '🔄', category: null, advisoryId: advisory.advisoryId, messages: [], updatedAt: Date.now() },
-    }))
-    setActiveId(sessionId)
-
-    let cat = { name: 'Security Advisory', category: 'Security', emoji: '🔴' }
-    try {
-      const res = await client.post('/chatbot/categorize', {
-        summary: advisory.summary ?? '',
-        recommendedAction: advisory.recommendedAction ?? '',
-      })
-      cat = res.data
-    } catch { /* keep the default name */ }
+    const local = titleFor(advisory.summary)
     const prompt = `Explain advisory ${advisory.advisoryId}: why was it raised, and how do I fix it?`
     setSessions(prev => ({
       ...prev,
       [sessionId]: {
-        ...prev[sessionId], name: cat.name, emoji: cat.emoji, category: cat.category,
+        id: sessionId, name: local.name, emoji: local.emoji, category: local.category, advisoryId: advisory.advisoryId,
         messages: [{ role: 'user', type: 'text', content: prompt, ts: Date.now() }],
         updatedAt: Date.now(),
       },
     }))
+    setActiveId(sessionId)
+    // The answer does not wait for the name
+    client.post('/chatbot/categorize', {
+      summary: advisory.summary ?? '',
+      recommendedAction: advisory.recommendedAction ?? '',
+    }).then(res => {
+      const cat = res.data
+      if (!cat?.name) return
+      setSessions(prev => prev[sessionId]
+        ? { ...prev, [sessionId]: { ...prev[sessionId], name: cat.name, emoji: cat.emoji ?? local.emoji, category: cat.category ?? local.category } }
+        : prev)
+    }).catch(() => { /* keep the name from the summary */ })
     await streamAnswer(sessionId, prompt, [], null, advisory.advisoryId)
   }, [sessions, setSessions, setActiveId, streamAnswer])
 
@@ -900,6 +897,20 @@ export default function ChatWidget() {
 
                 {/* Input */}
                 <div className={`flex-shrink-0 border-t border-dark-700/60 py-3 ${gutter}`}>
+                  {models.length > 0 && (
+                    <div className="mb-1.5 flex items-center gap-2 px-1 text-[11px] text-dark-400">
+                      <label htmlFor="chat-model" className="flex-shrink-0">Model</label>
+                      <select
+                        id="chat-model"
+                        value={selectedModel}
+                        onChange={e => pickModel(e.target.value)}
+                        disabled={loading}
+                        className="min-w-0 flex-1 truncate rounded-md border border-dark-700/50 bg-dark-800/60 px-1.5 py-0.5 text-[11px] text-dark-200 outline-none focus:border-eagle-500/40 disabled:opacity-50"
+                      >
+                        {models.map(m => <option key={m.id} value={m.id}>{modelOptionText(m)}</option>)}
+                      </select>
+                    </div>
+                  )}
                   <div className="flex items-end gap-2 rounded-xl border border-dark-700/50 bg-dark-800/60 p-1.5 transition-colors focus-within:border-eagle-500/40">
                     <textarea
                       ref={inputRef}
@@ -913,15 +924,27 @@ export default function ChatWidget() {
                       className="max-h-28 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-dark-100 placeholder-dark-500 outline-none disabled:opacity-50"
                       style={{ minHeight: '2rem' }}
                     />
-                    <button
-                      type="button"
-                      onClick={() => send()}
-                      disabled={loading || !input.trim()}
-                      aria-label="Send"
-                      className="flex-shrink-0 rounded-lg bg-eagle-600 p-2 text-on-brand transition-colors hover:bg-eagle-500 disabled:bg-dark-700 disabled:text-dark-500"
-                    >
-                      {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="h-4 w-4" aria-hidden="true" />}
-                    </button>
+                    {loading ? (
+                      <button
+                        type="button"
+                        onClick={stop}
+                        aria-label="Stop the answer"
+                        title="Stop"
+                        className="flex-shrink-0 rounded-lg bg-dark-700 p-2 text-dark-100 transition-colors hover:bg-dark-600"
+                      >
+                        <Square className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => send()}
+                        disabled={!input.trim()}
+                        aria-label="Send"
+                        className="flex-shrink-0 rounded-lg bg-eagle-600 p-2 text-on-brand transition-colors hover:bg-eagle-500 disabled:bg-dark-700 disabled:text-dark-500"
+                      >
+                        <Send className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

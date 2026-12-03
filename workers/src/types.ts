@@ -15,6 +15,12 @@ export interface Env {
   PLATFORM_MFA_RESET?: string  // one-time break-glass secret for the Platform Superadmin's MFA
   INTEGRATION_KEY?: string     // 32 bytes base64: encrypts integrations' API tokens (lib/secretBox.ts)
   OIDC_SIGNING_KEY?: string    // private RSA JWK: signs the assertions clouds trust (lib/oidcIssuer.ts)
+  GROQ_API_KEY?: string            // Groq free plan: chatbot models (kg/llm/catalog.ts)
+  OPENROUTER_FREE_API_KEY?: string // OpenRouter key with a $0 credit limit: ":free" chatbot models only
+  CHAT_DEFAULT_MODEL?: string      // the picker's default model id; "paid:deepseek-chat" (with CHAT_ALLOW_PAID=1) makes DeepSeek the base, free models its fallbacks
+  CHAT_PAID_MODELS?: string        // extra paid OpenRouter model ids for the picker (with CHAT_ALLOW_PAID=1 and OPENROUTER_API_KEY)
+  CHAT_HIDDEN_MODELS?: string      // model ids taken out of the picker and the fallbacks
+  CHAT_ALLOW_PAID?: string         // "1" lists DeepSeek in the chatbot's picker; never a fallback. Unset on every instance
   // ── Vars ──
   APP_ENV: string
   MFA_EXEMPT_USERNAMES?: string
@@ -25,6 +31,11 @@ export interface Env {
   FRONTEND_URL: string
   MAIL_FROM?: string       // sender address; with EMAIL, turns email on (services/mailer.ts)
   OIDC_ISSUER?: string     // this Worker's token issuer URL, <api>/oidc; absent = Azure integrations off
+  OPENROUTER_FREE_MODELS?: string   // comma list of OpenRouter ids ending in ":free" (chatbot picker)
+  CHAT_DEADLINE_MS?: string         // whole chat answer time limit in ms (20000-180000); unset keeps 180 s
+  WA_DAILY_NEURONS_CAP?: string     // chatbot's daily Workers AI neurons (default 7000 of the free 10,000)
+  GROQ_DAILY_REQUESTS_CAP?: string  // chatbot's daily Groq requests (default 400)
+  OR_DAILY_REQUESTS_CAP?: string    // chatbot's daily OpenRouter free requests (default 40 of 50)
 
   // ── Bindings ──
   REPORTS_BUCKET: R2Bucket

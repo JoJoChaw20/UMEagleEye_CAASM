@@ -116,6 +116,8 @@ function exposureMatches(s: { text: string; warned: boolean }): Array<{ what: st
     clauseStart = end
     // No advice verb: the target is only mentioned ("RDP is exposed to the internet").
     if (!verb) continue
+    // "DESKTOP-1 exposes SMB to the internet" reports a finding: the third-person "exposes" is never advice.
+    if (/^exposes$/i.test(verb[0])) continue
     const start = from + (verb.index ?? 0)
     const before = s.text.slice(0, start)
     const lead = s.text.slice(from, start)

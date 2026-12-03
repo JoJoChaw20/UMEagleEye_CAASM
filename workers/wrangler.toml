@@ -80,6 +80,10 @@ JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://umeagleeye.csnet.my"
 # Token issuer Azure integrations trust (lib/oidcIssuer.ts); with the OIDC_SIGNING_KEY secret
 OIDC_ISSUER = "https://umeagleeye-api.syntaxch404.workers.dev/oidc"
+# Chatbot free-model daily caps (kg/llm/meter.ts), each below the provider's free allowance
+WA_DAILY_NEURONS_CAP = "7000"
+GROQ_DAILY_REQUESTS_CAP = "400"
+OR_DAILY_REQUESTS_CAP = "40"
 
 [ai]
 binding = "AI"
@@ -134,6 +138,20 @@ SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://staging.umeagleeye.pages.dev"
 OIDC_ISSUER = "https://umeagleeye-api-staging.syntaxch404.workers.dev/oidc"
+# OpenRouter free models for the chatbot (ids end in ":free"; checked for tool support on 4 Dec 2026)
+OPENROUTER_FREE_MODELS = "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free"
+# Chatbot free-model daily caps (kg/llm/meter.ts), each below the provider's free allowance
+WA_DAILY_NEURONS_CAP = "7000"
+GROQ_DAILY_REQUESTS_CAP = "400"
+OR_DAILY_REQUESTS_CAP = "40"
+# Chatbot base model: paid DeepSeek answers first; the free models are picker alternatives and its fallbacks
+CHAT_ALLOW_PAID = "1"
+CHAT_DEFAULT_MODEL = "paid:deepseek-chat"
+# More paid choices through the paid OpenRouter key (prices checked on openrouter.ai 4 Dec 2026, per 1M tokens in/out)
+# Claude Haiku 5.5 $0.10/$0.50, GPT-6 Luna $0.10/$0.50, DeepSeek V4.1 Flash $0.05/$0.48
+CHAT_PAID_MODELS = "anthropic/claude-haiku-5.5,openai/gpt-6-luna,deepseek/deepseek-v4.1-flash"
+# Free models with only a few answers a day, or weak answers in the 4 Dec test, are not offered
+CHAT_HIDDEN_MODELS = "or:google/gemma-4-31b-it:free,or:nvidia/nemotron-3.5-super-vl:free,wa:gpt-oss-120b,wa:llama-3.3-70b,groq:llama-3.3-70b"
 
 [[env.staging.r2_buckets]]
 binding = "REPORTS_BUCKET"
