@@ -51,8 +51,14 @@ const CALLS: Array<{ chars: number; maxTokens: number }> = [
 
 type Plan = (m: CatalogModel, n: number) => Outcome
 const ok = (outTokens = 300): Outcome => ({ kind: 'ok', reply: { text: 'An answer. [S1]', toolCalls: [], truncated: false }, usage: { inTokens: 3_000, outTokens } })
-// Simulated seconds a provider takes for one outcome
-const SECONDS: Record<Outcome['kind'], number> = { ok: 4, quota: 0.3, rate: 0.3, timeout: 25, error: 1 }
+// Simulated seconds a provider takes for one outcome; a timeout uses the whole time it was given
+const SECONDS: Record<Exclude<Outcome['kind'], 'timeout'>, number> = { ok: 4, quota: 0.3, rate: 0.3, error: 1 }
+// The agent gives each model call up to 100 s (kg/agent.ts ROUND_TIMEOUT_MS)
+const CALL_LIMIT_MS = 100_000
+// A simulated clock, so time limits and cool-downs play out as they would in a day
+const realNow = Date.now
+let simMs = 0
+Date.now = () => realNow() + simMs
 
 const SCENARIOS: Array<{ name: string; env?: Record<string, unknown>; plan: Plan }> = [
   { name: 'all free models answer', plan: () => ok() },
@@ -87,11 +93,13 @@ async function run(s: (typeof SCENARIOS)[number]) {
   let calls = 0, paid = 0, seconds = 0, evidence = 0, raw = 0
   const shown: string[] = []
   let n = 0
-  const call = async (m: CatalogModel): Promise<Outcome> => {
+  const call = async (m: CatalogModel, _e: Env, _m: ChatMessage[], _t: unknown, opts: { timeoutMs?: number }): Promise<Outcome> => {
     calls++
     if (m.provider === 'paid') paid++
     const o = s.plan(m, n++)
-    seconds += SECONDS[o.kind]
+    const ms = o.kind === 'timeout' ? (opts.timeoutMs ?? CALL_LIMIT_MS) : SECONDS[o.kind] * 1000
+    simMs += ms
+    seconds += ms / 1000
     return o
   }
   for (const q of QUESTIONS) {
@@ -100,7 +108,7 @@ async function run(s: (typeof SCENARIOS)[number]) {
     try {
       for (const c of CALLS) {
         const messages: ChatMessage[] = [{ role: 'system', content: 'x'.repeat(c.chars) }, { role: 'user', content: q }]
-        text = (await routed.ai(messages, undefined, { maxTokens: c.maxTokens })).text
+        text = (await routed.ai(messages, undefined, { maxTokens: c.maxTokens, timeoutMs: CALL_LIMIT_MS })).text
       }
       const by = routed.answeredBy()!.label
       answeredBy.set(by, (answeredBy.get(by) ?? 0) + 1)

@@ -97,8 +97,40 @@ test('router: timeout or error tries the next model', async () => {
   const meter = await Meter.load(fakeKv(), e)
   const { call } = fakeCall({ 'wa:gpt-oss-20b': { kind: 'timeout', detail: 't' } })
   const r = routedModel(e, meter, pickModel(e, 'wa:gpt-oss-20b')!, undefined, call)
-  assert.equal((await r.ai(MSGS)).text, 'from wa:gpt-oss-120b')
+  assert.equal((await r.ai(MSGS)).text, 'from groq:gpt-oss-20b')
   assert.match(r.switches()[0]!, /did not answer in time/)
+})
+
+test('router: a timeout cools the provider down briefly, so the next chat does not wait on it again', async () => {
+  const e = env()
+  const kv = fakeKv()
+  const { call } = fakeCall({ 'wa:gpt-oss-20b': { kind: 'timeout', detail: 't' } })
+  await routedModel(e, await Meter.load(kv, e), pickModel(e, 'wa:gpt-oss-20b')!, undefined, call).ai(MSGS)
+  const next = fakeCall({})
+  await routedModel(e, await Meter.load(kv, e), pickModel(e, 'wa:gpt-oss-20b')!, undefined, next.call).ai(MSGS)
+  assert.deepEqual(next.calls, ['groq:gpt-oss-20b'])
+  const saved = JSON.parse(kv.store.get(`llm:use:workers-ai:${new Date().toISOString().slice(0, 10)}`)!)
+  assert.ok(saved.coolUntil <= Date.now() + 10 * 60_000)
+})
+
+test('router: the first try leaves time for one fallback when the limit allows', async () => {
+  const e = env()
+  const meter = await Meter.load(fakeKv(), e)
+  const given: Record<string, number> = {}
+  let t = 0
+  const realNow = Date.now
+  Date.now = () => realNow() + t
+  try {
+    const call = async (m: CatalogModel, _e: Env, _m: unknown, _t: unknown, o: { timeoutMs?: number }): Promise<Outcome> => {
+      given[m.id] = o.timeoutMs ?? -1
+      if (m.provider === 'workers-ai') { t += o.timeoutMs ?? 0; return { kind: 'timeout', detail: 'hung' } }
+      return OK('from groq')
+    }
+    const r = routedModel(e, meter, pickModel(e, 'wa:gpt-oss-20b')!, undefined, call as any)
+    assert.equal((await r.ai(MSGS, undefined, { timeoutMs: 100_000 })).text, 'from groq')
+    assert.ok(given['wa:gpt-oss-20b']! <= 70_000)
+    assert.ok(given['groq:gpt-oss-20b']! >= 25_000)
+  } finally { Date.now = realNow }
 })
 
 test('router: an aborted chat stops without trying other models', async () => {

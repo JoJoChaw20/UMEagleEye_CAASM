@@ -24,6 +24,10 @@ export type Call = (m: CatalogModel, env: Env, messages: ChatMessage[], tools: u
 const OUT_ESTIMATE = 1200
 // A fallback with less time than this is not started: it could not answer anyway.
 const MIN_ATTEMPT_MS = 5_000
+// When the time allows, a try leaves this much for one fallback, so a hung model cannot use it all.
+const FALLBACK_RESERVE_MS = 30_000
+// A model that did not answer in time is skipped for a short while, so the next chat does not wait on it again.
+const TIMEOUT_COOL_S = 120
 const REASON = {
   limit: 'the free daily limit was reached',
   busy: 'it is busy right now',
@@ -51,7 +55,8 @@ export function routedModel(env: Env, meter: Meter, chosen: CatalogModel, signal
       if (!meter.allows(m, est)) { why ??= REASON.limit; continue }
       const left = end - Date.now()
       if (left < MIN_ATTEMPT_MS) { why ??= REASON.slow; break }
-      const out = await call(m, env, messages, tools, { ...opts, timeoutMs: left, signal })
+      const tryMs = left >= 2 * FALLBACK_RESERVE_MS ? left - FALLBACK_RESERVE_MS : left
+      const out = await call(m, env, messages, tools, { ...opts, timeoutMs: tryMs, signal })
       if (signal?.aborted) throw aborted()
       if (out.kind === 'ok') {
         meter.record(m, out.usage)
@@ -65,7 +70,8 @@ export function routedModel(env: Env, meter: Meter, chosen: CatalogModel, signal
       console.error(`[chatbot] ${m.id} ${out.kind}: ${out.detail}`)
       if (out.kind === 'quota') { await meter.coolDown(m.provider, meter.untilUtcMidnightS()); why ??= REASON.limit }
       else if (out.kind === 'rate') { await meter.coolDown(m.provider, out.retryAfterS ?? 60); why ??= REASON.busy }
-      else why ??= out.kind === 'timeout' ? REASON.slow : REASON.failed
+      else if (out.kind === 'timeout') { await meter.coolDown(m.provider, TIMEOUT_COOL_S); why ??= REASON.slow }
+      else why ??= REASON.failed
     }
     throw new NoModelAvailable()
   }

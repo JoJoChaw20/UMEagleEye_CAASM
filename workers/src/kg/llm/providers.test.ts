@@ -115,3 +115,22 @@ test('callModel: fetch timeout is timeout; detail is short', async () => {
   const long = await callModel(m, env, MSGS, undefined, {}, fakeFetch(() => new Response('x'.repeat(5000), { status: 500 })).f)
   assert.ok(long.kind === 'error' && long.detail.length <= 200)
 })
+
+test('callModel: with no maxTokens the agent\'s 4096 is sent, not a smaller default', async () => {
+  let sent: any = null
+  await callModel(pickModel(aiEnv(async () => ({})), 'wa:gpt-oss-20b')!, aiEnv(async (_m, i) => { sent = i; return { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] } }), MSGS, undefined, {})
+  assert.equal(sent.max_tokens, 4096)
+  const { f, calls } = fakeFetch(() => json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }))
+  await callModel(pickModel(envWith(), 'groq:gpt-oss-20b')!, envWith(), MSGS, undefined, {}, f)
+  assert.equal(JSON.parse(String(calls[0]!.init.body)).max_tokens, 4096)
+})
+
+test('callModel: an empty reply cut off at the token limit is ok and truncated, so the agent can continue it', async () => {
+  const wa = aiEnv(async () => ({ choices: [{ message: { content: '' }, finish_reason: 'length' }], usage: { prompt_tokens: 5, completion_tokens: 4096 } }))
+  const a = await callModel(pickModel(wa, 'wa:gpt-oss-20b')!, wa, MSGS, undefined, {})
+  assert.equal(a.kind, 'ok')
+  assert.equal(a.kind === 'ok' && a.reply.truncated, true)
+  const { f } = fakeFetch(() => json({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }))
+  const g = await callModel(pickModel(envWith(), 'groq:gpt-oss-20b')!, envWith(), MSGS, undefined, {}, f)
+  assert.equal(g.kind, 'ok')
+})

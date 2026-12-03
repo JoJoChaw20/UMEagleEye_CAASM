@@ -14,7 +14,8 @@ export type Outcome =
 export type CallOpts = ModelOptions & { signal?: AbortSignal }
 
 export const CALL_TIMEOUT_MS = 25_000
-const DEFAULT_MAX_TOKENS = 1200
+// The agent's own answer size (kg/agent.ts MAX_OUTPUT_TOKENS) when a caller gives none
+const DEFAULT_MAX_TOKENS = 4096
 const DETAIL_CHARS = 200
 const ENDPOINTS = {
   groq: 'https://api.groq.com/openai/v1/chat/completions',
@@ -62,7 +63,8 @@ export function readWorkersAiReply(raw: unknown): { reply: ModelReply; usage: To
   return null
 }
 
-const empty = (reply: ModelReply) => !reply.text.trim() && reply.toolCalls.length === 0
+// Nothing usable. A reply cut off at the token limit is not empty: the agent asks the model to continue it.
+const empty = (reply: ModelReply) => !reply.truncated && !reply.text.trim() && reply.toolCalls.length === 0
 
 class CallTimeout extends Error {}
 
