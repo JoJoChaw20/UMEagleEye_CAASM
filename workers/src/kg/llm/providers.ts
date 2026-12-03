@@ -79,11 +79,47 @@ function withTimeout<T>(p: Promise<T>, ms: number, signal?: AbortSignal): Promis
   })
 }
 
+type Schema = Record<string, unknown>
+
+/** A tool parameter as Workers AI accepts it: one type string and a description (both required by its schema). */
+function waParam(name: string, p: unknown): unknown {
+  if (!p || typeof p !== 'object') return p
+  const s = p as Schema
+  const types = Array.isArray(s.type) ? (s.type as unknown[]).filter(t => t !== 'null') : null
+  return {
+    ...s,
+    ...(types ? { type: String(types[0] ?? 'string') } : {}),
+    ...(typeof s.description === 'string' && s.description.trim() ? {} : { description: name }),
+  }
+}
+
+/** A tool definition in the shape Workers AI's input schema (models/<name>/sync-input.json) accepts. */
+function waTool(t: unknown): unknown {
+  const fn = (t as { function?: Schema })?.function
+  const params = fn?.parameters as Schema | undefined
+  const props = params?.properties as Schema | undefined
+  if (!fn || !props || typeof props !== 'object') return t
+  return { ...(t as Schema), function: { ...fn, parameters: { ...params, properties: Object.fromEntries(Object.entries(props).map(([k, v]) => [k, waParam(k, v)])) } } }
+}
+
+/**
+ * The agent's messages and tools as Workers AI accepts them: its schema rejects a null content (an assistant
+ * turn that only calls tools) and a tool parameter without a description or with a list of types (error 5006).
+ * Copies; the caller's arrays are not changed, and the other providers get them as they are.
+ */
+function forWorkersAi(messages: ChatMessage[], tools: unknown[] | undefined) {
+  return {
+    messages: messages.map(msg => (msg.content == null ? { ...msg, content: '' } : msg)),
+    tools: tools?.map(waTool),
+  }
+}
+
 async function callWorkersAi(m: CatalogModel, env: Env, messages: ChatMessage[], tools: unknown[] | undefined, opts: CallOpts): Promise<Outcome> {
   if (!env.AI) return { kind: 'error', detail: 'no AI binding' }
+  const wa = forWorkersAi(messages, tools)
   const input = {
-    messages, max_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS, temperature: opts.temperature ?? 0,
-    ...(tools && tools.length ? { tools } : {}),
+    messages: wa.messages, max_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS, temperature: opts.temperature ?? 0,
+    ...(wa.tools && wa.tools.length ? { tools: wa.tools } : {}),
   }
   try {
     const run = (env.AI as unknown as { run: (model: string, i: unknown) => Promise<unknown> }).run.bind(env.AI)
@@ -137,6 +173,8 @@ async function callOpenAiCompatible(m: CatalogModel, env: Env, messages: ChatMes
   if (res.status === 429) {
     const detail = short(text)
     if (/per[ -]day|daily|\bTPD\b|\bRPD\b|free-models-per-day/i.test(text)) return { kind: 'quota', detail }
+    // Only this model's host is busy (an OpenRouter :free model): the next model is tried, and the provider is not cooled down
+    if (m.provider === 'openrouter' && /rate-limited upstream/i.test(text)) return { kind: 'error', detail }
     const after = Number(res.headers.get('retry-after'))
     return { kind: 'rate', retryAfterS: Number.isFinite(after) && after > 0 ? Math.ceil(after) : undefined, detail }
   }
