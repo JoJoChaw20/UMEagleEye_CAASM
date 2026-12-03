@@ -51,7 +51,8 @@ export function catalogFor(env: Env): CatalogModel[] {
     ...(env.AI ? WORKERS_AI : []),
     ...(env.GROQ_API_KEY ? GROQ : []),
     ...(env.OPENROUTER_FREE_API_KEY ? openRouterFree(env) : []),
-    ...(env.CHAT_ALLOW_PAID === '1' && env.DEEPSEEK_API_KEY ? PAID : []),
+    // DeepSeek's own key, or the paid OpenRouter key the original chatbot falls back to (agent.ts endpointFor)
+    ...(env.CHAT_ALLOW_PAID === '1' && (env.DEEPSEEK_API_KEY || env.OPENROUTER_API_KEY) ? PAID : []),
   ]
 }
 

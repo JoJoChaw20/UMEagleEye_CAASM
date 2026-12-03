@@ -140,25 +140,30 @@ async function callWorkersAi(m: CatalogModel, env: Env, messages: ChatMessage[],
 function keyFor(m: CatalogModel, env: Env): string | undefined {
   if (m.provider === 'groq') return env.GROQ_API_KEY
   if (m.provider === 'openrouter') return env.OPENROUTER_FREE_API_KEY
-  if (m.provider === 'paid') return env.DEEPSEEK_API_KEY
+  if (m.provider === 'paid') return env.DEEPSEEK_API_KEY || env.OPENROUTER_API_KEY
   return undefined
 }
 
 async function callOpenAiCompatible(m: CatalogModel, env: Env, messages: ChatMessage[], tools: unknown[] | undefined, opts: CallOpts, fetcher: typeof fetch): Promise<Outcome> {
   const key = keyFor(m, env)
   if (!key || m.provider === 'workers-ai') return { kind: 'error', detail: 'no key' }
+  // Paid DeepSeek goes the way the original chatbot did (agent.ts endpointFor): DeepSeek's own API when its key
+  // is set, otherwise DeepSeek through paid OpenRouter with OPENROUTER_MODEL.
+  const viaOpenRouter = m.provider === 'openrouter' || (m.provider === 'paid' && !env.DEEPSEEK_API_KEY)
+  const url = m.provider === 'paid' && viaOpenRouter ? ENDPOINTS.openrouter : ENDPOINTS[m.provider]
+  const model = m.provider === 'paid' && viaOpenRouter ? env.OPENROUTER_MODEL ?? 'deepseek/deepseek-chat' : m.model
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? CALL_TIMEOUT_MS)
   const signal = opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout
   let res: Response
   try {
-    res = await fetcher(ENDPOINTS[m.provider], {
+    res = await fetcher(url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
-        ...(m.provider === 'openrouter' ? { 'HTTP-Referer': 'https://umeagleeye.pages.dev', 'X-Title': 'UMEagleEye CAASM' } : {}),
+        ...(viaOpenRouter ? { 'HTTP-Referer': 'https://umeagleeye.pages.dev', 'X-Title': 'UMEagleEye CAASM' } : {}),
       },
       body: JSON.stringify({
-        model: m.model, messages, stream: false, max_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS, temperature: opts.temperature ?? 0,
+        model, messages, stream: false, max_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS, temperature: opts.temperature ?? 0,
         ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {}),
       }),
       signal,
