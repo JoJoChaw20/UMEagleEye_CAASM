@@ -47,6 +47,17 @@ test('assumeRole: STS AccessDenied maps to text', async () => {
   assert.match(r.error, /trust policy/)
 })
 
+test("assumeRole: STS error keeps AWS's own reason, capped", async () => {
+  const { f } = fake(() => xml(stsErrorJson('InvalidIdentityToken'), 400))
+  const r = await assumeRole(ARN, 'x', 'tenant00', f)
+  assert.ok(!r.ok)
+  assert.equal(r.error, 'AWS could not verify UMEagleEye: check the identity provider URL and audience (AWS: InvalidIdentityToken example)')
+  const long = JSON.stringify({ Error: { Code: 'InvalidIdentityToken', Message: 'y'.repeat(500) } })
+  const r2 = await assumeRole(ARN, 'x', 'tenant00', fake(() => xml(long, 400)).f)
+  assert.ok(!r2.ok)
+  assert.ok(r2.error.length < 400)
+})
+
 const regionsXml = `<DescribeRegionsResponse><regionInfo>${['r-a-1', 'r-b-1', 'r-c-1'].map((n) => `<item><regionName>${n}</regionName></item>`).join('')}</regionInfo></DescribeRegionsResponse>`
 
 test('searchRegions: found, empty, denied; 1 + 3 calls', async () => {

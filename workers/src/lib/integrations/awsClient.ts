@@ -48,8 +48,11 @@ export async function assumeRole(
   if (!res.ok) {
     try {
       const j = JSON.parse(text) as Record<string, any>
-      const code = j?.ErrorResponse?.Error?.Code ?? j?.Error?.Code
-      if (typeof code === 'string' && code) return { ok: false, error: stsErrorText(code) }
+      const err = j?.ErrorResponse?.Error ?? j?.Error
+      const code = err?.Code
+      // AWS's own reason (e.g. which provider URL it looked for) tells the customer which setting is wrong
+      const why = typeof err?.Message === 'string' ? err.Message.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+      if (typeof code === 'string' && code) return { ok: false, error: stsErrorText(code) + (why ? ` (AWS: ${why})` : '') }
     } catch { /* not JSON */ }
     return { ok: false, error: `AWS sign-in failed (HTTP ${res.status})` }
   }
