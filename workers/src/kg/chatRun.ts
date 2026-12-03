@@ -9,7 +9,7 @@ import type { Env } from '../types'
 import { accessFor } from './access'
 import { runGraphAgent, type ChatTurn, type Emit, type GraphCtx, type GraphResult } from './agent'
 import { evidenceOnlyAnswer } from './evidenceOnly'
-import type { ModelCall } from './guard'
+import { CLASSIFY_AGAIN, CLASSIFY_PROMPT, isLabel, type ModelCall } from './guard'
 import { catalogFor, pickModel, type CatalogModel, type Provider } from './llm/catalog'
 import { Meter } from './llm/meter'
 import { NoModelAvailable, routedModel, type Call, type Routed } from './llm/router'
@@ -49,6 +49,20 @@ export function titleFor(summary: string): { name: string; category: string; emo
 /** The model the chat is on, for the picker and the stream, or null when nothing answered. */
 const shown = (m: CatalogModel | null) => (m ? { id: m.id, label: m.label } : null)
 
+/**
+ * The question-sorting call (guard.ts classify) asked once more when the reply is not a clear label.
+ * Free models sometimes wrap the label in a sentence, and an unclear label sends the question to the
+ * strict company-data path, where a general question such as "What is a CVE?" gets "I don't know".
+ */
+export function withLabelRetry(ai: ModelCall): ModelCall {
+  return async (messages, tools, opts) => {
+    const reply = await ai(messages, tools, opts)
+    if (messages[0]?.content !== CLASSIFY_PROMPT || isLabel(reply.text)) return reply
+    console.warn('[chatbot] classify: no clear label, asking once more')
+    return ai([...messages, { role: 'assistant', content: reply.text.slice(0, 200) }, { role: 'user', content: CLASSIFY_AGAIN }], tools, opts)
+  }
+}
+
 /** The agent's model call through the router, noting when no free model was left. */
 function routedChat(run: ChatRun, signal: AbortSignal) {
   const env = run.ctx.env
@@ -56,7 +70,7 @@ function routedChat(run: ChatRun, signal: AbortSignal) {
   if (!chosen) return null
   const routed = routedModel(env, run.meter, chosen, signal, run.call)
   const state = { noModel: false }
-  const ai: ModelCall = async (messages, tools, opts) => {
+  const ai: ModelCall = withLabelRetry(async (messages, tools, opts) => {
     try {
       const r = await routed.ai(messages, tools, opts)
       state.noModel = false // a later model answered: the answer is a real one
@@ -65,7 +79,7 @@ function routedChat(run: ChatRun, signal: AbortSignal) {
       if (err instanceof NoModelAvailable) state.noModel = true
       throw err
     }
-  }
+  })
   const ctx: GraphCtx = { ...run.ctx, ai, deadlineMs: run.ctx.deadlineMs ?? deadlineFrom(env) }
   return { routed, ctx, state }
 }

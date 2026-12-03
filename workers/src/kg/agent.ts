@@ -1116,6 +1116,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
       }
       if (problems.length > 0) {
         console.warn(`[kg-agent] general answer refused after one retry: ${problems.length} item(s) about the company's environment`)
+        // Staging holds only test data, so it may log the values themselves: they show whether the check was right.
+        if (ctx.env.APP_ENV === 'staging') console.warn(`[kg-agent] staging: refused general values: ${problems.slice(0, 20).map(p => clip(p, 80)).join(' | ')}`)
         return await release(IDK)
       }
       const safe = await safetyGate(ctx.ai, messages, reply, { question, review: false, recheck: r => generalAnswerProblems(r.text), finish: (m, r) => finish(m, r, 0), staging: ctx.env.APP_ENV === 'staging' })
