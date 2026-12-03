@@ -138,6 +138,8 @@ SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://staging.umeagleeye.pages.dev"
 OIDC_ISSUER = "https://umeagleeye-api-staging.syntaxch404.workers.dev/oidc"
+# OpenRouter free models for the chatbot (ids end in ":free"; checked for tool support on 4 Dec 2026)
+OPENROUTER_FREE_MODELS = "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free"
 # Chatbot free-model daily caps (kg/llm/meter.ts), each below the provider's free allowance
 WA_DAILY_NEURONS_CAP = "7000"
 GROQ_DAILY_REQUESTS_CAP = "400"
