@@ -33,6 +33,8 @@ import type { AdvisoryContext } from './advisoryContext'
 import { searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
+// get_coverage: the findings counts, plus the networks check (scans, agent routing, owned addresses)
+const COVERAGE_SUBREQUESTS = 6
 import { CONTINUE_PROMPT, MAX_ANSWER_TOKENS, MAX_CONTINUATIONS, joinContinuation } from './continuation'
 import { CHAT_DRAIN_REQUESTS, drainOutbox, signalKgSyncSafe } from './sync'
 import { answerLanguage, type Lang } from '../lib/language'
@@ -134,6 +136,9 @@ export interface GraphCtx {
   /** The dashboard's overall status for the caller's scope (kg/overview.ts), set by the route. Counts only when
    *  the caller may not see individual devices. Without it, get_overview is not offered. */
   overview?: () => Promise<unknown>
+  /** The Inventory's coverage findings for the caller's scope (services/coverageFindings.ts), set by the route.
+   *  Without it, get_coverage is not offered. */
+  coverage?: () => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
   /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
@@ -310,7 +315,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview'
+  needs?: 'intel' | 'overview' | 'coverage'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -513,6 +518,21 @@ const TOOLS: ToolSpec[] = [
       const result = await s.ctx.overview()
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       return { ref: s.book.add(`overview:${s.countAccess.tenantId ?? 'all'}`, 'Overall status (dashboard)', 'overview'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'get_coverage', title: 'Checking inventory coverage',
+    description: 'Inventory coverage findings as the Inventory and dashboard show them, with exact counts: retired_active (retired, lost or disposed but still seen), not_seen (My Assets not seen in 30 days), no_agent (computers or servers in My Assets without an agent), not_in_register (seen but in no register, MDM or spreadsheet; counted only when one is connected), no_owner (My Assets without an owner), waiting (in Discovered for over 7 days), unidentified (device type unknown), network (networks with your assets and no agent, or no full scan in 90 days, listed), and the share of My Assets confirmed by two or more sources. Call it for coverage, blind spots, unmanaged or unknown devices, missing agents or owners.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    args: z.object({}).strict(),
+    cost: COVERAGE_SUBREQUESTS,
+    live: true,
+    needs: 'coverage',
+    run: async (_args: Record<string, never>, s) => {
+      if (!s.ctx.coverage) return { error: 'Coverage is not available here.' }
+      const result = await s.ctx.coverage()
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      return { ref: s.book.add(`coverage:${s.countAccess.tenantId ?? 'all'}`, 'Inventory coverage (dashboard)', 'coverage'), ...(result as Record<string, unknown>) }
     },
   },
   {

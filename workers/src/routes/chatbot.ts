@@ -8,7 +8,7 @@ import { pickModel } from '../kg/llm/catalog'
 import { Meter } from '../kg/llm/meter'
 import { kgQuery } from '../kg/store'
 import { loadAdvisoryContext } from '../kg/advisoryContext'
-import { intelRunner, overviewRunner } from '../kg/intelRunner'
+import { coverageRunner, intelRunner, overviewRunner } from '../kg/intelRunner'
 import { SUPERADMIN_ADVISORY_REFUSAL } from '../kg/guard'
 import { getDb } from '../db/client'
 import { eq } from 'drizzle-orm'
@@ -106,7 +106,7 @@ app.post(
       // The company comes from the signed-in user; accessFor honours tenant_id for a superadmin only.
       // the answer comes in the caller's language (users.language, lib/language.ts)
       const [me] = await getDb(c.env.DATABASE_URL).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
-      const ctx = { query: kgQuery(c.env), env: c.env, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), lang: langOf(me?.language) }
+      const ctx = { query: kgQuery(c.env), env: c.env, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), coverage: coverageRunner(c.env, chatUser, tenant_id), lang: langOf(me?.language) }
       // The model call goes through the free models (kg/llm/router.ts); none left gives the evidence-only answer.
       const run = { ctx, meter: await Meter.load(c.env.KV_CACHE, c.env), model, waitUntil: (p: Promise<unknown>) => c.executionCtx.waitUntil(p) }
       if (wantStream) return chatStream(run, message, history)!
