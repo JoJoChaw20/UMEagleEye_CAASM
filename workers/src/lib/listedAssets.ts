@@ -16,8 +16,8 @@
  */
 import { normalizeHardwareUuid } from './machineIdentity'
 import { normalizeSerial } from './identityEvidence'
-import { recordMacs } from './sourceMatch'
-import { fieldSourceOf, lifecycleOfStatus } from './integrations/registry'
+import { localMacs, recordMacs } from './sourceMatch'
+import { connectorOf, fieldSourceOf, lifecycleOfStatus } from './integrations/registry'
 import { originPatch, trustedUpdate, type FieldOrigin, type TrackedField } from './fieldTrust'
 import type { SourceRecord } from './integrations/types'
 
@@ -37,7 +37,7 @@ export interface ListedAssetPlan {
     lifecycle: 'in_use' | 'in_stock' | 'in_repair' | 'retired' | 'lost' | 'disposed'
     fieldOrigin: FieldOrigin
   }
-  identifiers: { kind: 'hardware_uuid' | 'serial' | 'mac'; value: string }[]
+  identifiers: { kind: 'hardware_uuid' | 'serial' | 'mac' | 'cloud_mac'; value: string }[]
 }
 
 /** The new asset a record makes (the caller adds ids, tenant, inMyAssets, source and times). */
@@ -72,6 +72,8 @@ export function listedAsset(record: SourceRecord, kind: string, now: Date): List
       ...(hw ? [{ kind: 'hardware_uuid' as const, value: hw }] : []),
       ...(serial ? [{ kind: 'serial' as const, value: serial }] : []),
       ...macs.map((m) => ({ kind: 'mac' as const, value: m })),
+      // a cloud instance's MACs are locally administered: kept so its agent joins this asset later
+      ...(connectorOf(kind)?.category === 'cloud' ? localMacs(record.macs).map((m) => ({ kind: 'cloud_mac' as const, value: m })) : []),
     ],
   }
 }

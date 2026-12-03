@@ -12,13 +12,14 @@ import { Badge, SearchBox, useSettled } from '../threatintel/tiParts'
 
 export const TOOL_META = {
   azure: { label: 'Azure', icon: Cloud },
+  aws: { label: 'AWS', icon: Cloud },
   snipeit: { label: 'Snipe-IT', icon: Archive },
   spreadsheet: { label: 'Spreadsheet', icon: FileSpreadsheet },
 }
 export const toolMeta = (kind) => TOOL_META[kind] ?? { label: kind, icon: Plug }
 
 // How a tool's record was tied to its asset (source_records.matched_by), in words
-const MATCHED_BY = { hardware_uuid: 'matched by hardware ID', serial: 'matched by serial number', mac: 'matched by MAC address', ip: 'matched by IP address', asset_tag: 'matched by asset tag', created: 'added to the inventory from this record' }
+const MATCHED_BY = { hardware_uuid: 'matched by hardware ID', serial: 'matched by serial number', mac: 'matched by MAC address', cloud_mac: 'matched by cloud network card address', ip: 'matched by IP address', asset_tag: 'matched by asset tag', created: 'added to the inventory from this record' }
 export const matchedByText = (v) => (v ? MATCHED_BY[v] ?? `matched by ${String(v).replaceAll('_', ' ')}` : '')
 
 const STATUS_BADGE = {
@@ -46,7 +47,7 @@ function RecordPanel({ record: r, onClose }) {
     ['IP address', (d.ips ?? []).join(', '), true], ['Asset tag', d.asset_tag], ['Model', [d.manufacturer, d.model].filter(Boolean).join(' ')],
     ['Type', d.device_type], ['Operating system', [d.os, d.os_version].filter(Boolean).join(' ')], ['Owner', d.owner],
     ['Location', d.location], ['Status in the tool', d.status_label],
-    ['Cloud', d.cloud ? `${d.cloud.provider} · ${d.cloud.resource_group} · ${d.cloud.region}${d.cloud.size ? ` · ${d.cloud.size}` : ''}` : null],
+    ['Cloud', d.cloud ? `${d.cloud.provider} · ${d.cloud.provider === 'aws' ? d.cloud.account : d.cloud.resource_group} · ${d.cloud.region}${d.cloud.size ? ` · ${d.cloud.size}` : ''}` : null],
     ['Last change in the tool', d.last_seen_external],
   ].filter(([, v]) => v)
   return (

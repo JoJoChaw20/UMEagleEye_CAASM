@@ -44,3 +44,16 @@ test('a hostname alone, a placeholder serial or an ambiguous key matches nothing
   addToIndex(index, 'mac', '00:0d:3a:bb:bb:bb', 'asset-b')
   assert.equal(matchRecord(rec({ macs: ['00:0d:3a:aa:aa:aa', '00:0d:3a:bb:bb:bb'] }), index), null)
 })
+
+test('cloud_mac matches only cloud records, and never when two assets share it', () => {
+  const index = emptyIndex()
+  addToIndex(index, 'cloud_mac', '0a:1b:2c:3d:4e:5f', 'agent-asset')
+  addToIndex(index, 'cloud_mac', '00:0d:3a:12:34:56', 'ignored')   // global MACs are not cloud_mac
+  const aws = rec({ macs: ['0A-1B-2C-3D-4E-5F'] })
+  assert.deepEqual(matchRecord(aws, index, { cloud: true }), { assetId: 'agent-asset', matchedBy: 'cloud_mac' })
+  assert.equal(matchRecord(aws, index, { cloud: false }), null)
+  assert.equal(matchRecord(aws, index), null)
+  assert.equal(index.cloud_mac.has('00:0d:3a:12:34:56'), false)
+  addToIndex(index, 'cloud_mac', '0a:1b:2c:3d:4e:5f', 'other-asset')
+  assert.equal(matchRecord(aws, index, { cloud: true }), null)
+})

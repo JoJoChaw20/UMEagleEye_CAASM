@@ -29,6 +29,7 @@ export interface ConnectorInfo {
 export const CONNECTORS: Record<IntegrationKind, ConnectorInfo> = {
   snipeit: { kind: 'snipeit', label: 'Snipe-IT', category: 'register', hasSecret: true, statusIsLifecycle: true, fieldSource: 'integration', uploaded: false },
   azure: { kind: 'azure', label: 'Microsoft Azure', category: 'cloud', hasSecret: false, statusIsLifecycle: false, fieldSource: 'integration', uploaded: false },
+  aws: { kind: 'aws', label: 'Amazon Web Services', category: 'cloud', hasSecret: false, statusIsLifecycle: false, fieldSource: 'integration', uploaded: false },
   // The organisation's own list in Excel: a register like Snipe-IT, but trusted below a connected tool
   spreadsheet: { kind: 'spreadsheet', label: 'Spreadsheet', category: 'register', hasSecret: false, statusIsLifecycle: true, fieldSource: 'spreadsheet', uploaded: true },
 }

@@ -51,6 +51,7 @@ crons = [
   "0 */6 * * *",   # Drift audit every 6 h (scans already trigger drift; this is a safety net)
   "0 22 * * *",    # CTI ingestion 6:00 AM MYT
   "0 16 * * *",    # Posture snapshot + data retention, midnight MYT
+  "30 15 * * *",   # AWS region search 11:30 PM MYT (its own run)
 ]
 
 # ── Secrets (set via: wrangler secret put VAR_NAME) ──
@@ -71,6 +72,7 @@ OPENROUTER_MODEL = "deepseek/deepseek-v4-pro"
 SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://umeagleeye.csnet.my"
+OIDC_ISSUER = "https://umeagleeye-api.syntaxch404.workers.dev/oidc"
 
 [ai]
 binding = "AI"

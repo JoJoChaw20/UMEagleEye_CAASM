@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { identityConflict, mayJoin, mayOverride, normalizeSerial } from './identityEvidence'
+import { EVIDENCE, identityConflict, mayJoin, mayOverride, normalizeSerial } from './identityEvidence'
 import { bindMachine, type BindingCandidate } from './endpointInventory'
 import { findDuplicateGroups, type DupAddress, type DupAsset, type DupIdentifier } from './duplicates'
 import { addToIndex, emptyIndex, matchRecord } from './sourceMatch'
@@ -133,3 +133,7 @@ for (const r of ROWS) {
     if (dup === 'safe') assert.equal(bind, true, 'duplicate review calls a safe merge what binding keeps apart')
   })
 }
+
+test('golden: cloud_mac is medium evidence', () => {
+  assert.equal(EVIDENCE.cloud_mac.strength, 'medium')
+})

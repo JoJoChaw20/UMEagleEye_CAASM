@@ -24,7 +24,7 @@ import { differentHardware, normalizeOsInstallId } from './machineIdentity'
 export type Strength = 'strong' | 'medium' | 'weak'
 export type EvidenceKind =
   | 'hardware_uuid' | 'serial' | 'os_install_id'
-  | 'mac' | 'asset_tag' | 'external_id'
+  | 'mac' | 'cloud_mac' | 'asset_tag' | 'external_id'
   | 'private_mac' | 'host_key' | 'hostname' | 'ip'
 
 /** Each key, its strength and the words the dashboard uses for it. */
@@ -33,6 +33,9 @@ export const EVIDENCE: Record<EvidenceKind, { strength: Strength; label: string 
   serial:        { strength: 'strong', label: 'serial number' },
   os_install_id: { strength: 'strong', label: 'OS installation ID' },
   mac:           { strength: 'medium', label: 'network card address (MAC)' },
+  // a locally administered MAC (EC2 and other clouds assign them to the instance), trusted only between
+  // an agent and a cloud connector's record (lib/sourceMatch.ts)
+  cloud_mac:     { strength: 'medium', label: 'cloud network card address' },
   // the organisation's own number for a device (a register, a spreadsheet, a person): one device each,
   // but typed by people, so medium (a different serial still keeps two devices apart)
   asset_tag:     { strength: 'medium', label: 'asset tag' },

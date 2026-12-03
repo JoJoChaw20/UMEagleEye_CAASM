@@ -34,3 +34,13 @@ test('a reinstalled OS on the same computer still binds by its MAC', () => {
   const r = bindMachine({ ...NONE, osInstallId: 'new-guid', macMatches: [cand('pc', { osInstallIds: ['old-guid'], hasMac: true })] })
   assert.deepEqual(r.decision, { assetId: 'pc', matchedBy: 'mac' })
 })
+
+test('an agent joins the one asset a cloud connector listed with its cloud MAC; several assets mean no join', () => {
+  assert.deepEqual(bindMachine({ ...NONE, cloudMacMatches: [cand('listed')] }).decision, { assetId: 'listed', matchedBy: 'cloud_mac' })
+  assert.equal(bindMachine({ ...NONE, cloudMacMatches: [cand('a'), cand('b')] }).decision, null)
+  // no cloudMacMatches (the route finds none, e.g. only agent-sourced cloud_mac rows): a new asset
+  assert.equal(bindMachine({ ...NONE }).decision, null)
+  // a different hardware UUID still keeps them apart
+  assert.equal(bindMachine({ ...NONE, hardwareUuid: 'aaaaaaaa-0000-0000-0000-000000000001',
+    cloudMacMatches: [cand('listed', { hardwareUuids: ['bbbbbbbb-0000-0000-0000-000000000002'] })] }).decision, null)
+})
