@@ -485,7 +485,7 @@ const TOOLS: ToolSpec[] = [
     description: 'The exact number of records of one type, with exact-match property filters, optionally grouped by a property, or listed. For open alerts use type event with {"open":true}; closed alerts also count unless you filter. For open advisories use type advisory with {"active":true}.',
     parameters: { type: 'object', additionalProperties: false, required: ['type'], properties: {
       type: stringProp('The node type, such as asset, event or advisory.'),
-      where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality. agent: status, retired, kind. scan: status, scanType.' },
+      where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality, inService (assets are counted in service only, as on the dashboard; inService false counts retired, lost, disposed or archived ones). agent: status, retired, kind. scan: status, scanType.' },
       group_by: stringProp('A property name to group the count by.'),
     } },
     args: CountArgs,
