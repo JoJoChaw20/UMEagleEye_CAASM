@@ -13,8 +13,8 @@
  *     certificate subject and DHCP vendor class (lib/recog.ts): medium;
  *   - the port classifier's type (open ports and OS) and the MAC manufacturer: low to medium.
  * Two independent sources that agree on the type raise medium to high; two that disagree at the same level
- * lower it one step. What stays open (no value) is listed for the AI step (plan Part 8), which only fills
- * those.
+ * lower it one step. The AI's answer (os_info.ai_identification, step 9a) fills only a field the rules
+ * leave open, always at Low and marked `ai`; what stays open after it is listed in `open`.
  */
 import { deviceTypeHint, type HintConfidence, type HintType } from './deviceHints'
 import { classifyMac } from './identity'
@@ -34,7 +34,11 @@ export interface Evidence {
   detail: string
 }
 
-export interface IdValue { value: string; confidence: Confidence; sources: string[] }
+export interface IdValue {
+  value: string; confidence: Confidence; sources: string[]
+  /** from the AI only (step 9a): no rule gave this field */
+  ai?: boolean
+}
 
 export interface Identification {
   model: number
@@ -77,6 +81,10 @@ const RECOG_DEVICE: Array<[RegExp, HintType]> = [
   [/^(Laptop|Desktop|Thin Client)$/i, 'workstation'],
 ]
 const recogType = (device: string): HintType | null => RECOG_DEVICE.find(([re]) => re.test(device))?.[1] ?? null
+// MAC makers that make the network chip, not the device around it (Wi-Fi cards, Wi-Fi and cellular modules)
+const CHIP_MAKERS = /\b(AzureWave|Intel Corporate|Fugui|Hon Hai|Foxconn|AMPAK|Bilian|Quectel|Earda|Realtek|MediaTek|Liteon|Lite-On|Espressif|Tuya|Universal Global Scientific|USI|Murata|Broadcom|Qualcomm|Sierra Wireless|Fibocom|Telit)\b/i
+// IEEE entries that name no maker (a block registered as "Private", e.g. GNS3's VPCS 00:50:79)
+const NOT_A_MAKER = /^(private|ieee registration authority|unknown)$/i
 // OS makers that say nothing about the device's maker
 const GENERAL_OS_VENDOR = /^(Linux|Microsoft|Apple|Google|FreeBSD|OpenBSD|NetBSD|Debian|Ubuntu|Red Hat|Canonical|Oracle|SUSE|Wind River|BusyBox)$/i
 
@@ -171,7 +179,11 @@ export function identify(input: IdentifyInput): Identification {
     add('type', input.deviceType, 'low', 'its open ports and OS', 'the scan classifier', 'ports')
   }
   const macClass = classifyMac(input.mac).macClass
-  if (str(input.macVendor) && macClass !== 'local') add('vendor', str(input.macVendor), 'low', 'the MAC manufacturer', `MAC ${str(input.mac).slice(0, 8)}`, 'mac')
+  // A Wi-Fi or modem chip's maker is not the device's (a laptop with an Intel or AzureWave card, a TV box
+  // with an AMPAK module): the field stays open for a better source (9c evaluation, 2 Dec: 10 wrong makers)
+  if (str(input.macVendor) && macClass !== 'local' && !CHIP_MAKERS.test(str(input.macVendor)) && !NOT_A_MAKER.test(str(input.macVendor))) {
+    add('vendor', str(input.macVendor), 'low', 'the MAC manufacturer', `MAC ${str(input.mac).slice(0, 8)}`, 'mac')
+  }
 
   const pick = (field: IdField): IdValue | null => {
     const list = c.filter((x) => x.field === field)
@@ -195,10 +207,18 @@ export function identify(input: IdentifyInput): Identification {
     return { value: top.value, confidence: LEVEL[level]!, sources: top.sources }
   }
 
-  const type = pick('type')
-  const vendor = pick('vendor')
-  const model = pick('model')
-  const osValue = pick('os')
+  // ── the AI (step 9a, lib/aiIdentify.ts): only for a field the rules leave open, always Low, labelled ──
+  const ai = obj(os['ai_identification'])
+  const aiFill = (field: IdField, value: unknown): IdValue | null => {
+    if (typeof value !== 'string' || !value.trim()) return null
+    const source = `AI suggestion (${str(ai?.['by']) || 'model'})`
+    add(field, value, 'low', source, str(ai?.['reason']) || 'no reason given', 'ai')
+    return { value: clip(value.trim()), confidence: 'low', sources: [source], ai: true }
+  }
+  const type = pick('type') ?? aiFill('type', ai?.['type'])
+  const vendor = pick('vendor') ?? aiFill('vendor', ai?.['vendor'])
+  const model = pick('model') ?? aiFill('model', ai?.['model'])
+  const osValue = pick('os') ?? aiFill('os', ai?.['os'])
   const order: IdField[] = ['type', 'vendor', 'model', 'os']
   const evidence = c.sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field) || RANK[b.confidence] - RANK[a.confidence])
     .map(({ group: _g, ...e }) => e)

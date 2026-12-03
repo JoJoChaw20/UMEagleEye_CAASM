@@ -20,7 +20,7 @@ test('a phone that only looked for a Chromecast is not one; a device that announ
 })
 
 test('a new prompt version describes every host again; the same evidence reuses its description', () => {
-  assert.equal(AI_PROMPT_VERSION, 2)
+  assert.equal(AI_PROMPT_VERSION, 3)
   const key = aiEvidenceKey({ hostname: 'JINGROU', mac: 'd4:1b:81:79:4e:db', vendor: null, ports: [], os: { netbios_name: 'JINGROU' } })
   assert.equal(key, aiEvidenceKey({ hostname: 'jingrou', mac: 'D4-1B-81-79-4E-DB', vendor: null, ports: [], os: { netbios_name: 'JINGROU' } }))
   const stored = { ai_description: 'Windows PC (JINGROU)', ai_evidence: key }
