@@ -22,7 +22,7 @@ import { isIPv4, resolveInternetFacing } from '../lib/exposure'
 import { inferDeviceType, isNetworkBySnmp, type NmapPort } from '../lib/deviceClassify'
 import { PASSIVE_FOLD_MINUTES, mergePassiveHosts, resolveHostAssets, type HostAssetCandidate } from '../lib/scanLog'
 import { buildCrawls, buildNetworks, crawlSubnetsOf, networkOf, passiveNetworkOf, scanKind, type ScanKind } from '../lib/discoveryNetworks'
-import { aiEvidenceKey, resolveVendors, reusableDescription } from '../lib/hostEvidence'
+import { resolveVendors, storedDescription } from '../lib/hostEvidence'
 import { isGenericHostname, newDeviceSeverity, pickHostname } from '../lib/hostnames'
 import { agentIpsOf } from '../lib/endpointInventory'
 import { scanSourceKind } from '../lib/assetSources'
@@ -32,7 +32,6 @@ import { expireStaleActiveScans, pendingJobsFor } from '../services/pendingJobs'
 import { withScanSecrets } from '../services/scanSecrets'
 import { withoutRouterInterfaces } from '../services/routerInterfaces'
 import { identifyHostsLater } from '../services/aiIdentify'
-import type { AiHostPayload } from '../lib/aiIdentify'
 import { agentNetworks, chooseAgent, countIn, coverageOf, withLeft } from '../lib/agentRouting'
 import { chooseSensor, refreshSensors, sensorsOf } from '../services/discoverySensor'
 import { bodyLimit } from 'hono/body-limit'
@@ -1044,9 +1043,10 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
     ]
     const defaultGateway = reportedGateways.find(isIPv4)
 
-    // ── LLM Asset Suggestion (DeepSeek via OpenRouter) ──
-    // Only hosts whose evidence changed since their stored description are sent: a
-    // passive round re-uploads every device it heard, mostly unchanged.
+    // ── AI identification (step 9a) ──
+    // The AI is asked AFTER this upload is saved and answered (services/aiIdentify.ts; it used to run
+    // here and hold the upload up to 25 s), from the devices as stored, and only about those whose
+    // evidence changed. Here the scan record only shows each device's stored AI description.
     const assetOsByMac = new Map<string, Record<string, unknown> | null>()
     for (const a of prefetch.assets) {
       const m = normalizeMac(a.macAddress)
@@ -1057,45 +1057,11 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
       const a = assetByIdForCtx.get(addr.assetId)
       if (a && !assetOsByIp.has(addr.ipAddress)) assetOsByIp.set(addr.ipAddress, a.osInfo)
     }
-    const evidenceByIp = new Map<string, string>()
-    const reused = new Map<string, { description: string; suggestion: string | null }>()
-    for (const h of hosts) {
-      const key = aiEvidenceKey({
-        hostname: h.hostname, mac: h.mac, vendor: macVendorMap.get(h.ip) ?? null,
-        ports: h.ports ?? null, os: (h.os ?? null) as Record<string, unknown> | null,
-        isGateway: h.ip === defaultGateway,
-      })
-      evidenceByIp.set(h.ip, key)
-      const mac = normalizeMac(h.mac)
-      const priorOs = (mac && assetOsByMac.get(mac)) || assetOsByIp.get(h.ip)
-      const prior = reusableDescription(priorOs, key)
-      if (prior) reused.set(h.ip, prior)
-    }
-    const needLlm = hosts.filter(h => !reused.has(h.ip))
-
     let enhancedHosts = hosts.map(h => {
-      const prior = reused.get(h.ip)
-      return prior
-        ? { ...h, description: prior.description, ...(prior.suggestion ? { suggestion: prior.suggestion } : {}), aiDescribed: true }
-        : { ...h }
+      const mac = normalizeMac(h.mac)
+      const prior = storedDescription((mac && assetOsByMac.get(mac)) || assetOsByIp.get(h.ip))
+      return prior ? { ...h, description: prior.description, ...(prior.suggestion ? { suggestion: prior.suggestion } : {}) } : { ...h }
     })
-    // ── AI identification (step 9a) ──
-    // The hosts whose evidence changed are identified by the AI AFTER this upload is answered
-    // (services/aiIdentify.ts; it used to run here and hold the upload up to 25 s). What each is
-    // identified from is taken now: this upload's facts and what the inventory already says.
-    const aiPayloads = new Map<string, AiHostPayload>(needLlm.map(h => {
-      const existing = existingAssetMap.get(h.ip)
-      const os = { ...((h.os ?? {}) as Record<string, unknown>),
-        ...(h.snmp_sysdescr ? { snmp_sysdescr: h.snmp_sysdescr } : {}), ...(h.snmp_sysname ? { snmp_sysname: h.snmp_sysname } : {}) }
-      return [h.ip, {
-        ip: h.ip, mac: h.mac ?? null, hostname: h.hostname ?? null,
-        mac_vendor: macVendorMap.get(h.ip) ?? null,     // e.g. "TP-Link Technologies Co. Ltd."
-        is_gateway: h.ip === defaultGateway,            // this network's router, as the agent reports it
-        os, ports: (h.ports ?? null) as unknown[] | null,
-        existing_device_type: existing?.deviceType ?? null, existing_hostname: existing?.hostname ?? null,
-        existing_owner: existing?.owner ?? null,
-      }]
-    }))
     // Until the AI answers, the scan record shows a description from the name or the MAC maker
     enhancedHosts = enhancedHosts.map(h => {
       const hAny = h as Record<string, unknown>
@@ -1186,21 +1152,8 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
       if (deviceType === 'unknown' && isNetworkBySnmp(host.snmp_sysdescr, host.snmp_interfaces)) {
         deviceType = 'network'   // SNMP is a strong, direct signal (before LLM fallback)
       }
-      // The LLM's description no longer sets the type (Phase C): it is kept as
-      // os_info.ai_description and becomes a low-confidence "ai_guess" suggestion in
-      // lib/deviceHints.ts, confirmed by an analyst like the other weak hints. Only real
-      // LLM answers are kept, not the deterministic fallback text.
+      // The AI's answers (os_info.ai_*) are written only by services/aiIdentify.ts, never here.
       const observedOsInfo = buildOsInfo(host.os as Record<string, unknown> | null, ports, isPassive)
-      const hostAny = host as Record<string, unknown>
-      if (hostAny['aiDescribed'] && typeof hostAny['description'] === 'string' && hostAny['description'].trim()) {
-        observedOsInfo.ai_description = String(hostAny['description']).trim().slice(0, 200)
-        // What it was described from, so an unchanged host skips the LLM next time.
-        const evidence = evidenceByIp.get(host.ip)
-        if (evidence) observedOsInfo.ai_evidence = evidence
-        if (typeof hostAny['suggestion'] === 'string' && hostAny['suggestion']) {
-          observedOsInfo.ai_suggestion = String(hostAny['suggestion']).slice(0, 60)
-        }
-      }
       if (host.snmp_sysdescr) observedOsInfo.snmp_sysdescr = host.snmp_sysdescr
       if (host.snmp_sysobjectid) observedOsInfo.snmp_sysobjectid = host.snmp_sysobjectid
       if (host.snmp_interfaces) observedOsInfo.snmp_interfaces = host.snmp_interfaces
@@ -1451,12 +1404,9 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
 
     // New devices: the relationships between the tenant's devices, in the background.
     if (plan.perHost.some((ph) => ph.isNew)) refreshRelationshipsLater(c, tenantId)
-    // The AI identifies the hosts whose evidence changed, in the background (services/aiIdentify.ts)
-    identifyHostsLater(c, plan.perHost.flatMap((ph) => {
-      const payload = ph.assetId ? aiPayloads.get(ph.ip) : undefined
-      const evidenceKey = evidenceByIp.get(ph.ip)
-      return payload && evidenceKey && ph.assetId ? [{ assetId: ph.assetId, evidenceKey, payload }] : []
-    }))
+    // The AI identifies the devices whose evidence changed, in the background (services/aiIdentify.ts)
+    identifyHostsLater(c, plan.perHost.flatMap((ph) =>
+      ph.assetId ? [{ assetId: ph.assetId, isGateway: ph.ip === defaultGateway }] : []))
 
     return c.json({
       message: 'Scan results ingested',

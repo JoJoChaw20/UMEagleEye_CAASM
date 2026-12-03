@@ -27,6 +27,10 @@ test('roles from programs listening on the network, not loopback; java only on a
   assert.deepEqual(inventoryRoles(listening(['sqlservr.exe', 1433], ['nginx', 80], ['mysqld', 3306, '127.0.0.1'])), ['database', 'web'])
   assert.deepEqual(inventoryRoles(listening(['java', 9999])), [])
   assert.deepEqual(inventoryRoles(listening(['java', 8080])), ['web'])
+  // installed is enough for business software and backups, not for a server that never listens
+  assert.deepEqual(inventoryRoles({ software_roles: ['backup', 'business', 'database', 'web'] }), ['backup', 'business'])
+  assert.deepEqual(inventoryRoles({ software_roles: ['database'], ...listening(['postgres.exe', 5432, '127.0.0.1']) }), [])
+  assert.deepEqual(inventoryRoles({ software_roles: ['database'], ...listening(['postgres.exe', 5432]) }), ['database'])
 })
 
 test('v3 adds roles (at most +2), personal data a person marked, and keeps v2\'s weights', () => {

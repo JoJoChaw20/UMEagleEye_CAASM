@@ -169,13 +169,14 @@ export function aiEvidenceKey(h: EvidenceInput): string {
 export interface PriorDescription { description: string; suggestion: string | null }
 
 /**
- * The stored description of a host, when it was made from the same evidence: the
- * LLM can be skipped and this reused. `osInfo` is the matched asset's os_info.
+ * The stored AI description of a host, shown on a scan record until the AI answers again.
+ * `osInfo` is the matched asset's os_info. Whether the AI is asked again is decided by
+ * services/aiIdentify.ts from the stored device (lib/aiIdentify.ts storedEvidenceKey).
  */
-export function reusableDescription(osInfo: Record<string, unknown> | null | undefined, evidenceKey: string): PriorDescription | null {
+export function storedDescription(osInfo: Record<string, unknown> | null | undefined): PriorDescription | null {
   const os = osInfo ?? {}
   const description = typeof os['ai_description'] === 'string' ? (os['ai_description'] as string).trim() : ''
-  if (!description || os['ai_evidence'] !== evidenceKey) return null
+  if (!description) return null
   const suggestion = typeof os['ai_suggestion'] === 'string' ? (os['ai_suggestion'] as string) : null
   return { description, suggestion }
 }

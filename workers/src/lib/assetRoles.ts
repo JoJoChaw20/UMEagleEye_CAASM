@@ -47,14 +47,22 @@ export function softwareRoles(software: { name?: string | null }[]): RoleId[] {
   return [...out].sort()
 }
 
+/** Roles that count from installed software alone: business programs and backup tools often never listen
+ *  on the network. A database, mail or web server counts only while it listens on the network: one merely
+ *  installed (PostgreSQL on a developer's laptop, 3 Dec) or listening on this computer only is not a server. */
+const INSTALLED_IS_ENOUGH = new Set<RoleId>(['business', 'backup'])
+
 /** Every role found in a stored inventory: software_roles, and the processes listening on the network. */
 export function inventoryRoles(inventory: unknown): RoleId[] {
   const inv = (inventory ?? {}) as { software_roles?: unknown; network?: { listening?: unknown } }
   const out = new Set<RoleId>()
-  if (Array.isArray(inv.software_roles)) for (const r of inv.software_roles) if (typeof r === 'string' && r in ROLES) out.add(r as RoleId)
-  const listening = Array.isArray(inv.network?.listening) ? inv.network!.listening as { process?: unknown; local_only?: unknown }[] : []
+  if (Array.isArray(inv.software_roles)) {
+    for (const r of inv.software_roles) if (typeof r === 'string' && INSTALLED_IS_ENOUGH.has(r as RoleId)) out.add(r as RoleId)
+  }
+  const listening = Array.isArray(inv.network?.listening) ? inv.network!.listening as { process?: unknown; local_only?: unknown; address?: unknown }[] : []
   for (const l of listening) {
     if (l?.local_only === true || typeof l?.process !== 'string') continue
+    if (/^(127\.|::1$|\[::1\])/.test(String(l.address ?? ''))) continue      // this computer only
     // "java" alone is any Java program: only a web role when it listens on a web port
     const name = l.process.trim()
     for (const [re, role] of PROCESS) {

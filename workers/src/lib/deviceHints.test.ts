@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { deviceTypeHint } from './deviceHints'
-import { AI_PROMPT_VERSION, aiEvidenceKey, reusableDescription } from './hostEvidence'
+import { AI_PROMPT_VERSION, aiEvidenceKey, storedDescription } from './hostEvidence'
 
 const input = (osInfo: Record<string, unknown>) => ({ hostname: null, mac: null, vendor: null, osInfo })
 
@@ -19,13 +19,12 @@ test('a phone that only looked for a Chromecast is not one; a device that announ
   assert.equal(cast?.type, 'iot')
 })
 
-test('a new prompt version describes every host again; the same evidence reuses its description', () => {
+test('the evidence key ignores case and MAC format; a scan record shows the stored AI description', () => {
   assert.equal(AI_PROMPT_VERSION, 3)
   const key = aiEvidenceKey({ hostname: 'JINGROU', mac: 'd4:1b:81:79:4e:db', vendor: null, ports: [], os: { netbios_name: 'JINGROU' } })
   assert.equal(key, aiEvidenceKey({ hostname: 'jingrou', mac: 'D4-1B-81-79-4E-DB', vendor: null, ports: [], os: { netbios_name: 'JINGROU' } }))
-  const stored = { ai_description: 'Windows PC (JINGROU)', ai_evidence: key }
-  assert.deepEqual(reusableDescription(stored, key), { description: 'Windows PC (JINGROU)', suggestion: null })
-  assert.equal(reusableDescription({ ...stored, ai_evidence: 'made-with-the-old-prompt' }, key), null)
+  assert.deepEqual(storedDescription({ ai_description: 'Windows PC (JINGROU)', ai_evidence: key }), { description: 'Windows PC (JINGROU)', suggestion: null })
+  assert.equal(storedDescription({ netbios_name: 'JINGROU' }), null)
 })
 
 test('what the sensor learned without an agent suggests a type with the maker and model (step 8b)', () => {

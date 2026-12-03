@@ -10,6 +10,7 @@
  * suggestions only, lengths capped), and the prompt tells the model to treat it as evidence only.
  * Tested in aiIdentify.test.ts.
  */
+import { aiEvidenceKey } from './hostEvidence'
 
 export const AI_TYPES = ['server', 'workstation', 'network', 'iot', 'mobile'] as const
 export type AiType = typeof AI_TYPES[number]
@@ -127,6 +128,13 @@ export function payloadFromAsset(a: {
     existing_device_type: a.deviceType && a.deviceType !== 'unknown' ? a.deviceType : null,
     existing_hostname: a.hostname, existing_owner: a.owner,
   }
+}
+
+/** What the AI's answer about a stored device was made from: the same for a scan upload and the Identify
+ *  with AI button, so neither asks again about a device the other has just answered. Whether the device is
+ *  its network's gateway is left out (only an upload knows it). */
+export function storedEvidenceKey(p: AiHostPayload): string {
+  return aiEvidenceKey({ hostname: p.hostname, mac: p.mac, vendor: p.mac_vendor, ports: p.ports, os: p.os })
 }
 
 /** What one answer adds to the device's os_info. `evidenceKey`: what it was described from (lib/hostEvidence.ts). */

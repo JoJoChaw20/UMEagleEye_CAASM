@@ -1,38 +1,73 @@
-// The AI step of device identification, after the scan upload has been answered (step 9a; the rules,
-// prompt and checks are in lib/aiIdentify.ts). Only hosts whose evidence changed since their stored AI
-// answer are sent (lib/hostEvidence.ts). The answers go onto the devices' os_info (ai_description,
-// ai_suggestion, ai_evidence, ai_identification) and their type hint is worked out again, so the asset
-// page's Identification card can use them. A failed or late call stores nothing: those hosts are sent
-// again with the next upload that brings them.
+// The AI step of device identification (step 9a; the rules, prompt and checks are in lib/aiIdentify.ts).
+// It reads each device as stored (after a scan upload has been saved, or when a person asks), and asks
+// about those whose evidence changed since their stored AI answer (lib/aiIdentify.ts storedEvidenceKey,
+// the same for uploads and the Identify with AI button); a person's request asks again regardless. The
+// answers go onto the devices' os_info (ai_description, ai_suggestion, ai_evidence, ai_identification)
+// and their type hint is worked out again, so the asset page's Identification card can use them. A failed
+// or late call stores nothing: those devices are asked about again with the next upload that brings them.
 
 import { eq, inArray, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
 import { assets } from '../db/schema'
-import { AI_SYSTEM_PROMPT, aiOsFields, parseAiAnswers, type AiHostPayload } from '../lib/aiIdentify'
+import { AI_SYSTEM_PROMPT, aiOsFields, parseAiAnswers, payloadFromAsset, storedEvidenceKey, type AiHostPayload } from '../lib/aiIdentify'
 import { deviceTypeHint } from '../lib/deviceHints'
 
-/** Hosts per request. */
+/** Devices per request. */
 export const AI_MAX_HOSTS = 60
-/** Hosts per call, the calls made side by side: one call about 40 hosts outran the time limit and stored
- *  nothing (2 Dec, jo network); 6 calls of 10 also stay within a Worker's 6 open connections. */
-export const AI_CHUNK = 10
-/** After a scan upload's response a Worker has 30 s left; a request that waits for the answers (the
- *  Identify with AI button) has no such limit, and the model can take 25 s for 7 hosts. */
+/** Devices per call, the calls made side by side (a Worker keeps 6 connections open at once). One call
+ *  about 40 devices outran the time limit and stored nothing (2 Dec, jo network). A person waiting for the
+ *  answers has up to 80 s per call; after a scan upload's response a Worker has only 30 s left, and the
+ *  model took 23-78 s for 5 to 10 devices (3 Dec), so those calls are smaller. */
+const CHUNK_WAITING = 10
+const CHUNK_AFTER_RESPONSE = 4
+const MAX_CALLS = 6
 export const AI_TIMEOUT_AFTER_RESPONSE_MS = 25_000
 export const AI_TIMEOUT_WAITING_MS = 80_000
 
-export interface AiJob { assetId: string; evidenceKey: string; payload: AiHostPayload }
+export interface AiJob { assetId: string; isGateway?: boolean }
+interface Prepared { assetId: string; evidenceKey: string; payload: AiHostPayload }
 
-/** Identify these hosts and store the answers; returns how many were stored. */
-export async function identifyHosts(env: Env, jobs: AiJob[], fetchFn: typeof fetch = fetch,
-  timeoutMs = AI_TIMEOUT_AFTER_RESPONSE_MS): Promise<number> {
+export interface IdentifyOptions {
+  /** A person asked: ask even when the evidence is unchanged, wait up to AI_TIMEOUT_WAITING_MS per call. */
+  asked?: boolean
+  fetchFn?: typeof fetch
+}
+
+/** Identify these devices and store the answers; returns how many were stored. */
+export async function identifyHosts(env: Env, jobs: AiJob[], opts: IdentifyOptions = {}): Promise<number> {
   if (!env.OPENROUTER_API_KEY || !jobs.length) return 0
-  const all = jobs.slice(0, AI_MAX_HOSTS)
-  if (jobs.length > all.length) console.log(`[ai-identify] ${jobs.length - all.length} hosts left for the next upload`)
-  const chunks: AiJob[][] = []
-  for (let i = 0; i < all.length; i += AI_CHUNK) chunks.push(all.slice(i, i + AI_CHUNK))
-  // one late or failed call loses only its own hosts
+  const asked = !!opts.asked
+  const fetchFn = opts.fetchFn ?? fetch
+  const db = getDb(env.DATABASE_URL)
+  const gateway = new Set(jobs.filter((j) => j.isGateway).map((j) => j.assetId))
+  const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress, mac: assets.macAddress, hostname: assets.hostname,
+    vendor: assets.hardwareVendor, osInfo: assets.osInfo, deviceType: assets.deviceType, owner: assets.owner })
+    .from(assets).where(inArray(assets.assetId, [...new Set(jobs.map((j) => j.assetId))]))
+  const todo: Prepared[] = []
+  for (const r of rows) {
+    if (!r.ip) continue                         // nothing to go on, and answers are matched by address
+    const os = (r.osInfo ?? null) as Record<string, unknown> | null
+    const payload = payloadFromAsset({ ip: r.ip, mac: r.mac, hostname: r.hostname, vendor: r.vendor, osInfo: os,
+      deviceType: r.deviceType, owner: r.owner, isGateway: gateway.has(r.assetId) })
+    const evidenceKey = storedEvidenceKey(payload)
+    if (!asked && os?.['ai_evidence'] === evidenceKey && os?.['ai_identification']) continue
+    todo.push({ assetId: r.assetId, evidenceKey, payload })
+  }
+  if (!todo.length) return 0
+
+  const size = asked ? CHUNK_WAITING : CHUNK_AFTER_RESPONSE
+  const all = todo.slice(0, Math.min(AI_MAX_HOSTS, size * MAX_CALLS))
+  if (todo.length > all.length) console.log(`[ai-identify] ${todo.length - all.length} devices left for the next upload`)
+  // one call per chunk; a device's address appears once per call, since answers are matched by it
+  const chunks: Prepared[][] = []
+  for (const p of all) {
+    const open = chunks.find((c) => c.length < size && !c.some((q) => q.payload.ip === p.payload.ip))
+    if (open) open.push(p)
+    else chunks.push([p])
+  }
+  const timeoutMs = asked ? AI_TIMEOUT_WAITING_MS : AI_TIMEOUT_AFTER_RESPONSE_MS
+  // one late or failed call loses only its own devices
   const done = await Promise.allSettled(chunks.map((batch) => identifyBatch(env, batch, fetchFn, timeoutMs)))
   return done.reduce((n, r) => {
     if (r.status === 'rejected') console.error('[ai-identify] call failed:', r.reason)
@@ -40,7 +75,7 @@ export async function identifyHosts(env: Env, jobs: AiJob[], fetchFn: typeof fet
   }, 0)
 }
 
-async function identifyBatch(env: Env, batch: AiJob[], fetchFn: typeof fetch, timeoutMs: number): Promise<number> {
+async function identifyBatch(env: Env, batch: Prepared[], fetchFn: typeof fetch, timeoutMs: number): Promise<number> {
   const model = env.OPENROUTER_MODEL ?? 'deepseek/deepseek-chat'
   const started = Date.now()
   const res = await fetchFn('https://openrouter.ai/api/v1/chat/completions', {

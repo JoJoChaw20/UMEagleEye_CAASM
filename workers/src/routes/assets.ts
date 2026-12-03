@@ -29,9 +29,7 @@ import { automaticDeviceType } from '../lib/deviceClassify'
 import { planScanLogPurge } from '../lib/scanLog'
 import type { DeviceTypeHint } from '../lib/deviceHints'
 import { identify } from '../lib/identification'
-import { payloadFromAsset } from '../lib/aiIdentify'
-import { aiEvidenceKey } from '../lib/hostEvidence'
-import { AI_MAX_HOSTS, AI_TIMEOUT_WAITING_MS, identifyHosts } from '../services/aiIdentify'
+import { AI_MAX_HOSTS, identifyHosts } from '../services/aiIdentify'
 import { normalizeMac } from '../lib/mac'
 import { sbomObjectKey } from '../lib/sbomStore'
 import { matchIocs } from '../services/iocMatch'
@@ -1296,18 +1294,12 @@ app.post('/ai-identify', authMiddleware, requireAction('asset.edit'),
       const user = c.get('user')
       const db = getDb(c.env.DATABASE_URL)
       const ids = [...new Set(c.req.valid('json').asset_ids)]
-      const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress, mac: assets.macAddress, hostname: assets.hostname,
-        vendor: assets.hardwareVendor, osInfo: assets.osInfo, deviceType: assets.deviceType, owner: assets.owner }).from(assets)
+      const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress }).from(assets)
         .where(and(inArray(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
       if (rows.length !== ids.length) return c.json({ detail: 'Some of these assets were not found' }, 404)
       // a device with no address yet (listed by a register only) has nothing for the AI to go on
-      const jobs = rows.filter((r) => r.ip).map((r) => {
-        const payload = payloadFromAsset({ ip: r.ip!, mac: r.mac, hostname: r.hostname, vendor: r.vendor,
-          osInfo: r.osInfo as Record<string, unknown> | null, deviceType: r.deviceType, owner: r.owner })
-        const evidenceKey = aiEvidenceKey({ hostname: r.hostname, mac: r.mac, vendor: r.vendor, ports: payload.ports, os: payload.os })
-        return { assetId: r.assetId, evidenceKey, payload }
-      })
-      const answered = await identifyHosts(c.env, jobs, fetch, AI_TIMEOUT_WAITING_MS)
+      const jobs = rows.filter((r) => r.ip).map((r) => ({ assetId: r.assetId }))
+      const answered = await identifyHosts(c.env, jobs, { asked: true })
       return c.json({ asked: jobs.length, answered, skipped: rows.length - jobs.length })
     } catch (err) {
       console.error('assets POST /ai-identify error:', err)

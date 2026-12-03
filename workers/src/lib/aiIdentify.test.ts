@@ -1,6 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { AI_SYSTEM_PROMPT, aiOsFields, parseAiAnswers, payloadFromAsset } from './aiIdentify'
+import { AI_SYSTEM_PROMPT, aiOsFields, parseAiAnswers, payloadFromAsset, storedEvidenceKey } from './aiIdentify'
+
+test('one evidence key for an upload and the button: unchanged by the AI\'s answers, seen-at times or the gateway flag', () => {
+  const device = { ip: '192.168.0.141', mac: 'b8:c9:b5:bf:81:f9', hostname: 'OPPO-A31', vendor: 'GUANGDONG OPPO', deviceType: 'mobile', owner: null }
+  const facts = { dhcp_device_hint: 'Android', services: [] as unknown[] }
+  const before = storedEvidenceKey(payloadFromAsset({ ...device, osInfo: { ...facts, ports_by_ip: { '192.168.0.141': { ports: [], seen_at: '2026-12-02T10:00:00Z' } } } }))
+  const after = storedEvidenceKey(payloadFromAsset({ ...device, isGateway: true, osInfo: { ...facts,
+    ports_by_ip: { '192.168.0.141': { ports: [], seen_at: '2026-12-03T10:00:00Z' } }, ai_evidence: before, ai_identification: { type: 'mobile' } } }))
+  assert.equal(after, before)
+  // new evidence: asked again
+  assert.notEqual(storedEvidenceKey(payloadFromAsset({ ...device, osInfo: { ...facts, mdns_name: 'OPPO-A31' } })), before)
+})
 
 test('a stored device is asked about from its facts, without the AI\'s own earlier answers', () => {
   const p = payloadFromAsset({ ip: '10.0.0.5', mac: '3c:52:82:11:22:33', hostname: 'NPI3B2C5D', vendor: 'HP Inc.', deviceType: 'unknown', owner: null,
