@@ -4,7 +4,9 @@
 // million tokens (developers.cloudflare.com/workers-ai/platform/pricing/). Groq ids from
 // console.groq.com/docs/models. OpenRouter free ids change often, so they come from OPENROUTER_FREE_MODELS
 // and only ids ending in ":free" are accepted.
-// Paid models (DeepSeek) are listed only when CHAT_ALLOW_PAID is "1", and are never a fallback.
+// Paid models (DeepSeek) are listed only when CHAT_ALLOW_PAID is "1", and are never a fallback, unless
+// CHAT_DEFAULT_MODEL makes a paid model the base: then it answers first, the free models are its alternatives
+// and fallbacks, and a chat on a free model ends on it when the free ones have run out.
 import type { Env } from '../../types'
 
 export type Provider = 'workers-ai' | 'groq' | 'openrouter' | 'paid'
@@ -56,11 +58,21 @@ export function catalogFor(env: Env): CatalogModel[] {
 /** The requested model, or the default when the id is unknown or not allowed; null when no model is configured. */
 export function pickModel(env: Env, id: string | undefined): CatalogModel | null {
   const all = catalogFor(env)
-  return all.find((m) => m.id === id) ?? all.find((m) => m.id === DEFAULT_MODEL_ID) ?? all.find((m) => m.free) ?? null
+  return all.find((m) => m.id === id) ?? baseModel(env) ?? all.find((m) => m.id === DEFAULT_MODEL_ID) ?? all.find((m) => m.free) ?? null
+}
+
+/** The model CHAT_DEFAULT_MODEL names, when this instance can use it. */
+function baseModel(env: Env): CatalogModel | undefined {
+  const id = env.CHAT_DEFAULT_MODEL?.trim()
+  return id ? catalogFor(env).find((m) => m.id === id) : undefined
 }
 
 /** The chosen model first, then the other free models. A paid model never falls back, and is never a fallback. */
 export function fallbackOrder(env: Env, first: CatalogModel): CatalogModel[] {
+  const base = baseModel(env)
+  const free = catalogFor(env).filter((m) => m.free && m.id !== first.id)
+  // A paid base model: it and the free models back each other up
+  if (base && !base.free) return first.id === base.id ? [first, ...free] : first.free ? [first, ...free, base] : [first]
   if (!first.free) return [first]
-  return [first, ...catalogFor(env).filter((m) => m.free && m.id !== first.id)]
+  return [first, ...free]
 }

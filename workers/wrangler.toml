@@ -144,6 +144,9 @@ OPENROUTER_FREE_MODELS = "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-v
 WA_DAILY_NEURONS_CAP = "7000"
 GROQ_DAILY_REQUESTS_CAP = "400"
 OR_DAILY_REQUESTS_CAP = "40"
+# Chatbot base model: paid DeepSeek answers first; the free models are picker alternatives and its fallbacks
+CHAT_ALLOW_PAID = "1"
+CHAT_DEFAULT_MODEL = "paid:deepseek-chat"
 
 [[env.staging.r2_buckets]]
 binding = "REPORTS_BUCKET"
