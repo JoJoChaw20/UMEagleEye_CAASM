@@ -15,6 +15,9 @@ export interface Env {
   PLATFORM_MFA_RESET?: string  // one-time break-glass secret for the Platform Superadmin's MFA
   INTEGRATION_KEY?: string     // 32 bytes base64: encrypts integrations' API tokens (lib/secretBox.ts)
   OIDC_SIGNING_KEY?: string    // private RSA JWK: signs the assertions clouds trust (lib/oidcIssuer.ts)
+  GROQ_API_KEY?: string            // Groq free plan: chatbot models (kg/llm/catalog.ts)
+  OPENROUTER_FREE_API_KEY?: string // OpenRouter key with a $0 credit limit: ":free" chatbot models only
+  CHAT_ALLOW_PAID?: string         // "1" lists DeepSeek in the chatbot's picker; never a fallback. Unset on every instance
   // ── Vars ──
   APP_ENV: string
   MFA_EXEMPT_USERNAMES?: string
@@ -25,6 +28,10 @@ export interface Env {
   FRONTEND_URL: string
   MAIL_FROM?: string       // sender address; with EMAIL, turns email on (services/mailer.ts)
   OIDC_ISSUER?: string     // this Worker's token issuer URL, <api>/oidc; absent = Azure integrations off
+  OPENROUTER_FREE_MODELS?: string   // comma list of OpenRouter ids ending in ":free" (chatbot picker)
+  WA_DAILY_NEURONS_CAP?: string     // chatbot's daily Workers AI neurons (default 7000 of the free 10,000)
+  GROQ_DAILY_REQUESTS_CAP?: string  // chatbot's daily Groq requests (default 400)
+  OR_DAILY_REQUESTS_CAP?: string    // chatbot's daily OpenRouter free requests (default 40 of 50)
 
   // ── Bindings ──
   REPORTS_BUCKET: R2Bucket
