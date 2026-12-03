@@ -19,7 +19,7 @@ export const TOOL_META = {
 export const toolMeta = (kind) => TOOL_META[kind] ?? { label: kind, icon: Plug }
 
 // How a tool's record was tied to its asset (source_records.matched_by), in words
-const MATCHED_BY = { hardware_uuid: 'matched by hardware ID', serial: 'matched by serial number', mac: 'matched by MAC address', ip: 'matched by IP address', asset_tag: 'matched by asset tag', created: 'added to the inventory from this record' }
+const MATCHED_BY = { hardware_uuid: 'matched by hardware ID', serial: 'matched by serial number', mac: 'matched by MAC address', cloud_mac: 'matched by cloud network card address', ip: 'matched by IP address', asset_tag: 'matched by asset tag', created: 'added to the inventory from this record' }
 export const matchedByText = (v) => (v ? MATCHED_BY[v] ?? `matched by ${String(v).replaceAll('_', ' ')}` : '')
 
 const STATUS_BADGE = {

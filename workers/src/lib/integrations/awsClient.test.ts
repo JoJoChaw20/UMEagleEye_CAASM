@@ -186,3 +186,31 @@ test('readInstances: partial stops quietly at maxCalls with what was read', asyn
   assert.equal(r.records.length, 2)
   assert.equal(r.truncated, true)
 })
+
+test('readInstances: a non-network failure shows its own message, not region-not-enabled', async () => {
+  const a = fake(() => { throw new Error('signer broke') })
+  const r1 = await readInstances(CREDS, '1', ['r-a-1'], 50, a.f)
+  assert.ok(!r1.ok)
+  assert.match(r1.error, /signer broke/)
+  assert.doesNotMatch(r1.error, /not enabled/)
+  const big = fake(() => new Response('x'.repeat(8 * 1024 * 1024 + 1), { status: 200 }))
+  const r2 = await readInstances(CREDS, '1', ['r-a-1'], 50, big.f)
+  assert.ok(!r2.ok)
+  assert.match(r2.error, /too large/)
+  assert.doesNotMatch(r2.error, /not enabled/)
+})
+
+test('searchRegions: a non-network failure shows its own message', async () => {
+  const { f } = fake((u) => { if (u.searchParams.get('Action') === 'DescribeRegions') return xml(regionsXml); throw new Error('signer broke') })
+  const r = await searchRegions(CREDS, f)
+  assert.ok(!r.ok)
+  assert.match(r.error, /signer broke/)
+})
+
+test('ec2 calls do not pass the host header to fetch', async () => {
+  const { f, calls } = fake(() => xml(describeInstancesEmpty))
+  await readInstances(CREDS, '1', ['r-a-1'], 50, f)
+  const h = calls[0]!.init.headers as Record<string, string>
+  assert.equal(h['host'], undefined)
+  assert.match(h['authorization']!, /SignedHeaders=host;/)
+})

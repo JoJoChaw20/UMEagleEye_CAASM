@@ -54,7 +54,7 @@ function useActions(showToast, onChanged) {
         if (data.ok && i.kind === 'aws') {
           const found = data.regions ?? []
           const skipped = data.skipped ?? []
-          msg += ` Regions found: ${found.length ? found.join(', ') : 'none with servers'}.`
+          msg += ` ${regionList(i.settings?.regions).length ? 'Regions read' : 'Regions found'}: ${found.length ? found.join(', ') : 'none with servers'}.`
           if (skipped.length) msg += ` Skipped: ${skipped.map((s) => (typeof s === 'string' ? s : s.region ?? s.name ?? JSON.stringify(s))).join(', ')}.`
           if (data.truncated) msg += ' This is a partial sample: Sync now reads everything.'
         }
@@ -211,7 +211,7 @@ function AwsTrust({ trust, roleArn }) {
         </li>
         <li>
           <ExtLink href={AWS_LINKS.createRole}>Create a role</ExtLink> → <b>Custom trust policy</b> and paste the trust policy below
-          {account ? '' : ' (your account number fills in once you type the Role ARN in the last step)'}. Choose <b>Next</b>.
+          {account ? '' : ' (your account number fills in once you type the Role ARN in the field below the steps)'}. Choose <b>Next</b>.
         </li>
         <li>
           On the permissions page choose <b>Create policy</b>, open the <b>JSON</b> tab and paste the permissions policy below. It can only list
@@ -342,7 +342,7 @@ function IntegrationForm({ existing, trust, awsTrust, onSaved, onClose, showToas
               </label>
               <label className="block text-sm text-dark-300">Regions <span className="text-dark-500">(optional)</span>
                 <input className="input-field mt-1 w-full font-mono text-xs" {...field('regions')} placeholder="eu-west-1, us-east-1" />
-                <span className="mt-1 block text-xs text-dark-500">Comma separated. Leave empty to find them automatically.</span>
+                <span className="mt-1 block text-xs text-dark-500">Comma separated. Leave empty to find them automatically: servers in a region that had none before appear after the weekly region check, or at once when you click Test.</span>
               </label>
             </div>
           </Section>
@@ -434,7 +434,7 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
             <dt className="text-dark-400">Regions read</dt>
             <dd className="text-dark-100">{regionList(i.settings?.regions).length
               ? regionList(i.settings.regions).join(', ')
-              : regionList(i.settings?.found_regions).length ? `${regionList(i.settings.found_regions).join(', ')} (found automatically)` : 'Found automatically at the next sync'}</dd>
+              : regionList(i.settings?.found_regions).length ? `${regionList(i.settings.found_regions).join(', ')} (found automatically)` : 'Not searched yet: click Test'}</dd>
             <dt className="text-dark-400">Last region check</dt>
             <dd className="text-dark-100">{i.settings?.regions_checked_at ? ago(i.settings.regions_checked_at) : 'Not checked yet'}</dd>
             <dt className="text-dark-400">Sign-in</dt><dd className="text-dark-100">No stored secret (AWS trusts UMEagleEye's token issuer)</dd>

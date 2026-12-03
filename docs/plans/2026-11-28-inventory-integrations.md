@@ -184,7 +184,7 @@ Each connector calls the tool's API, fetches pages and turns records into one sh
 
 | Kind | Tool | API | Usually hosted | Match keys |
 |---|---|---|---|---|
-| Cloud | **AWS EC2** (built) | `ec2:DescribeRegions` + `ec2:DescribeInstances` only; sign-in by web identity federation (no stored keys) | cloud | instance id, private IP, name, tags |
+| Cloud | **AWS EC2** (built) | `ec2:DescribeRegions` + `ec2:DescribeInstances` only; sign-in by web identity federation (no stored keys) | cloud | network-card MAC of the instance (cloud MAC; locally administered, matched only for cloud tools) |
 | Cloud | **Azure VMs** | app registration with the built-in **Reader** role on the subscription | cloud | VM id (also the machine's SMBIOS UUID, checked in that step), private IP, name |
 | ITAM | **Snipe-IT** | REST `/api/v1`, Bearer token | self-hosted or Snipe-IT cloud | serial, asset tag, MAC (custom field) |
 | ITAM | **GLPI** | REST (app token + user token) | mostly on-premises | serial, MAC, name |

@@ -65,6 +65,7 @@ type Ec2Call =
   | { ok: true; xml: string }
   | { ok: false; network: false; code: string; status: number }
   | { ok: false; network: true }
+  | { ok: false; network: false; code: ''; status: 0; message: string }
 
 async function ec2(
   creds: AwsCredentials, region: string, params: Record<string, string>, fetcher: typeof fetch,
@@ -74,10 +75,13 @@ async function ec2(
   let text: string
   try {
     const headers = await signRequest({ method: 'GET', url }, creds, region, 'ec2')
+    delete headers['host']   // signed, but fetch sets Host from the URL itself
     res = await fetcher(url, { method: 'GET', headers })
     text = await readCapped(res)
-  } catch {
-    return { ok: false, network: true }
+  } catch (e) {
+    // Only a fetch TypeError is a network failure; a signer error or an oversized answer says what it is.
+    if (e instanceof TypeError) return { ok: false, network: true }
+    return { ok: false, network: false, code: '', status: 0, message: e instanceof Error ? e.message : 'AWS request failed' }
   }
   if (!res.ok) return { ok: false, network: false, code: parseEc2Error(text)?.code ?? '', status: res.status }
   return { ok: true, xml: text }
@@ -91,7 +95,7 @@ export async function searchRegions(
   const budget = new Budget(SEARCH_MAX_CALLS)
   budget.take()
   const list = await ec2(creds, 'us-east-1', { Action: 'DescribeRegions' }, fetcher)
-  if (!list.ok) return { ok: false, error: list.network ? 'Could not reach AWS to list regions' : `Could not list AWS regions (${why(list)})` }
+  if (!list.ok) return { ok: false, error: list.network ? 'Could not reach AWS to list regions' : 'message' in list ? `Could not list AWS regions: ${list.message}` : `Could not list AWS regions (${why(list)})` }
   if (!list.xml.includes('DescribeRegionsResponse')) return { ok: false, error: 'AWS returned an unreadable region list' }
   const all = parseRegions(list.xml)
   if (all.length + 1 > SEARCH_MAX_CALLS) return { ok: false, error: TOO_MANY }
@@ -113,6 +117,7 @@ export async function searchRegions(
         const r = await ec2(creds, region, params, fetcher)
         if (!r.ok) {
           if (r.network) failure ??= `Could not reach AWS region ${region}`
+          else if ('message' in r) failure ??= `AWS region ${region}: ${r.message}`
           else if (['UnauthorizedOperation', 'AccessDenied', 'AuthFailure'].includes(r.code)) skipped.add(region)
           else failure ??= `AWS region ${region} failed (${why(r)})`
           break
@@ -151,6 +156,7 @@ export async function readInstances(
       if (token) params['NextToken'] = token
       const r = await ec2(creds, region, params, fetcher)
       if (!r.ok) {
+        if ('message' in r) return { ok: false, error: `AWS region ${region}: ${r.message}` }
         if (r.network || r.code === 'AuthFailure') return { ok: false, error: `Region ${region} is not enabled for this account` }
         if (r.code === 'UnauthorizedOperation' || r.code === 'AccessDenied') { skipped.push(region); token = null; break }
         return { ok: false, error: `AWS region ${region} failed (${why(r)})` }
