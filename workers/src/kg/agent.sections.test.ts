@@ -75,3 +75,56 @@ test('a non-framework question still refreshes problems', async () => {
   await runGraphAgent(ctx, 'Which assets have no owner?', [], async () => {})
   assert.ok(sqls.some(q => q.includes('FROM agents WHERE tenant_id')))
 })
+
+// ── F1: the frameworks result reaches the model whole ──────────────
+import { RESULT_CHARS } from './agent'
+import { evaluateFramework } from '../lib/frameworks/measures'
+import { PDPA } from '../lib/frameworks/pdpa'
+import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
+import { NOW, cleanMeasures } from '../lib/frameworks/testMeasures'
+
+const realFrameworks = (only?: string) => {
+  const all = [evaluateFramework(RMIT_ORG, cleanMeasures(), NOW), evaluateFramework(PDPA, cleanMeasures(), NOW)]
+  return { frameworks: only ? all.filter(f => f.framework === only) : all, breaches: { total: 1, commissioner_notified: 1, subjects_notified: 0 } }
+}
+
+/** The tool message the model reads after one get_frameworks call with these arguments. */
+async function frameworksToolMessage(args: string): Promise<{ content: string; asked: unknown[] }> {
+  const asked: unknown[] = []
+  const seen: ChatMessage[][] = []
+  const replies = [call('get_frameworks', args), text('PDPA breach notified [S1].')]
+  const ai = async (messages: ChatMessage[], tools?: unknown[]) => {
+    if (String(messages[0]?.content ?? '').includes('Sort the question')) return text('system')
+    if (tools) seen.push([...messages])
+    return replies.shift() ?? text("I don't know.")
+  }
+  const frameworks = async (fw?: string) => { asked.push(fw); return realFrameworks(fw) }
+  const ctx = { query: (async () => []) as any, env: {} as Env, ai, user, pickedTenant: null, frameworks } as unknown as GraphCtx
+  await runGraphAgent(ctx, 'How do we stand on PDPA and RMiT?', [], async () => {})
+  const tool = seen.flat().find(m => m.role === 'tool')
+  return { content: String(tool?.content ?? ''), asked }
+}
+
+test('get_frameworks: the realistic result for both frameworks reaches the model untruncated', async () => {
+  const before = JSON.stringify(realFrameworks()).length
+  const { content } = await frameworksToolMessage('{}')
+  assert.ok(content.length > 0)
+  assert.equal(content.includes('"truncated":true'), false, `truncated (full result ${before} chars, limit ${RESULT_CHARS})`)
+  assert.ok(content.includes('pdpa'))
+  assert.ok(content.includes('commissioner_notified'))
+  // breaches first, so even a cut would keep it
+  assert.ok(content.indexOf('breaches') < content.indexOf('"frameworks"'))
+})
+
+test('get_frameworks: one framework can be asked for', async () => {
+  const { content, asked } = await frameworksToolMessage('{"framework":"pdpa"}')
+  assert.deepEqual(asked, ['pdpa'])
+  assert.equal(content.includes('"truncated":true'), false)
+  assert.ok(content.includes('pdpa'))
+  assert.ok(content.includes('commissioner_notified'))
+})
+
+test('get_frameworks: an unknown framework is refused by the schema', async () => {
+  const { asked } = await frameworksToolMessage('{"framework":"gdpr"}')
+  assert.deepEqual(asked, [])
+})

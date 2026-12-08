@@ -33,7 +33,7 @@ import type { AdvisoryContext } from './advisoryContext'
 import { searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
-import { FRAMEWORKS_SUBREQUESTS, SECTION_NAMES, SECTION_SUBREQUESTS, type SectionName } from './sections'
+import { FRAMEWORK_IDS, FRAMEWORKS_SUBREQUESTS, SECTION_NAMES, SECTION_SUBREQUESTS, frameworksChatView, type FrameworkId, type SectionName } from './sections'
 import { LIVE_INTEGRATION_SUBREQUESTS, type LookupArgs } from './integrationLookup'
 // get_coverage: the findings counts, plus the networks check (scans, agent routing, owned addresses)
 const COVERAGE_SUBREQUESTS = 6
@@ -146,8 +146,8 @@ export interface GraphCtx {
   /** One dashboard section (kg/sections.ts), set by the route. Without it, get_section is not offered. */
   sections?: (section: SectionName, args: { value?: string }) => Promise<unknown>
   /** RMiT and PDPA requirements with their figures, and breach counts (kg/sections.ts), set by the route.
-   *  Without it, get_frameworks is not offered. */
-  frameworks?: () => Promise<unknown>
+   *  Without it, get_frameworks is not offered. framework narrows it to one of them. */
+  frameworks?: (framework?: FrameworkId) => Promise<unknown>
   /** ONE resource read live from the tenant's own Azure, AWS or Snipe-IT (kg/integrationLookup.ts), set by the
    *  route. Tenant Superadmin only, checked in the runner. Without it, lookup_integration is not offered. */
   integration?: (args: LookupArgs) => Promise<unknown>
@@ -574,17 +574,20 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_frameworks', title: 'Checking compliance frameworks',
-    description: 'RMiT and PDPA requirements with the UMEagleEye figure and status for each, and the breach register counts. Call it for compliance, RMiT, PDPA or breach questions.',
-    parameters: { type: 'object', additionalProperties: false, properties: {} },
-    args: z.object({}).strict(),
+    description: 'RMiT and PDPA requirements with the UMEagleEye figure and status for each, and the breach register counts. Call it for compliance, RMiT, PDPA or breach questions. Pass framework "rmit" or "pdpa" for one of them; leave it out for both.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      framework: { type: 'string', enum: [...FRAMEWORK_IDS], description: 'Only this framework. Leave out for both.' },
+    } },
+    args: z.object({ framework: z.enum(FRAMEWORK_IDS).optional() }).strict(),
     cost: FRAMEWORKS_SUBREQUESTS,
     live: true,
     needs: 'frameworks',
-    run: async (_args: Record<string, never>, s) => {
+    run: async (args: { framework?: FrameworkId }, s) => {
       if (!s.ctx.frameworks) return { error: 'Frameworks are not available here.' }
-      const result = await s.ctx.frameworks()
+      const result = args.framework ? await s.ctx.frameworks(args.framework) : await s.ctx.frameworks()
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
-      return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), ...(result as Record<string, unknown>) }
+      // The chat view: the full rows (about 16,000 characters) would be cut at RESULT_CHARS before PDPA and the breaches.
+      return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), ...(frameworksChatView(result, RESULT_CHARS - 100) as Record<string, unknown>) }
     },
   },
   {

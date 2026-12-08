@@ -5,7 +5,7 @@
  * lookup_integration answers only the Tenant Superadmin: anyone else gets a permission error and no cloud API is reached.
  */
 import { z } from 'zod'
-import { frameworksRunner, SECTION_NAMES, sectionsRunner } from '../kg/sections'
+import { FRAMEWORK_IDS, frameworksRunner, SECTION_NAMES, sectionsRunner } from '../kg/sections'
 import { integrationRunner } from '../kg/integrationLookup'
 import type { ToolContext, ToolDef } from './tools'
 
@@ -21,13 +21,15 @@ const getSection: ToolDef<{ section: z.ZodEnum<[typeof SECTION_NAMES[number], ..
   run: (ctx, a) => sectionsRunner(ctx.env, ctx.user, ctx.tenantId)(a.section, { value: a.value }),
 }
 
-const getFrameworks: ToolDef<Record<string, never>> = {
+const getFrameworks: ToolDef<{ framework: z.ZodOptional<z.ZodEnum<[typeof FRAMEWORK_IDS[number], ...typeof FRAMEWORK_IDS[number][]]>> }> = {
   name: 'get_frameworks',
   title: 'Compliance frameworks',
-  description: 'RMiT and PDPA requirements with the UMEagleEye figure and status for each, and the breach register counts.',
-  input: {},
+  description: 'RMiT and PDPA requirements with the UMEagleEye figure and status for each, and the breach register counts. Pass framework "rmit" or "pdpa" for one of them; leave it out for both.',
+  input: {
+    framework: z.enum(FRAMEWORK_IDS).optional(),
+  },
   access: 'analyst',
-  run: ctx => frameworksRunner(ctx.env, ctx.user, ctx.tenantId)(),
+  run: (ctx, a) => frameworksRunner(ctx.env, ctx.user, ctx.tenantId)(a.framework),
 }
 
 const lookupIntegration: ToolDef<{ query: z.ZodString; integration: z.ZodOptional<z.ZodEnum<['azure', 'aws', 'snipeit']>> }> = {

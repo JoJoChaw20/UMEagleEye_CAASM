@@ -41,3 +41,13 @@ test('mcp lists lookup_integration for a tenant superadmin only among tenant rol
   const names = toolsFor(user('tenant_superadmin', [...new Set(all)]), { actions: false }).map(t => t.name)
   assert.ok(names.includes('lookup_integration'))
 })
+
+test('mcp get_frameworks takes an optional framework, rmit or pdpa only', async () => {
+  const { runTool } = await import('./tools')
+  const noReport = ctxOf(user('tenant_user', viewer.filter(a => a !== 'report.view')))
+  const bad = await runTool(noReport, tool('get_frameworks'), { framework: 'gdpr' }) as { error?: string }
+  assert.equal(bad.error, 'Invalid arguments')
+  // Accepted by the schema; the runner then refuses this role before any database call.
+  const ok = await runTool(noReport, tool('get_frameworks'), { framework: 'pdpa' }) as { error?: string }
+  assert.match(ok.error ?? '', /role cannot see that section/)
+})

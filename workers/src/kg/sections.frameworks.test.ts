@@ -56,3 +56,29 @@ test('frameworks: failure is a plain error', async () => {
 test('frameworks: subrequest count fits the chat budget', () => {
   assert.ok(FRAMEWORKS_SUBREQUESTS > 0 && FRAMEWORKS_SUBREQUESTS <= 30)
 })
+
+test('frameworks: one framework can be asked for', async () => {
+  const out = await frameworksRunner({} as Env, tenantUser, null, async () => result)('pdpa') as FrameworksResult
+  assert.deepEqual(out.frameworks.map(f => f.framework), ['pdpa'])
+  assert.deepEqual(out.breaches, result.breaches)
+  const counts = await frameworksRunner({} as Env, platform, null, async () => result)('rmit') as { frameworks: { framework: string }[] }
+  assert.deepEqual(counts.frameworks.map(f => f.framework), ['rmit'])
+})
+
+test('frameworks chat view: slim rows, breaches first, and it fits even with every row flagged', async () => {
+  const { frameworksChatView } = await import('./sections')
+  const view = frameworksChatView({
+    frameworks: [{ framework: 'rmit', title: 'RMiT', intro: 'x', outside: [], counts: { attention: 1 }, rows: [{ id: 'r1', ref: 'RMiT 10.49', title: 'T', asks: 'a', rule: 'b', link: '/x', status: 'attention', figure: 'f', detail: 'd' }] }],
+    breaches: { total: 1, commissioner_notified: 1, subjects_notified: 0 },
+  }) as Record<string, unknown>
+  assert.deepEqual(Object.keys(view), ['breaches', 'frameworks'])
+  assert.deepEqual((view.frameworks as { rows: unknown[] }[])[0]!.rows, [{ id: 'r1', ref: 'RMiT 10.49', title: 'T', status: 'attention', figure: 'f', detail: 'd' }])
+  // 2 frameworks x 40 flagged rows with long details: still under the limit, breaches and PDPA kept.
+  const rows = (fw: string) => Array.from({ length: 40 }, (_, i) => ({ id: `${fw}${i}`, ref: `${fw} ${i}`, title: 'A requirement title of some length', status: i % 3 ? 'attention' : 'ok', figure: 'x'.repeat(70), detail: '<'.repeat(150) }))
+  const big = frameworksChatView({ frameworks: [{ framework: 'rmit', title: 'RMiT', counts: {}, rows: rows('r') }, { framework: 'pdpa', title: 'PDPA', counts: {}, rows: rows('p') }], breaches: { total: 2, commissioner_notified: 1, subjects_notified: 1 } }, 5900)
+  const s = JSON.stringify(big).replace(/</g, '\u003c')
+  assert.ok(s.length <= 5900, String(s.length))
+  assert.ok(s.includes('commissioner_notified') && s.includes('"pdpa"'))
+  // Not the frameworks shape: passed as is.
+  assert.deepEqual(frameworksChatView({ rmit: [] }), { rmit: [] })
+})

@@ -163,19 +163,64 @@ export function loadFrameworksNoKv(env: Env) {
   }
 }
 
+/** The frameworks get_frameworks can be narrowed to. */
+export const FRAMEWORK_IDS = ['rmit', 'pdpa'] as const
+export type FrameworkId = typeof FRAMEWORK_IDS[number]
+
+/**
+ * The chat's view of a frameworks result: the breach counts first, then per framework its counts and each row's
+ * id, ref, title, status, figure and detail (asks, rule, link, intro and outside stay on the Frameworks page).
+ * The full result is about 16,000 characters and the chat passes at most RESULT_CHARS (6,000) of a tool result,
+ * so without this PDPA and the breach counts never reached the model. When an organisation with many rows to
+ * flag still does not fit in maxChars, it sheds, in turn: the detail of rows that are ok, the row ids, long
+ * details (cut to 80 characters), the ok rows (their number stays in counts), and last every row (counts only).
+ * Anything not in that shape passes as is.
+ */
+export function frameworksChatView(result: unknown, maxChars = 5800): unknown {
+  if (!result || typeof result !== 'object' || !Array.isArray((result as { frameworks?: unknown }).frameworks)) return result
+  const r = result as { frameworks: Record<string, unknown>[]; breaches?: unknown }
+  const view = (level: number) => {
+    const frameworks = r.frameworks.map(f => {
+      const out: Record<string, unknown> = { framework: f.framework, title: f.title, counts: f.counts }
+      if (Array.isArray(f.rows) && level < 5) {
+        out.rows = (f.rows as Record<string, unknown>[]).filter(row => level < 4 || row.status !== 'ok').map(row => {
+          const slim: Record<string, unknown> = level < 2 ? { id: row.id } : {}
+          Object.assign(slim, { ref: row.ref, title: row.title, status: row.status, figure: row.figure })
+          if (row.detail != null && !(level >= 1 && row.status === 'ok')) {
+            const d = String(row.detail)
+            slim.detail = level >= 3 && d.length > 80 ? `${d.slice(0, 79)}…` : d
+          }
+          return slim
+        })
+      }
+      return out
+    })
+    return 'breaches' in r ? { breaches: r.breaches, frameworks } : { frameworks }
+  }
+  // Measured as resultText measures it: every `<` is sent as <.
+  const size = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c').length
+  for (let level = 0; level < 5; level++) {
+    const v = view(level)
+    if (size(v) <= maxChars) return v
+  }
+  return view(5)
+}
+
 /** The chat's frameworks lookup (RMiT and PDPA rows, breach counts). Needs report.view. Scope as sectionsRunner:
- *  the user's own company; the Platform Superadmin the picked one, or none and then each framework's counts only. */
+ *  the user's own company; the Platform Superadmin the picked one, or none and then each framework's counts only.
+ *  framework narrows the result to one of them (the same queries run either way). */
 export function frameworksRunner(
   env: Env, user: ToolUser, pickedTenant: string | null | undefined,
   load: (tenantId: string | undefined) => Promise<FrameworksResult> = loadFrameworksNoKv(env),
 ) {
-  return async (): Promise<unknown> => {
+  return async (framework?: FrameworkId): Promise<unknown> => {
     const platform = user.role === 'superadmin'
     if (!platform && !user.tenantId) return { error: 'No organisation.' }
     if (!decide(user, 'report.view').ok) return { error: "This user's role cannot see that section." }
     const tenantId = intelTenant(user, pickedTenant)
     try {
-      const r = await load(tenantId)
+      const loaded = await load(tenantId)
+      const r = framework ? { ...loaded, frameworks: loaded.frameworks.filter(f => f.framework === framework) } : loaded
       if (platform && !tenantId) return { frameworks: r.frameworks.map(f => ({ framework: f.framework, title: f.title, counts: f.counts })) }
       return r
     } catch (err) {
