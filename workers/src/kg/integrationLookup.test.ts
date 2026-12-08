@@ -176,3 +176,34 @@ test('the route wires the runner for the Tenant Superadmin only', () => {
   assert.equal(integrationRunnerFor({} as Env, { userId: 'u', role: 'tenant_admin', tenantId: t, actions: all }, null), undefined)
   assert.equal(integrationRunnerFor({} as Env, { userId: 'u', role: 'superadmin', tenantId: null, actions: all }, t), undefined)
 })
+
+// ── F3: an explicit kind still follows the synced hint ─────────────
+test('an explicit kind uses the hinted integration of that kind, with its region', async () => {
+  const t = tenant()
+  const { deps, calls } = fakes([row(t, 'w1', 'aws'), row(t, 'w2', 'aws')], { hint: { integrationId: 'w2', region: 'eu-west-1' } })
+  const r = await integrationRunner({} as Env, admin(t), null, deps)({ query: 'web-01', integration: 'aws' }) as Record<string, unknown>
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.row.integrationId, 'w2')
+  assert.equal(calls[0]!.region, 'eu-west-1')
+  assert.deepEqual(r.integration, { name: 'aws w2', kind: 'aws' })
+})
+
+test('not found: the note names the live integrations that were not read, names and kinds only', async () => {
+  const t = tenant()
+  const rows = [row(t, 'w1', 'aws'), row(t, 'a', 'azure'), row(t, 'd', 'snipeit', { enabled: false }), row(t, 's', 'snipeit')]
+  const { deps } = fakes(rows, { find: { ok: true, records: [], unchecked: [] } })
+  const r = await integrationRunner({} as Env, admin(t), null, deps)({ query: 'web-01', integration: 'aws' }) as Record<string, unknown>
+  assert.deepEqual(r.unread_integrations, [{ name: 'azure a', kind: 'azure' }, { name: 'snipeit s', kind: 'snipeit' }])
+  assert.equal(r.note, 'Not found in aws w1. These integrations were not read: azure a (azure), snipeit s (snipeit)')
+  const json = JSON.stringify(r)
+  for (const k of ['sekret', 'secret', 'settings', 'do-not-leak', 'oken']) assert.equal(json.includes(k), false, k)
+  // With unread regions too, both are said.
+  const both = fakes(rows, { find: { ok: true, records: [], unchecked: ['eu-west-1'] } })
+  const b = await integrationRunner({} as Env, admin(t), null, both.deps)({ query: 'web-01', integration: 'aws' }) as Record<string, unknown>
+  assert.equal(b.note, 'Not found in the regions read; these were not checked or could not be read: eu-west-1. These integrations were not read: azure a (azure), snipeit s (snipeit)')
+  // Found: no note, no list.
+  const found = fakes(rows)
+  const f = await integrationRunner({} as Env, admin(t), null, found.deps)({ query: 'web-01', integration: 'aws' }) as Record<string, unknown>
+  assert.equal('note' in f, false)
+  assert.equal('unread_integrations' in f, false)
+})

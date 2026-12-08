@@ -101,7 +101,8 @@ export function integrationRunner(env: Env, user: ToolUser, pickedTenant: string
       const live = (await d.integrations(tenantId)).filter(r => r.tenantId === tenantId && isLive(r))
       const hint = await d.hint(tenantId, q)
       let row: IntegrationRow | undefined
-      if (args.integration) row = live.find(r => r.kind === args.integration)
+      // An explicit kind still prefers the integration of that kind that has synced the record (and its region).
+      if (args.integration) row = live.find(r => r.kind === args.integration && r.integrationId === hint?.integrationId) ?? live.find(r => r.kind === args.integration)
       else row = (hint && live.find(r => r.integrationId === hint.integrationId)) || live[0]
       if (!row) return { error: NONE }
       const region = hint && hint.integrationId === row.integrationId ? hint.region : null
@@ -112,6 +113,14 @@ export function integrationRunner(env: Env, user: ToolUser, pickedTenant: string
       const out: Record<string, unknown> = { source: 'live', integration: { name: row.name, kind: row.kind }, fetched_at: new Date(now).toISOString(), records }
       if (unchecked.length) out.unchecked_regions = unchecked
       if (!records.length && unchecked.length) out.note = `Not found in the regions read; these were not checked or could not be read: ${unchecked.join(', ')}`
+      // Not found here says nothing about the other live integrations: name them (names and kinds only), so
+      // "not found" is never claimed for them.
+      const unread = records.length ? [] : live.filter(r => r.integrationId !== row!.integrationId).slice(0, 10)
+      if (unread.length) {
+        out.unread_integrations = unread.map(r => ({ name: r.name, kind: r.kind }))
+        const list = `These integrations were not read: ${unread.map(r => `${r.name} (${r.kind})`).join(', ')}`
+        out.note = out.note ? `${out.note}. ${list}` : `Not found in ${row.name}. ${list}`
+      }
       return out
     } catch (err) {
       console.error('[kg-integration] lookup failed:', err instanceof Error ? err.name : 'error')
