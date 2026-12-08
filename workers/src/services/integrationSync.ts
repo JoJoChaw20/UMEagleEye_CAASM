@@ -13,11 +13,12 @@ import { connectorOf, fieldSourceOf } from '../lib/integrations/registry'
 import { AZURE_AUDIENCE, signAssertion, tenantSubject } from '../lib/oidcIssuer'
 import { openSecret } from '../lib/secretBox'
 import { addToIndex, emptyIndex, matchRecord, type MatchIndex } from '../lib/sourceMatch'
-import { fetchAzure, type AzureSettings } from '../lib/integrations/azure'
-import { readInstances } from '../lib/integrations/awsClient'
+import { fetchAzure, findAzure, type AzureSettings } from '../lib/integrations/azure'
+import { findInstances, readInstances } from '../lib/integrations/awsClient'
 import { accountOf, regionsToRead, type AwsSettings } from '../lib/integrations/aws'
 import { awsCredentials } from './awsRegions'
-import { fetchSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
+import { fetchSnipe, findSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
+import { regionOrder, type LiveQuery } from '../lib/integrations/liveQuery'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
 import { RECORD_LISTED_ONLY, RECORD_MATCHED, syncRetiredAlerts, type RetiredAlertCounts } from './sourceChecks'
 import { recordSources } from './assetSources'
@@ -29,7 +30,7 @@ import { ACTIVE_MODEL, scoreAsset } from '../lib/rescore'
 export const REMOVED_KEEP_DAYS = 30
 const LOCK_SECONDS = 300
 
-type IntegrationRow = typeof integrations.$inferSelect
+export type IntegrationRow = typeof integrations.$inferSelect
 
 /** The tool's records now (no database writes). */
 export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number): Promise<FetchResult> {
@@ -57,6 +58,40 @@ export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number
       return await fetchSnipe(row.settings as SnipeSettings, await openSecret(row.secret, env.INTEGRATION_KEY), limit)
     }
     if (connectorOf(row.kind)?.uploaded) return { ok: false, error: 'A spreadsheet has nothing to sign in to: upload a new version of the file to update it' }
+    return { ok: false, error: `Unknown integration kind ${row.kind}` }
+  } catch (err) {
+    return { ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 300) }
+  }
+}
+
+/** ONE resource from the tool now (no database writes): sign-in exactly as fetchRecords, then a targeted
+ *  lookup (lib/integrations/liveQuery.ts). AWS reads at most 4 regions, the hint first; the regions it did
+ *  not or could not read are returned as unchecked. An uploaded list has nothing to ask: no fetch. */
+export async function findRecords(env: Env, row: IntegrationRow, q: LiveQuery, regionHint: string | null): Promise<FetchResult & { unchecked?: string[] }> {
+  try {
+    if (row.kind === 'azure') {
+      if (!env.OIDC_ISSUER || !env.OIDC_SIGNING_KEY) return { ok: false, error: 'Azure integrations are not set up on this server (token issuer missing)' }
+      const assertion = await signAssertion({
+        keyJson: env.OIDC_SIGNING_KEY, issuer: env.OIDC_ISSUER, subject: tenantSubject(row.tenantId), audience: AZURE_AUDIENCE,
+      })
+      return await findAzure(row.settings as AzureSettings, assertion, q)
+    }
+    if (row.kind === 'aws') {
+      const settings = row.settings as AwsSettings
+      const regions = regionsToRead(settings)
+      if (!regions) return { ok: false, error: 'Run Test to find the regions with servers' }
+      const a = await awsCredentials(env, row)
+      if (!a.ok) return a
+      if (!regions.length) return { ok: true, records: [] }
+      const { read, unchecked } = regionOrder(regions, regionHint)
+      const r = await findInstances(a.creds, accountOf(settings.role_arn), read, q)
+      return r.ok ? { ok: true, records: r.records, unchecked: [...r.unchecked, ...unchecked] } : r
+    }
+    if (row.kind === 'snipeit') {
+      if (!row.secret) return { ok: false, error: 'No API token stored' }
+      return await findSnipe(row.settings as SnipeSettings, await openSecret(row.secret, env.INTEGRATION_KEY), q)
+    }
+    if (connectorOf(row.kind)?.uploaded) return { ok: false, error: 'A spreadsheet is not read live: its rows are the uploaded file' }
     return { ok: false, error: `Unknown integration kind ${row.kind}` }
   } catch (err) {
     return { ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 300) }

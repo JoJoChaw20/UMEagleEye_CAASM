@@ -5,6 +5,7 @@
 // Pure parsing (parseVms / parseNics / toRecords) is tested in azure.test.ts.
 import { normalizeMac } from '../mac'
 import { emptyRecord, readCapped, str, type FetchResult, type SourceRecord, MAX_RECORDS } from './types'
+import { liveQueryOf, type LiveQuery } from './liveQuery'
 
 export interface AzureSettings { directory_id: string; client_id: string; subscription_id: string }
 
@@ -130,21 +131,24 @@ export async function azureToken(settings: AzureSettings, assertion: string): Pr
   return token ? { ok: true, token } : { ok: false, error: 'Azure sign-in returned no token' }
 }
 
-async function graph(token: string, subscription: string, query: string, limit: number): Promise<{ ok: true; rows: Row[] } | { ok: false; error: string }> {
+// top / maxPages: a sync keeps the defaults (1000 a page, every page up to limit); a lookup reads one small page.
+async function graph(token: string, subscription: string, query: string, limit: number, top = 1000, maxPages = Infinity): Promise<{ ok: true; rows: Row[] } | { ok: false; error: string }> {
   const rows: Row[] = []
   let skipToken: string | undefined
+  let pages = 0
   do {
     const res = await fetch('https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subscriptions: [subscription], query, options: { $top: 1000, resultFormat: 'objectArray', ...(skipToken ? { $skipToken: skipToken } : {}) } }),
+      body: JSON.stringify({ subscriptions: [subscription], query, options: { $top: top, resultFormat: 'objectArray', ...(skipToken ? { $skipToken: skipToken } : {}) } }),
     })
     const text = await readCapped(res)
     if (!res.ok) return { ok: false, error: explain(res.status, text, 'query') }
     const j = JSON.parse(text) as { data?: Row[]; $skipToken?: string }
     rows.push(...(j.data ?? []))
     skipToken = j.$skipToken
-  } while (skipToken && rows.length < limit)
+    pages++
+  } while (skipToken && rows.length < limit && pages < maxPages)
   return { ok: true, rows }
 }
 
@@ -156,4 +160,50 @@ export async function fetchAzure(settings: AzureSettings, assertion: string, lim
   const nics = await graph(t.token, settings.subscription_id, NIC_QUERY, limit * 4)
   if (!nics.ok) return nics
   return { ok: true, records: toRecords(parseVms(vms.rows), parseNics(nics.rows), settings.directory_id).slice(0, limit) }
+}
+
+// A live lookup of one VM (liveQuery.ts): the token, then two first-page-only queries ($top 20), so at most
+// 3 fetches. The value is allowlisted by liveQueryOf (no quote can close the KQL string); the resource ids
+// taken from Azure's own answer are checked again before they go into the second query.
+const FIND_TOP = 20
+const RESOURCE_ID = /^[A-Za-z0-9\/._()-]{1,512}$/
+const kqlList = (ids: string[]): string | null => {
+  const safe = [...new Set(ids.map((i) => i.toLowerCase()).filter((i) => RESOURCE_ID.test(i)))].slice(0, FIND_TOP)
+  return safe.length ? safe.map((i) => `'${i}'`).join(', ') : null
+}
+const NIC_BY_IP = (ip: string) => `resources
+| where type =~ 'microsoft.network/networkinterfaces'
+| mv-expand cfg = properties.ipConfigurations
+| where tostring(cfg.properties.privateIPAddress) == '${ip}'
+| project vm = tolower(tostring(properties.virtualMachine.id)),
+  mac = tostring(properties.macAddress),
+  ips = properties.ipConfigurations`
+
+export async function findAzure(settings: AzureSettings, assertion: string, q: LiveQuery): Promise<FetchResult> {
+  if (liveQueryOf(q.value)?.value !== q.value) return { ok: false, error: 'That value cannot be looked up' }
+  const v = q.value
+  const t = await azureToken(settings, assertion)
+  if (!t.ok) return t
+  const page = (query: string) => graph(t.token, settings.subscription_id, query, FIND_TOP, FIND_TOP, 1)
+
+  if (q.kind === 'ip') {
+    const nicRows = await page(NIC_BY_IP(v))
+    if (!nicRows.ok) return nicRows
+    const nics = parseNics(nicRows.rows)
+    const ids = kqlList(nics.map((n) => n.vm))
+    if (!ids) return { ok: true, records: [] }
+    const vmRows = await page(`${VM_QUERY}\n| where tolower(id) in (${ids})`)
+    if (!vmRows.ok) return vmRows
+    return { ok: true, records: toRecords(parseVms(vmRows.rows), nics, settings.directory_id) }
+  }
+
+  const where = q.kind === 'id' ? `vmId =~ '${v}' or id =~ '${v}'` : `name =~ '${v}' or computerName =~ '${v}'`
+  const vmRows = await page(`${VM_QUERY}\n| where ${where}`)
+  if (!vmRows.ok) return vmRows
+  const vms = parseVms(vmRows.rows)
+  const ids = kqlList(vms.map((vm) => vm.id))
+  if (!ids) return { ok: true, records: [] }
+  const nicRows = await page(`${NIC_QUERY}\n| where vm in (${ids})`)
+  if (!nicRows.ok) return nicRows
+  return { ok: true, records: toRecords(vms, parseNics(nicRows.rows), settings.directory_id) }
 }

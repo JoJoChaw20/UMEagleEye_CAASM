@@ -4,6 +4,7 @@
 import { awsQuery, signRequest, type AwsCredentials } from './awsSign'
 import { parseEc2Error, parseInstances, parseRegions, parseStsCredentials, stsErrorText, toAwsRecords } from './aws'
 import { MAX_RECORDS, readCapped, type SourceRecord } from './types'
+import { liveQueryOf, type LiveQuery } from './liveQuery'
 
 export const SEARCH_MAX_CALLS = 36
 export const SYNC_MAX_CALLS = 12
@@ -11,9 +12,10 @@ const TOO_MANY = "Too many regions or pages for one run: list the regions to rea
 const STATES = ['pending', 'running', 'stopping', 'stopped']
 const CONCURRENCY = 4
 
-const stateFilter = (): Record<string, string> => ({
-  'Filter.1.Name': 'instance-state-name',
-  ...Object.fromEntries(STATES.map((s, i) => [`Filter.1.Value.${i + 1}`, s])),
+// n: the filter's number (1 for every existing call; a lookup puts its own filter first and this one second)
+const stateFilter = (n = 1): Record<string, string> => ({
+  [`Filter.${n}.Name`]: 'instance-state-name',
+  ...Object.fromEntries(STATES.map((s, i) => [`Filter.${n}.Value.${i + 1}`, s])),
 })
 
 class Budget {
@@ -171,4 +173,34 @@ export async function readInstances(
     } while (token && records.length < limit)
   }
   return { ok: true, records: records.slice(0, limit), skipped }
+}
+
+const FIND_FILTER: Record<LiveQuery['kind'], string> = { name: 'tag:Name', id: 'instance-id', ip: 'private-ip-address' }
+const REGION = /^[a-z]{2}(-[a-z]+)+-\d$/
+
+/** A live lookup of one instance (liveQuery.ts): ONE DescribeInstances per region given (the caller orders and
+ *  caps them, liveQuery.ts regionOrder), first page only, filtered on the value plus the usual states. A region
+ *  that could not be read is returned as unchecked, not as a failure: the others still answer. */
+export async function findInstances(
+  creds: AwsCredentials, account: string, regions: string[], q: LiveQuery, fetcher: typeof fetch = fetch,
+): Promise<{ ok: true; records: SourceRecord[]; unchecked: string[] } | { ok: false; error: string }> {
+  if (liveQueryOf(q.value)?.value !== q.value) return { ok: false, error: 'That value cannot be looked up' }
+  const records: SourceRecord[] = []
+  const unchecked: string[] = []
+  for (const region of new Set(regions)) {
+    if (!REGION.test(region)) { unchecked.push(region); continue }
+    const params: Record<string, string> = {
+      Action: 'DescribeInstances', MaxResults: '20',
+      'Filter.1.Name': FIND_FILTER[q.kind], 'Filter.1.Value.1': q.value, ...stateFilter(2),
+    }
+    const r = await ec2(creds, region, params, fetcher)
+    if (!r.ok) {
+      if ('message' in r) return { ok: false, error: `AWS region ${region}: ${r.message}` }
+      unchecked.push(region)
+      continue
+    }
+    if (!r.xml.includes('DescribeInstancesResponse')) { unchecked.push(region); continue }
+    records.push(...toAwsRecords(parseInstances(r.xml).instances, account, region))
+  }
+  return { ok: true, records, unchecked }
 }

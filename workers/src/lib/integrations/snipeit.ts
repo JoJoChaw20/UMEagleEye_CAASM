@@ -4,6 +4,7 @@
 // Pure parsing (toRecord, snipeStatus, categoryType) is tested in snipeit.test.ts.
 import { normalizeMac } from '../mac'
 import { emptyRecord, readCapped, str, type FetchResult, type RecordDeviceType, type RecordStatus, type SourceRecord, MAX_RECORDS } from './types'
+import { liveQueryOf, type LiveQuery } from './liveQuery'
 
 export interface SnipeSettings { url: string }
 
@@ -112,24 +113,43 @@ export async function fetchSnipe(settings: SnipeSettings, token: string, limit =
 async function fetchPass(base: string, token: string, pass: string, limit: number): Promise<FetchResult> {
   const records: SourceRecord[] = []
   for (let offset = 0; offset < limit; offset += PAGE) {
-    let res: Response
-    try {
-      res = await fetch(`${base}/api/v1/hardware?limit=${PAGE}&offset=${offset}&sort=id&order=asc${pass}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, redirect: 'manual',
-      })
-    } catch (err) {
-      return { ok: false, error: `Snipe-IT could not be reached: ${String(err).slice(0, 200)}` }
-    }
-    if (res.status === 401 || res.status === 403) return { ok: false, error: 'Snipe-IT refused the API token (check it and its permissions)' }
-    if (res.status >= 300 && res.status < 400) return { ok: false, error: 'Snipe-IT answered with a redirect: check the URL' }
-    const text = await readCapped(res)
-    if (!res.ok) return { ok: false, error: `Snipe-IT answered ${res.status}` }
-    let j: { total?: number; rows?: Row[]; status?: string; messages?: unknown }
-    try { j = JSON.parse(text) } catch { return { ok: false, error: 'Snipe-IT did not answer with JSON: check the URL' } }
-    if (j.status === 'error') return { ok: false, error: `Snipe-IT: ${String(j.messages ?? 'error').slice(0, 200)}` }
-    const rows = j.rows ?? []
+    const page = await getHardware(`${base}/api/v1/hardware?limit=${PAGE}&offset=${offset}&sort=id&order=asc${pass}`, token)
+    if (!page.ok) return page
+    const rows = page.rows
     records.push(...rows.filter((row) => row['id'] != null).map((row) => toRecord(row, base)))
-    if (rows.length < PAGE || records.length >= (j.total ?? 0)) break
+    if (rows.length < PAGE || records.length >= (page.total ?? 0)) break
   }
   return { ok: true, records: records.slice(0, limit) }
+}
+
+/** One GET of /api/v1/hardware: its rows and total, or the reason a person can act on. */
+async function getHardware(url: string, token: string): Promise<{ ok: true; rows: Row[]; total?: number } | { ok: false; error: string }> {
+  let res: Response
+  try {
+    res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, redirect: 'manual',
+    })
+  } catch (err) {
+    return { ok: false, error: `Snipe-IT could not be reached: ${String(err).slice(0, 200)}` }
+  }
+  if (res.status === 401 || res.status === 403) return { ok: false, error: 'Snipe-IT refused the API token (check it and its permissions)' }
+  if (res.status >= 300 && res.status < 400) return { ok: false, error: 'Snipe-IT answered with a redirect: check the URL' }
+  const text = await readCapped(res)
+  if (!res.ok) return { ok: false, error: `Snipe-IT answered ${res.status}` }
+  let j: { total?: number; rows?: Row[]; status?: string; messages?: unknown }
+  try { j = JSON.parse(text) } catch { return { ok: false, error: 'Snipe-IT did not answer with JSON: check the URL' } }
+  if (j.status === 'error') return { ok: false, error: `Snipe-IT: ${String(j.messages ?? 'error').slice(0, 200)}` }
+  return { ok: true, rows: j.rows ?? [], total: j.total }
+}
+
+/** A live lookup (liveQuery.ts): ONE search of /api/v1/hardware, at most 5 rows. The value is allowlisted by
+ *  liveQueryOf and URL-encoded anyway. Archived assets are not searched (Snipe-IT leaves them out by default). */
+export async function findSnipe(settings: SnipeSettings, token: string, q: LiveQuery): Promise<FetchResult> {
+  if (liveQueryOf(q.value)?.value !== q.value) return { ok: false, error: 'That value cannot be looked up' }
+  const urlError = snipeUrlError(settings.url)
+  if (urlError) return { ok: false, error: urlError }
+  const base = snipeBase(settings.url)
+  const page = await getHardware(`${base}/api/v1/hardware?search=${encodeURIComponent(q.value)}&limit=5`, token)
+  if (!page.ok) return page
+  return { ok: true, records: page.rows.filter((row) => row['id'] != null).map((row) => toRecord(row, base)).slice(0, 5) }
 }
