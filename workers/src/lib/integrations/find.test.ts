@@ -87,6 +87,31 @@ test('findInstances lists a region it could not read as unchecked', async () => 
   assert.deepEqual(r.unchecked, ['eu-west-1'])
 })
 
+// EC2 can filter after paging: a short or empty page with a NextToken was not a full read of the region.
+const emptyWithToken = describeInstancesEmpty.replace('<reservationSet/>', '<reservationSet/><nextToken>more</nextToken>')
+
+test('findInstances lists a region with more pages and no match as unchecked, not as not found', async () => {
+  const urls: URL[] = []
+  const fetcher = (async (input: any) => { urls.push(new URL(String(input))); return new Response(emptyWithToken, { status: 200 }) }) as typeof fetch
+  const r = await findInstances(CREDS, '123456789012', ['us-east-1'], { kind: 'name', value: 'web-01' }, fetcher)
+  assert.equal(urls.length, 1)
+  assert.equal(urls[0]!.searchParams.get('MaxResults'), '1000')
+  assert.ok(r.ok)
+  if (!r.ok) return
+  assert.deepEqual(r.records, [])
+  assert.deepEqual(r.unchecked, ['us-east-1'])
+})
+
+test('findInstances returns a match from a page with more pages, and the region is not unchecked', async () => {
+  assert.match(describeInstancesPage1, /<nextToken>/)
+  const fetcher = (async () => new Response(describeInstancesPage1, { status: 200 })) as typeof fetch
+  const r = await findInstances(CREDS, '123456789012', ['ap-southeast-5'], { kind: 'name', value: 'web-01' }, fetcher)
+  assert.ok(r.ok)
+  if (!r.ok) return
+  assert.ok(r.records.length >= 1)
+  assert.deepEqual(r.unchecked, [])
+})
+
 const AZ = { directory_id: '11111111-1111-1111-1111-111111111111', client_id: '22222222-2222-2222-2222-222222222222', subscription_id: '33333333-3333-3333-3333-333333333333' }
 const VM_ID = '/subscriptions/33333333-3333-3333-3333-333333333333/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/web-01'
 const VM_ROW = { id: VM_ID, name: 'web-01', location: 'southeastasia', resourceGroup: 'rg', subscriptionId: AZ.subscription_id, vmId: 'abc', computerName: 'web-01', power: 'PowerState/running' }

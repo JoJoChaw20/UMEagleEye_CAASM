@@ -180,7 +180,8 @@ const REGION = /^[a-z]{2}(-[a-z]+)+-\d$/
 
 /** A live lookup of one instance (liveQuery.ts): ONE DescribeInstances per region given (the caller orders and
  *  caps them, liveQuery.ts regionOrder), first page only, filtered on the value plus the usual states. A region
- *  that could not be read is returned as unchecked, not as a failure: the others still answer. */
+ *  that could not be read, or whose first page matched nothing but has more pages, is returned as unchecked,
+ *  not as a failure: the others still answer. */
 export async function findInstances(
   creds: AwsCredentials, account: string, regions: string[], q: LiveQuery, fetcher: typeof fetch = fetch,
 ): Promise<{ ok: true; records: SourceRecord[]; unchecked: string[] } | { ok: false; error: string }> {
@@ -190,7 +191,7 @@ export async function findInstances(
   for (const region of new Set(regions)) {
     if (!REGION.test(region)) { unchecked.push(region); continue }
     const params: Record<string, string> = {
-      Action: 'DescribeInstances', MaxResults: '20',
+      Action: 'DescribeInstances', MaxResults: '1000',
       'Filter.1.Name': FIND_FILTER[q.kind], 'Filter.1.Value.1': q.value, ...stateFilter(2),
     }
     const r = await ec2(creds, region, params, fetcher)
@@ -200,7 +201,11 @@ export async function findInstances(
       continue
     }
     if (!r.xml.includes('DescribeInstancesResponse')) { unchecked.push(region); continue }
-    records.push(...toAwsRecords(parseInstances(r.xml).instances, account, region))
+    const page = parseInstances(r.xml)
+    const found = toAwsRecords(page.instances, account, region)
+    records.push(...found)
+    // EC2 may filter after paging: a page with more to come and no match is not "not found" there
+    if (page.nextToken && !found.length) unchecked.push(region)
   }
   return { ok: true, records, unchecked }
 }
