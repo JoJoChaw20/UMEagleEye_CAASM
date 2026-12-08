@@ -28,6 +28,7 @@ export const ALLOWED_SOURCE_HOSTS: readonly string[] = [
   'access.redhat.com', 'docs.redhat.com',
   'www.openssh.com', 'httpd.apache.org', 'nginx.org',
   'docs.aws.amazon.com', 'support.apple.com', 'source.android.com', 'www.bnm.gov.my',
+  'www.pdp.gov.my', 'spdx.org', 'spdx.dev', 'opensource.org',
 ]
 
 export const GUIDANCE_MAX = 900
