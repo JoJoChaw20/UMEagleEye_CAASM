@@ -45,7 +45,7 @@ export async function frameworkMeasures(kv: KVNamespace | null, db: DB, tenantId
   return m
 }
 
-async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefined, now: Date): Promise<Measures> {
+export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefined, now: Date): Promise<Measures> {
   const inTenant = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const tenantSql = tenantId ? sql`a.tenant_id = ${tenantId}::uuid` : sql`true`
   const since = new Date(now.getTime() - ASSESSMENT_DAYS * DAY)

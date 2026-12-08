@@ -13,7 +13,7 @@ import { evaluateFramework } from '../lib/frameworks/measures'
 import { PDPA } from '../lib/frameworks/pdpa'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import type { ToolUser } from '../mcp/tools'
-import { frameworkMeasures } from '../services/frameworkMeasures'
+import { gather } from '../services/frameworkMeasures'
 import { listPublicAddresses } from '../services/publicAddresses'
 import type { Env } from '../types'
 import { intelTenant } from './intelRunner'
@@ -128,27 +128,28 @@ export function sectionsRunner(env: Env, user: ToolUser, pickedTenant: string | 
 }
 
 /**
- * The most database queries and KV calls one frameworks lookup makes (a cached tenant makes none), from
- * frameworkMeasures -> gather() and every helper it calls, one each:
+ * The most database queries one frameworks lookup makes, from gather() and every helper it calls, one each
+ * (no KV: the chat passes kv = null, so the sources line and the last monthly report read as unknown):
  *   gather: assets 1, open alerts 1, fixTimeSummary 3, baselineSummary 1 (+1 tenantTarget when it finds no rows),
  *     tenantTarget 1, sourceSummary 1 (+3 when a tool is connected), SBOM computers 1, discovery records 1,
- *     host agents 1, retired-but-active count 1, tenantPolicies 1  = 17 database queries
- *   gatherPdpa: assets 1, alerts 1, breach register 1, DPO 1      =  4 database queries
- *   KV: last ingest 1, lastMonthlyReport list up to 3 pages + one get per entry up to 200 = 204 KV calls
- *   17 + 4 + 204 = 225, plus 1 for the breach-count query, plus 1 margin.
+ *     host agents 1, retired-but-active count 1, tenantPolicies 1  = 17
+ *   gatherPdpa: assets 1, alerts 1, breach register 1, DPO 1      =  4
+ *   17 + 4 = 21, plus 1 for the breach-count query, plus 1 margin.
  */
-export const FRAMEWORKS_SUBREQUESTS = 227
+export const FRAMEWORKS_SUBREQUESTS = 23
 
 export type FrameworksResult = {
   frameworks: ReturnType<typeof evaluateFramework>[]
   breaches: { total: number; commissioner_notified: number; subjects_notified: number }
 }
 
-function defaultFrameworksLoader(env: Env) {
+/** gather() directly with no KV, not frameworkMeasures: the KV-less figures stay out of the 5-minute cache the
+ *  Frameworks page shares, so the page never shows "unknown" because of the chat. */
+export function loadFrameworksNoKv(env: Env) {
   return async (tenantId: string | undefined): Promise<FrameworksResult> => {
     const db = getDb(env.DATABASE_URL)
     const now = new Date()
-    const m = await frameworkMeasures(env.KV_CACHE, db, tenantId, now)
+    const m = await gather(null, db, tenantId, now)
     // Counts only: never a breach's title, people affected, chronology or any other column.
     const [b] = await db.select({
       total: sql<number>`count(*)::int`,
@@ -166,7 +167,7 @@ function defaultFrameworksLoader(env: Env) {
  *  the user's own company; the Platform Superadmin the picked one, or none and then each framework's counts only. */
 export function frameworksRunner(
   env: Env, user: ToolUser, pickedTenant: string | null | undefined,
-  load: (tenantId: string | undefined) => Promise<FrameworksResult> = defaultFrameworksLoader(env),
+  load: (tenantId: string | undefined) => Promise<FrameworksResult> = loadFrameworksNoKv(env),
 ) {
   return async (): Promise<unknown> => {
     const platform = user.role === 'superadmin'

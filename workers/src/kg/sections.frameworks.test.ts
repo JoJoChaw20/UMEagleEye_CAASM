@@ -53,6 +53,6 @@ test('frameworks: failure is a plain error', async () => {
   assert.deepEqual(out, { error: 'Frameworks failed; answer without it.' })
 })
 
-test('frameworks: subrequest count is a positive number', () => {
-  assert.ok(FRAMEWORKS_SUBREQUESTS > 0)
+test('frameworks: subrequest count fits the chat budget', () => {
+  assert.ok(FRAMEWORKS_SUBREQUESTS > 0 && FRAMEWORKS_SUBREQUESTS <= 30)
 })
