@@ -27,3 +27,15 @@ test('PDPA breach question finds a pdpa entry first', () => {
 test('IMDSv2 question finds an aws entry', () => {
   assert.ok(searchKnowledge('how do I enforce IMDSv2 on EC2', [], 4).some(e => e.tags.includes('aws')))
 })
+
+test('kb-004 no longer presents the revoked BOD 22-01 as current', () => {
+  const e = KNOWLEDGE.find(x => x.id === 'kb-004')!
+  assert.deepEqual(e.tags, ['kev', 'cisa', 'deadline', 'prioritisation'])
+  assert.match(e.guidance, /BOD 26-04/)
+  assert.match(e.guidance, /BOD 22-01[^.]*(revoked|replaced|superseded)/i)
+  assert.equal(/typically two weeks/i.test(e.guidance), false)
+  assert.ok(e.guidance.length <= 900, String(e.guidance.length))
+  assert.equal(e.source.url, KNOWLEDGE.find(x => x.id === 'kb-188')!.source.url)
+  assert.equal(e.reviewed, '2026-12-08')
+  assert.equal(entryProblems(e), null)
+})
