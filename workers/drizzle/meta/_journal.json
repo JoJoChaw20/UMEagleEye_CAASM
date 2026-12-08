@@ -435,6 +435,13 @@
       "when": 1796137300652,
       "tag": "0061_snmp_communities",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796200000000,
+      "tag": "0062_kg_more_sources",
+      "breakpoints": true
     }
   ]
 }

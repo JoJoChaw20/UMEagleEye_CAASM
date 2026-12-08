@@ -19,6 +19,7 @@ import {
   extractLink, extractPosture, extractRelationship, extractSbom, extractScan, extractSoftware, extractTiEvent,
   extractTopology, safeDelta, type GraphDelta, type Row,
 } from './extract'
+import { extractDrift, extractSensors, withAssetExtras } from './extractMore'
 import { backfillEmbeddings, deleteStatements, edgesStatements, embedChanged, kgQuery, nodesStatement, runBatch, type Q, type Stmt } from './store'
 import { refreshProblems } from './problems'
 import { recordJob } from './perf'
@@ -30,13 +31,18 @@ const ASSET_JOIN = `JOIN assets a ON a.asset_id = t.asset_id`
 // Each query names its columns: this list is the allowlist of what can enter the graph.
 const SOURCES: Record<string, Source> = {
   assets: {
-    prefix: 'asset', pk: 'asset_id', extract: extractAsset,
+    prefix: 'asset', pk: 'asset_id', extract: withAssetExtras(extractAsset),
     sql: `SELECT asset_id, tenant_id, hostname, ip_address, mac_address, owner, device_type, hardware_vendor, os_info,
             endpoint_inventory -> 'os' AS inv_os, criticality_score, posture_score, security_baseline_percent,
             (SELECT t.security_baseline_target FROM tenants t WHERE t.tenant_id = assets.tenant_id) AS security_baseline_target,
             is_internet_facing, internet_facing_override,
             source, in_my_assets, last_scanned,
-            serial_number, model, asset_tag, location, department, tags, lifecycle, archived_at, inventory_collected_at, network_location
+            serial_number, model, asset_tag, location, department, tags, lifecycle, archived_at, inventory_collected_at, network_location,
+            device_type_source,
+            jsonb_build_object('os', endpoint_inventory -> 'os', 'hardware', endpoint_inventory -> 'hardware') AS id_inventory,
+            (SELECT json_agg(json_build_object('kind', s.source_kind, 'ref', COALESCE(i.name, s.source_ref), 'last_seen', s.last_seen) ORDER BY s.last_seen DESC)
+             FROM asset_sources s LEFT JOIN integrations i ON i.integration_id::text = s.source_ref AND i.tenant_id = assets.tenant_id
+             WHERE s.asset_id = assets.asset_id) AS seen_by
           FROM assets WHERE asset_id = ANY($1::uuid[])`,
   },
   asset_addresses: {
@@ -109,7 +115,19 @@ const SOURCES: Record<string, Source> = {
     sql: `SELECT snapshot_id, tenant_id, overall_score, total_assets, total_critical_assets, open_critical_events, timestamp
           FROM posture_metrics WHERE snapshot_id = ANY($1::uuid[]) ORDER BY timestamp`,
   },
+  asset_drift: {
+    prefix: 'drift', pk: 'drift_id', extract: extractDrift,
+    sql: `SELECT t.drift_id, a.tenant_id, t.asset_id, a.hostname, a.ip_address, t.field, t.from_value, t.to_value, t.source, t.outcome, t.at AS detected_at
+          FROM asset_drift t ${ASSET_JOIN} WHERE t.drift_id = ANY($1::uuid[])`,
+  },
+  discovery_sensors: {
+    prefix: 'sensors', pk: 'tenant_id', extract: extractSensors,
+    sql: `SELECT tenant_id, json_agg(json_build_object('network', network, 'agent_id', agent_id, 'agent_name', g.name, 'manual', manual_agent_id IS NOT NULL)) AS sensors
+          FROM discovery_sensors JOIN agents g USING (agent_id) WHERE tenant_id = ANY($1::uuid[]) GROUP BY tenant_id`,
+  },
 }
+
+export const SOURCES_FOR_TEST = SOURCES
 
 export interface DrainResult { processed: number; remaining: number; blocked: number; quarantined: number; tenants: string[] }
 
