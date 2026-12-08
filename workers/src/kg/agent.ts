@@ -33,6 +33,7 @@ import type { AdvisoryContext } from './advisoryContext'
 import { searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
+import { FRAMEWORKS_SUBREQUESTS, SECTION_NAMES, SECTION_SUBREQUESTS, type SectionName } from './sections'
 // get_coverage: the findings counts, plus the networks check (scans, agent routing, owned addresses)
 const COVERAGE_SUBREQUESTS = 6
 import { CONTINUE_PROMPT, MAX_ANSWER_TOKENS, MAX_CONTINUATIONS, joinContinuation } from './continuation'
@@ -141,6 +142,11 @@ export interface GraphCtx {
   /** The Inventory's coverage findings for the caller's scope (services/coverageFindings.ts), set by the route.
    *  Without it, get_coverage is not offered. */
   coverage?: () => Promise<unknown>
+  /** One dashboard section (kg/sections.ts), set by the route. Without it, get_section is not offered. */
+  sections?: (section: SectionName, args: { value?: string }) => Promise<unknown>
+  /** RMiT and PDPA requirements with their figures, and breach counts (kg/sections.ts), set by the route.
+   *  Without it, get_frameworks is not offered. */
+  frameworks?: () => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
   /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
@@ -317,7 +323,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview' | 'coverage'
+  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -541,6 +547,39 @@ const TOOLS: ToolSpec[] = [
       const result = await s.ctx.coverage()
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       return { ref: s.book.add(`coverage:${s.countAccess.tenantId ?? 'all'}`, 'Inventory coverage (dashboard)', 'coverage'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'get_section', title: 'Reading a dashboard section',
+    description: 'One section of the dashboard, live. section "alert_rules": fix-time targets (SLA) per severity, for "how fast must we fix". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
+    parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
+      section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
+      value: stringProp('An IP, domain or hash to look up. Only for threat_feed.'),
+    } },
+    args: z.object({ section: z.enum(SECTION_NAMES), value: z.string().trim().min(1).max(300).optional() }).strict(),
+    cost: SECTION_SUBREQUESTS,
+    live: true,
+    needs: 'sections',
+    run: async (args: { section: SectionName; value?: string }, s) => {
+      if (!s.ctx.sections) return { error: 'Sections are not available here.' }
+      const result = await s.ctx.sections(args.section, { value: args.value })
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      return { ref: s.book.add(`section:${args.section}:${s.countAccess.tenantId ?? 'all'}`, `Dashboard section: ${args.section.replace(/_/g, ' ')}`, 'section'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'get_frameworks', title: 'Checking compliance frameworks',
+    description: 'RMiT and PDPA requirements with the UMEagleEye figure and status for each, and the breach register counts. Call it for compliance, RMiT, PDPA or breach questions.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    args: z.object({}).strict(),
+    cost: FRAMEWORKS_SUBREQUESTS,
+    live: true,
+    needs: 'frameworks',
+    run: async (_args: Record<string, never>, s) => {
+      if (!s.ctx.frameworks) return { error: 'Frameworks are not available here.' }
+      const result = await s.ctx.frameworks()
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), ...(result as Record<string, unknown>) }
     },
   },
   {
