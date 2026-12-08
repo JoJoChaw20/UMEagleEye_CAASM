@@ -34,6 +34,23 @@ export function slaTargets(policy: Record<string, unknown>): { targets_hours: Re
   return { targets_hours: { ...SLA_DEFAULTS, ...own }, custom: Object.keys(own) as SlaKey[] }
 }
 
+/** The figures report_history sends per week (lib/weekly.ts WeekMetrics): score, devices and alerts. The whole
+ *  metrics blob of 12 weeks is about 7,400 characters and the chat passes at most 6,000 of a tool result. */
+const REPORT_WEEK_FIGURES = ['posture_score', 'assets_total', 'open_end', 'overdue_end', 'new', 'resolved', 'on_time_pct', 'kev_open_end'] as const
+
+/** report_history's result: per week its start, the trend figures (null when the week predates one) and backfilled. */
+export function reportHistoryView(rows: { weekStart: string; metrics: unknown; backfilled: boolean }[]) {
+  return {
+    weeks: rows.map(r => {
+      const m = (r.metrics ?? {}) as Record<string, unknown>
+      const week: Record<string, unknown> = { week_start: r.weekStart }
+      for (const k of REPORT_WEEK_FIGURES) week[k] = typeof m[k] === 'number' ? m[k] : null
+      week.backfilled = r.backfilled
+      return week
+    }),
+  }
+}
+
 type IntegrationRow = typeof integrations.$inferSelect
 /** The safe view of an integration: no secret, no hint of it, no connection settings. */
 export function integrationSummary(row: IntegrationRow) {
@@ -60,7 +77,7 @@ function defaultLoaders(env: Env): SectionLoaders {
     async report_history(tenantId) {
       const rows = await db().select({ weekStart: weeklySnapshots.weekStart, metrics: weeklySnapshots.metrics, backfilled: weeklySnapshots.backfilled })
         .from(weeklySnapshots).where(eq(weeklySnapshots.tenantId, tenantId!)).orderBy(desc(weeklySnapshots.weekStart)).limit(12)
-      return { weeks: rows.map(r => ({ week_start: r.weekStart, metrics: r.metrics, backfilled: r.backfilled })) }
+      return reportHistoryView(rows)
     },
     async integrations(tenantId) {
       // Every column but the secret.

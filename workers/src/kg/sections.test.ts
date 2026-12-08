@@ -90,3 +90,38 @@ test('alert_rules overlays the tenant policy', () => {
   assert.deepEqual(r.custom, ['critical'])
   assert.equal('bogus' in r.targets_hours, false)
 })
+
+// ── F2: report_history reaches the model whole ─────────────────────
+import * as sectionsModule from './sections'
+import { resultText } from './agent'
+import type { WeekMetrics } from '../lib/weekly'
+
+const realisticWeek = (i: number): { weekStart: string; metrics: WeekMetrics; backfilled: boolean } => ({
+  weekStart: `2026-${String(9 + Math.floor(i / 4)).padStart(2, '0')}-${String(1 + (i % 4) * 7).padStart(2, '0')}`,
+  backfilled: i > 8,
+  metrics: {
+    assets_total: 1240 + i, assets_added: 12, assets_removed: 3, open_end: 431 - i,
+    open_by_tier: { '1': 2, '2': 14, '3': 160, '4': 255 },
+    open_by_severity: { critical: 21, high: 118, medium: 202, low: 90 },
+    open_by_type: { vulnerability: 300, exposure: 41, misconfiguration: 52, end_of_life: 17, threat_sighting: 3, new_device: 18 },
+    overdue_end: 37, new: 58, resolved: 64, closed_other: 5, median_resolve_hours: 91.5, on_time: 51, on_time_pct: 80,
+    kev_open_end: 6, sightings_new: 2, mycert_new: 9, mycert_touching: 4, posture_score: 71.4, baseline_pct: 88.2, baseline_at_target: 312,
+  },
+})
+
+test('report_history: 12 realistic weeks reach the model untruncated, with the trend figures only', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => realisticWeek(i))
+  // Before the fix the loader sent each week's whole metrics blob.
+  const view = (sectionsModule as Record<string, unknown>).reportHistoryView as ((r: typeof rows) => unknown) | undefined
+  const out = view ? view(rows) : { weeks: rows.map(r => ({ week_start: r.weekStart, metrics: r.metrics, backfilled: r.backfilled })) }
+  const text = resultText({ ref: 'S1', ...(out as object) })
+  assert.equal(text.includes('"truncated":true'), false, `${text.length} chars`)
+  const weeks = (out as { weeks: Record<string, unknown>[] }).weeks
+  assert.equal(weeks.length, 12)
+  assert.deepEqual(Object.keys(weeks[0]!).sort(), ['assets_total', 'backfilled', 'kev_open_end', 'new', 'on_time_pct', 'open_end', 'overdue_end', 'posture_score', 'resolved', 'week_start'])
+  assert.deepEqual(weeks[0], { week_start: '2026-09-01', posture_score: 71.4, assets_total: 1240, open_end: 431, overdue_end: 37, new: 58, resolved: 64, on_time_pct: 80, kev_open_end: 6, backfilled: false })
+  // A week recorded before a figure existed: missing becomes null, never undefined.
+  const old = view!([{ weekStart: '2025-01-06', metrics: { assets_total: 3 } as unknown as WeekMetrics, backfilled: true }]) as { weeks: Record<string, unknown>[] }
+  assert.equal(old.weeks[0]!.posture_score, null)
+  assert.equal(old.weeks[0]!.assets_total, 3)
+})
