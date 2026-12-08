@@ -775,7 +775,12 @@ function metered(ctx: GraphCtx, budget: Budget, deadline: number): { ctx: GraphC
  * drain claims, the global sync is signalled (debounced in KV) so it does not wait for a write or
  * the 6-hourly cron.
  */
-async function syncCompany(ctx: GraphCtx, tenantId: string, tools: ToolStep[], emit: Emit): Promise<boolean> {
+/** Whether the question names a compliance framework. get_frameworks reads its figures live, so such a question skips the problems refresh. */
+export function namesFramework(question: string): boolean {
+  return /\b(rmit|pdpa|pdp|frameworks?|compliance|compliant|bnm|personal data protection|pematuhan|perlindungan data)\b/i.test(question)
+}
+
+async function syncCompany(ctx: GraphCtx, tenantId: string, tools: ToolStep[], emit: Emit, question = ''): Promise<boolean> {
   const step: ToolStep = { name: 'sync_graph', title: 'Checking for new data', status: 'done', ok: true }
   await emit({ tool: { name: step.name, title: step.title, status: 'running' } })
   let catchingUp = false, touched = false
@@ -790,7 +795,7 @@ async function syncCompany(ctx: GraphCtx, tenantId: string, tools: ToolStep[], e
     step.ok = false
   }
   try {
-    await refreshIfStale(ctx.query, ctx.env, tenantId, touched)
+    if (!namesFramework(question)) await refreshIfStale(ctx.query, ctx.env, tenantId, touched)
   } catch (err) {
     console.error('[kg-agent] pre-answer refresh failed:', err instanceof Error ? err.message : err)
     catchingUp = true
@@ -1232,7 +1237,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     const access = accessFor(ctx.user, ctx.pickedTenant)
     if (access.none) return await release(NO_COMPANY)
 
-    if (access.tenantId) result.catchingUp = await syncCompany(ctx, access.tenantId, result.tools, emit)
+    if (access.tenantId) result.catchingUp = await syncCompany(ctx, access.tenantId, result.tools, emit, question)
     const notes: string[] = []
     if (result.catchingUp) notes.push(CATCHING_UP)
     if (!access.tenantId) notes.push(SHARED_ONLY)

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Env } from '../types'
-import { runGraphAgent, type GraphCtx } from './agent'
+import { namesFramework, runGraphAgent, type GraphCtx } from './agent'
 import type { ChatMessage, ModelReply } from './guard'
 
 const T = '11111111-1111-4111-8111-111111111111'
@@ -11,9 +11,6 @@ const call = (name: string, args = '{}'): ModelReply => ({ text: '', toolCalls: 
 const SECTION = { targets: [{ severity: 'critical', hours: 24 }] }
 const FRAMEWORKS = { rmit: [{ requirement: '10.49', status: 'met', figure: '95%' }], pdpa: [], breaches: { open: 1, closed: 2 } }
 
-// A fresh status row keeps the pre-answer refresh cheap, so the 23 subrequests of get_frameworks still fit the 45 budget.
-const freshQuery = (async (sql: string) => (sql.includes('SELECT updated_at FROM kg_nodes') ? [{ updated_at: new Date().toISOString() }] : [])) as any
-
 function ctxWith(extra: Partial<GraphCtx>, replies: ModelReply[]) {
   const offered: string[][] = []
   const ai = async (messages: ChatMessage[], tools?: unknown[]) => {
@@ -21,7 +18,7 @@ function ctxWith(extra: Partial<GraphCtx>, replies: ModelReply[]) {
     if (tools) offered.push((tools as { function: { name: string } }[]).map(t => t.function.name))
     return replies.shift() ?? text("I don't know.")
   }
-  const ctx = { query: freshQuery, env: {} as Env, ai, user, pickedTenant: null, ...extra } as unknown as GraphCtx
+  const ctx = { query: (async () => []) as any, env: {} as Env, ai, user, pickedTenant: null, ...extra } as unknown as GraphCtx
   return { ctx, offered }
 }
 
@@ -58,9 +55,23 @@ test('get_frameworks: offered only when wired', async () => {
   assert.ok(wired.offered[0]!.includes('get_frameworks'))
 })
 
-test('get_frameworks: cited as frameworks', async () => {
-  const { ctx } = ctxWith({ frameworks: async () => FRAMEWORKS }, [call('get_frameworks'), text('RMiT 10.49 is met at 95% [S1].')])
-  const r = await runGraphAgent(ctx, 'Are we meeting RMiT?', [], async () => {})
+test('get_frameworks fits for a framework question without a fresh status: cited as frameworks', async () => {
+  let ran = 0
+  const { ctx } = ctxWith({ frameworks: async () => { ran++; return FRAMEWORKS } }, [call('get_frameworks'), text('RMiT 10.49 is met at 95% [S1].')])
+  const r = await runGraphAgent(ctx, 'How do we stand on RMiT?', [], async () => {})
+  assert.equal(ran, 1)
   assert.match(r.content, /RMiT 10.49 is met/)
   assert.equal(r.sources[0]?.type, 'frameworks')
+})
+
+test('namesFramework: framework words only', () => {
+  for (const q of ['How are we doing on PDPA?', 'RMiT status', 'are we compliant', 'tahap pematuhan']) assert.equal(namesFramework(q), true, q)
+  for (const q of ['which assets have no owner', 'drift on web-01']) assert.equal(namesFramework(q), false, q)
+})
+
+test('a non-framework question still refreshes problems', async () => {
+  const sqls: string[] = []
+  const { ctx } = ctxWith({ query: (async (sql: string) => { sqls.push(sql); return [] }) as any }, [text("I don't know.")])
+  await runGraphAgent(ctx, 'Which assets have no owner?', [], async () => {})
+  assert.ok(sqls.some(q => q.includes('FROM agents WHERE tenant_id')))
 })
