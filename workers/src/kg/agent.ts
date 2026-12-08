@@ -34,6 +34,7 @@ import { searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
 import { FRAMEWORKS_SUBREQUESTS, SECTION_NAMES, SECTION_SUBREQUESTS, type SectionName } from './sections'
+import { LIVE_INTEGRATION_SUBREQUESTS, type LookupArgs } from './integrationLookup'
 // get_coverage: the findings counts, plus the networks check (scans, agent routing, owned addresses)
 const COVERAGE_SUBREQUESTS = 6
 import { CONTINUE_PROMPT, MAX_ANSWER_TOKENS, MAX_CONTINUATIONS, joinContinuation } from './continuation'
@@ -147,6 +148,9 @@ export interface GraphCtx {
   /** RMiT and PDPA requirements with their figures, and breach counts (kg/sections.ts), set by the route.
    *  Without it, get_frameworks is not offered. */
   frameworks?: () => Promise<unknown>
+  /** ONE resource read live from the tenant's own Azure, AWS or Snipe-IT (kg/integrationLookup.ts), set by the
+   *  route. Tenant Superadmin only, checked in the runner. Without it, lookup_integration is not offered. */
+  integration?: (args: LookupArgs) => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
   /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
@@ -323,7 +327,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks'
+  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -335,6 +339,7 @@ const KeyArgs = z.object({ key: z.string().min(1).max(200) }).strict()
 const KnowledgeArgs = z.object({ query: z.string().min(1).max(300), tags: z.array(z.string().max(30)).max(5).optional() }).strict()
 const CveArgs = z.object({ cve_id: z.string().trim().max(20).regex(/^CVE-\d{4}-\d{4,}$/i) }).strict()
 const AttackArgs = z.object({ query: z.string().trim().min(2).max(60) }).strict()
+const IntegrationArgs = z.object({ query: z.string().trim().min(1).max(64), integration: z.enum(['azure', 'aws', 'snipeit']).optional() }).strict()
 const CweArgs = z.object({ cwe_id: z.string().trim().max(9).regex(/^(CWE-)?\d{1,5}$/i) }).strict()
 
 /** What lookup_cve can spend outside the metered context: NVD+OSV (KV read, 2 fetches, KV write), EPSS (KV read, fetch, KV write), 2 database reads. */
@@ -580,6 +585,27 @@ const TOOLS: ToolSpec[] = [
       const result = await s.ctx.frameworks()
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'lookup_integration', title: 'Reading live from the integration',
+    description: 'The live state of ONE VM, EC2 instance or Snipe-IT asset right now, read from the organisation\'s own Azure, AWS or Snipe-IT: power state, size, region, IPs, status. Pass one name, IP address or instance id. For inventory questions (counts, lists, what is synced) use the graph tools instead.',
+    parameters: { type: 'object', additionalProperties: false, required: ['query'], properties: {
+      query: stringProp('One name, IP address or instance id, such as web-01, 10.0.0.5 or i-0abc123def456.'),
+      integration: { type: 'string', enum: ['azure', 'aws', 'snipeit'], description: 'Which integration to read. Leave out to use the one that has synced it.' },
+    } },
+    args: IntegrationArgs,
+    cost: LIVE_INTEGRATION_SUBREQUESTS,
+    live: true,
+    needs: 'integration',
+    run: async (args: z.infer<typeof IntegrationArgs>, s) => {
+      if (!s.ctx.integration) return { error: 'Live integration lookups are not available here.' }
+      const result = await s.ctx.integration(args)
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      const r = result as { integration?: { name?: string; kind?: string }; records?: { external_id?: string }[] }
+      const kind = String(r.integration?.kind ?? args.integration ?? 'integration')
+      const id = r.records?.[0]?.external_id || args.query
+      return { ref: s.book.add(`integration:${kind}:${id}`, `Live from ${r.integration?.name ?? kind}: ${args.query}`, 'integration'), ...(result as Record<string, unknown>) }
     },
   },
   {

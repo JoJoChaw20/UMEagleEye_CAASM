@@ -1,0 +1,121 @@
+/**
+ * integrationLookup.ts - the chat's lookup_integration: ONE resource read live from the organisation's own
+ * Azure, AWS or Snipe-IT ("is web-01 running right now?"). Only the Tenant Superadmin may use it (the Platform
+ * Superadmin too is refused), the tenant comes from the signed-in user, and only the query that passed
+ * liveQueryOf's allowlist goes out, only to that tenant's own enabled integrations. The result carries the
+ * integration's name and kind and the records found: never its secret, its settings or a token.
+ */
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
+import { getDb } from '../db/client'
+import { integrations, sourceRecords } from '../db/schema'
+import { connectorOf } from '../lib/integrations/registry'
+import { liveQueryOf, type LiveQuery } from '../lib/integrations/liveQuery'
+import type { FetchResult, SourceRecord } from '../lib/integrations/types'
+import type { ToolUser } from '../mcp/tools'
+import { findRecords, type IntegrationRow } from '../services/integrationSync'
+import type { Env } from '../types'
+
+/** The most subrequests one lookup makes: STS + 4 AWS regions + the integration rows + the synced hint + 1 margin. */
+export const LIVE_INTEGRATION_SUBREQUESTS = 8
+
+export type LiveIntegrationKind = 'azure' | 'aws' | 'snipeit'
+export type LookupArgs = { query: string; integration?: LiveIntegrationKind }
+
+export interface LookupDeps {
+  /** The tenant's enabled integrations. */
+  integrations(tenantId: string): Promise<IntegrationRow[]>
+  /** The synced record that matches the query, if any: which integration has it, and its region. */
+  hint(tenantId: string, q: LiveQuery): Promise<{ integrationId: string; region: string | null } | null>
+  find(row: IntegrationRow, q: LiveQuery, regionHint: string | null): Promise<FetchResult & { unchecked?: string[] }>
+  now(): number
+}
+
+const MAX_RECORDS = 5
+const LIMIT = 10
+const WINDOW_MS = 60_000
+/** Live lookups per tenant in the last minute (per Worker isolate). */
+const recent = new Map<string, number[]>()
+
+const NOT_ALLOWED = "Only the organisation's Tenant Superadmin can look up integrations live."
+const BAD_QUERY = 'Give one name, IP address or instance id (letters, digits, . _ : -).'
+const NONE = 'No live integration is set up.'
+const TOO_MANY = 'Too many live lookups this minute; use the synced data.'
+const SYNCED_HINT = 'Answer from the synced inventory and say when it was synced.'
+
+/** Whether one more lookup fits this tenant's minute; counts it when it does. */
+function allow(tenantId: string, now: number): boolean {
+  const kept = (recent.get(tenantId) ?? []).filter(t => now - t < WINDOW_MS)
+  if (kept.length >= LIMIT) { recent.set(tenantId, kept); return false }
+  kept.push(now)
+  recent.set(tenantId, kept)
+  return true
+}
+
+/** An integration that is read live: enabled, a known connector, not an uploaded spreadsheet. */
+const isLive = (r: IntegrationRow) => r.enabled && Boolean(connectorOf(r.kind)) && !connectorOf(r.kind)!.uploaded
+
+function defaultDeps(env: Env): LookupDeps {
+  const db = () => getDb(env.DATABASE_URL)
+  return {
+    async integrations(tenantId) {
+      // Only the columns findRecords needs; the secret and settings stay inside findRecords.
+      const rows = await db().select({
+        integrationId: integrations.integrationId, tenantId: integrations.tenantId, kind: integrations.kind, name: integrations.name,
+        settings: integrations.settings, secret: integrations.secret, enabled: integrations.enabled,
+      }).from(integrations).where(and(eq(integrations.tenantId, tenantId), eq(integrations.enabled, true))).orderBy(asc(integrations.createdAt)).limit(50)
+      return rows as IntegrationRow[]
+    },
+    async hint(tenantId, q) {
+      const [r] = await db().select({
+        integrationId: sourceRecords.integrationId,
+        region: sql<string | null>`${sourceRecords.data}->'cloud'->>'region'`,
+      }).from(sourceRecords)
+        .innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
+        .where(and(
+          eq(sourceRecords.tenantId, tenantId), eq(integrations.tenantId, tenantId), eq(integrations.enabled, true), isNull(sourceRecords.removedAt),
+          sql`(lower(${sourceRecords.data}->>'name') = lower(${q.value}::text)
+            OR (${sourceRecords.data}->'ips') @> ${JSON.stringify([q.value])}::jsonb
+            OR ${sourceRecords.externalId} = ${q.value}::text)`,
+        )).orderBy(desc(sourceRecords.changedAt)).limit(1)
+      return r ? { integrationId: r.integrationId, region: r.region ?? null } : null
+    },
+    find: (row, q, regionHint) => findRecords(env, row, q, regionHint),
+    now: () => Date.now(),
+  }
+}
+
+/** The chat's lookup_integration runner. The tenant is the signed-in user's own; pickedTenant is never used
+ *  (the Platform Superadmin, the only one who picks, is refused). */
+export function integrationRunner(env: Env, user: ToolUser, pickedTenant: string | null | undefined, deps?: LookupDeps) {
+  void pickedTenant
+  return async (args: LookupArgs): Promise<unknown> => {
+    if (user.role !== 'tenant_superadmin') return { error: NOT_ALLOWED }
+    const tenantId = user.tenantId
+    if (!tenantId) return { error: 'No organisation.' }
+    const q = liveQueryOf(String(args?.query ?? ''))
+    if (!q) return { error: BAD_QUERY }
+    const d = deps ?? defaultDeps(env)
+    const now = d.now()
+    if (!allow(tenantId, now)) return { error: TOO_MANY }
+    try {
+      const live = (await d.integrations(tenantId)).filter(r => r.tenantId === tenantId && isLive(r))
+      const hint = await d.hint(tenantId, q)
+      let row: IntegrationRow | undefined
+      if (args.integration) row = live.find(r => r.kind === args.integration)
+      else row = (hint && live.find(r => r.integrationId === hint.integrationId)) || live[0]
+      if (!row) return { error: NONE }
+      const region = hint && hint.integrationId === row.integrationId ? hint.region : null
+      const found = await d.find(row, q, region)
+      if (!found.ok) return { error: String(found.error ?? 'The lookup failed').slice(0, 300), synced_hint: SYNCED_HINT }
+      const records: SourceRecord[] = found.records.slice(0, MAX_RECORDS)
+      const unchecked = found.unchecked ?? []
+      const out: Record<string, unknown> = { source: 'live', integration: { name: row.name, kind: row.kind }, fetched_at: new Date(now).toISOString(), records }
+      if (unchecked.length) out.unchecked_regions = unchecked
+      if (!records.length && unchecked.length) out.note = `Not found in the regions read; these were not checked or could not be read: ${unchecked.join(', ')}`
+      return out
+    } catch (err) {
+      console.error('[kg-integration] lookup failed:', err instanceof Error ? err.name : 'error')
+      return { error: 'The live lookup failed.', synced_hint: SYNCED_HINT }
+    }
+  }
+}
