@@ -207,3 +207,51 @@ test('not found: the note names the live integrations that were not read, names 
   assert.equal('note' in f, false)
   assert.equal('unread_integrations' in f, false)
 })
+
+// ── F4: an AWS name lookup goes by the synced instance id ──────────
+import { findInstances } from '../lib/integrations/awsClient'
+import { describeInstancesEmpty, describeInstancesPage1 } from '../lib/integrations/fixtures/aws'
+
+test('aws: a synced hint with an instance id is looked up by instance-id, whatever the case of the name', async () => {
+  const t = tenant()
+  const urls: URL[] = []
+  // EC2 as it behaves: tag:Name is exact and case-sensitive, so "WEB-01" never matches the tag "web-01".
+  const fetcher = (async (input: any) => {
+    const u = new URL(String(input))
+    urls.push(u)
+    const p = u.searchParams
+    const hit = p.get('Filter.1.Name') === 'instance-id' && p.get('Filter.1.Value.1') === 'i-0aaaaaaaaaaaaaaa1'
+    return new Response(hit ? describeInstancesPage1 : describeInstancesEmpty, { status: 200 })
+  }) as typeof fetch
+  const creds = { accessKeyId: 'ASIAX', secretAccessKey: 'secret', sessionToken: 'tok' }
+  const calls: { q: LiveQuery; region: string | null }[] = []
+  const deps: LookupDeps = {
+    integrations: async () => [row(t, 'w', 'aws')],
+    hint: async () => ({ integrationId: 'w', region: 'ap-southeast-5', externalId: 'i-0aaaaaaaaaaaaaaa1' }),
+    find: async (_r, q, region) => { calls.push({ q, region }); return findInstances(creds, '123456789012', [region!], q, fetcher) },
+    now: () => Date.parse('2026-12-08T00:00:00Z'),
+  }
+  const r = await integrationRunner({} as Env, admin(t), null, deps)({ query: 'WEB-01', integration: 'aws' }) as Record<string, unknown>
+  assert.deepEqual(calls, [{ q: { kind: 'id', value: 'i-0aaaaaaaaaaaaaaa1' }, region: 'ap-southeast-5' }])
+  assert.equal(urls.length, 1)
+  assert.equal(urls[0]!.searchParams.get('Filter.1.Name'), 'instance-id')
+  assert.equal(urls[0]!.searchParams.get('Filter.1.Value.1'), 'i-0aaaaaaaaaaaaaaa1')
+  assert.ok((r.records as { external_id: string }[]).some(x => x.external_id === 'i-0aaaaaaaaaaaaaaa1'))
+})
+
+test('aws: the instance id is used only when it passes the allowlist, is an EC2 id, and is the chosen integration\'s', async () => {
+  const t = tenant()
+  const cases: [IntegrationRow[], { integrationId: string; region: string | null; externalId: string }, LiveQuery][] = [
+    [[row(t, 'w', 'aws')], { integrationId: 'w', region: null, externalId: "i-0abc' or 1=1" }, { kind: 'name', value: 'web-01' }],
+    [[row(t, 'w', 'aws')], { integrationId: 'w', region: null, externalId: 'web-01-record' }, { kind: 'name', value: 'web-01' }],
+    [[row(t, 'a', 'azure')], { integrationId: 'a', region: null, externalId: 'i-0aaaaaaaaaaaaaaa1' }, { kind: 'name', value: 'web-01' }],
+    [[row(t, 'w1', 'aws'), row(t, 'w2', 'aws')], { integrationId: 'w2', region: null, externalId: 'i-0aaaaaaaaaaaaaaa1' }, { kind: 'name', value: 'web-01' }],
+  ]
+  for (const [rows, hint, want] of cases) {
+    const { deps, calls } = fakes(rows, { hint })
+    // The last case reads w2 (the hinted aws); force w1 by making w2 not live.
+    if (rows.length === 2) rows[1]!.enabled = false
+    await integrationRunner({} as Env, admin(t), null, deps)({ query: 'web-01' })
+    assert.deepEqual(calls[0]!.q, want, JSON.stringify(hint))
+  }
+})

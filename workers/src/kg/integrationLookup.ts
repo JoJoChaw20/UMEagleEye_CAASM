@@ -24,8 +24,9 @@ export type LookupArgs = { query: string; integration?: LiveIntegrationKind }
 export interface LookupDeps {
   /** The tenant's enabled integrations. */
   integrations(tenantId: string): Promise<IntegrationRow[]>
-  /** The synced record that matches the query, if any: which integration has it, and its region. */
-  hint(tenantId: string, q: LiveQuery): Promise<{ integrationId: string; region: string | null } | null>
+  /** The synced record that matches the query (its name case-insensitively), if any: which integration has it,
+   *  its region and its external id (for AWS the instance id). */
+  hint(tenantId: string, q: LiveQuery): Promise<{ integrationId: string; region: string | null; externalId?: string | null } | null>
   find(row: IntegrationRow, q: LiveQuery, regionHint: string | null): Promise<FetchResult & { unchecked?: string[] }>
   now(): number
 }
@@ -51,6 +52,15 @@ function allow(tenantId: string, now: number): boolean {
   return true
 }
 
+/** For AWS: the synced instance id of the hinted record, when the hint is for this integration and the id passes
+ *  liveQueryOf's allowlist as an EC2 instance id. EC2's tag:Name filter is exact and case-sensitive, and a synced
+ *  name may come from the private DNS name, so a name lookup by the instance id is what finds it. */
+function awsInstanceQuery(row: IntegrationRow, hint: { integrationId: string; externalId?: string | null } | null): LiveQuery | null {
+  if (row.kind !== 'aws' || !hint || hint.integrationId !== row.integrationId || !hint.externalId) return null
+  const q = liveQueryOf(hint.externalId)
+  return q && q.kind === 'id' && q.value === hint.externalId && q.value.startsWith('i-') ? q : null
+}
+
 /** An integration that is read live: enabled, a known connector, not an uploaded spreadsheet. */
 const isLive = (r: IntegrationRow) => r.enabled && Boolean(connectorOf(r.kind)) && !connectorOf(r.kind)!.uploaded
 
@@ -69,6 +79,7 @@ function defaultDeps(env: Env): LookupDeps {
       const [r] = await db().select({
         integrationId: sourceRecords.integrationId,
         region: sql<string | null>`${sourceRecords.data}->'cloud'->>'region'`,
+        externalId: sourceRecords.externalId,
       }).from(sourceRecords)
         .innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
         .where(and(
@@ -77,7 +88,7 @@ function defaultDeps(env: Env): LookupDeps {
             OR (${sourceRecords.data}->'ips') @> ${JSON.stringify([q.value])}::jsonb
             OR ${sourceRecords.externalId} = ${q.value}::text)`,
         )).orderBy(desc(sourceRecords.changedAt)).limit(1)
-      return r ? { integrationId: r.integrationId, region: r.region ?? null } : null
+      return r ? { integrationId: r.integrationId, region: r.region ?? null, externalId: r.externalId } : null
     },
     find: (row, q, regionHint) => findRecords(env, row, q, regionHint),
     now: () => Date.now(),
@@ -106,7 +117,7 @@ export function integrationRunner(env: Env, user: ToolUser, pickedTenant: string
       else row = (hint && live.find(r => r.integrationId === hint.integrationId)) || live[0]
       if (!row) return { error: NONE }
       const region = hint && hint.integrationId === row.integrationId ? hint.region : null
-      const found = await d.find(row, q, region)
+      const found = await d.find(row, awsInstanceQuery(row, hint) ?? q, region)
       if (!found.ok) return { error: String(found.error ?? 'The lookup failed').slice(0, 300), synced_hint: SYNCED_HINT }
       const records: SourceRecord[] = found.records.slice(0, MAX_RECORDS)
       const unchecked = found.unchecked ?? []
