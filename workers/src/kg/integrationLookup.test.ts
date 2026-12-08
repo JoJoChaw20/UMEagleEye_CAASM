@@ -4,7 +4,7 @@ import type { Env } from '../types'
 import type { LiveQuery } from '../lib/integrations/liveQuery'
 import { emptyRecord, type FetchResult } from '../lib/integrations/types'
 import type { IntegrationRow } from '../services/integrationSync'
-import { integrationRunner, LIVE_INTEGRATION_SUBREQUESTS, type LookupDeps } from './integrationLookup'
+import { integrationRunner, integrationRunnerFor, LIVE_INTEGRATION_SUBREQUESTS, type LookupDeps } from './integrationLookup'
 
 // Each test uses its own tenant: the per-tenant limit is module state.
 let n = 0
@@ -166,4 +166,13 @@ test('a failing dependency is a plain error', async () => {
   const r = await integrationRunner({} as Env, admin(t), null, deps)({ query: 'web-01' }) as Record<string, unknown>
   assert.equal(typeof r.error, 'string')
   assert.equal(JSON.stringify(r).includes('hunter2'), false)
+})
+
+test('the route wires the runner for the Tenant Superadmin only', () => {
+  const t = tenant()
+  assert.equal(typeof integrationRunnerFor({} as Env, admin(t), null), 'function')
+  const all = ['chatbot.use', 'kg.query', 'asset.view', 'alert.view', 'integration.view', 'integration.manage', 'settings.manage']
+  assert.equal(integrationRunnerFor({} as Env, { userId: 'u', role: 'tenant_user', tenantId: t, actions: all }, null), undefined)
+  assert.equal(integrationRunnerFor({} as Env, { userId: 'u', role: 'tenant_admin', tenantId: t, actions: all }, null), undefined)
+  assert.equal(integrationRunnerFor({} as Env, { userId: 'u', role: 'superadmin', tenantId: null, actions: all }, t), undefined)
 })

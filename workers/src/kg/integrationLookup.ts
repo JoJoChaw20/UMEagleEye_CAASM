@@ -119,3 +119,9 @@ export function integrationRunner(env: Env, user: ToolUser, pickedTenant: string
     }
   }
 }
+
+/** What the route wires: the runner for the Tenant Superadmin, nothing for anyone else, so the tool is not
+ *  offered to them and costs them no budget. The runner checks the role again. */
+export function integrationRunnerFor(env: Env, user: ToolUser, pickedTenant: string | null | undefined) {
+  return user.role === 'tenant_superadmin' ? integrationRunner(env, user, pickedTenant) : undefined
+}
