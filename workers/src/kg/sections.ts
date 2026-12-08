@@ -1,0 +1,124 @@
+/**
+ * sections.ts - the chat's get_section lookups: alert rules (SLA targets), report history, integrations,
+ * the threat feed and the public addresses, read live. The tenant comes from the signed-in user, never from
+ * the model; each section needs the permission its page needs. Each default loader makes at most
+ * SECTION_SUBREQUESTS queries and never reads the integrations' secret.
+ */
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
+import { getDb } from '../db/client'
+import { ctiIndicators, integrations, tenants, weeklySnapshots } from '../db/schema'
+import { decide } from '../lib/actions'
+import { SLA_DEFAULTS, cleanSlaPolicy, type SlaKey } from '../lib/alertRank'
+import type { ToolUser } from '../mcp/tools'
+import { listPublicAddresses } from '../services/publicAddresses'
+import type { Env } from '../types'
+import { intelTenant } from './intelRunner'
+
+export const SECTION_NAMES = ['alert_rules', 'report_history', 'integrations', 'threat_feed', 'public_addresses'] as const
+export type SectionName = typeof SECTION_NAMES[number]
+/** The most database queries one section makes (the Worker's subrequest budget is shared with the chat). */
+export const SECTION_SUBREQUESTS = 3
+
+export type SectionLoader = (tenantId: string | undefined, value?: string) => Promise<unknown>
+export type SectionLoaders = Record<SectionName, SectionLoader>
+
+const PERMISSION = { alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view' } as const
+
+/** The fix-time targets in force: the defaults with the tenant's own values over them (unknown keys ignored). */
+export function slaTargets(policy: Record<string, unknown>): { targets_hours: Record<SlaKey, number>; custom: SlaKey[] } {
+  const own = cleanSlaPolicy(policy)
+  return { targets_hours: { ...SLA_DEFAULTS, ...own }, custom: Object.keys(own) as SlaKey[] }
+}
+
+type IntegrationRow = typeof integrations.$inferSelect
+/** The safe view of an integration: no secret, no hint of it, no connection settings. */
+export function integrationSummary(row: IntegrationRow) {
+  return {
+    name: row.name,
+    kind: row.kind,
+    enabled: row.enabled,
+    last_sync_at: row.lastSyncAt ? row.lastSyncAt.toISOString() : null,
+    last_sync_ok: row.lastSyncOk,
+    last_error: row.lastError,
+    last_counts: row.lastCounts,
+  }
+}
+
+const count = (rows: { k: string | null; n: number }[]) => Object.fromEntries(rows.map(r => [r.k ?? 'unknown', Number(r.n)]))
+
+function defaultLoaders(env: Env): SectionLoaders {
+  const db = () => getDb(env.DATABASE_URL)
+  return {
+    async alert_rules(tenantId) {
+      const [t] = await db().select({ p: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId!)).limit(1)
+      return slaTargets((t?.p ?? {}) as Record<string, unknown>)
+    },
+    async report_history(tenantId) {
+      const rows = await db().select({ weekStart: weeklySnapshots.weekStart, metrics: weeklySnapshots.metrics, backfilled: weeklySnapshots.backfilled })
+        .from(weeklySnapshots).where(eq(weeklySnapshots.tenantId, tenantId!)).orderBy(desc(weeklySnapshots.weekStart)).limit(12)
+      return { weeks: rows.map(r => ({ week_start: r.weekStart, metrics: r.metrics, backfilled: r.backfilled })) }
+    },
+    async integrations(tenantId) {
+      // Every column but the secret.
+      const rows = await db().select({
+        integrationId: integrations.integrationId, tenantId: integrations.tenantId, kind: integrations.kind, name: integrations.name,
+        enabled: integrations.enabled, lastSyncAt: integrations.lastSyncAt, lastSyncOk: integrations.lastSyncOk,
+        lastError: integrations.lastError, lastCounts: integrations.lastCounts,
+      }).from(integrations).where(eq(integrations.tenantId, tenantId!)).orderBy(integrations.name).limit(50)
+      return { integrations: rows.map(r => integrationSummary(r as IntegrationRow)) }
+    },
+    async threat_feed(tenantId, value) {
+      const scope = tenantId ? or(isNull(ctiIndicators.tenantId), eq(ctiIndicators.tenantId, tenantId)) : undefined
+      const n = sql<number>`count(*)::int`
+      const byType = await db().select({ k: sql<string>`${ctiIndicators.indicatorType}::text`, n }).from(ctiIndicators).where(scope).groupBy(ctiIndicators.indicatorType)
+      const bySource = await db().select({ k: ctiIndicators.source, n }).from(ctiIndicators).where(scope).groupBy(ctiIndicators.source)
+      const out: Record<string, unknown> = { total: byType.reduce((s, r) => s + Number(r.n), 0), by_type: count(byType), by_source: count(bySource) }
+      if (value && tenantId) {
+        const [m] = await db().select({
+          indicator_type: sql<string>`${ctiIndicators.indicatorType}::text`, source: ctiIndicators.source, malware_family: ctiIndicators.malwareFamily,
+          confidence_score: ctiIndicators.confidenceScore, first_seen: ctiIndicators.firstSeen, last_seen: ctiIndicators.lastSeen,
+        }).from(ctiIndicators).where(and(scope, sql`lower(${ctiIndicators.value}) = lower(${value})`)).orderBy(desc(ctiIndicators.lastSeen)).limit(1)
+        out.match = m ?? null
+      }
+      return out
+    },
+    async public_addresses(tenantId) {
+      if (!tenantId) {
+        const res = await db().execute(sql`SELECT status::text AS k, count(*)::int AS n FROM public_addresses GROUP BY status`)
+        return { counts: { by_status: count(res.rows as unknown as { k: string; n: number }[]) } }
+      }
+      const rows = await listPublicAddresses(db(), tenantId)
+      return { items: rows.map(r => ({ ip: r.ip, source: r.source, status: r.status, blocklists: r.blocklists, last_seen: r.last_seen })) }
+    },
+  }
+}
+
+/** The chat's get_section. Scope as coverageRunner: the user's own company; the Platform Superadmin the picked one
+ *  or none, and then counts only for the feed and the addresses, nothing for the integrations. */
+export function sectionsRunner(env: Env, user: ToolUser, pickedTenant: string | null | undefined, loaders?: SectionLoaders) {
+  return async (section: SectionName, args: { value?: string }): Promise<unknown> => {
+    const platform = user.role === 'superadmin'
+    if (!platform && !user.tenantId) return { error: 'No organisation.' }
+    if (section === 'integrations') {
+      if (platform) return { error: "Only the organisation's Tenant Superadmin can see integrations." }
+      if (user.role !== 'tenant_superadmin') return { error: "Only the organisation's Tenant Superadmin can see integrations." }
+    } else if (!decide(user, PERMISSION[section]).ok) {
+      return { error: 'This user\'s role cannot see that section.' }
+    }
+    const tenantId = intelTenant(user, pickedTenant)
+    if (platform && !tenantId && (section === 'alert_rules' || section === 'report_history')) return { error: 'Pick an organisation to see this.' }
+    const value = platform ? undefined : args.value?.trim().slice(0, 300) || undefined
+    try {
+      const r = await (loaders ?? defaultLoaders(env))[section](tenantId, section === 'threat_feed' ? value : undefined)
+      if (platform && section === 'public_addresses' && r && typeof r === 'object' && 'items' in r) {
+        const by_status: Record<string, number> = {}
+        for (const i of (r as { items: { status: string }[] }).items) by_status[i.status] = (by_status[i.status] ?? 0) + 1
+        return { counts: { by_status } }
+      }
+      return r
+    } catch (err) {
+      console.error(`[kg-section] ${section} failed:`, err instanceof Error ? err.message : err)
+      return { error: 'The section failed; answer without it.' }
+    }
+  }
+}
