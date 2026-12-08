@@ -23,6 +23,11 @@ test('paid models: CHAT_PAID_MODELS lists valid paid OpenRouter ids, with a read
   assert.ok(!ids(env()).some(id => id.includes('bad id') || id.includes(':free') && id.startsWith('paid:')))
 })
 
+test('paid models: the DeepSeek V4 Pro release (0813) has a readable label', () => {
+  const pro = catalogFor(env({ CHAT_PAID_MODELS: 'deepseek/deepseek-v4-pro-0813' })).find(m => m.id === 'paid:deepseek/deepseek-v4-pro-0813')
+  assert.equal(pro?.label, 'DeepSeek V4 Pro 0813 (paid)')
+})
+
 test('paid models: not listed without CHAT_ALLOW_PAID or without the paid OpenRouter key', () => {
   assert.ok(!ids(env({ CHAT_ALLOW_PAID: undefined })).some(id => id.startsWith('paid:')))
   assert.ok(!ids(env({ OPENROUTER_API_KEY: undefined })).includes('paid:anthropic/claude-haiku-5.5'))

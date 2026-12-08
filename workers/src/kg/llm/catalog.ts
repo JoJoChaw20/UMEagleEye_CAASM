@@ -47,6 +47,7 @@ const PAID_LABELS: Record<string, string> = {
   'anthropic/claude-haiku-5.5': 'Claude Haiku 5.5',
   'openai/gpt-6-luna': 'GPT-6 Luna',
   'deepseek/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
+  'deepseek/deepseek-v4-pro-0813': 'DeepSeek V4 Pro 0813',
 }
 
 /** Paid models reached through paid OpenRouter (CHAT_PAID_MODELS: comma-separated OpenRouter ids, never ":free"). */

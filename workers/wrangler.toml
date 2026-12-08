@@ -148,8 +148,8 @@ OR_DAILY_REQUESTS_CAP = "40"
 CHAT_ALLOW_PAID = "1"
 CHAT_DEFAULT_MODEL = "paid:deepseek-chat"
 # More paid choices through the paid OpenRouter key (prices checked on openrouter.ai 4 Dec 2026, per 1M tokens in/out)
-# Claude Haiku 5.5 $0.10/$0.50, GPT-6 Luna $0.10/$0.50, DeepSeek V4.1 Flash $0.05/$0.48
-CHAT_PAID_MODELS = "anthropic/claude-haiku-5.5,openai/gpt-6-luna,deepseek/deepseek-v4.1-flash"
+# DeepSeek V4 Pro 0813 (the GA release; OPENROUTER_MODEL is the April preview) $0.12/$4.40, Claude Haiku 5.5 $0.10/$0.50, GPT-6 Luna $0.10/$0.50, DeepSeek V4.1 Flash $0.05/$0.48
+CHAT_PAID_MODELS = "deepseek/deepseek-v4-pro-0813,anthropic/claude-haiku-5.5,openai/gpt-6-luna,deepseek/deepseek-v4.1-flash"
 # Free models with only a few answers a day, or weak answers in the 4 Dec test, are not offered
 CHAT_HIDDEN_MODELS = "or:google/gemma-4-31b-it:free,or:nvidia/nemotron-3.5-super-vl:free,wa:gpt-oss-120b,wa:llama-3.3-70b,groq:llama-3.3-70b"
 
