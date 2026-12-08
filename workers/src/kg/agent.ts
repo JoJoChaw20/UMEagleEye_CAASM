@@ -491,7 +491,7 @@ const TOOLS: ToolSpec[] = [
     parameters: { type: 'object', additionalProperties: false, required: ['type'], properties: {
       type: stringProp('The node type, such as asset, event or advisory.'),
       where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality, inService (assets are counted in service only, as on the dashboard; inService false counts retired, lost, disposed or archived ones). agent: status, retired, kind. scan: status, scanType.' },
-      group_by: stringProp('A property name to group the count by.'),
+      group_by: stringProp('A property name to group the count by, one of the where properties. Alerts per device: type event, group_by assetKey.'),
     } },
     args: CountArgs,
     run: async (args: z.infer<typeof CountArgs>, s) => {
@@ -499,6 +499,8 @@ const TOOLS: ToolSpec[] = [
       if (refusal) return { error: refusal }
       const result = await countNodes(s.ctx.query, s.countAccess, { type: args.type, where: args.where, groupBy: args.group_by, list: !s.countsOnly })
       if ('error' in result) return result
+      const groupHint = args.group_by ? unknownGroupHint(args.type, args.group_by, result.groups) : null
+      if (groupHint) return { error: groupHint }
       const ref = s.book.add(`count:${args.type}`, `Exact count of ${args.type} records`, 'count')
       // Totals and groups only: the record names stay out.
       if (s.countsOnly) return { ref, total: result.total, ...(result.groups ? { groups: result.groups } : {}) }
@@ -845,6 +847,25 @@ export function recordIdsOf(problems: string[]): string[] {
   return problems.filter(p => /^[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i.test(p) && /[a-f]/i.test(p))
 }
 
+/**
+ * Plain hyphens and spaces in a released answer. A model may write look-alike hyphens and narrow spaces
+ * (GPT-OSS 20B, 8 Dec 2026: "CVE‑2099‑77701" with U+2011, "Windows 11" with U+202F); a name or CVE ID
+ * copied from the answer into search then finds nothing. En and em dashes are left as they are.
+ */
+export function plainCharacters(text: string): string {
+  return text.replace(/[‐‑‒﹣－]/g, '-').replace(/[    ]/g, ' ')
+}
+
+/**
+ * A hint when count_nodes grouped by a property no record has: every group is null. Read as data, one null
+ * group of 9 alerts became "no asset has any open alerts" (GPT-OSS 20B grouped alerts by "asset", 8 Dec 2026).
+ */
+export function unknownGroupHint(type: string, groupBy: string, groups: { value: unknown; count: number }[] | undefined): string | null {
+  if (!groups?.length || groups.some(g => g.value != null)) return null
+  const alerts = type === 'event' ? ' To count alerts per device, group by "assetKey", then call get_node on the top keys for their names.' : ''
+  return `No ${type} record has the property "${groupBy}", so this grouping says nothing.${alerts}`
+}
+
 /** Which checks an answer failed, by category only: the log never holds the values themselves. */
 export function problemKinds(problems: string[]): string {
   const kind = (p: string) =>
@@ -1087,7 +1108,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
   let state: RunState | null = null
 
   const release = async (body: string, notes: string[] = []): Promise<GraphResult> => {
-    result.content = [...notes.map(n => `> ${n}`), body].join('\n\n')
+    result.content = plainCharacters([...notes.map(n => `> ${n}`), body].join('\n\n'))
     await emit({ token: result.content })
     await emit({ sources: result.sources, ...(result.proposal ? { proposal: result.proposal } : {}), kind: result.kind, catching_up: result.catchingUp })
     return result
