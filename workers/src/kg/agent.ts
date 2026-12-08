@@ -809,6 +809,12 @@ export function namesFramework(question: string): boolean {
   return /\b(rmit|pdpa|pdp|frameworks?|compliance|compliant|bnm|personal data protection|pematuhan|perlindungan data)\b/i.test(question)
 }
 
+/** Whether the question asks how soon something must be fixed (a fix-time target, SLA or deadline). The company's
+ *  own targets (get_section alert_rules) answer it, not general guidance: KEV exposed is 7 days by default here. */
+export function asksFixTime(question: string): boolean {
+  return /\bhow (quickly|fast|soon|long)\b.*\b(fix|patch|remediat)|\bsla\b|\bdeadline|\bdue dates?\b|\bfix[- ]time|\btempoh\b/i.test(question)
+}
+
 async function syncCompany(ctx: GraphCtx, tenantId: string, tools: ToolStep[], emit: Emit, question = ''): Promise<boolean> {
   const step: ToolStep = { name: 'sync_graph', title: 'Checking for new data', status: 'done', ok: true }
   await emit({ tool: { name: step.name, title: step.title, status: 'running' } })
@@ -1220,6 +1226,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // The user's own words decide this, not the model: a question about "our servers" needs company
     // data, so it takes the grounded path, where an invented count cannot pass verification.
     if (kind === 'general' && refersToOwnOrganisation(question)) kind = 'system'
+    // So does "how quickly must I fix ...", when the company's fix-time targets can be read.
+    if (kind === 'general' && ctx.sections && asksFixTime(question)) kind = 'system'
     // "How are we doing / what should we fix first" is answered from the dashboard's numbers, not as a fix answer.
     const overviewQuestion = !ctx.advisoryContext && isOverviewQuestion(question)
     if (overviewQuestion && kind !== 'neither') kind = 'system'

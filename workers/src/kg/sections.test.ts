@@ -125,3 +125,10 @@ test('report_history: 12 realistic weeks reach the model untruncated, with the t
   assert.equal(old.weeks[0]!.posture_score, null)
   assert.equal(old.weeks[0]!.assets_total, 3)
 })
+
+test('alert_rules also gives the targets in days', () => {
+  const r = slaTargets({ high: 36 }) as ReturnType<typeof slaTargets> & { targets_days?: Record<string, number> }
+  assert.equal(r.targets_days?.critical, 15)
+  assert.equal(r.targets_days?.high, 1.5)
+  assert.equal(r.targets_hours.critical, 360)
+})

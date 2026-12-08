@@ -28,10 +28,13 @@ export type SectionLoaders = Record<SectionName, SectionLoader>
 
 const PERMISSION = { alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view' } as const
 
-/** The fix-time targets in force: the defaults with the tenant's own values over them (unknown keys ignored). */
-export function slaTargets(policy: Record<string, unknown>): { targets_hours: Record<SlaKey, number>; custom: SlaKey[] } {
+/** The fix-time targets in force: the defaults with the tenant's own values over them (unknown keys ignored), in
+ *  hours and in days (hours / 24, to one decimal) so an answer can read "7 days". */
+export function slaTargets(policy: Record<string, unknown>): { targets_hours: Record<SlaKey, number>; targets_days: Record<SlaKey, number>; custom: SlaKey[] } {
   const own = cleanSlaPolicy(policy)
-  return { targets_hours: { ...SLA_DEFAULTS, ...own }, custom: Object.keys(own) as SlaKey[] }
+  const targets_hours = { ...SLA_DEFAULTS, ...own }
+  const targets_days = Object.fromEntries(Object.entries(targets_hours).map(([k, h]) => [k, Math.round((h / 24) * 10) / 10])) as Record<SlaKey, number>
+  return { targets_hours, targets_days, custom: Object.keys(own) as SlaKey[] }
 }
 
 /** The figures report_history sends per week (lib/weekly.ts WeekMetrics): score, devices and alerts. The whole

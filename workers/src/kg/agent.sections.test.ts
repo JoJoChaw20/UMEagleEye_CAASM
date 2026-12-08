@@ -128,3 +128,31 @@ test('get_frameworks: an unknown framework is refused by the schema', async () =
   const { asked } = await frameworksToolMessage('{"framework":"gdpr"}')
   assert.deepEqual(asked, [])
 })
+
+// ── F5: a fix-time question is answered from the company's own targets ──
+import * as agentModule from './agent'
+
+const KEV_QUESTION = 'How quickly must I fix a known-exploited (KEV) vulnerability that is internet-exposed?'
+
+async function kindOf(question: string, extra: Partial<GraphCtx>): Promise<string | undefined> {
+  const ai = async (messages: ChatMessage[]) => {
+    if (String(messages[0]?.content ?? '').includes('Sort the question')) return text('general')
+    return text("I don't know.")
+  }
+  const ctx = { query: (async () => []) as any, env: {} as Env, ai, user, pickedTenant: null, ...extra } as unknown as GraphCtx
+  const r = await runGraphAgent(ctx, question, [], async () => {})
+  return r.kind
+}
+
+test('a fix-time (SLA) question the classifier calls general goes to the company data when sections are wired', async () => {
+  assert.equal(await kindOf(KEV_QUESTION, { sections: async () => SECTION }), 'system')
+  assert.equal(await kindOf(KEV_QUESTION, {}), 'general')
+  assert.equal(await kindOf('What is CVSS?', { sections: async () => SECTION }), 'general')
+})
+
+test('asksFixTime: fix-time and SLA wording only', () => {
+  const asksFixTime = (agentModule as Record<string, unknown>).asksFixTime as ((q: string) => boolean) | undefined
+  assert.equal(typeof asksFixTime, 'function')
+  for (const q of [KEV_QUESTION, 'How fast should we fix critical alerts?', 'What is our SLA for high?', 'When is the deadline for this CVE?', 'what is the due date', 'fix-time for medium', 'Berapa tempoh untuk membaiki?', 'how long do I have to fix a critical?']) assert.equal(asksFixTime!(q), true, q)
+  for (const q of ['What is CVSS?', 'How do I fix CVE-2024-3094?', 'How long is an IPv6 address?', 'explain KEV']) assert.equal(asksFixTime!(q), false, q)
+})
