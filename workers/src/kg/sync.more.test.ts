@@ -26,7 +26,11 @@ test('sync sources: drift and sensors are registered with their prefixes', () =>
   assert.match(S.asset_drift!.sql, /AS detected_at/)
   assert.equal(S.discovery_sensors!.prefix, 'sensors')
   assert.equal(S.discovery_sensors!.pk, 'tenant_id')
-  assert.match(S.discovery_sensors!.sql, /ANY\(\$1::uuid\[\]\)/)
+  const sensors = S.discovery_sensors!.sql
+  assert.match(sensors, /ds\.tenant_id = ANY\(\$1::uuid\[\]\)/)
+  assert.match(sensors, /GROUP BY ds\.tenant_id/)
+  // agents also has tenant_id: no bare reference may remain
+  assert.doesNotMatch(sensors.replace(/'[^']*'/g, ''), /(?<![.\w])tenant_id/)
 })
 
 test('migration 0062 creates the three triggers and the backfill', () => {

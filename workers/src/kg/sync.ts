@@ -122,8 +122,9 @@ const SOURCES: Record<string, Source> = {
   },
   discovery_sensors: {
     prefix: 'sensors', pk: 'tenant_id', extract: extractSensors,
-    sql: `SELECT tenant_id, json_agg(json_build_object('network', network, 'agent_id', agent_id, 'agent_name', g.name, 'manual', manual_agent_id IS NOT NULL)) AS sensors
-          FROM discovery_sensors JOIN agents g USING (agent_id) WHERE tenant_id = ANY($1::uuid[]) GROUP BY tenant_id`,
+    sql: `SELECT ds.tenant_id, json_agg(json_build_object('network', ds.network, 'agent_id', ds.agent_id, 'agent_name', g.name, 'manual', ds.manual_agent_id IS NOT NULL)) AS sensors
+          FROM discovery_sensors ds JOIN agents g ON g.agent_id = ds.agent_id AND g.tenant_id IS NOT DISTINCT FROM ds.tenant_id
+          WHERE ds.tenant_id = ANY($1::uuid[]) GROUP BY ds.tenant_id`,
   },
 }
 
