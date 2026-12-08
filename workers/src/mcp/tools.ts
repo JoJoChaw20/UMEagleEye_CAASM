@@ -26,6 +26,7 @@ import {
   ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix, advisoryIdStartsWith, advisoryInTenant,
 } from '../lib/advisoryScope'
 import { INTEL_TOOLS } from './intel'
+import { KNOWLEDGE_TOOLS } from './knowledge'
 import { advScope, assetScope } from './scope'
 
 export interface ToolUser { userId: string; role: string; tenantId?: string | null; actions: readonly string[] }
@@ -404,6 +405,7 @@ export const TOOLS: ToolDef[] = [
   getSecurityOverview, getCoverage, searchAssets, getAsset, listAlerts, explainAlert,
   listAdvisories, getAdvisory, resolveAdvisory,
   ...INTEL_TOOLS,
+  ...KNOWLEDGE_TOOLS,
 ] as unknown as ToolDef[]
 
 /** The tools a user may call, optionally without the action proposals (MCP clients). */
