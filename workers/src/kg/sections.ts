@@ -6,10 +6,14 @@
  */
 import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { ctiIndicators, integrations, tenants, weeklySnapshots } from '../db/schema'
+import { breachRegister, ctiIndicators, integrations, tenants, weeklySnapshots } from '../db/schema'
 import { decide } from '../lib/actions'
 import { SLA_DEFAULTS, cleanSlaPolicy, type SlaKey } from '../lib/alertRank'
+import { evaluateFramework } from '../lib/frameworks/measures'
+import { PDPA } from '../lib/frameworks/pdpa'
+import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import type { ToolUser } from '../mcp/tools'
+import { frameworkMeasures } from '../services/frameworkMeasures'
 import { listPublicAddresses } from '../services/publicAddresses'
 import type { Env } from '../types'
 import { intelTenant } from './intelRunner'
@@ -119,6 +123,63 @@ export function sectionsRunner(env: Env, user: ToolUser, pickedTenant: string | 
     } catch (err) {
       console.error(`[kg-section] ${section} failed:`, err instanceof Error ? err.message : err)
       return { error: 'The section failed; answer without it.' }
+    }
+  }
+}
+
+/**
+ * The most database queries and KV calls one frameworks lookup makes (a cached tenant makes none), from
+ * frameworkMeasures -> gather() and every helper it calls, one each:
+ *   gather: assets 1, open alerts 1, fixTimeSummary 3, baselineSummary 1 (+1 tenantTarget when it finds no rows),
+ *     tenantTarget 1, sourceSummary 1 (+3 when a tool is connected), SBOM computers 1, discovery records 1,
+ *     host agents 1, retired-but-active count 1, tenantPolicies 1  = 17 database queries
+ *   gatherPdpa: assets 1, alerts 1, breach register 1, DPO 1      =  4 database queries
+ *   KV: last ingest 1, lastMonthlyReport list up to 3 pages + one get per entry up to 200 = 204 KV calls
+ *   17 + 4 + 204 = 225, plus 1 for the breach-count query, plus 1 margin.
+ */
+export const FRAMEWORKS_SUBREQUESTS = 227
+
+export type FrameworksResult = {
+  frameworks: ReturnType<typeof evaluateFramework>[]
+  breaches: { total: number; commissioner_notified: number; subjects_notified: number }
+}
+
+function defaultFrameworksLoader(env: Env) {
+  return async (tenantId: string | undefined): Promise<FrameworksResult> => {
+    const db = getDb(env.DATABASE_URL)
+    const now = new Date()
+    const m = await frameworkMeasures(env.KV_CACHE, db, tenantId, now)
+    // Counts only: never a breach's title, people affected, chronology or any other column.
+    const [b] = await db.select({
+      total: sql<number>`count(*)::int`,
+      commissioner: sql<number>`count(${breachRegister.commissionerNotifiedAt})::int`,
+      subjects: sql<number>`count(${breachRegister.subjectsNotifiedAt})::int`,
+    }).from(breachRegister).where(tenantId ? eq(breachRegister.tenantId, tenantId) : undefined)
+    return {
+      frameworks: [evaluateFramework(RMIT_ORG, m, now), evaluateFramework(PDPA, m, now)],
+      breaches: { total: b?.total ?? 0, commissioner_notified: b?.commissioner ?? 0, subjects_notified: b?.subjects ?? 0 },
+    }
+  }
+}
+
+/** The chat's frameworks lookup (RMiT and PDPA rows, breach counts). Needs report.view. Scope as sectionsRunner:
+ *  the user's own company; the Platform Superadmin the picked one, or none and then each framework's counts only. */
+export function frameworksRunner(
+  env: Env, user: ToolUser, pickedTenant: string | null | undefined,
+  load: (tenantId: string | undefined) => Promise<FrameworksResult> = defaultFrameworksLoader(env),
+) {
+  return async (): Promise<unknown> => {
+    const platform = user.role === 'superadmin'
+    if (!platform && !user.tenantId) return { error: 'No organisation.' }
+    if (!decide(user, 'report.view').ok) return { error: "This user's role cannot see that section." }
+    const tenantId = intelTenant(user, pickedTenant)
+    try {
+      const r = await load(tenantId)
+      if (platform && !tenantId) return { frameworks: r.frameworks.map(f => ({ framework: f.framework, title: f.title, counts: f.counts })) }
+      return r
+    } catch (err) {
+      console.error('[kg-section] frameworks failed:', err instanceof Error ? err.message : err)
+      return { error: 'Frameworks failed; answer without it.' }
     }
   }
 }
