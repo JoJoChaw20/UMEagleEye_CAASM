@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { plainCharacters, unknownGroupHint } from './agent'
+import { nameAssetGroups, plainCharacters, unknownGroupHint } from './agent'
 
 // A model may write look-alike hyphens and narrow spaces (GPT-OSS 20B, 8 Dec 2026: "CVE‑2099‑77701" with
 // U+2011, "Windows 11" with U+202F). Copied into search, such a name finds nothing, so the answer uses plain ones.
@@ -28,6 +28,28 @@ test('unknown group: real groups, or some records lacking the property, give no 
   assert.equal(unknownGroupHint('event', 'cve', [{ value: null, count: 5 }, { value: 'CVE-2099-77701', count: 1 }]), null)
   assert.equal(unknownGroupHint('event', 'asset', []), null)
   assert.equal(unknownGroupHint('event', 'asset', undefined), null)
+})
+
+// The same model then listed "asset:a51f…" keys as its answer: the top device groups carry their names.
+test('asset groups: the top groups get the device name, the rest and unknown keys are left as they are', async () => {
+  const names: Record<string, string> = { 'asset:1': 'KGTEST-alpha-web-01', 'asset:2': 'KGTEST-alpha-db-01', 'asset:4': 'KGTEST-alpha-ws-01' }
+  const asked: string[] = []
+  const lookup = async (key: string) => { asked.push(key); return names[key] ?? null }
+  const groups = [{ value: 'asset:1', count: 2 }, { value: 'asset:2', count: 2 }, { value: 'asset:3', count: 1 }, { value: 'asset:4', count: 1 }, { value: null, count: 1 }]
+  const out = await nameAssetGroups(groups, lookup, 3)
+  assert.deepEqual(out, [
+    { value: 'asset:1', name: 'KGTEST-alpha-web-01', count: 2 },
+    { value: 'asset:2', name: 'KGTEST-alpha-db-01', count: 2 },
+    { value: 'asset:3', count: 1 },
+    { value: 'asset:4', count: 1 },
+    { value: null, count: 1 },
+  ])
+  assert.deepEqual(asked, ['asset:1', 'asset:2', 'asset:3'])
+})
+
+test('asset groups: a failed lookup leaves the group without a name', async () => {
+  const out = await nameAssetGroups([{ value: 'asset:1', count: 2 }], async () => { throw new Error('db down') }, 3)
+  assert.deepEqual(out, [{ value: 'asset:1', count: 2 }])
 })
 
 test('unknown group: a type other than event gets the hint without the alert advice', () => {

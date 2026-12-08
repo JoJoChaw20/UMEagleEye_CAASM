@@ -90,6 +90,8 @@ const ANSWER_TEMPERATURE = 0
 const HISTORY_TURNS = 6
 const HISTORY_CHARS = 1000
 const PROBLEM_LIST_MAX = 20
+// Device names looked up for an alerts-per-device count: one subrequest each.
+const ASSET_GROUP_NAMES = 3
 
 export const PROPOSAL_TTL_SECONDS = 600
 
@@ -501,6 +503,10 @@ const TOOLS: ToolSpec[] = [
       if ('error' in result) return result
       const groupHint = args.group_by ? unknownGroupHint(args.type, args.group_by, result.groups) : null
       if (groupHint) return { error: groupHint }
+      // Alerts per device: the top devices carry their names (one access-checked lookup each).
+      if (args.group_by === 'assetKey' && result.groups && !s.countsOnly) {
+        result.groups = await nameAssetGroups(result.groups, async (key) => (await getNode(s.ctx.query, s.access, key))?.title ?? null, ASSET_GROUP_NAMES)
+      }
       const ref = s.book.add(`count:${args.type}`, `Exact count of ${args.type} records`, 'count')
       // Totals and groups only: the record names stay out.
       if (s.countsOnly) return { ref, total: result.total, ...(result.groups ? { groups: result.groups } : {}) }
@@ -864,6 +870,20 @@ export function unknownGroupHint(type: string, groupBy: string, groups: { value:
   if (!groups?.length || groups.some(g => g.value != null)) return null
   const alerts = type === 'event' ? ' To count alerts per device, group by "assetKey", then call get_node on the top keys for their names.' : ''
   return `No ${type} record has the property "${groupBy}", so this grouping says nothing.${alerts}`
+}
+
+/**
+ * The device name on the top `max` assetKey groups (alerts per device), looked up through the access-checked
+ * lookup. GPT-OSS 20B listed the bare "asset:<uuid>" keys as its answer (8 Dec 2026). A failed lookup leaves
+ * the group without a name.
+ */
+export async function nameAssetGroups(groups: { value: unknown; count: number }[], lookup: (key: string) => Promise<string | null>, max: number): Promise<{ value: unknown; name?: string; count: number }[]> {
+  const top = groups.slice(0, max)
+  const names = await Promise.all(top.map(async (g) => {
+    if (typeof g.value !== 'string' || !g.value.startsWith('asset:')) return null
+    try { return await lookup(g.value) } catch { return null }
+  }))
+  return groups.map((g, i) => (names[i] ? { value: g.value, name: names[i]!, count: g.count } : g))
 }
 
 /** Which checks an answer failed, by category only: the log never holds the values themselves. */
