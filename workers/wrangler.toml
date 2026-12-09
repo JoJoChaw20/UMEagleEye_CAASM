@@ -133,7 +133,9 @@ enabled = true
 APP_ENV = "staging"
 MFA_EXEMPT_USERNAMES = "admin"
 MFA_EXEMPT_SUPERADMINS = "true"
-OPENROUTER_MODEL = "deepseek/deepseek-v4-pro"
+# Advisory generator and AI device identification (9 Dec): Claude Sonnet 5.5 on the lecturer's paid key, in place
+# of DeepSeek (blocked by the key's guardrail since 8 Dec); the teammate agreed.
+OPENROUTER_MODEL = "anthropic/claude-sonnet-5.5"
 SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://staging.umeagleeye.pages.dev"
@@ -146,7 +148,7 @@ GROQ_DAILY_REQUESTS_CAP = "400"
 OR_DAILY_REQUESTS_CAP = "40"
 # Chatbot base model (9 Dec): the lecturer asked for Claude Sonnet 5.5 on the same paid OpenRouter key, in place
 # of DeepSeek (blocked by the key's guardrail since 8 Dec). Sonnet answers first; the free models are picker
-# alternatives and its fallbacks. OPENROUTER_MODEL (the advisory generator's model) is unchanged.
+# alternatives and its fallbacks. OPENROUTER_MODEL (advisories, AI identification) is Sonnet 5.5 too (above).
 CHAT_ALLOW_PAID = "1"
 CHAT_DEFAULT_MODEL = "paid:anthropic/claude-sonnet-5.5"
 # More paid choices through the paid OpenRouter key (prices checked on openrouter.ai, per 1M tokens in/out)
