@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildOverview, type OverviewRows } from './overview'
 import { isOverviewQuestion } from './guard'
-import { runGraphAgent, type GraphCtx } from './agent'
+import { asksAboutIncident, runGraphAgent, type GraphCtx } from './agent'
 import { MIGRATION_ACTIONS } from '../lib/actions'
 import type { ChatMessage, ModelReply, ToolCall } from './guard'
 import type { Q } from './store'
@@ -101,4 +101,63 @@ test('incident: a company question with no incident or knowledge wording gets no
     await runGraphAgent(s.ctx, q, [], s.emit)
     assert.doesNotMatch(knowledgeOf(s.seen), /knowledge base/i, q)
   }
+})
+
+// ── Fix round 1 (review of ed5de86) ──
+
+// OVERVIEW_RULE as it stood before the incident change: a plain overview question's prompt must still hold it byte for byte.
+const OVERVIEW_RULE_BEFORE = [
+  'This question is about the overall situation. Call get_overview first.',
+  'Answer with "## Overall status": one line per area with its exact numbers (posture score; assets: total, critical, internet-facing; agents: online, offline; scans in the last 7 days: total, failed; open alerts: critical, high, medium, low, new this week; advisories active; priority tiers compromise, exploited, fix, review; overdue alerts), each cited.',
+  'Then "## What to fix first": the compromise items, then the exploited items from top_priorities, each with its device, what it is about, its due date and its advisory ID if it has one, cited. If there are none, say so and list the first fix items. If the overview gives counts only, give the tier counts and say individual items are not shown for this role.',
+  'Then one or two sentences on what stands out, using only these numbers. Copy every number exactly as given: never calculate percentages, sums or differences. Never call this an all-clear while alerts are open.',
+  'Write no "## Expert guidance" section and no how-to-fix steps: how to fix an item is in its advisory, so give the advisory ID for the user to open.',
+].join('\n')
+
+// Sorted as system: a fix question gets its knowledge entries from the fix path, which is not what these tests check.
+const overviewRun = async (q: string) => {
+  const ov = buildOverview(rows(), { tenantId: 't', detail: true }, NOW)
+  const s = setup('system', [{ text: '', toolCalls: [call('get_overview', {})], truncated: false }, text("I don't know.")], async () => ov)
+  await runGraphAgent(s.ctx, q, [], s.emit)
+  return s
+}
+
+test('incident: on the overview path the grounded prompt asks for Expert guidance from the entries, with no contradicting rule', async () => {
+  const s = await overviewRun(RANSOM)
+  const prompt = String(s.seen[0]!.messages[0]!.content)
+  assert.doesNotMatch(prompt, /Write no "## Expert guidance"/)
+  assert.match(prompt, /"## Expert guidance": what to do about the incident the user describes, only from the knowledge-base entries/)
+  // The rest of the overview rule is unchanged.
+  for (const line of OVERVIEW_RULE_BEFORE.split('\n').slice(0, 4)) assert.ok(prompt.includes(line), line)
+  assert.doesNotMatch(knowledgeOf(s.seen), /is allowed for this question/)
+})
+
+test('incident: a plain overview question keeps the overview rule byte for byte', async () => {
+  for (const q of ['What should we fix first?', 'Give me an overview of our security posture', 'how are we doing?']) {
+    const s = await overviewRun(q)
+    assert.ok(String(s.seen[0]!.messages[0]!.content).includes(`\n${OVERVIEW_RULE_BEFORE}\n`), q)
+  }
+})
+
+test('incident: "should we pay" counts only when it is about a ransom or an attacker', () => {
+  for (const q of ['Should I pay attention to the medium alerts?', 'Should we pay more attention to the failed scans?', 'should we pay for the premium scanner?', 'Should we pay the vendor invoice for the scanner?'])
+    assert.equal(asksAboutIncident(q), false, q)
+  for (const q of [RANSOM, 'The attackers want 2 BTC. Should we pay?', 'Should we pay the ransom?', 'We received an extortion email. Should I pay?'])
+    assert.equal(asksAboutIncident(q), true, q)
+})
+
+test('incident: the "should we pay" false positives attach no knowledge entries', async () => {
+  for (const q of ['Should I pay attention to the medium alerts?', 'Should we pay more attention to the failed scans?', 'should we pay for the premium scanner?', 'Should we pay the vendor invoice for the scanner?']) {
+    const s = await overviewRun(q)
+    assert.doesNotMatch(knowledgeOf(s.seen), /knowledge base/i, q)
+  }
+})
+
+test('incident: "our files were encrypted by ransomware" gets the ransomware entries on the overview path', async () => {
+  const q = 'Our files were encrypted by ransomware, what should we do first?'
+  assert.equal(isOverviewQuestion(q), true)
+  for (const w of [q, 'Our servers got hit by ransomware.', 'We had a ransomware attack overnight.', 'A ransomware infection is spreading on our file server.']) assert.equal(asksAboutIncident(w), true, w)
+  const s = await overviewRun(q)
+  assert.match(knowledgeOf(s.seen), /Ransomware: the CISA guide/)
+  assert.match(String(s.seen[0]!.messages[0]!.content), /"## Expert guidance": what to do about the incident/)
 })

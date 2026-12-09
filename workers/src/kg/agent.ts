@@ -239,12 +239,21 @@ function groundedPrompt(kind: Kind, access: Access, restricted: boolean, canProp
 }
 
 /** How an overview answer is laid out: the dashboard's numbers per area, then what to fix first. */
-const OVERVIEW_RULE = [
+const OVERVIEW_LINES = [
   'This question is about the overall situation. Call get_overview first.',
   'Answer with "## Overall status": one line per area with its exact numbers (posture score; assets: total, critical, internet-facing; agents: online, offline; scans in the last 7 days: total, failed; open alerts: critical, high, medium, low, new this week; advisories active; priority tiers compromise, exploited, fix, review; overdue alerts), each cited.',
   'Then "## What to fix first": the compromise items, then the exploited items from top_priorities, each with its device, what it is about, its due date and its advisory ID if it has one, cited. If there are none, say so and list the first fix items. If the overview gives counts only, give the tier counts and say individual items are not shown for this role.',
   'Then one or two sentences on what stands out, using only these numbers. Copy every number exactly as given: never calculate percentages, sums or differences. Never call this an all-clear while alerts are open.',
+]
+const OVERVIEW_RULE = [
+  ...OVERVIEW_LINES,
   'Write no "## Expert guidance" section and no how-to-fix steps: how to fix an item is in its advisory, so give the advisory ID for the user to open.',
+].join('\n')
+/** An overview question that describes an incident ("we were hit by ransomware, what should we do first?") and was
+ *  given knowledge-base entries: the same layout, then Expert guidance for the incident from those entries only. */
+const OVERVIEW_INCIDENT_RULE = [
+  ...OVERVIEW_LINES,
+  'No how-to-fix steps for the items above: give each item\'s advisory ID. Then "## Expert guidance": what to do about the incident the user describes, only from the knowledge-base entries given below, each paragraph citing its [K#].',
 ].join('\n')
 
 /** The Platform Superadmin sees companies as statistics: counts and totals, never one record. */
@@ -1188,9 +1197,18 @@ function knowledgeMessage(s: RunState, question: string, advisory: AdvisoryConte
 // Wording that asks for security knowledge rather than for this company's records: how to secure or choose
 // something, what something is, a difference, best practice, mistakes, or which option is risky or better.
 const KNOWLEDGE_CUE = /\b(?:how\s+(?:should|do|can|would|to)\s+(?:i\s+|we\s+|you\s+)?(?:secure|harden|protect|configure|encrypt|lock\s+down|prevent|mitigate|defend|set\s+up|choose|prioriti[sz]e)|difference\s+between|best\s+practices?|common\s+mistakes?|pitfalls?|what\s+(?:is|are)\s+(?:an?\s+)?(?!our\b|my\b|the\s+status\b)|explain|which\s+[^?]{0,80}?\b(?:risky|safer?|better|recommended)|should\s+(?:i|we)\s+use)\b/i
-// Wording about an incident the company is in ("we were hit by ransomware", "we've been hacked", "should we pay"):
+// Wording about an incident the company is in ("we were hit by ransomware", "our files were encrypted by ransomware",
+// "we've been hacked", "pay the ransom"):
 // it asks what to do, so it asks for security knowledge too. "Have we been breached?" asks for records, not this.
-const INCIDENT_CUE = /\b(?:we|i)(?:['’]ve|['’]re|\s+(?:were|was|got|are|am|have|had))(?:\s+just)?(?:\s+been)?\s+(?:hit|attacked|compromised|breached|infected|hacked)\b|\bshould\s+(?:we|i)\s+pay\b|\bpay\s+(?:the\s+|a\s+)?ransom\b/i
+const INCIDENT_CUE = /\b(?:we|i)(?:['’]ve|['’]re|\s+(?:were|was|got|are|am|have|had))(?:\s+just)?(?:\s+been)?\s+(?:hit|attacked|compromised|breached|infected|hacked)\b|\bpay\s+(?:the\s+|a\s+)?ransom\b|\bencrypted\s+by\s+ransomware\b|\bransomware\s+(?:attack|hit|encrypted|infection)\b|\bhit\s+by\s+ransomware\b/i
+// "Should we pay?" is about an incident only beside ransom or attacker wording: "should I pay attention to the
+// medium alerts" and "should we pay the vendor invoice" are not.
+const PAY_CUE = /\bshould\s+(?:we|i)\s+pay\b/i
+const EXTORTION_WORDS = /\b(?:ransom(?:ware)?|attackers?|criminals?|hackers?|extortion|extort(?:ed|ing)?)\b/i
+/** PURE. True when the question describes an incident the company is in, so it asks what to do about it. */
+export function asksAboutIncident(question: string): boolean {
+  return INCIDENT_CUE.test(question) || (PAY_CUE.test(question) && EXTORTION_WORDS.test(question))
+}
 // A knowledge-base match this strong names the topic (a tag, title or several words); weaker ones are noise.
 const KNOWLEDGE_MIN_SCORE = 6
 
@@ -1204,14 +1222,14 @@ const KNOWLEDGE_MIN_SCORE = 6
  * model (staging, 9 Dec 2026). A plain overview question still gets none (eval v6).
  */
 function systemKnowledgeMessage(s: RunState, question: string): ChatMessage[] {
-  const incident = INCIDENT_CUE.test(question)
+  const incident = asksAboutIncident(question)
   if (!incident && (s.overview || !KNOWLEDGE_CUE.test(question))) return []
   const hits = scoredKnowledge(question, [], 4).filter(h => h.score >= KNOWLEDGE_MIN_SCORE).map(h => h.entry)
   if (hits.length === 0) return []
   const out = resultText({ results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })) })
   s.evidence.push(out)
   const more = s.overview
-    ? 'This question also asks what to do about an incident: after the overview, add "## Expert guidance" that answers it from these entries, each paragraph citing the [K#] it follows. That section is allowed for this question.'
+    ? 'Use them for the "## Expert guidance" section on the incident, each paragraph citing the [K#] it follows.'
     : 'Call search_knowledge for more.'
   return [{
     role: 'system',
@@ -1564,12 +1582,15 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // Values the server computed (current UTC time, recorded range, gaps, the time asked in UTC+8 and UTC) may be
     // cited. Nothing the user or the model wrote goes in: the asked-time line holds only the parsed time.
     s.evidence.push(...perfFacts)
+    // Not for a role limited to the overall status. An overview gets entries only for incident wording, and then its
+    // rule asks for Expert guidance from them. Computed before the prompt, which depends on it; it never runs with
+    // advisoryMessage or knowledgeMessage (those need fix or an advisory), so the K and evidence order is unchanged.
+    const sysKb = kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
-      // Not for a role limited to the overall status. An overview gets entries only for incident wording.
-      ...(kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []),
+      ...sysKb,
       ...historyMessages(history),
       { role: 'user', content: question },
     ]
