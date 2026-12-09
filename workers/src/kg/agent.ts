@@ -854,7 +854,32 @@ export function namesFramework(question: string): boolean {
   return /\b(rmit|pdpa|pdp|frameworks?|compliance|compliant|bnm|personal data protection|pematuhan|perlindungan data)\b/i.test(question)
 }
 
-const FEED_WORDS = /\bthreat[- ]?(?:intel(?:ligence)?[- ])?feeds?\b|\b(?:cti|ti|intel)\s+feeds?\b|\biocs?\b|\bindicators?\b/i
+// "am I", "do I", "me": the user speaking for their own organisation (refersToOwnOrganisation covers my, our, we, us).
+const SELF_WORDS = /\b(?:am\s+i|i\s+am|i['’]m|do\s+i|have\s+i|me)\b/i
+
+/**
+ * Whether the question asks how the company itself stands on a framework ("How compliant am I with BNM RMiT
+ * right now?"). get_frameworks answers that, so it is not general guidance; "What is BNM RMiT?" still is.
+ */
+export function asksOwnFramework(question: string): boolean {
+  return namesFramework(question) && (refersToOwnOrganisation(question) || SELF_WORDS.test(question))
+}
+
+// Addresses that are examples or definitions, never somebody's machine: "any", loopback, broadcast, documentation.
+const EXAMPLE_IP = /^(?:0\.|127\.|255\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)/
+
+/**
+ * Whether the question names something that looks like the company's own asset: a host-like name (letters with
+ * digits and hyphens, such as KGTEST-alpha-web-01), a record id, or an IP address. These are the values a general
+ * answer may not state (generalAnswerProblems), so the general path could never answer about them. A pure rule on
+ * the question: no lookup and no subrequest. Public catalogue ids, versions and algorithm names do not count.
+ */
+export function namesOwnAsset(question: string): boolean {
+  if (generalAnswerProblems(question).some(p => !/\s/.test(p))) return true
+  return (question.match(IPV4_VALUE) ?? []).some(ip => !EXAMPLE_IP.test(ip))
+}
+
+const FEED_WORDS =/\bthreat[- ]?(?:intel(?:ligence)?[- ])?feeds?\b|\b(?:cti|ti|intel)\s+feeds?\b|\biocs?\b|\bindicators?\b/i
 // Indicators tied to this company's own records are in the graph: those questions keep the graph tools.
 const MATCHED_WORDS = /\b(?:alerts?|match(?:ed|es|ing)?|hits?|detections?|devices?|assets?|hosts?|servers?)\b/i
 
@@ -1291,6 +1316,9 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     if (kind === 'general' && refersToOwnOrganisation(question)) kind = 'system'
     // So does "how quickly must I fix ...", when the company's fix-time targets can be read.
     if (kind === 'general' && ctx.sections && asksFixTime(question)) kind = 'system'
+    // And "how compliant am I with RMiT", when the company's framework figures can be read, or a question that
+    // names one of the company's devices or addresses (staging, 9 Dec 2026: both got general guidance).
+    if (kind === 'general' && ((ctx.frameworks && asksOwnFramework(question)) || namesOwnAsset(question))) kind = 'system'
     // "How are we doing / what should we fix first" is answered from the dashboard's numbers, not as a fix answer.
     const overviewQuestion = !ctx.advisoryContext && isOverviewQuestion(question)
     if (overviewQuestion && kind !== 'neither') kind = 'system'

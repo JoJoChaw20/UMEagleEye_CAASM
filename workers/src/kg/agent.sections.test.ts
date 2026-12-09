@@ -278,3 +278,27 @@ test('R2: plainOutcome keeps failures as errors', () => {
   assert.equal(plainOutcome({ error: 'Too many live lookups this minute; use the synced data.' }), null)
   assert.equal(plainOutcome({ total: 3 }), null)
 })
+
+// ── R3: questions about the company's own standing or devices take the company-data path ──
+test('R3: "how compliant am I with RMiT" goes to the company data when frameworks are wired', async () => {
+  assert.equal(await kindOf('How compliant am I with BNM RMiT right now?', { frameworks: async () => FRAMEWORKS }), 'system')
+  assert.equal(await kindOf('Are we meeting PDPA?', { frameworks: async () => FRAMEWORKS }), 'system')
+  assert.equal(await kindOf('How compliant am I with BNM RMiT right now?', {}), 'general')
+})
+
+test('R3: a pure framework question stays general', async () => {
+  assert.equal(await kindOf('What is BNM RMiT?', { frameworks: async () => FRAMEWORKS }), 'general')
+  assert.equal(await kindOf('What does PDPA require for breach notification?', { frameworks: async () => FRAMEWORKS }), 'general')
+})
+
+test('R3: a question naming one of the company\'s devices goes to the company data', async () => {
+  assert.equal(await kindOf('How was the device type of KGTEST-alpha-web-01 identified?', {}), 'system')
+  assert.equal(await kindOf('Is 10.20.30.40 exposed to the internet?', {}), 'system')
+  assert.equal(await kindOf('Is 45.33.2.1 malicious?', {}), 'system')
+})
+
+test('R3: public names, versions and catalogue ids stay general', async () => {
+  for (const q of ['What is CVE-2024-3094?', 'How do I harden SSH on Ubuntu 22.04?', 'What is T1190?', 'Is SHA-256 still safe?', 'Explain CWE-79', 'What does 0.0.0.0/0 mean in a firewall rule?', 'What is APT28?', 'What is the difference between TLS 1.2 and TLS 1.3?']) {
+    assert.equal(await kindOf(q, { frameworks: async () => FRAMEWORKS, sections: async () => SECTION }), 'general', q)
+  }
+})
