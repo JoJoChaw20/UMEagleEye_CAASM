@@ -1308,12 +1308,33 @@ function problemsWith(text: string, s: RunState, kind: Kind): string[] {
   // 9 Dec 2026). Its values are still checked against the evidence.
   const knowledgeCited = kind === 'system' && (citedRefsOf(text, 'K').some(r => s.kbook.refs().has(r)) || citedRefsOf(text, 'L').some(r => s.lbook.refs().has(r)))
   const citations = citationProblems(text, s.book.refs(), kind).filter(p => !(knowledgeCited && p === 'the answer cites no source'))
+  // Fix round 1, I3: with no company record cited, a claim about the company ("Your switches use SNMPv2c [K1]") has
+  // nothing behind it, and a word claim has no number for verifyAnswer to catch.
+  const recordless = knowledgeCited && !citedRefs(text).some(r => s.book.refs().has(r))
   return [
     ...toolMarkupProblems(text, s.evidence), ...verifyAnswer(text, s.evidence, kind, s.question), ...citations,
+    ...(recordless ? companyClaimProblems(text) : []),
     ...structureProblems(text, kind), ...closureClaimProblems(text),
     ...expertCitationProblems(text, s.kbook.refs(), s.lbook.refs(), s.book.refsOfType(['advisory', 'advisory_step'])), ...confidenceProblems(text, kind),
   ]
 }
+
+// A sentence that states something about this company or its devices, not advice: "Your switches use SNMPv2c",
+// "You have no exposed RDP". "Configure your switches to use SNMPv3" and "If your devices still use v2c" are advice.
+const COMPANY_CLAIM = /\b(?:your|our)\s+(?:(?!to\b)[\w-]+\s+){1,2}(?:use|uses|run|runs|is|are|has|have|still|lack|lacks|expose|exposes|support|supports)\b|\b(?:you|we)\s+(?:currently\s+|still\s+|already\s+)?(?:have|use|run|are|lack|expose|do\s+not\s+have|don['’]t\s+have)\b/i
+const CONDITIONAL = /\b(?:if|when|whether|unless|check|verify|confirm|ensure|make\s+sure|in\s+case)\b/i
+
+/** PURE. Sentences stating something about the company with no [S#] citation: one problem each. */
+export function companyClaimProblems(text: string): string[] {
+  return text.split(/(?<=[.!?])\s+|\n+/).flatMap(sentence => {
+    const m = sentence.match(COMPANY_CLAIM)
+    if (!m || citedRefs(sentence).length > 0 || CONDITIONAL.test(sentence.slice(0, m.index ?? 0))) return []
+    return [`a claim about this company with no company record: "${clip(sentence.replace(/\s+/g, ' ').trim(), 60)}"`]
+  })
+}
+
+/** The note on a company-data answer that rests on the knowledge base or a live lookup alone. */
+const KNOWLEDGE_ONLY_NOTE = 'General security guidance from the cited references (K: knowledge base, L: live lookup), not checked against your data.'
 
 function correction(problems: string[], kind: Kind): string {
   const list = problems.slice(0, 20).map(p => clip(p, 80)).join(', ')
@@ -1536,6 +1557,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     if (safe.pruned && !notes.includes(GUIDANCE_PRUNED_NOTE)) notes.push(GUIDANCE_PRUNED_NOTE)
 
     result.sources = [...s.book.cited(reply.text), ...s.kbook.cited(reply.text), ...s.lbook.cited(reply.text)]
+    // No company record behind the answer: it is labelled general guidance, as a general answer is.
+    if (kind === 'system' && !result.sources.some(x => x.ref.startsWith('S')) && result.sources.length > 0) notes.push(KNOWLEDGE_ONLY_NOTE)
     result.proposal = s.proposal
     if (reply.truncated) notes.push(CUT_OFF)
     return await release(kind === 'fix' ? labelSuggestedSteps(reply.text) : reply.text, notes)

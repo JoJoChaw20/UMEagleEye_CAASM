@@ -83,3 +83,36 @@ test('R4: with reference entries, a company-looking name is still refused on the
   const out = await r.go()
   assert.doesNotMatch(out.content, /web-07|10\.0\.0\.5/)
 })
+
+// ── Fix round 1, I3: a knowledge citation does not vouch for a claim about the company ──
+test('I3: "Your switches use SNMPv2c [K1]" with no company record is not released', async () => {
+  const claim = 'Your switches use SNMPv2c [K1]. Move them to SNMPv3 with authentication and encryption [K1].'
+  const r = run(SNMP, 'system', [text(claim), text(claim)])
+  const out = await r.go()
+  assert.doesNotMatch(out.content, /Your switches use SNMPv2c/)
+})
+
+test('I3: "You have no exposed RDP [K1]" with no company record is not released', async () => {
+  const claim = 'You have no exposed RDP [K1].'
+  const r = run('How should I secure RDP on my servers?', 'system', [text(claim), text(claim)])
+  const out = await r.go()
+  assert.doesNotMatch(out.content, /You have no exposed RDP/)
+})
+
+test('I3: an answer resting on the knowledge base alone carries the general-guidance label', async () => {
+  const answer = 'Configure your switches to use SNMPv3 with authentication and encryption [K1]. If your devices still use v2c, change the default community strings [K1].'
+  const r = run(SNMP, 'system', [text(answer)])
+  const out = await r.go()
+  assert.match(out.content, /SNMPv3/)
+  assert.match(out.content, /General security guidance/)
+})
+
+test('I3: companyClaimProblems flags claims, not advice', async () => {
+  const { companyClaimProblems } = await import('./agent')
+  assert.equal(companyClaimProblems('Your switches use SNMPv2c [K1].').length, 1)
+  assert.equal(companyClaimProblems('You have no exposed RDP [K1].').length, 1)
+  assert.equal(companyClaimProblems('Your switches use SNMPv2c [S1].').length, 0)
+  assert.equal(companyClaimProblems('Configure your switches to use SNMPv3 [K1].').length, 0)
+  assert.equal(companyClaimProblems('If your devices still use v2c, change the community strings [K1].').length, 0)
+  assert.equal(companyClaimProblems('Use SNMPv3 with authPriv [K1].').length, 0)
+})
