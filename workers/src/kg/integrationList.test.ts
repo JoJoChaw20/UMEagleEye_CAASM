@@ -211,6 +211,8 @@ test('the scope note names what each kind leaves out', async () => {
   assert.match(az.scope_note, /preview/)
   assert.match(az.scope_note, /without a power state is in neither/)
   assert.match(az.scope_note, /can read/)
+  assert.match(az.scope_note, /starting.*only under all/)
+  assert.match(az.scope_note, /stopping and deallocating are in the stopped list/)
   const snipe = await run({ integration: 'snipeit' }) as Record<string, any>
   assert.match(snipe.scope_note, /Archived assets are not included/)
 })

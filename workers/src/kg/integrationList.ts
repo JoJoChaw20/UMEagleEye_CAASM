@@ -67,7 +67,7 @@ const PUBLIC_MEANS = 'has a public IP address; firewall rules (security groups, 
 /** What each kind's list covers and leaves out, so the answer does not claim more than was read. */
 const SCOPE: Record<LiveIntegrationKind, string> = {
   aws: 'Only the regions saved for this integration were read (at most 4), one page each. Public addresses are each instance\'s primary public IPv4 address that this integration\'s identity can read; public addresses on secondary network interfaces (ENIs) and IPv6 addresses are not counted. Stopped includes stopping; pending instances are listed only under all.',
-  azure: 'One page of each Azure Resource Graph query. Running and stopped come from Azure\'s power state, a preview field (properties.extended.instanceView.powerState); a VM without a power state is in neither the running nor the stopped list. Public addresses are public IP address resources on the VM\'s network interfaces that this integration\'s identity can read; addresses it cannot read are not counted.',
+  azure: 'One page of each Azure Resource Graph query. Running and stopped come from Azure\'s power state, a preview field (properties.extended.instanceView.powerState); a VM without a power state is in neither the running nor the stopped list. Running means only PowerState/running; stopping and deallocating are in the stopped list along with stopped and deallocated; a VM that is starting (or in any other state) is listed only under all. Public addresses are public IP address resources on the VM\'s network interfaces that this integration\'s identity can read; addresses it cannot read are not counted.',
   snipeit: 'The first page of Snipe-IT\'s asset list, oldest id first. Archived assets are not included.',
 }
 
