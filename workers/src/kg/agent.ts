@@ -30,7 +30,7 @@ import { PLATFORM_RULES } from './rules'
 import { countNodes, followLinks, getNode, searchGraph, type NodeView } from './retrieve'
 import type { Q } from './store'
 import type { AdvisoryContext } from './advisoryContext'
-import { scoredKnowledge, searchKnowledge } from './knowledge'
+import { KNOWLEDGE, scoredKnowledge, searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
 import { FRAMEWORK_IDS, FRAMEWORKS_SUBREQUESTS, SECTION_NAMES, SECTION_SUBREQUESTS, frameworksChatView, type FrameworkId, type SectionName } from './sections'
@@ -868,15 +868,42 @@ export function asksOwnFramework(question: string): boolean {
 // Addresses that are examples or definitions, never somebody's machine: "any", loopback, broadcast, documentation.
 const EXAMPLE_IP = /^(?:0\.|127\.|255\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)/
 
+/** Private, shared and link-local IPv4: one of these names somebody's own machine. */
+function isPrivateIPv4(ip: string): boolean {
+  const [a = -1, b = -1] = ip.split('.').map(Number)
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+}
+
+// A device name as companies write it: a letter-led name whose last part is 1 to 3 digits (web-01,
+// KGTEST-alpha-web-01, srv-db-02), letters then 2 or 3 digits (web01), or a Windows default name (DESKTOP-7GH2K9A).
+// Model numbers (FortiGate-60F), standards (IEC-62443) and years (Server-2022) have other shapes.
+const HOST_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-\d{1,3}$|^[a-z]{3,}\d{2,3}$|^(?:desktop|laptop|win)-[a-z0-9]{5,}$/i
+// The first word of a product, standard or catalogue name with that shape (Office-365, ISO-27, SP-800).
+const PRODUCT_WORD = /^(?:office|microsoft|windows|win|server|ubuntu|debian|rhel|centos|fedora|alma|rocky|iso|iec|nist|sp|pci|cis|fips|bod|tls|ssl|ssh|sha|aes|rsa|cve|cwe|capec|kb|ms|log|python|java|node|php|ios|android|macos|fortigate|fortios|cisco|catalyst|pan|panos|asa|junos|vmware|esxi|vsphere|azure|aws|gcp)$/i
+// A question about a public address's reputation or presence: the threat feed and the public addresses answer it.
+const ADDRESS_CHECK = /\b(?:malicious|blocklist(?:ed|s)?|blacklist(?:ed|s)?|threat|iocs?|indicators?|feeds?|reputation|attack\w*|scann\w*|blocked|seen|suspicious)\b/i
+
+let kbText: string | null = null
+const inKnowledgeBase = (token: string): boolean => (kbText ??= KNOWLEDGE.map(e => `${e.title}\n${e.guidance}`).join('\n').toLowerCase()).includes(token.toLowerCase())
+
 /**
- * Whether the question names something that looks like the company's own asset: a host-like name (letters with
- * digits and hyphens, such as KGTEST-alpha-web-01), a record id, or an IP address. These are the values a general
- * answer may not state (generalAnswerProblems), so the general path could never answer about them. A pure rule on
- * the question: no lookup and no subrequest. Public catalogue ids, versions and algorithm names do not count.
+ * Whether the question names something that looks like the company's own asset: a device name (KGTEST-alpha-web-01),
+ * a record id, a private IP address, or a public one asked about its reputation or presence ("Is 45.33.2.1 malicious?").
+ * A pure rule on the question: no lookup and no subrequest. Model numbers, standards, years, a range written as CIDR
+ * ("10.0.0.0/8"), a network address, names the knowledge base holds, and a bare public address ("What is 8.8.8.8?")
+ * do not count; with own-organisation wording ("is 52.1.2.3 one of ours?") refersToOwnOrganisation already applies.
  */
 export function namesOwnAsset(question: string): boolean {
-  if (generalAnswerProblems(question).some(p => !/\s/.test(p))) return true
-  return (question.match(IPV4_VALUE) ?? []).some(ip => !EXAMPLE_IP.test(ip))
+  for (const m of question.matchAll(IPV4_VALUE)) {
+    const ip = m[0], next = question.slice((m.index ?? 0) + ip.length)
+    if (next.startsWith('/') || EXAMPLE_IP.test(ip) || /\.0$/.test(ip)) continue
+    if (isPrivateIPv4(ip) || ADDRESS_CHECK.test(question)) return true
+  }
+  return generalAnswerProblems(question).some(p => {
+    if (/\s/.test(p) || /^[\d.:/]+$/.test(p)) return false
+    if (/^[0-9a-f-]{8,}$/i.test(p) && /\d/.test(p) && /[a-f]/i.test(p)) return true
+    return HOST_NAME.test(p) && !PRODUCT_WORD.test(p.split(/[-\d]/)[0] ?? '') && !inKnowledgeBase(p)
+  })
 }
 
 const FEED_WORDS =/\bthreat[- ]?(?:intel(?:ligence)?[- ])?feeds?\b|\b(?:cti|ti|intel)\s+feeds?\b|\biocs?\b|\bindicators?\b/i

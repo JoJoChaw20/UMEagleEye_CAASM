@@ -313,3 +313,17 @@ test('R4: an SLA definition question stays general; own SLA and deadline questio
   }
   assert.equal(await kindOf('What is an SLA in vulnerability management?', { sections: async () => SECTION }), 'general')
 })
+
+// ── Fix round 1, I1: public products, standards, ranges and addresses stay general ──
+test('I1: product names, standards, private-range definitions and public addresses stay general', async () => {
+  for (const q of ['How do I secure a FortiGate-60F firewall?', 'What does IEC-62443 require?', 'How should I configure Windows-Server-2022 hardening?', 'How to enable MFA on Office-365?', 'What does the 10.0.0.0/8 range mean?', 'What is 8.8.8.8?']) {
+    assert.equal(agentModule.namesOwnAsset(q), false, q)
+    assert.equal(await kindOf(q, {}), 'general', q)
+  }
+})
+
+test('I1: own hosts, private addresses, and a public address asked about the company still go to the company data', async () => {
+  for (const q of ['How was the device type of KGTEST-alpha-web-01 identified?', 'Is srv-db-02 patched?', 'What runs on 192.168.10.25?', 'Is 52.1.2.3 one of our addresses?', 'Is 45.33.2.1 on a blocklist?']) {
+    assert.equal(await kindOf(q, { sections: async () => SECTION }), 'system', q)
+  }
+})
