@@ -11,13 +11,15 @@
  * is a second guard.
  *
  * Identification: the evidence may carry text the device itself sent (web page titles, SNMP descriptions,
- * banners, the classifier's label), so it is capped (EVIDENCE_MAX items, EVIDENCE_CHARS each) and a node
- * whose text holds a secret is dropped by safeDelta. Integration secrets, settings and SNMP communities are
- * never read.
+ * banners, the classifier's label), so it is capped (EVIDENCE_MAX items, EVIDENCE_CHARS each). identify()
+ * cuts values with its own clip, which can cut a secret into a fragment that safeDelta no longer matches:
+ * so every raw string identify() reads is checked for a secret first, and on a match no node is made (fail
+ * closed). Integration secrets, settings and SNMP communities are never read.
  */
 import { clip, type GraphDelta, type KgNode, type Row } from './extract'
+import { containsSecret } from './redact'
 import { identify, type Evidence, type IdValue } from '../lib/identification'
-import { HARM_CRITERIA, breachDeadlines, harmCriteriaOf } from '../lib/breach'
+import { HARM_CRITERIA, breachDeadlines, commissionerRequired, harmCriteriaOf, subjectsRequired } from '../lib/breach'
 
 const EMPTY: GraphDelta = { nodes: [], edges: [] }
 
@@ -72,11 +74,13 @@ export function extractBreach(r: Row): GraphDelta {
     noNoticeReason: noticeReasonRecorded ? 'recorded' : null,
   }
   const harmCriteria = harmCriteriaOf(facts)
-  const required = { commissioner: harmCriteria.length > 0, subjects: harmCriteria.some(k => k !== 'scale') }
   // a fixed clock: only required, due_at and keep_until are kept, never the state at sync time
   const dl = awareAt ? breachDeadlines(facts, new Date(0)) : null
-  const commissioner = { required: dl?.commissioner.required ?? required.commissioner, dueAt: dl?.commissioner.due_at ?? null, notifiedAt: commissionerNotifiedAt }
-  const subjects = { required: dl?.subjects.required ?? required.subjects, dueAt: dl?.subjects.due_at ?? null, notifiedAt: subjectsNotifiedAt }
+  const cRequired = commissionerRequired(facts)
+  const sRequired = subjectsRequired(facts)
+  // a notice that is not required has no due date: nothing may read one as a deadline
+  const commissioner = { required: cRequired, dueAt: cRequired ? dl?.commissioner.due_at ?? null : null, notifiedAt: commissionerNotifiedAt }
+  const subjects = { required: sRequired, dueAt: sRequired ? dl?.subjects.due_at ?? null : null, notifiedAt: subjectsNotifiedAt }
   const keepUntil = dl?.keep_until ?? null
   const assetKey = r.asset_id ? `asset:${r.asset_id}` : null
   const eventKey = r.event_id && r.event_type ? `event:${r.event_id}` : null
@@ -113,6 +117,15 @@ export function extractBreach(r: Row): GraphDelta {
   return { nodes: [node(r.tenant_id, key, 'breach', `Breach: ${title}`, body, props, `breach_register:${breachId}`)], edges }
 }
 
+/** True when any string inside v (to depth 8) holds a secret: checked whole, before any cut. */
+function holdsSecret(v: unknown, depth = 0): boolean {
+  if (typeof v === 'string') return containsSecret(v)
+  if (!v || typeof v !== 'object' || depth > 8) return false
+  return (Array.isArray(v) ? v : Object.values(v as Record<string, unknown>)).some(x => holdsSecret(x, depth + 1))
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
 const valueText = (label: string, v: IdValue | null): string =>
   (v ? `${label} ${clip(v.value, 100)} (${v.confidence}${v.ai ? ', AI' : ''})` : '')
 
@@ -120,17 +133,24 @@ export function extractIdentification(r: Row): GraphDelta {
   if (!r.tenant_id || !r.asset_id) return EMPTY
   const key = `identification:${r.asset_id}`
   const assetKey = `asset:${r.asset_id}`
-  const idn = identify({
+  const input = {
     hostname: r.hostname, mac: r.mac_address, macVendor: r.hardware_vendor, osInfo: obj(r.os_info),
     deviceType: r.device_type, deviceTypeSource: r.device_type_source, inventory: obj(r.id_inventory),
-  })
+  }
+  // Fail closed: a secret in any raw input of identify(), which may cut it into a fragment safeDelta cannot
+  // match. The hint and the IP are not cut by identify(): clip keeps a secret in them whole for safeDelta.
+  if (holdsSecret(input)) return EMPTY
+  const idn = identify(input)
+  // and in every raw evidence string, before capEvidence cuts it
+  if (holdsSecret([idn.evidence, idn.type, idn.vendor, idn.model_name, idn.os])) return EMPTY
   const evidence = capEvidence(idn.evidence)
   const deviceType = clip(r.device_type, 40) || null
   const deviceTypeSource = clip(r.device_type_source, 40) || null
   const h = obj(r.device_type_hint)
-  const hint = h ? {
-    type: clip(h.type, 40) || null, label: clip(h.label, 100), rule: clip(h.rule, 60),
-    confidence: clip(h.confidence, 20), auto: h.auto === true,
+  // a hint with no label is left out; only string values are read
+  const hint = h && str(h.label).trim() ? {
+    type: clip(str(h.type), 40) || null, label: clip(str(h.label), 100), rule: clip(str(h.rule), 60) || 'unknown',
+    confidence: clip(str(h.confidence), 20) || 'unknown', auto: h.auto === true,
   } : null
   const identified = {
     type: idn.type?.value ?? null, vendor: idn.vendor?.value ?? null, model: idn.model_name?.value ?? null,

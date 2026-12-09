@@ -118,3 +118,51 @@ test('extractIdentification never reads integration secrets or SNMP communities'
 test('extractIdentification with no tenant is empty', () => {
   assert.deepEqual(extractIdentification({ ...idRow(), tenant_id: null }), { nodes: [], edges: [] })
 })
+
+// ── fix round 1 ──
+
+test('a notice that is not required has no due date', () => {
+  const none = extractBreach({ ...breachRow(), harm_criteria: [], people_affected: 5 }).nodes[0]!
+  assert.deepEqual(none.props.commissioner, { required: false, dueAt: null, notifiedAt: null })
+  assert.deepEqual(none.props.subjects, { required: false, dueAt: null, notifiedAt: null })
+  assert.doesNotMatch(none.body, /due by/)
+  assert.match(none.body, /Notice to the Commissioner: not required\./)
+  // scale alone: the Commissioner is notified, the people affected need not be told
+  const scale = extractBreach({ ...breachRow(), harm_criteria: [], people_affected: 5000, commissioner_notified_at: '2026-12-02T00:00:00Z' }).nodes[0]!
+  assert.equal((scale.props.commissioner as Record<string, unknown>).dueAt, '2026-12-04T00:00:00.000Z')
+  assert.deepEqual(scale.props.subjects, { required: false, dueAt: null, notifiedAt: null })
+})
+
+test('a secret cut by identify at 120 characters still drops the node', () => {
+  const r = { ...idRow(), device_type_hint: null, os_info: { os_hint: `${'L'.repeat(110)} AKIAABCDEFGHIJKLMNOP` } }
+  const d = extractIdentification(r)
+  assert.deepEqual(safeDelta(d).nodes, [])
+  assert.deepEqual(safeDelta(d).edges, [])
+  assert.ok(!JSON.stringify(d).includes('AKIAABCD'))
+})
+
+test('a secret straddling the 160-character evidence cut drops the node', () => {
+  const r = { ...idRow(), device_type_hint: null, os_info: { ai_identification: { by: 'm', model: 'X1', reason: `${'r'.repeat(150)} AKIAABCDEFGHIJKLMNOP` } } }
+  const d = extractIdentification(r)
+  assert.deepEqual(safeDelta(d).nodes, [])
+  assert.ok(!JSON.stringify(d).includes('AKIAABCD'))
+})
+
+test('a secret in a nested identify input drops the node', () => {
+  const inputs: Row[] = [
+    { os_info: { services: [{ port: 443, facts: { tls: { subject_cn: 'password=Hunter2Secret99' } } }] } },
+    { os_info: { upnp: { manufacturer: 'x', model_name: `${'m'.repeat(110)} AKIAABCDEFGHIJKLMNOP` } } },
+    { id_inventory: { hardware: { manufacturer: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' } } },
+    { hostname: 'AKIAABCDEFGHIJKLMNOP' },
+  ]
+  for (const extra of inputs) assert.deepEqual(safeDelta(extractIdentification({ ...idRow(), ...extra })).nodes, [], JSON.stringify(extra))
+})
+
+test('an odd hint writes no hint sentence', () => {
+  for (const h of [{}, { label: { a: 1 }, rule: 5 }, { label: '', rule: 'x' }]) {
+    const n = extractIdentification({ ...idRow(), device_type_hint: h }).nodes[0]!
+    assert.doesNotMatch(n.body, /Classifier hint/)
+    assert.doesNotMatch(n.body, /object Object/)
+    assert.equal(n.props.hint, null)
+  }
+})
