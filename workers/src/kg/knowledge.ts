@@ -68,6 +68,11 @@ const INDEX = KNOWLEDGE.map(e => ({
  * requested tag the entry carries adds 5. Ties keep the knowledge-base order, so it is deterministic.
  */
 export function searchKnowledge(query: string, tags: string[] = [], limit = 5): KbEntry[] {
+  return scoredKnowledge(query, tags, limit).map(r => r.entry)
+}
+
+/** searchKnowledge with each entry's score, for a caller that only wants strong matches. Same order and limit. */
+export function scoredKnowledge(query: string, tags: string[] = [], limit = 5): { entry: KbEntry; score: number }[] {
   const q = words(query.slice(0, 300))
   const wanted = tags.slice(0, 10).map(t => t.toLowerCase())
   const n = Math.max(1, Math.min(SEARCH_MAX, Math.floor(limit)))
@@ -81,7 +86,7 @@ export function searchKnowledge(query: string, tags: string[] = [], limit = 5): 
     .filter(r => r.score > 0)
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .slice(0, n)
-    .map(r => r.x.entry)
+    .map(r => ({ entry: r.x.entry, score: r.score }))
 }
 
 /** Why an entry breaks the knowledge-base rules, or null. Used by the schema test. */

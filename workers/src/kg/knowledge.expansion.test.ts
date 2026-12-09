@@ -39,3 +39,12 @@ test('kb-004 no longer presents the revoked BOD 22-01 as current', () => {
   assert.equal(e.reviewed, '2026-12-08')
   assert.equal(entryProblems(e), null)
 })
+
+test('R4: scoredKnowledge returns what searchKnowledge returns, in the same order, with scores', async () => {
+  const { scoredKnowledge, searchKnowledge: search } = await import('./knowledge')
+  for (const q of ['How should I secure SNMP on my switches?', 'CVSS or EPSS', 'port 22 exposed', 'nothing-matches-this-xyz']) {
+    const scored = scoredKnowledge(q, [], 5)
+    assert.deepEqual(scored.map(r => r.entry.id), search(q, [], 5).map(e => e.id), q)
+    for (let i = 1; i < scored.length; i++) assert.ok(scored[i - 1]!.score >= scored[i]!.score)
+  }
+})

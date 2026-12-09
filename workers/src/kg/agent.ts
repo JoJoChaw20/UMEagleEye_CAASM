@@ -30,7 +30,7 @@ import { PLATFORM_RULES } from './rules'
 import { countNodes, followLinks, getNode, searchGraph, type NodeView } from './retrieve'
 import type { Q } from './store'
 import type { AdvisoryContext } from './advisoryContext'
-import { searchKnowledge } from './knowledge'
+import { scoredKnowledge, searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
 import { FRAMEWORK_IDS, FRAMEWORKS_SUBREQUESTS, SECTION_NAMES, SECTION_SUBREQUESTS, frameworksChatView, type FrameworkId, type SectionName } from './sections'
@@ -1087,6 +1087,30 @@ function knowledgeMessage(s: RunState, question: string, advisory: AdvisoryConte
   }]
 }
 
+// Wording that asks for security knowledge rather than for this company's records: how to secure or choose
+// something, what something is, a difference, best practice, mistakes, or which option is risky or better.
+const KNOWLEDGE_CUE = /\b(?:how\s+(?:should|do|can|would|to)\s+(?:i\s+|we\s+|you\s+)?(?:secure|harden|protect|configure|encrypt|lock\s+down|prevent|mitigate|defend|set\s+up|choose|prioriti[sz]e)|difference\s+between|best\s+practices?|common\s+mistakes?|pitfalls?|what\s+(?:is|are)\s+(?:an?\s+)?(?!our\b|my\b|the\s+status\b)|explain|which\s+[^?]{0,80}?\b(?:risky|safer?|better|recommended)|should\s+(?:i|we)\s+use)\b/i
+// A knowledge-base match this strong names the topic (a tag, title or several words); weaker ones are noise.
+const KNOWLEDGE_MIN_SCORE = 6
+
+/**
+ * For a company-data question that asks for security knowledge ("How should I secure SNMP on my switches?",
+ * "CVSS or EPSS?"), the strongly matching knowledge-base entries are given up front as K refs, as a fix answer
+ * gets them: the model on this path searched the graph, found nothing and said "I don't know" (staging, 9 Dec
+ * 2026). The search is local, so it costs no subrequest. A question with no knowledge wording gets nothing.
+ */
+function systemKnowledgeMessage(s: RunState, question: string): ChatMessage[] {
+  if (!KNOWLEDGE_CUE.test(question)) return []
+  const hits = scoredKnowledge(question, [], 4).filter(h => h.score >= KNOWLEDGE_MIN_SCORE).map(h => h.entry)
+  if (hits.length === 0) return []
+  const out = resultText({ results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })) })
+  s.evidence.push(out)
+  return [{
+    role: 'system',
+    content: `Security guidance from the knowledge base for this question. Answer the general security part from it and cite each entry used as [K#]; an answer may rest on these entries alone. Facts about this company still come only from tool results, cited [S#]. Call search_knowledge for more.\n${wrapUntrusted(out)}`,
+  }]
+}
+
 /** The advisory's facts as the first sources (S1..), cited like tool results and checked the same way. */
 function advisoryMessage(s: RunState, advisory: AdvisoryContext): ChatMessage {
   // The graph key (advisory, alert, device) lets get_node and follow_links open the same record instead of
@@ -1231,8 +1255,13 @@ async function safetyGate(
 
 function problemsWith(text: string, s: RunState, kind: Kind): string[] {
   if (!text.trim()) return ['the answer was empty']
+  // A company-data answer to a knowledge question cites the knowledge base [K#] or a live lookup [L#] and no
+  // company record [S#]; citationProblems counted that as citing nothing, so it became "I don't know" (staging,
+  // 9 Dec 2026). Its values are still checked against the evidence.
+  const knowledgeCited = kind === 'system' && (citedRefsOf(text, 'K').some(r => s.kbook.refs().has(r)) || citedRefsOf(text, 'L').some(r => s.lbook.refs().has(r)))
+  const citations = citationProblems(text, s.book.refs(), kind).filter(p => !(knowledgeCited && p === 'the answer cites no source'))
   return [
-    ...toolMarkupProblems(text, s.evidence), ...verifyAnswer(text, s.evidence, kind, s.question), ...citationProblems(text, s.book.refs(), kind),
+    ...toolMarkupProblems(text, s.evidence), ...verifyAnswer(text, s.evidence, kind, s.question), ...citations,
     ...structureProblems(text, kind), ...closureClaimProblems(text),
     ...expertCitationProblems(text, s.kbook.refs(), s.lbook.refs(), s.book.refsOfType(['advisory', 'advisory_step'])), ...confidenceProblems(text, kind),
   ]
@@ -1390,6 +1419,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
       { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
+      // Not for an overview (it offers no knowledge search) or a role limited to the overall status.
+      ...(kind === 'system' && !advisory && !s.overview && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []),
       ...historyMessages(history),
       { role: 'user', content: question },
     ]
