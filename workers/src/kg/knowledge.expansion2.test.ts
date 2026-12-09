@@ -22,3 +22,20 @@ test('expansion 2 batch A: the questions find them', () => {
   assert.ok(top('how can staff spot a phishing email').some(e => e.tags.includes('phishing')))
   assert.ok(top('is log4shell CVE-2021-44228 still a risk').some(e => e.tags.includes('log4j')))
 })
+
+test('expansion 2 batch B: ten entries on directory, containers, databases and end-of-life follow the rules', () => {
+  const b = NEW().filter(e => { const n = Number(e.id.slice(3)); return n >= 203 && n <= 212 })
+  assert.equal(b.length, 10)
+  for (const e of b) assert.equal(entryProblems(e), null)
+  const n = (t: string) => b.filter(e => e.tags.includes(t)).length
+  assert.ok(n('active-directory') >= 2 && n('entra-id') >= 1 && n('kubernetes') >= 1 && (n('docker') + n('containers')) >= 2)
+  assert.ok(n('postgresql') >= 1 && n('mysql') >= 1 && n('mssql') >= 1 && n('end-of-life') >= 1)
+})
+
+test('expansion 2 batch B: the questions find them', () => {
+  assert.ok(top('harden active directory domain admins tiering').some(e => e.tags.includes('active-directory')))
+  assert.ok(top('should I run docker containers as root').some(e => e.tags.includes('docker') || e.tags.includes('containers')))
+  assert.ok(top('kubernetes RBAC and pod security').some(e => e.tags.includes('kubernetes')))
+  assert.ok(top('postgresql pg_hba.conf hardening scram').some(e => e.tags.includes('postgresql') && Number(e.id.slice(3)) >= 193))
+  assert.ok(top('what to do about end of life Windows Server 2012').some(e => e.tags.includes('end-of-life')))
+})
