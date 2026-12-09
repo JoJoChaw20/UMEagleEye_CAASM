@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import {
   Bot, Send, User, Loader2, RotateCcw,
   Activity, Server, Bell, Shield, BarChart2, HelpCircle,
@@ -10,6 +10,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useChatbot, makeWelcome, MAX_MSG } from '../../context/ChatbotContext'
 import { useTheme } from '../../context/ThemeContext'
 import { checkWithOf, confidenceOf, isSafeRefusal, parseCitations, safeSourceUrl, sourcesByRef } from '../../utils/chatAnswer'
+import { inputBoxSize } from '../../utils/chatInput'
 import { readChatStream, titleFor, modelOptionText, CUT_OFF_TEXT, STOPPED_TEXT, TIMEOUT_TEXT } from '../../utils/chatStream'
 
 // Sessions keep their stored emoji for compatibility, but the page draws icons:
@@ -573,6 +574,15 @@ export default function ChatWidget() {
 
   useEffect(() => { if (open) bottomRef.current?.scrollIntoView({ block: 'end' }) }, [open, activeId, sessions, loading])
   useEffect(() => { if (open && !showSessions) inputRef.current?.focus() }, [open, activeId, showSessions])
+  // The box grows with the question, so everything typed stays visible (a very long paste scrolls).
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const { height, scroll } = inputBoxSize(el.scrollHeight, window.innerHeight)
+    el.style.height = `${height}px`
+    el.style.overflowY = scroll ? 'auto' : 'hidden'
+  }, [input, open, showSessions])
   useEffect(() => { if (open) setUnread(false) }, [open])
 
   // An answer that finishes while the panel is closed marks the bubble
@@ -921,7 +931,7 @@ export default function ChatWidget() {
                       aria-label="Message to the assistant"
                       rows={1}
                       disabled={loading}
-                      className="max-h-28 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-dark-100 placeholder-dark-500 outline-none disabled:opacity-50"
+                      className="flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-dark-100 placeholder-dark-500 outline-none disabled:opacity-50"
                       style={{ minHeight: '2rem' }}
                     />
                     {loading ? (
