@@ -52,3 +52,34 @@ test('R4: a knowledge citation does not vouch for a company count', async () => 
   const out = await r.go()
   assert.doesNotMatch(out.content, /4242/)
 })
+
+// ── R4: general answers agree with the knowledge base ──
+test('R4: a general answer is given the matching knowledge-base entries as reference', async () => {
+  const r = run('How should I encrypt Azure VM disks now that Azure Disk Encryption is retiring?', 'general', [text('Use encryption at host for VM disks.')])
+  const out = await r.go()
+  const prompt = r.seen[0]!.filter(m => m.role === 'system').map(m => String(m.content)).join('\n')
+  assert.match(prompt, /encryption at host/i)
+  assert.match(out.content, /^\*\*General security guidance, not specific to your environment\.\*\*/)
+  assert.equal(out.kind, 'general')
+})
+
+test('R4: a general question with no strong knowledge-base match gets no reference', async () => {
+  const r = run('What is the capital of France?', 'general', [text('There is none.')])
+  await r.go()
+  assert.equal(r.seen[0]!.filter(m => m.role === 'system').length, 1)
+  assert.doesNotMatch(String(r.seen[0]![0]!.content), /knowledge base/i)
+})
+
+test('R4: a public name from the reference entries (GPL-3.0-only) is not taken for a company device', async () => {
+  const answer = 'MIT is permissive. GPL-3.0-only is copyleft, so check it before shipping a commercial product.'
+  const r = run('Which open-source licences are risky for a commercial product, GPL or MIT?', 'general', [text(answer), text(answer)])
+  const out = await r.go()
+  assert.match(out.content, /GPL-3\.0-only is copyleft/)
+})
+
+test('R4: with reference entries, a company-looking name is still refused on the general path', async () => {
+  const answer = 'Encrypt `web-07` and 10.0.0.5 with encryption at host.'
+  const r = run('How should I encrypt Azure VM disks now that Azure Disk Encryption is retiring?', 'general', [text(answer), text(answer)])
+  const out = await r.go()
+  assert.doesNotMatch(out.content, /web-07|10\.0\.0\.5/)
+})

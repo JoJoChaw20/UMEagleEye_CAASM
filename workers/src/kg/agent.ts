@@ -1116,6 +1116,22 @@ function systemKnowledgeMessage(s: RunState, question: string): ChatMessage[] {
   }]
 }
 
+/**
+ * For a general answer, the strongly matching knowledge-base entries as reference, so the answer agrees with the
+ * reviewed guidance where the model's own knowledge is out of date (staging, 9 Dec 2026: it recommended Azure Disk
+ * Encryption, which is retiring; kb-143 says encryption at host). Local search: no subrequest. Nothing when no
+ * entry matches strongly. The answer stays labelled general guidance.
+ */
+function generalKnowledgeMessage(question: string): ChatMessage[] {
+  const hits = scoredKnowledge(question, [], 3).filter(h => h.score >= KNOWLEDGE_MIN_SCORE).map(h => h.entry)
+  if (hits.length === 0) return []
+  const entries = hits.map(e => `- ${e.title} (${e.source.name}, reviewed ${e.reviewed}): ${e.guidance}`).join('\n')
+  return [{
+    role: 'system',
+    content: `Reviewed guidance from the UMEagleEye knowledge base that may cover this question. It is newer than your own knowledge: where it covers the question, follow it and never contradict it; leave out entries that do not fit. Do not write reference numbers.\n${entries}`,
+  }]
+}
+
 /** The advisory's facts as the first sources (S1..), cited like tool results and checked the same way. */
 function advisoryMessage(s: RunState, advisory: AdvisoryContext): ChatMessage {
   // The graph key (advisory, alert, device) lets get_node and follow_links open the same record instead of
@@ -1372,14 +1388,18 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
 
     if (kind === 'general') {
       // Not checked against the graph, but checked for anything about this company's own environment.
-      const messages: ChatMessage[] = [{ role: 'system', content: `${GENERAL_PROMPT}\n${answerLanguage(ctx.lang ?? 'en')}` }, ...historyMessages(history), { role: 'user', content: question }]
+      const reference = generalKnowledgeMessage(question)
+      // A name the reference entries hold (GPL-3.0-only, AL2023) is public, not one of this company's machines.
+      const referenceText = reference.map(m => String(m.content)).join('\n').toLowerCase()
+      const generalProblems = (t: string) => generalAnswerProblems(t).filter(p => !referenceText.includes(p.toLowerCase()))
+      const messages: ChatMessage[] = [{ role: 'system', content: `${GENERAL_PROMPT}\n${answerLanguage(ctx.lang ?? 'en')}` }, ...reference, ...historyMessages(history), { role: 'user', content: question }]
       let reply = await finish(messages, await ctx.ai(messages), 2)
-      let problems = generalAnswerProblems(reply.text)
+      let problems = generalProblems(reply.text)
       if (problems.length > 0) {
         messages.push({ role: 'assistant', content: reply.text })
         messages.push({ role: 'user', content: generalCorrection(problems) })
         reply = await finish(messages, await ctx.ai(messages), 1)
-        problems = generalAnswerProblems(reply.text)
+        problems = generalProblems(reply.text)
       }
       if (problems.length > 0) {
         console.warn(`[kg-agent] general answer refused after one retry: ${problems.length} item(s) about the company's environment`)
@@ -1387,7 +1407,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
         if (ctx.env.APP_ENV === 'staging') console.warn(`[kg-agent] staging: refused general values: ${problems.slice(0, 20).map(p => clip(p, 80)).join(' | ')}`)
         return await release(IDK)
       }
-      const safe = await safetyGate(ctx.ai, messages, reply, { question, review: false, recheck: r => generalAnswerProblems(r.text), finish: (m, r) => finish(m, r, 0), staging: ctx.env.APP_ENV === 'staging' })
+      const safe = await safetyGate(ctx.ai, messages, reply, { question, review: false, recheck: r => generalProblems(r.text), finish: (m, r) => finish(m, r, 0), staging: ctx.env.APP_ENV === 'staging' })
       if (safe.outcome === 'refuse') return await release(SAFE_REFUSAL)
       if (safe.outcome === 'idk') return await release(IDK)
       reply = safe.reply
