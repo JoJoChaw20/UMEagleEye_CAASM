@@ -332,6 +332,36 @@ interface ToolSpec {
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
 
+// A runner's error that says it could not answer (a failure, a limit, a bad argument), not what is true here.
+const LIVE_FAILURE = /\bfail(?:ed|s|ure)?\b|without it|not available|no result|too many|give one/i
+
+/**
+ * PURE. The plain refusal or "none" a route runner returned (get_section, get_frameworks, lookup_integration),
+ * such as "No live integration is set up." or "This user's role cannot see that section.". That is the answer to
+ * give, so it gets a ref and counts as evidence: as an error it could not be cited, and the answer became "I don't
+ * know" (staging, 9 Dec 2026). A failure, or an error with a synced_hint, is still an error. Null otherwise.
+ */
+export function plainOutcome(result: unknown): string | null {
+  if (!result || typeof result !== 'object' || !('error' in result)) return null
+  const r = result as Record<string, unknown>
+  if (typeof r.error !== 'string' || 'synced_hint' in r || LIVE_FAILURE.test(r.error)) return null
+  return r.error
+}
+
+const HASH_VALUE = /(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])/gi
+const IPV4_VALUE = /(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\d)/g
+const DOMAIN_VALUE = /(?<![\w.@/-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?![\w-]|\.\w)/gi
+
+/** PURE. The one file hash, IP address or domain the question names, for a threat-feed lookup; null for none or several. */
+export function feedValueOf(question: string): string | null {
+  for (const re of [HASH_VALUE, IPV4_VALUE, DOMAIN_VALUE]) {
+    const found = [...new Set(question.match(re) ?? [])]
+    if (found.length === 1) return found[0]!
+    if (found.length > 1) return null
+  }
+  return null
+}
+
 const stringProp = (description: string) => ({ type: 'string', description })
 
 const SearchArgs = z.object({ query: z.string().min(1).max(500), types: z.array(z.string().max(40)).max(10).optional(), limit: z.number().int().min(1).max(25).optional() }).strict()
@@ -568,9 +598,15 @@ const TOOLS: ToolSpec[] = [
     needs: 'sections',
     run: async (args: { section: SectionName; value?: string }, s) => {
       if (!s.ctx.sections) return { error: 'Sections are not available here.' }
-      const result = await s.ctx.sections(args.section, { value: args.value })
+      // The value the user asked about, when the model left it out (staging, 9 Dec 2026: a hash question got "I don't know").
+      const value = args.value ?? (args.section === 'threat_feed' ? feedValueOf(s.question ?? '') ?? undefined : undefined)
+      const result = await s.ctx.sections(args.section, { value })
+      const ref = () => s.book.add(`section:${args.section}:${s.countAccess.tenantId ?? 'all'}`, `Dashboard section: ${args.section.replace(/_/g, ' ')}`, 'section')
+      const plain = plainOutcome(result)
+      if (plain) return { ref: ref(), section: args.section, outcome: plain }
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
-      return { ref: s.book.add(`section:${args.section}:${s.countAccess.tenantId ?? 'all'}`, `Dashboard section: ${args.section.replace(/_/g, ' ')}`, 'section'), ...(result as Record<string, unknown>) }
+      // The value looked up goes with its match (or null), so the answer may name it.
+      return { ref: ref(), ...(value && 'match' in result ? { value } : {}), ...(result as Record<string, unknown>) }
     },
   },
   {
@@ -586,6 +622,8 @@ const TOOLS: ToolSpec[] = [
     run: async (args: { framework?: FrameworkId }, s) => {
       if (!s.ctx.frameworks) return { error: 'Frameworks are not available here.' }
       const result = args.framework ? await s.ctx.frameworks(args.framework) : await s.ctx.frameworks()
+      const plain = plainOutcome(result)
+      if (plain) return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), outcome: plain }
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       // The chat view: the full rows (about 16,000 characters) would be cut at RESULT_CHARS before PDPA and the breaches.
       return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), ...(frameworksChatView(result, RESULT_CHARS - 100) as Record<string, unknown>) }
@@ -605,6 +643,12 @@ const TOOLS: ToolSpec[] = [
     run: async (args: z.infer<typeof IntegrationArgs>, s) => {
       if (!s.ctx.integration) return { error: 'Live integration lookups are not available here.' }
       const result = await s.ctx.integration(args)
+      const plain = plainOutcome(result)
+      if (plain) {
+        // The name goes with the outcome only when the user wrote it, so a refusal cannot vouch for a name the model made up.
+        const asked = (s.question ?? '').toLowerCase().includes(args.query.toLowerCase())
+        return { ref: s.book.add(`integration:${args.integration ?? 'any'}:${args.query}`, `Live lookup: ${args.query}`, 'integration'), outcome: plain, ...(asked ? { query: args.query } : {}) }
+      }
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       const r = result as { integration?: { name?: string; kind?: string }; records?: { external_id?: string }[] }
       const kind = String(r.integration?.kind ?? args.integration ?? 'integration')
@@ -825,6 +869,8 @@ export function asksThreatFeed(question: string): boolean {
 
 const THREAT_FEED_RULE = 'This question is about the threat feed. Call get_section with section "threat_feed": it gives the feed\'s total indicators, the counts by type and by source, and with value (an IP, domain or file hash) whether that value is in the feed. The graph holds only the indicators matched to this company\'s alerts, so count_nodes and search_graph do not answer it.'
 const FEED_NOT_IN_GRAPH = 'The graph holds only the indicators matched to this company\'s alerts, not the threat feed. For the feed\'s total, its sources, or whether a value is in it, call get_section with section "threat_feed".'
+/** For the live tools' plain outcomes (plainOutcome): they are the answer, not a reason for "I don't know". */
+const OUTCOME_RULE = 'A result with an "outcome" (such as no live integration set up, or a role that cannot see a section) is a fact about this company: tell the user that outcome plainly, citing its ref, instead of "I don\'t know". A result with "match": null means the value is not in the feed.'
 
 /** Whether the question asks how soon something must be fixed (a fix-time target, SLA or deadline). The company's
  *  own targets (get_section alert_rules) answer it, not general guidance: KEV exposed is 7 days by default here. */
@@ -1313,7 +1359,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // cited. Nothing the user or the model wrote goes in: the asked-time line holds only the parsed time.
     s.evidence.push(...perfFacts)
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...historyMessages(history),

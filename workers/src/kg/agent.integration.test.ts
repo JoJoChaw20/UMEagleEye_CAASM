@@ -58,3 +58,28 @@ test('lookup_integration: a bad argument is refused by the schema', async () => 
   await runGraphAgent(ctx, 'Is web-01 running in Azure right now?', [], async () => {})
   assert.equal(ran, 0)
 })
+
+// ── R2: "no live integration" is the answer, not "I don't know" ──
+const LIVE_QUESTION = 'Look up the server KGTEST-alpha-web-01 directly in my AWS account.'
+
+test('R2: lookup_integration with no integration set up: the user is told, cited', async () => {
+  const { ctx } = ctxWith({ integration: async () => ({ error: 'No live integration is set up.' }) },
+    [call('lookup_integration', '{"query":"KGTEST-alpha-web-01","integration":"aws"}'), text('No live integration is set up, so `KGTEST-alpha-web-01` cannot be read live from AWS [S1].')])
+  const r = await runGraphAgent(ctx, LIVE_QUESTION, [], async () => {})
+  assert.match(r.content, /No live integration is set up/)
+  assert.equal(r.sources[0]?.type, 'integration')
+})
+
+test('R2: a failed live lookup is still not a source', async () => {
+  const { ctx } = ctxWith({ integration: async () => ({ error: 'The live lookup failed.', synced_hint: 'Answer from the synced inventory and say when it was synced.' }) },
+    [call('lookup_integration', '{"query":"KGTEST-alpha-web-01","integration":"aws"}'), text('The live lookup failed [S1].')])
+  const r = await runGraphAgent(ctx, LIVE_QUESTION, [], async () => {})
+  assert.equal(r.sources.length, 0)
+})
+
+test('R2: a name the model invented is not made citable by a refusal', async () => {
+  const { ctx } = ctxWith({ integration: async () => ({ error: 'No live integration is set up.' }) },
+    [call('lookup_integration', '{"query":"db-77","integration":"aws"}'), text('No live integration is set up, so `db-77` cannot be read [S1].')])
+  const r = await runGraphAgent(ctx, LIVE_QUESTION, [], async () => {})
+  assert.doesNotMatch(r.content, /db-77/)
+})

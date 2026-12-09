@@ -214,3 +214,67 @@ test('R1: indicators matched to our alerts are still counted from the graph', as
   await f.run()
   assert.doesNotMatch(f.toolMessages[0] ?? '', /get_section/)
 })
+
+// ── R2: a live tool's answer, a match or a plain refusal, reaches the user ──
+const HASH = '620d5b244d85b97bc7e0d7751c9797f4a57b52243b08b12431b984d6f198b0bb'
+const HASH_QUESTION = `Is the hash ${HASH} in my threat feed?`
+
+test('R2: a hash found in the threat feed can be named in the answer', async () => {
+  const f = feedRun(HASH_QUESTION, [call('get_section', `{"section":"threat_feed","value":"${HASH}"}`), text(`Yes. \`${HASH}\` is in your threat feed, from ThreatFox [S1].`)],
+    { sections: async () => ({ ...FEED, match: { indicator_type: 'sha256_hash', source: 'ThreatFox', malware_family: null } }) })
+  const r = await f.run()
+  assert.match(r.content, /from ThreatFox/)
+  assert.equal(r.sources[0]?.type, 'section')
+})
+
+test('R2: the value in the question is looked up when the model leaves it out', async () => {
+  const asked: unknown[] = []
+  const f = feedRun(HASH_QUESTION, [call('get_section', '{"section":"threat_feed"}'), text("I don't know.")],
+    { sections: async (_s: string, args: { value?: string }) => { asked.push(args.value); return FEED } })
+  await f.run()
+  assert.deepEqual(asked, [HASH])
+})
+
+test('R2: a section refusal is an answer the user is given, cited', async () => {
+  const f = feedRun(HASH_QUESTION, [call('get_section', `{"section":"threat_feed","value":"${HASH}"}`), text('Your role cannot see the threat feed [S1].')],
+    { sections: async () => ({ error: "This user's role cannot see that section." }) })
+  const r = await f.run()
+  assert.match(r.content, /cannot see the threat feed/)
+  assert.equal(r.sources[0]?.type, 'section')
+})
+
+test('R2: a frameworks refusal is an answer the user is given, cited', async () => {
+  const f = feedRun('How compliant are we with RMiT?', [call('get_frameworks', '{"framework":"rmit"}'), text('Your role cannot see the compliance frameworks [S1].')],
+    { frameworks: async () => ({ error: "This user's role cannot see that section." }) })
+  const r = await f.run()
+  assert.match(r.content, /cannot see the compliance frameworks/)
+  assert.equal(r.sources[0]?.type, 'frameworks')
+})
+
+test('R2: a section that failed is still not a source', async () => {
+  const f = feedRun(HASH_QUESTION, [call('get_section', `{"section":"threat_feed","value":"${HASH}"}`), text('The threat feed could not be read [S1].')],
+    { sections: async () => ({ error: 'The section failed; answer without it.' }) })
+  const r = await f.run()
+  assert.equal(r.sources.length, 0)
+  assert.doesNotMatch(r.content, /could not be read \[S1\]/)
+})
+
+test('R2: feedValueOf finds the one hash, IP or domain in the question', () => {
+  const { feedValueOf } = agentModule
+  assert.equal(feedValueOf(HASH_QUESTION), HASH)
+  assert.equal(feedValueOf('Is 45.33.2.1 in our threat feed?'), '45.33.2.1')
+  assert.equal(feedValueOf('Is evil.example.com in the feed?'), 'evil.example.com')
+  assert.equal(feedValueOf('How many indicators are in my threat feed?'), null)
+  assert.equal(feedValueOf('Are 1.2.3.4 and 5.6.7.8 in the feed?'), null)
+})
+
+test('R2: plainOutcome keeps failures as errors', () => {
+  const { plainOutcome } = agentModule
+  assert.equal(plainOutcome({ error: 'No live integration is set up.' }), 'No live integration is set up.')
+  assert.equal(plainOutcome({ error: "This user's role cannot see that section." }), "This user's role cannot see that section.")
+  assert.equal(plainOutcome({ error: 'The section failed; answer without it.' }), null)
+  assert.equal(plainOutcome({ error: 'Frameworks failed; answer without it.' }), null)
+  assert.equal(plainOutcome({ error: 'AWS said no', synced_hint: 'x' }), null)
+  assert.equal(plainOutcome({ error: 'Too many live lookups this minute; use the synced data.' }), null)
+  assert.equal(plainOutcome({ total: 3 }), null)
+})
