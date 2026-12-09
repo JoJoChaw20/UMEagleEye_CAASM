@@ -89,6 +89,22 @@ export function parseInstances(xml: string): Ec2Page {
   return { instances, nextToken: text(root['nextToken']) || null }
 }
 
+/** Instance id → its public IPv4 (DescribeInstances `ipAddress`: "The public IPv4 address, or the Carrier IP
+ *  address assigned to the instance"). Instances without one are left out. */
+const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
+export function parsePublicIps(xml: string): Record<string, string> {
+  const root = node(node(parser.parse(xml))['DescribeInstancesResponse'])
+  const out: Record<string, string> = {}
+  for (const res of items(root['reservationSet'])) {
+    for (const i of items(res['instancesSet'])) {
+      const id = text(i['instanceId'])
+      const ip = text(i['ipAddress'])
+      if (id && IPV4.test(ip)) out[id] = ip
+    }
+  }
+  return out
+}
+
 export function parseRegions(xml: string): string[] {
   const root = node(node(parser.parse(xml))['DescribeRegionsResponse'])
   return items(root['regionInfo']).map((r) => text(r['regionName'])).filter(Boolean)

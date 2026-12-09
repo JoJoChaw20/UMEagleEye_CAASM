@@ -3,7 +3,7 @@
 // undeployable → inactive, the rest → active. A MAC comes from any custom field whose name says MAC.
 // Pure parsing (toRecord, snipeStatus, categoryType) is tested in snipeit.test.ts.
 import { normalizeMac } from '../mac'
-import { emptyRecord, readCapped, str, type FetchResult, type RecordDeviceType, type RecordStatus, type SourceRecord, MAX_RECORDS } from './types'
+import { emptyRecord, readCapped, str, type FetchResult, type RecordDeviceType, type RecordStatus, type SourceRecord, LIST_TOP, MAX_RECORDS } from './types'
 import { liveQueryOf, type LiveQuery } from './liveQuery'
 
 export interface SnipeSettings { url: string }
@@ -152,4 +152,18 @@ export async function findSnipe(settings: SnipeSettings, token: string, q: LiveQ
   const page = await getHardware(`${base}/api/v1/hardware?search=${encodeURIComponent(q.value)}&limit=5`, token)
   if (!page.ok) return page
   return { ok: true, records: page.rows.filter((row) => row['id'] != null).map((row) => toRecord(row, base)).slice(0, 5) }
+}
+
+/** A live list (the chatbot's list_integration): ONE GET of /api/v1/hardware, the first LIST_TOP assets by id.
+ *  total is Snipe-IT's own count (null when it gives none): a total above the rows returned is an incomplete
+ *  list, never "that is all". Archived assets are left out, as Snipe-IT does by default. */
+export async function listSnipe(settings: SnipeSettings, token: string): Promise<{ ok: true; records: SourceRecord[]; total: number | null } | { ok: false; error: string }> {
+  const urlError = snipeUrlError(settings.url)
+  if (urlError) return { ok: false, error: urlError }
+  const base = snipeBase(settings.url)
+  const page = await getHardware(`${base}/api/v1/hardware?limit=${LIST_TOP}&offset=0&sort=id&order=asc`, token)
+  if (!page.ok) return page
+  const records = page.rows.filter((row) => row['id'] != null).map((row) => toRecord(row, base)).slice(0, LIST_TOP)
+  const total = typeof page.total === 'number' && Number.isFinite(page.total) ? page.total : null
+  return { ok: true, records, total }
 }

@@ -4,7 +4,7 @@
 // Two queries (VMs, network interfaces), joined here: simpler to read and test than one KQL join.
 // Pure parsing (parseVms / parseNics / toRecords) is tested in azure.test.ts.
 import { normalizeMac } from '../mac'
-import { emptyRecord, readCapped, str, type FetchResult, type SourceRecord, MAX_RECORDS } from './types'
+import { emptyRecord, readCapped, str, type FetchResult, type ListFilter, type SourceRecord, LIST_FILTERS, LIST_TOP, MAX_RECORDS } from './types'
 import { liveQueryOf, type LiveQuery } from './liveQuery'
 
 export interface AzureSettings { directory_id: string; client_id: string; subscription_id: string }
@@ -206,4 +206,113 @@ export async function findAzure(settings: AzureSettings, assertion: string, q: L
   const nicRows = await page(`${NIC_QUERY}\n| where vm in (${ids})`)
   if (!nicRows.ok) return nicRows
   return { ok: true, records: toRecords(vms, parseNics(nicRows.rows), settings.directory_id) }
+}
+
+// A live list (the chatbot's list_integration): the token, then at most 3 first-page queries ($top 25), so at
+// most 4 fetches. Nothing here may be read as "none": complete is false when any page has more rows, or when a
+// resource id Azure gave could not go into the next query. Public IPs: each network interface's IP
+// configurations name a public IP address resource (properties.publicIPAddress.id), whose address is its
+// properties.ipAddress; Resource Graph joins the two (join kind=inner, one join in the query).
+const LIST_POWER: Record<ListFilter, string> = {
+  all: '',
+  public: '',
+  running: `\n| where power =~ 'PowerState/running'`,
+  stopped: `\n| where power in~ ('PowerState/stopping', 'PowerState/stopped', 'PowerState/deallocating', 'PowerState/deallocated')`,
+}
+const publicNicQuery = (vmIds: string | null) => `resources
+| where type =~ 'microsoft.network/networkinterfaces'
+| mv-expand cfg = properties.ipConfigurations
+| project vm = tolower(tostring(properties.virtualMachine.id)),
+  pip = tolower(tostring(cfg.properties.publicIPAddress.id))
+| where isnotempty(vm) and isnotempty(pip)${vmIds ? `\n| where vm in (${vmIds})` : ''}
+| join kind=inner (
+    resources
+    | where type =~ 'microsoft.network/publicipaddresses'
+    | project pip = tolower(id), ip = tostring(properties.ipAddress))
+  on pip
+| where isnotempty(ip)
+| project vm, ip`
+
+/** Resource ids for a KQL in (...) list: allowlisted (as kqlList), at most LIST_TOP; dropped says one was left out. */
+const listIds = (ids: string[]): { list: string | null; dropped: boolean } => {
+  const all = [...new Set(ids.map((i) => i.toLowerCase()))]
+  const safe = all.filter((i) => RESOURCE_ID.test(i)).slice(0, LIST_TOP)
+  return { list: safe.length ? safe.map((i) => `'${i}'`).join(', ') : null, dropped: safe.length < all.length }
+}
+
+/** ONE Resource Graph page: its rows, and whether Azure has more ($skipToken). Never asks for a second page. */
+async function graphFirstPage(token: string, subscription: string, query: string, top: number): Promise<{ ok: true; rows: Row[]; more: boolean } | { ok: false; error: string }> {
+  let res: Response
+  let text: string
+  try {
+    res = await fetch('https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subscriptions: [subscription], query, options: { $top: top, resultFormat: 'objectArray' } }),
+    })
+    text = await readCapped(res)
+  } catch (err) {
+    return { ok: false, error: `Azure Resource Graph could not be read: ${String(err instanceof Error ? err.message : err).slice(0, 200)}` }
+  }
+  if (!res.ok) return { ok: false, error: explain(res.status, text, 'query') }
+  let j: { data?: unknown; $skipToken?: unknown; resultTruncated?: unknown; totalRecords?: unknown }
+  try { j = JSON.parse(text) } catch { return { ok: false, error: 'Azure Resource Graph returned an unreadable answer' } }
+  if (!Array.isArray(j.data)) return { ok: false, error: 'Azure Resource Graph returned an unreadable answer' }
+  const rows = j.data as Row[]
+  // QueryResponse: $skipToken (a next page), resultTruncated ("true" / "false"), totalRecords (all matching rows)
+  const more = (typeof j.$skipToken === 'string' && j.$skipToken !== '') || j.resultTruncated === 'true' || j.resultTruncated === true
+    || (typeof j.totalRecords === 'number' && j.totalRecords > rows.length)
+  return { ok: true, rows, more }
+}
+
+export async function listAzure(settings: AzureSettings, assertion: string, filter: ListFilter): Promise<{ ok: true; records: SourceRecord[]; publicIps: Record<string, string[]>; complete: boolean } | { ok: false; error: string }> {
+  if (!(LIST_FILTERS as readonly string[]).includes(filter)) return { ok: false, error: 'That list filter is not supported' }
+  const t = await azureToken(settings, assertion)
+  if (!t.ok) return t
+  const page = (query: string) => graphFirstPage(t.token, settings.subscription_id, query, LIST_TOP)
+  let complete = true
+  const ips = new Map<string, string[]>()
+  const addIps = (rows: Row[]) => {
+    for (const r of rows) {
+      const vm = s(r['vm']).toLowerCase()
+      const ip = s(r['ip'])
+      if (vm && ip) ips.set(vm, [...new Set([...(ips.get(vm) ?? []), ip])])
+    }
+  }
+
+  let vms: AzureVm[]
+  let ids: { list: string | null; dropped: boolean }
+  if (filter === 'public') {
+    const pub = await page(publicNicQuery(null))
+    if (!pub.ok) return pub
+    if (pub.more) complete = false
+    addIps(pub.rows)
+    ids = listIds([...ips.keys()])
+    if (ids.dropped) complete = false
+    if (!ids.list) return { ok: true, records: [], publicIps: {}, complete }
+    const vmRows = await page(`${VM_QUERY}\n| where tolower(id) in (${ids.list})\n| order by name asc`)
+    if (!vmRows.ok) return vmRows
+    if (vmRows.more) complete = false
+    vms = parseVms(vmRows.rows)
+  } else {
+    const vmRows = await page(`${VM_QUERY}${LIST_POWER[filter]}\n| order by name asc`)
+    if (!vmRows.ok) return vmRows
+    if (vmRows.more) complete = false
+    vms = parseVms(vmRows.rows)
+    ids = listIds(vms.map((vm) => vm.id))
+    if (ids.dropped) complete = false
+    if (!ids.list) return { ok: true, records: toRecords(vms, [], settings.directory_id), publicIps: {}, complete }
+    const pub = await page(publicNicQuery(ids.list))
+    if (!pub.ok) return pub
+    if (pub.more) complete = false
+    addIps(pub.rows)
+  }
+
+  const nicRows = await page(`${NIC_QUERY}\n| where vm in (${ids.list})`)
+  if (!nicRows.ok) return nicRows
+  if (nicRows.more) complete = false
+  const records = toRecords(vms, parseNics(nicRows.rows), settings.directory_id)
+  const publicIps: Record<string, string[]> = {}
+  for (const r of records) { const p = ips.get(r.external_id); if (p) publicIps[r.external_id] = p }
+  return { ok: true, records, publicIps, complete }
 }

@@ -2,8 +2,8 @@
 // Parsing lives in aws.ts. An unparseable 2xx body is never an empty list: it fails, so a sync
 // cannot mark every instance removed.
 import { awsQuery, signRequest, type AwsCredentials } from './awsSign'
-import { parseEc2Error, parseInstances, parseRegions, parseStsCredentials, stsErrorText, toAwsRecords } from './aws'
-import { MAX_RECORDS, readCapped, type SourceRecord } from './types'
+import { parseEc2Error, parseInstances, parsePublicIps, parseRegions, parseStsCredentials, stsErrorText, toAwsRecords } from './aws'
+import { LIST_FILTERS, LIST_TOP, MAX_RECORDS, readCapped, type ListFilter, type SourceRecord } from './types'
 import { liveQueryOf, type LiveQuery } from './liveQuery'
 
 export const SEARCH_MAX_CALLS = 36
@@ -208,4 +208,44 @@ export async function findInstances(
     if (page.nextToken && !found.length) unchecked.push(region)
   }
   return { ok: true, records, unchecked }
+}
+
+const LIST_STATES: Record<ListFilter, string[]> = { all: STATES, public: STATES, running: ['running'], stopped: ['stopped', 'stopping'] }
+/** Regions a live list reads at most (one call each); the rest are returned as unchecked. */
+export const LIST_MAX_REGIONS = 4
+
+/** A live list (the chatbot's list_integration): ONE DescribeInstances per region, first page only
+ *  (MaxResults 25), in the order given, at most LIST_MAX_REGIONS. Nothing here may be read as "none": a region
+ *  past the cap, not valid, denied or unreadable is unchecked; a page with a nextToken is truncated. `public`
+ *  keeps the instances that have a public IPv4 (`ipAddress`); publicIps holds it for every listed instance. */
+export async function listInstances(
+  creds: AwsCredentials, account: string, regions: string[], filter: ListFilter, fetcher: typeof fetch = fetch,
+): Promise<{ ok: true; records: SourceRecord[]; publicIps: Record<string, string>; unchecked: string[]; truncated: string[] } | { ok: false; error: string }> {
+  if (!(LIST_FILTERS as readonly string[]).includes(filter)) return { ok: false, error: 'That list filter is not supported' }
+  const records: SourceRecord[] = []
+  const publicIps: Record<string, string> = {}
+  const unchecked: string[] = []
+  const truncated: string[] = []
+  const all = [...new Set(regions)]
+  for (const region of all.slice(0, LIST_MAX_REGIONS)) {
+    if (!REGION.test(region)) { unchecked.push(region); continue }
+    const params: Record<string, string> = {
+      Action: 'DescribeInstances', MaxResults: String(LIST_TOP), 'Filter.1.Name': 'instance-state-name',
+      ...Object.fromEntries(LIST_STATES[filter].map((s, i) => [`Filter.1.Value.${i + 1}`, s])),
+    }
+    const r = await ec2(creds, region, params, fetcher)
+    if (!r.ok || !r.xml.includes('DescribeInstancesResponse')) { unchecked.push(region); continue }
+    let page: ReturnType<typeof parseInstances>
+    let ips: Record<string, string>
+    try { page = parseInstances(r.xml); ips = parsePublicIps(r.xml) } catch { unchecked.push(region); continue }
+    const found = toAwsRecords(page.instances, account, region)
+    for (const rec of found) {
+      const ip = ips[rec.external_id]
+      if (ip) publicIps[rec.external_id] = ip
+      if (filter !== 'public' || ip) records.push(rec)
+    }
+    if (page.nextToken) truncated.push(region)
+  }
+  unchecked.push(...all.slice(LIST_MAX_REGIONS))
+  return { ok: true, records, publicIps, unchecked, truncated }
 }

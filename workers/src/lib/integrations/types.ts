@@ -51,6 +51,12 @@ export const emptyRecord = (external_id: string): SourceRecord => ({
 /** A connector's fetch: every record the tool lists now, or an error a person can act on. */
 export type FetchResult = { ok: true; records: SourceRecord[]; skippedRegions?: string[] } | { ok: false; error: string }
 
+/** A live list (first page only, read now): which of the tool's resources to list. */
+export type ListFilter = 'all' | 'running' | 'stopped' | 'public'
+export const LIST_FILTERS = ['all', 'running', 'stopped', 'public'] as const satisfies readonly ListFilter[]
+/** Rows a live list asks for per page (one page per source / region). */
+export const LIST_TOP = 25
+
 /** Longest answer read from a tool (each page), so a wrong URL cannot fill the Worker's memory. */
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 export const MAX_RECORDS = 20_000
