@@ -537,7 +537,10 @@ const TOOLS: ToolSpec[] = [
       group_by: stringProp('A property name to group the count by, one of the where properties. Alerts per device: type event, group_by assetKey.'),
     } },
     args: CountArgs,
-    run: async (args: z.infer<typeof CountArgs>, s) => {
+    run: async (rawArgs: z.infer<typeof CountArgs>, s) => {
+      // Round 3, M-A: "which asset has the most open alerts" needs alerts per device; counted without a grouping, the
+      // per-device numbers had to be tallied from titles, and a tallied number fails verification.
+      const args = rawArgs.type === 'event' && !rawArgs.group_by && !s.countsOnly && asksAssetRanking(s.question ?? '') ? { ...rawArgs, group_by: 'assetKey' } : rawArgs
       const refusal = countRefusal(args.type, s.countAccess, args.where) ?? (s.countsOnly ? statisticRefusal(args.where, args.group_by) : null)
       if (refusal) return { error: refusal }
       if (args.type === 'indicator' && s.ctx.sections && asksThreatFeed(s.question ?? '')) return { error: FEED_NOT_IN_GRAPH }
@@ -552,7 +555,7 @@ const TOOLS: ToolSpec[] = [
       const ref = s.book.add(`count:${args.type}`, `Exact count of ${args.type} records`, 'count')
       // Totals and groups only: the record names stay out.
       if (s.countsOnly) return { ref, total: result.total, ...(result.groups ? { groups: result.groups } : {}) }
-      return { ref, ...result }
+      return { ref, ...result, ...(args.group_by === 'assetKey' && result.groups ? { ranking: deviceRanking(result.groups) } : {}) }
     },
   },
   {
@@ -904,6 +907,32 @@ export function namesOwnAsset(question: string): boolean {
     if (/^[0-9a-f-]{8,}$/i.test(p) && /\d/.test(p) && /[a-f]/i.test(p)) return true
     return HOST_NAME.test(p) && !PRODUCT_WORD.test(p.split(/[-\d]/)[0] ?? '') && !inKnowledgeBase(p)
   })
+}
+
+// Round 3, M-A: "Which asset has the most open alerts?", "the device with the fewest vulnerabilities", "top 5 servers by alerts".
+const DEVICE_NOUN = '(?:assets?|devices?|hosts?|servers?|machines?|computers?|endpoints?|workstations?|laptops?)'
+const RANKING_Q = new RegExp(String.raw`\b(?:which|what)\s+(?:\w+\s+){0,2}${DEVICE_NOUN}\b[^?]*\b(?:most|fewest|least|highest|lowest|biggest|top)\b|\b${DEVICE_NOUN}\s+with\s+the\s+(?:most|fewest|least|highest|lowest)\b|\btop\s+(?:\d+\s+)?${DEVICE_NOUN}\b|\b${DEVICE_NOUN}\b[^?]*\branked\b`, 'i')
+
+/** Whether the question asks which devices have the most or fewest of something (alerts, vulnerabilities). */
+export function asksAssetRanking(question: string): boolean {
+  return RANKING_Q.test(question)
+}
+
+const RANKING_RULE = 'This question ranks devices. Call count_nodes with type event, group_by "assetKey" and the filter for what is ranked (open: true for open alerts; severity or eventType to narrow it). Its "ranking" gives how many devices have such records, the top count and every device with it; the groups give each device\'s count, with names for the top ones. Answer from those numbers only: never count or add records yourself. Devices with none are not in the groups.'
+
+/**
+ * PURE. The ranking a model may cite from alerts grouped per device: how many devices have any, the top count, and
+ * every device with it (its name when looked up, else its key). The model used to work these out itself, and a
+ * worked-out number ("spread over 5 assets") is not in the result, so verification refused the answer (Round 3, M-A:
+ * "Which asset has the most open alerts?" got "I don't know"). groups come from count_nodes, at most 50 of them.
+ */
+export function deviceRanking(groups: { value: unknown; name?: string; count: number }[]) {
+  const devices = groups.filter(g => typeof g.value === 'string' && g.value.startsWith('asset:'))
+  const top = devices.length ? Math.max(...devices.map(g => g.count)) : 0
+  return {
+    devices: devices.length, ...(groups.length >= 50 ? { note: 'At least this many: only the first 50 groups were read.' } : {}),
+    most: top, devices_with_most: devices.filter(g => g.count === top).map(g => g.name ?? g.value),
+  }
 }
 
 const FEED_WORDS =/\bthreat[- ]?(?:intel(?:ligence)?[- ])?feeds?\b|\b(?:cti|ti|intel)\s+feeds?\b|\biocs?\b|\bindicators?\b/i
@@ -1489,7 +1518,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // cited. Nothing the user or the model wrote goes in: the asked-time line holds only the parsed time.
     s.evidence.push(...perfFacts)
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       // Not for an overview (it offers no knowledge search) or a role limited to the overall status.
