@@ -86,7 +86,10 @@ function routedChat(run: ChatRun, signal: AbortSignal) {
 
 function evidenceFor(run: ChatRun, question: string) {
   const { query, env, user, pickedTenant, advisoryContext, now } = run.ctx
-  return evidenceOnlyAnswer(query, env, accessFor(user, pickedTenant), question, advisoryContext ?? null, now)
+  const access = accessFor(user, pickedTenant)
+  // The agent gives the Platform Superadmin counts only, so this list of records never shows it a company's
+  // breach register. Everything else it is shown is unchanged.
+  return evidenceOnlyAnswer(query, env, user.role === 'superadmin' ? { ...access, breach: false } : access, question, advisoryContext ?? null, now)
 }
 
 /** The answer as Server-Sent Events. Null when no model is configured on this instance. */
