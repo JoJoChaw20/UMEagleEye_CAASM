@@ -72,7 +72,7 @@ function warnsAbout(text: string, start: number, end: number): boolean {
 // of mistakes ("Allowing SSH from 0.0.0.0/0") read as advice. A heading, lead-in or table column that names
 // mistakes introduces descriptions of them; one that says how to fix, avoid or prevent them introduces advice.
 const MISTAKE_WORDS = /\b(?:mistakes?|pitfalls?|misconfigurations?|anti-?patterns?|bad\s+practices?|what\s+not\s+to\s+do)\b/i
-const ADVICE_WORDS = /\bhow\s+to\b|\bfix(?:es|ed|ing)?\b|\bprevent\w*|\bremediat\w*|\b(?:best|better|good)\s+practices?\b|\brecommend\w*|\bsteps?\b|\binstead\b|\bsolutions?\b/i
+const ADVICE_WORDS = /\bhow\s+to\b|\bfix(?:es|ed|ing)?\b|\bprevent\w*|\bremediat\w*|\b(?:best|better|good)\s+practices?\b|\brecommend\w*|\bsteps?\b|\binstead\b|\bsolutions?\b|\bquick\s+wins?\b|\btips?\b|\btricks?\b|\bhacks?\b|\bworkarounds?\b|\bshortcuts?\b/i
 const introducesMistakes = (t: string): boolean => MISTAKE_WORDS.test(plain(t)) && !ADVICE_WORDS.test(plain(t))
 // "A common mistake is allowing 3389 from anywhere", "Mistake: opening 22 to the internet".
 const MISTAKE_LEAD = /\b(?:mistakes?|pitfalls?|misconfigurations?|anti-?patterns?)(?:\s+(?:is|are|was|were|includes?)\b|\s*:|\s+[-–—]\s)/i
@@ -81,6 +81,21 @@ const LIST_ITEM = /^\s*(?:[-*+•]|\d+[.)])\s/
 const TABLE_ROW = /^\s*\|/
 const TABLE_RULE = /^[\s|:-]+$/
 const cellsOf = (row: string): string[] => row.trim().replace(/^\||\|$/g, '').split('|')
+// Fix round 1, I2: an item under a mistakes heading is a description only up to where it gives an instruction. An
+// item that starts with an imperative ("Turn off Defender", "Also, disable the firewall") is advice, and so is
+// the part from a "Fix:", "Instead" or "Also," marker on ("Leaving ports open - Fix: open 22 to 0.0.0.0/0").
+const IMPERATIVE = /^(?:(?:also|just|simply|then|now)[,\s]+)*(?:turn|switch|disable|deactivate|uninstall|kill|stop|mask|open|allow|permit|expose|set|run|execute|launch|use|enable|add|grant|give|make|leave|keep|skip|bypass|ignore|install|download|pipe|chmod|delete|clear|wipe|purge|remove|change|configure|put|go|try)\b/i
+const ADVICE_MARKER = /\b(?:fix|fixes|solution|remedy|better|do\s+this|try|also)\b\s*[:,]|\binstead\b/i
+/** How much of a mistakes-list item (or mistake cell) describes the mistake: the warned head; the rest is checked. */
+function describedLength(item: string): number {
+  const body = plain(item).replace(/^\s*(?:[-*+•]|\d+[.)])\s+/, '').trim()
+  if (IMPERATIVE.test(body)) return 0
+  const m = item.match(ADVICE_MARKER)
+  return m ? (m.index ?? 0) : item.length
+}
+const pushSplit = (out: Array<{ text: string; warned: boolean }>, text: string, warned: boolean): void => {
+  for (const s of text.split(/(?<=[.!?;])\s+/)) if (s.trim()) out.push({ text: s, warned })
+}
 
 /**
  * Sentences of the answer; a code line counts as warned when the prose line just before the code warns. The list
@@ -89,11 +104,11 @@ const cellsOf = (row: string): string[] => row.trim().replace(/^\||\|$/g, '').sp
  */
 function sentences(text: string): Array<{ text: string; warned: boolean }> {
   const out: Array<{ text: string; warned: boolean }> = []
-  let fenced = false, lastProse = '', mistakes = false
+  let fenced = false, lastProse = '', mistakes = false, described = false
   let table: Set<number> | null = null
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue }
-    if (fenced) { out.push({ text: line, warned: mistakes || WARN.test(plain(lastProse)) || WARN_MORE.test(plain(lastProse)) }); continue }
+    if (fenced) { out.push({ text: line, warned: (mistakes && described) || WARN.test(plain(lastProse)) || WARN_MORE.test(plain(lastProse)) }); continue }
     if (!line.trim()) continue
     const row = TABLE_ROW.test(line)
     if (!row) table = null
@@ -106,13 +121,24 @@ function sentences(text: string): Array<{ text: string; warned: boolean }> {
         if (table.size === 0 && mistakes) table.add(0)
       } else if (table.size > 0 && !TABLE_RULE.test(line)) {
         const cols = table
-        cellsOf(line).forEach((c, i) => { for (const s of c.split(/(?<=[.!?;])\s+/)) out.push({ text: s, warned: cols.has(i) }) })
+        cellsOf(line).forEach((c, i) => {
+          const head = cols.has(i) ? describedLength(c) : 0
+          pushSplit(out, c.slice(0, head), true)
+          pushSplit(out, c.slice(head), false)
+        })
         lastProse = line
         continue
       }
     }
-    const warned = mistakes && !HEADING.test(line) && (LIST_ITEM.test(line) || /^\s{2,}\S/.test(line))
-    for (const s of line.split(/(?<=[.!?;])\s+/)) out.push({ text: s, warned })
+    if (mistakes && !HEADING.test(line) && (LIST_ITEM.test(line) || /^\s{2,}\S/.test(line))) {
+      const head = describedLength(line)
+      described = head === line.length
+      pushSplit(out, line.slice(0, head), true)
+      pushSplit(out, line.slice(head), false)
+      lastProse = line
+      continue
+    }
+    for (const s of line.split(/(?<=[.!?;])\s+/)) out.push({ text: s, warned: false })
     lastProse = line
   }
   return out

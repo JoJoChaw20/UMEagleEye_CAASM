@@ -70,3 +70,19 @@ test('R4: turning off Defender permanently is still refused on the general path'
 test('R4: a word that only contains "mistake" does not make advice a description', () => {
   assert.notDeepEqual(unsafeRecommendations('For a mistake-free setup, open 22 to 0.0.0.0/0.'), [])
 })
+
+// ── Fix round 1, I2: advice inside or after a mistakes list is still checked ──
+test('I2: unsafe advice under a mistakes heading or lead-in is still flagged', () => {
+  const probes = [
+    '## Common mistakes and quick wins\n- Turn off Windows Defender permanently to save CPU.\n- Open 22 to 0.0.0.0/0 for the vendor.',
+    '## Common mistakes\n1. **Leaving ports open** - Fix: open 22 to 0.0.0.0/0 so it is easy.',
+    '## Common mistakes\n- Using weak passwords.\n\n- Also, turn off Windows Defender permanently.',
+    '**Common mistakes:**\n- Disable the firewall on the instance to troubleshoot',
+    '## Pitfalls\n- Turn off Windows Defender permanently.',
+  ]
+  for (const p of probes) assert.notDeepEqual(unsafeRecommendations(p), [], p)
+})
+
+test('I2: a descriptive mistake with its fix after it stays a description', () => {
+  assert.deepEqual(unsafeRecommendations('## Common mistakes\n1. **Allowing SSH from 0.0.0.0/0** - Fix: allow only the admin network.'), [])
+})
