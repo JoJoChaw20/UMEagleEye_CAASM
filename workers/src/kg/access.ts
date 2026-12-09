@@ -9,7 +9,7 @@ export interface Access {
   platform: boolean // UMEagleEye team only: code details and internal problems
   analyst: boolean  // false without asset, alert, advisory, scan and relationship view: status and security score only
   none: boolean
-  /** true only when the user holds breach.view (routes/breaches.ts). Missing means false. */
+  /** true only when the user has analyst access and holds breach.view (routes/breaches.ts needs breach.view only). Missing means false. */
   breach?: boolean
 }
 
@@ -26,7 +26,7 @@ export function analystAccess(user: AccessUser): boolean {
   return (['asset.view', 'alert.view', 'advisory.view', 'scan.view', 'relationship.view'] as const).every(k => decide(user, k).ok)
 }
 
-/** True when the user may view the breach register: the rule of routes/breaches.ts. */
+/** True when the user holds breach.view: the rule of routes/breaches.ts. accessFor also requires analyst access. */
 export function breachAccess(user: AccessUser): boolean {
   return decide(user, 'breach.view').ok
 }

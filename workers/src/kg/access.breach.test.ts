@@ -61,3 +61,16 @@ test('breach.view without analyst access gives no breach nodes (analyst AND brea
   assert.match(accessSql(a, 'n', []), /n\.type <> 'breach'/)
   assert.match(String(breachCountRefusal('breach', a)), /cannot see the breach register/)
 })
+
+test('breachCountRefusal also refuses other spellings of breach, and says what access is needed', () => {
+  const a = { tenantId: T, platform: false, analyst: true, none: false }
+  for (const type of ['Breach', 'breaches', ' BREACH ', 'Breaches', 'breachs']) {
+    assert.match(String(breachCountRefusal(type, a)), /cannot see the breach register/, type)
+    assert.equal(breachCountRefusal(type, { ...a, breach: true }), null, type)
+  }
+  const message = String(breachCountRefusal('breach', a))
+  assert.match(message, /analyst access/)
+  assert.match(message, /breach\.view/)
+  assert.doesNotMatch(message, /\d/) // says nothing about how many breaches there are
+  for (const type of ['asset', 'event', 'advisory', 'breachx', 'nobreach', 'bre']) assert.equal(breachCountRefusal(type, a), null, type)
+})
