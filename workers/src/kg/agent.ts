@@ -36,6 +36,7 @@ import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './s
 import { OVERVIEW_SUBREQUESTS } from './overview'
 import { FRAMEWORK_IDS, FRAMEWORKS_SUBREQUESTS, SECTION_NAMES, SECTION_SUBREQUESTS, frameworksChatView, type FrameworkId, type SectionName } from './sections'
 import { LIVE_INTEGRATION_SUBREQUESTS, type LookupArgs } from './integrationLookup'
+import { LIVE_LIST_SUBREQUESTS, type ListArgs } from './integrationList'
 // get_coverage: the findings counts, plus the networks check (scans, agent routing, owned addresses)
 const COVERAGE_SUBREQUESTS = 6
 import { CONTINUE_PROMPT, MAX_ANSWER_TOKENS, MAX_CONTINUATIONS, joinContinuation } from './continuation'
@@ -152,6 +153,9 @@ export interface GraphCtx {
   /** ONE resource read live from the tenant's own Azure, AWS or Snipe-IT (kg/integrationLookup.ts), set by the
    *  route. Tenant Superadmin only, checked in the runner. Without it, lookup_integration is not offered. */
   integration?: (args: LookupArgs) => Promise<unknown>
+  /** The first page of the tenant's own Azure VMs, EC2 instances or Snipe-IT assets, read live (kg/integrationList.ts),
+   *  set by the route. Tenant Superadmin only, checked in the runner. Without it, list_integration is not offered. */
+  integrationList?: (args: ListArgs) => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
   /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
@@ -328,7 +332,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration'
+  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -370,6 +374,7 @@ const KeyArgs = z.object({ key: z.string().min(1).max(200) }).strict()
 const KnowledgeArgs = z.object({ query: z.string().min(1).max(300), tags: z.array(z.string().max(30)).max(5).optional() }).strict()
 const CveArgs = z.object({ cve_id: z.string().trim().max(20).regex(/^CVE-\d{4}-\d{4,}$/i) }).strict()
 const AttackArgs = z.object({ query: z.string().trim().min(2).max(60) }).strict()
+const IntegrationListArgs = z.object({ integration: z.enum(['azure', 'aws', 'snipeit']), filter: z.enum(['all', 'running', 'stopped', 'public']).optional() }).strict()
 const IntegrationArgs = z.object({ query: z.string().trim().min(1).max(64), integration: z.enum(['azure', 'aws', 'snipeit']).optional() }).strict()
 const CweArgs = z.object({ cwe_id: z.string().trim().max(9).regex(/^(CWE-)?\d{1,5}$/i) }).strict()
 
@@ -664,6 +669,29 @@ const TOOLS: ToolSpec[] = [
       const kind = String(r.integration?.kind ?? args.integration ?? 'integration')
       const id = r.records?.[0]?.external_id || args.query
       return { ref: s.book.add(`integration:${kind}:${id}`, `Live from ${r.integration?.name ?? kind}: ${args.query}`, 'integration'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'list_integration', title: 'Listing live from the integration',
+    description: 'What the organisation\'s own Azure, AWS or Snipe-IT lists RIGHT NOW: up to 25 VMs, EC2 instances or Snipe-IT assets with power state, region, size and private and public IPs. filter running, stopped or public (has a public IP address; firewall rules not checked). Use for \'which EC2 instances are public\' or \'list my Azure VMs\'. For one resource use lookup_integration; for counts of the synced inventory use count_nodes. When the result says it is not complete, say so. Azure ids are shown as resource-group/vm-name.',
+    parameters: { type: 'object', additionalProperties: false, required: ['integration'], properties: {
+      integration: { type: 'string', enum: ['azure', 'aws', 'snipeit'], description: 'Which integration to list.' },
+      filter: { type: 'string', enum: ['all', 'running', 'stopped', 'public'], description: 'Optional. Snipe-IT has no filters.' },
+    } },
+    args: IntegrationListArgs,
+    cost: LIVE_LIST_SUBREQUESTS,
+    live: true,
+    needs: 'integrationList',
+    run: async (args: z.infer<typeof IntegrationListArgs>, s) => {
+      if (!s.ctx.integrationList) return { error: 'Live integration lists are not available here.' }
+      const result = await s.ctx.integrationList(args)
+      const filter = args.filter ?? 'all'
+      const key = `integration-list:${args.integration}:${filter}`
+      const plain = plainOutcome(result)
+      if (plain) return { ref: s.book.add(key, `Live list: ${args.integration} ${filter}`, 'integration'), outcome: plain }
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      const r = result as { integration?: { name?: string } }
+      return { ref: s.book.add(key, `Live list from ${r.integration?.name ?? args.integration}: ${filter}`, 'integration'), ...(result as Record<string, unknown>) }
     },
   },
   {
