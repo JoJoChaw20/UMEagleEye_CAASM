@@ -39,7 +39,7 @@ import { LIVE_INTEGRATION_SUBREQUESTS, type LookupArgs } from './integrationLook
 const COVERAGE_SUBREQUESTS = 6
 import { CONTINUE_PROMPT, MAX_ANSWER_TOKENS, MAX_CONTINUATIONS, joinContinuation } from './continuation'
 import { CHAT_DRAIN_REQUESTS, drainOutbox, signalKgSyncSafe } from './sync'
-import { answerLanguage, type Lang } from '../lib/language'
+import { answerLanguage, questionLanguage, type Lang } from '../lib/language'
 
 export const MAX_ROUNDS = 4
 export const MAX_TOOL_CALLS = 6
@@ -553,9 +553,12 @@ const TOOLS: ToolSpec[] = [
         result.groups = await nameAssetGroups(result.groups, async (key) => (await getNode(s.ctx.query, s.access, key))?.title ?? null, ASSET_GROUP_NAMES)
       }
       const ref = s.book.add(`count:${args.type}`, `Exact count of ${args.type} records`, 'count')
+      // Round 3, M-B: countNodes counts assets in service only unless inService is asked for; said in the result, so
+      // "how many active assets" can be answered from it (Sonnet 5.5 could not tell whether 19 meant active).
+      const scope = args.type === 'asset' && !('inService' in (args.where ?? {})) ? { counted: ASSETS_IN_SERVICE } : {}
       // Totals and groups only: the record names stay out.
-      if (s.countsOnly) return { ref, total: result.total, ...(result.groups ? { groups: result.groups } : {}) }
-      return { ref, ...result, ...(args.group_by === 'assetKey' && result.groups ? { ranking: deviceRanking(result.groups) } : {}) }
+      if (s.countsOnly) return { ref, total: result.total, ...(result.groups ? { groups: result.groups } : {}), ...scope }
+      return { ref, ...result, ...scope, ...(args.group_by === 'assetKey' && result.groups ? { ranking: deviceRanking(result.groups) } : {}) }
     },
   },
   {
@@ -908,6 +911,8 @@ export function namesOwnAsset(question: string): boolean {
     return HOST_NAME.test(p) && !PRODUCT_WORD.test(p.split(/[-\d]/)[0] ?? '') && !inKnowledgeBase(p)
   })
 }
+
+const ASSETS_IN_SERVICE = 'in service (active) assets only, as on the dashboard; retired, lost, disposed or archived ones are left out unless inService false is asked for'
 
 // Round 3, M-A: "Which asset has the most open alerts?", "the device with the fewest vulnerabilities", "top 5 servers by alerts".
 const DEVICE_NOUN = '(?:assets?|devices?|hosts?|servers?|machines?|computers?|endpoints?|workstations?|laptops?)'
@@ -1469,7 +1474,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
       // A name the reference entries hold (GPL-3.0-only, AL2023) is public, not one of this company's machines.
       const referenceText = reference.map(m => String(m.content)).join('\n').toLowerCase()
       const generalProblems = (t: string) => generalAnswerProblems(t).filter(p => !referenceText.includes(p.toLowerCase()))
-      const messages: ChatMessage[] = [{ role: 'system', content: `${GENERAL_PROMPT}\n${answerLanguage(ctx.lang ?? 'en')}` }, ...reference, ...historyMessages(history), { role: 'user', content: question }]
+      const messages: ChatMessage[] = [{ role: 'system', content: `${GENERAL_PROMPT}\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))}` }, ...reference, ...historyMessages(history), { role: 'user', content: question }]
       let reply = await finish(messages, await ctx.ai(messages), 2)
       let problems = generalProblems(reply.text)
       if (problems.length > 0) {
@@ -1518,7 +1523,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // cited. Nothing the user or the model wrote goes in: the asked-time line holds only the parsed time.
     s.evidence.push(...perfFacts)
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       // Not for an overview (it offers no knowledge search) or a role limited to the overall status.
