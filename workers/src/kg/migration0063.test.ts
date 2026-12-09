@@ -27,9 +27,12 @@ test('migration 0063 is additive and reuses the live kg_capture()', () => {
   assert.doesNotMatch(sql, /CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i)
 })
 
-test('journal ends with the 0063 entry', () => {
+// Contains, not "last": a later migration (0064...) must not break this test.
+const hasEntry0063 = (entries: { idx: number; tag: string }[]) => entries.some(e => e.tag === '0063_kg_breach_identification' && e.idx === 63)
+
+test('journal contains the 0063 entry', () => {
   const journal = JSON.parse(read('drizzle/meta/_journal.json')) as { entries: { idx: number; tag: string }[] }
-  const last = journal.entries[journal.entries.length - 1]!
-  assert.equal(last.tag, '0063_kg_breach_identification')
-  assert.equal(last.idx, 63)
+  assert.ok(hasEntry0063(journal.entries))
+  // a later 0064 entry does not matter (the old "last entry" check failed here)
+  assert.ok(hasEntry0063([...journal.entries, { idx: 64, tag: '0064_next' }]))
 })
