@@ -58,3 +58,23 @@ test('expansion 2 batch C: the questions find them', () => {
   assert.ok(top('harden the remote access VPN gateway').some(e => e.tags.includes('vpn') && Number(e.id.slice(3)) >= 213))
   assert.ok(top('VPN vs RD Gateway for remote desktop').map(e => e.id).includes('kb-082'))
 })
+
+test('expansion 2 batch D: ten entries on OT/ICS, API security, CVSS/EPSS, ATT&CK use, risk acceptance and asset criticality follow the rules', () => {
+  const d = NEW().filter(e => { const n = Number(e.id.slice(3)); return n >= 223 && n <= 232 })
+  assert.equal(d.length, 10)
+  for (const e of d) assert.equal(entryProblems(e), null)
+  const n = (t: string) => d.filter(e => e.tags.includes(t)).length
+  assert.ok(n('ot') + n('ics') >= 2 && n('api') >= 2 && (n('epss') + n('cvss')) >= 2)
+  assert.ok(n('attack') >= 1 && n('mitre') >= 1 && n('risk-acceptance') >= 2 && n('asset-criticality') >= 1)
+  assert.ok(KNOWLEDGE.length >= 232)
+  assert.equal(KNOWLEDGE[KNOWLEDGE.length - 1].id, 'kb-232')
+  assert.equal(new Set(KNOWLEDGE.map(e => e.id)).size, KNOWLEDGE.length)
+})
+
+test('expansion 2 batch D: the questions find them', () => {
+  assert.ok(top('how do we secure PLCs and SCADA').some(e => e.tags.includes('ot') || e.tags.includes('ics')))
+  assert.ok(top('OWASP API top 10 broken object level authorization').some(e => e.tags.includes('api')))
+  assert.ok(top('who should sign off accepting a risk we cannot patch').some(e => e.tags.includes('risk-acceptance') && Number(e.id.slice(3)) >= 223))
+  assert.ok(top('how do I decide which assets are business critical').some(e => e.tags.includes('asset-criticality')))
+  assert.ok(top('what changed in CVSS 4.0').some(e => e.tags.includes('cvss') && Number(e.id.slice(3)) >= 223))
+})
