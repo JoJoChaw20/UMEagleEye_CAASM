@@ -52,3 +52,12 @@ test('the gate only adds the breach filter: scopes, role filter and parameters a
   assert.match(accessSql({ tenantId: T, platform: false, analyst: true, none: false }, 'n', r), /n\.tenant_id = \$2::uuid/)
   assert.deepEqual(r, ['performance_window', T])
 })
+
+test('breach.view without analyst access gives no breach nodes (analyst AND breach.view)', () => {
+  const owner = { role: 'tenant_user', tenantId: T, actions: ['asset.view', 'alert.view', 'advisory.view', 'breach.view'] }
+  const a = accessFor(owner)
+  assert.equal(a.analyst, false)
+  assert.equal(a.breach, false)
+  assert.match(accessSql(a, 'n', []), /n\.type <> 'breach'/)
+  assert.match(String(breachCountRefusal('breach', a)), /cannot see the breach register/)
+})

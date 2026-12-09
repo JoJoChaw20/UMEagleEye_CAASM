@@ -36,7 +36,9 @@ export function accessFor(user: AccessUser, pickedTenant?: string | null): Acces
     return { tenantId: pickedTenant && UUID.test(pickedTenant) ? pickedTenant : null, platform: true, analyst: true, none: false, breach: breachAccess(user) }
   }
   if (!user.tenantId) return { tenantId: null, platform: false, analyst: false, none: true, breach: false }
-  return { tenantId: user.tenantId, platform: false, analyst: analystAccess(user), none: false, breach: breachAccess(user) }
+  // The chatbot shows breach nodes only to analysts who also hold breach.view (stricter than the breach page).
+  const analyst = analystAccess(user)
+  return { tenantId: user.tenantId, platform: false, analyst, none: false, breach: analyst && breachAccess(user) }
 }
 
 /**
