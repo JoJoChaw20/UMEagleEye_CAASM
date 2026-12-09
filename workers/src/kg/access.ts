@@ -9,6 +9,8 @@ export interface Access {
   platform: boolean // UMEagleEye team only: code details and internal problems
   analyst: boolean  // false without asset, alert, advisory, scan and relationship view: status and security score only
   none: boolean
+  /** true only when the user holds breach.view (routes/breaches.ts). Missing means false. */
+  breach?: boolean
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -24,15 +26,23 @@ export function analystAccess(user: AccessUser): boolean {
   return (['asset.view', 'alert.view', 'advisory.view', 'scan.view', 'relationship.view'] as const).every(k => decide(user, k).ok)
 }
 
-export function accessFor(user: AccessUser, pickedTenant?: string | null): Access {
-  if (user.role === 'superadmin') {
-    return { tenantId: pickedTenant && UUID.test(pickedTenant) ? pickedTenant : null, platform: true, analyst: true, none: false }
-  }
-  if (!user.tenantId) return { tenantId: null, platform: false, analyst: false, none: true }
-  return { tenantId: user.tenantId, platform: false, analyst: analystAccess(user), none: false }
+/** True when the user may view the breach register: the rule of routes/breaches.ts. */
+export function breachAccess(user: AccessUser): boolean {
+  return decide(user, 'breach.view').ok
 }
 
-/** The WHERE condition for nodes aliased `alias`. Adds its one parameter to `params`. */
+export function accessFor(user: AccessUser, pickedTenant?: string | null): Access {
+  if (user.role === 'superadmin') {
+    return { tenantId: pickedTenant && UUID.test(pickedTenant) ? pickedTenant : null, platform: true, analyst: true, none: false, breach: breachAccess(user) }
+  }
+  if (!user.tenantId) return { tenantId: null, platform: false, analyst: false, none: true, breach: false }
+  return { tenantId: user.tenantId, platform: false, analyst: analystAccess(user), none: false, breach: breachAccess(user) }
+}
+
+/**
+ * The WHERE condition for nodes aliased `alias`. Adds its one parameter to `params`. Breach nodes are hidden
+ * unless `a.breach === true`, so an Access built without the flag fails closed.
+ */
 export function accessSql(a: Access, alias: string, params: unknown[]): string {
   if (a.none) return 'false'
   const scopes = [`(${alias}.tenant_id IS NULL AND ${alias}.visibility = 'all_staff')`]
@@ -41,5 +51,6 @@ export function accessSql(a: Access, alias: string, params: unknown[]): string {
     params.push(a.tenantId)
     scopes.push(`${alias}.tenant_id = $${params.length}::uuid`)
   }
-  return `((${scopes.join(' OR ')})${a.analyst ? '' : ` AND ${alias}.role_group = 'all'`})`
+  const breach = a.breach === true ? '' : ` AND ${alias}.type <> 'breach'`
+  return `((${scopes.join(' OR ')})${a.analyst ? '' : ` AND ${alias}.role_group = 'all'`}${breach})`
 }

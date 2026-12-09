@@ -21,6 +21,7 @@ import type { Env } from '../types'
 import { ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix } from '../lib/advisoryScope'
 import { decide, refusalMessage } from '../lib/actions'
 import { accessFor, accessSql, analystAccess, type Access } from './access'
+import { breachCountRefusal } from './breachAccess'
 import { clip, type Row } from './extract'
 import { FOUND_HINT, GUIDANCE_PRUNED_NOTE, IDK, STEPS_HINT, citationProblems, citedRefs, classify, closureClaimProblems, generalAnswerProblems, isTypedConfirmation, labelSuggestedSteps, onlyAsksToClose, refersToOwnOrganisation, stripFormatEcho, structureProblems, isOverviewQuestion, isPlainRefusal, superadminRefusal, toolMarkupProblems, citedRefsOf, confidenceProblems, expertCitationProblems, pruneGuidance, pruneGuidanceContaining, verifyAnswer, wantsAdvisoryClosed, wrapUntrusted, type ChatMessage, type Kind, type ModelCall, type ModelOptions, type ModelReply, type ToolCall } from './guard'
 import { refreshIfStale, refreshPlatformProblems } from './problems'
@@ -421,6 +422,7 @@ export function statisticRefusal(where?: Record<string, unknown>, groupBy?: stri
 }
 
 function countRefusal(type: string, access: Access, where?: Record<string, unknown>): string | null {
+  const breach = breachCountRefusal(type, access); if (breach) return breach
   if (!access.analyst && !STATUS_TYPES.has(type)) return 'This user\'s role only covers overall status and security score, so that cannot be counted.'
   if (!access.platform && (PLATFORM_TYPES.has(type) || (type === 'problem' && isPlatformProblem(where)))) {
     return 'Only the UMEagleEye team can see these records, so they cannot be counted for this user.'
