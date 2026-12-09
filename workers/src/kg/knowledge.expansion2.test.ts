@@ -39,3 +39,22 @@ test('expansion 2 batch B: the questions find them', () => {
   assert.ok(top('postgresql pg_hba.conf hardening scram').some(e => e.tags.includes('postgresql') && Number(e.id.slice(3)) >= 193))
   assert.ok(top('what to do about end of life Windows Server 2012').some(e => e.tags.includes('end-of-life')))
 })
+
+test('expansion 2 batch C: ten entries on VPN, wireless, zero trust, EDR and SIEM logging follow the rules', () => {
+  const c = NEW().filter(e => { const n = Number(e.id.slice(3)); return n >= 213 && n <= 222 })
+  assert.equal(c.length, 10)
+  for (const e of c) assert.equal(entryProblems(e), null)
+  const n = (t: string) => c.filter(e => e.tags.includes(t)).length
+  assert.ok(n('vpn') >= 2 && n('wireless') >= 2 && n('zero-trust') >= 2 && n('edr') >= 2 && n('siem') >= 1)
+  assert.ok(n('logging') >= 1)
+  for (const e of c.filter(e => e.tags.includes('vpn'))) assert.ok(!e.tags.includes('rdp'), e.id)
+  assert.equal(new Set(KNOWLEDGE.map(e => e.id)).size, KNOWLEDGE.length)
+})
+
+test('expansion 2 batch C: the questions find them', () => {
+  assert.ok(top('what is zero trust architecture').some(e => e.tags.includes('zero-trust')))
+  assert.ok(top('secure our office wifi WPA3').some(e => e.tags.includes('wireless')))
+  assert.ok(top('which logs should we send to the SIEM and how long to keep them').some(e => e.tags.includes('siem')))
+  assert.ok(top('harden the remote access VPN gateway').some(e => e.tags.includes('vpn') && Number(e.id.slice(3)) >= 213))
+  assert.ok(top('VPN vs RD Gateway for remote desktop').map(e => e.id).includes('kb-082'))
+})
