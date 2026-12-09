@@ -52,6 +52,9 @@ function allow(tenantId: string, now: number): boolean {
   return true
 }
 
+/** The same limiter, for the other live tool (list_integration): the 10 a minute are shared. */
+export const allowLiveCall = allow
+
 /** For AWS: the synced instance id of the hinted record, when the hint is for this integration and the id passes
  *  liveQueryOf's allowlist as an EC2 instance id. EC2's tag:Name filter is exact and case-sensitive, and a synced
  *  name may come from the private DNS name, so a name lookup by the instance id is what finds it. */
