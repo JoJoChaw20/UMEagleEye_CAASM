@@ -1230,7 +1230,7 @@ function systemKnowledgeMessage(s: RunState, question: string): ChatMessage[] {
   const out = resultText({ results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })) })
   s.evidence.push(out)
   const more = s.overview
-    ? 'Use them for the "## Expert guidance" section on the incident, each paragraph citing the [K#] it follows.'
+    ? 'Use them for the "## Expert guidance" section the overview rule asks for, each paragraph citing the [K#] it follows.'
     : 'Call search_knowledge for more.'
   return [{
     role: 'system',

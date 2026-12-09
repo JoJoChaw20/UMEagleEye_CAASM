@@ -179,4 +179,7 @@ test('incident: a prevention question on the overview path gets the rule worded 
   assert.match(knowledgeOf(s.seen), /Backups against ransomware/)
   // "We had a ransomware attack overnight" still counts as an incident: the cue is not tightened.
   assert.equal(asksAboutIncident('We had a ransomware attack overnight.'), true)
+  // Fix round 3: no message sent to the model treats the prevention question as an incident under way.
+  const all = s.seen[0]!.messages.map(m => String(m.content ?? '')).join('\n')
+  for (const phrase of ['on the incident', 'the incident the user describes']) assert.ok(!all.includes(phrase), phrase)
 })
