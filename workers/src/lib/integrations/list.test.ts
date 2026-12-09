@@ -260,3 +260,44 @@ test('listSnipe refuses a bad URL without a call', async () => {
   assert.equal(calls, 0)
   assert.ok(!r.ok)
 })
+
+// Fix round 1: a detail query that comes back short is not a complete list.
+test('listAzure public: a public NIC whose VM cannot be read makes the list incomplete', async () => {
+  const r = await withFetch((url, init) => {
+    if (url.includes('login.')) return json({ access_token: 'tok' })
+    const q = String(JSON.parse(String(init.body)).query)
+    return json({ data: q.includes('publicipaddresses') ? [PIP_ROW] : [] })   // the VM itself is not readable
+  }, () => listAzure(AZ, 'assertion', 'public'))
+  assert.ok(r.ok)
+  if (!r.ok) return
+  assert.deepEqual(r.records, [])
+  assert.equal(r.complete, false)
+})
+
+test('listAzure: a listed VM with no network interface row makes the list incomplete', async () => {
+  for (const filter of ['all', 'public'] as const) {
+    const r = await withFetch((url, init) => {
+      if (url.includes('login.')) return json({ access_token: 'tok' })
+      const q = String(JSON.parse(String(init.body)).query)
+      if (q.includes('publicipaddresses')) return json({ data: [PIP_ROW] })
+      return json({ data: q.includes('networkinterfaces') ? [] : [VM_ROW] })   // the NIC is not readable
+    }, () => listAzure(AZ, 'assertion', filter))
+    assert.ok(r.ok)
+    if (!r.ok) continue
+    assert.equal(r.records.length, 1, filter)
+    assert.equal(r.complete, false, filter)
+  }
+})
+
+test('listAzure answers ok: false, not a throw, when the token call fails on the network', async () => {
+  const r = await withFetch(() => { throw new TypeError('network') }, () => listAzure(AZ, 'assertion', 'all'))
+  assert.ok(!r.ok)
+})
+
+test('listSnipe answers ok: false, not a throw, on rows that are not a list or an oversized answer', async () => {
+  const bad = await withFetch(() => json({ total: 3, rows: { a: 1 } }), () => listSnipe({ url: 'https://assets.example.com' }, 't'))
+  assert.ok(!bad.ok)
+  const big = await withFetch(() => new Response('x', { status: 200, headers: { 'content-length': String(9e9) } }),
+    () => listSnipe({ url: 'https://assets.example.com' }, 't'))
+  assert.ok(!big.ok)
+})

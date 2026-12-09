@@ -233,11 +233,12 @@ const publicNicQuery = (vmIds: string | null) => `resources
 | where isnotempty(ip)
 | project vm, ip`
 
-/** Resource ids for a KQL in (...) list: allowlisted (as kqlList), at most LIST_TOP; dropped says one was left out. */
-const listIds = (ids: string[]): { list: string | null; dropped: boolean } => {
+/** Resource ids for a KQL in (...) list: allowlisted (as kqlList), at most LIST_TOP; sent = the ids in the list,
+ *  dropped says one was left out. */
+const listIds = (ids: string[]): { list: string | null; sent: string[]; dropped: boolean } => {
   const all = [...new Set(ids.map((i) => i.toLowerCase()))]
   const safe = all.filter((i) => RESOURCE_ID.test(i)).slice(0, LIST_TOP)
-  return { list: safe.length ? safe.map((i) => `'${i}'`).join(', ') : null, dropped: safe.length < all.length }
+  return { list: safe.length ? safe.map((i) => `'${i}'`).join(', ') : null, sent: safe, dropped: safe.length < all.length }
 }
 
 /** ONE Resource Graph page: its rows, and whether Azure has more ($skipToken). Never asks for a second page. */
@@ -267,9 +268,13 @@ async function graphFirstPage(token: string, subscription: string, query: string
 
 export async function listAzure(settings: AzureSettings, assertion: string, filter: ListFilter): Promise<{ ok: true; records: SourceRecord[]; publicIps: Record<string, string[]>; complete: boolean } | { ok: false; error: string }> {
   if (!(LIST_FILTERS as readonly string[]).includes(filter)) return { ok: false, error: 'That list filter is not supported' }
-  const t = await azureToken(settings, assertion)
+  let t: Awaited<ReturnType<typeof azureToken>>
+  try { t = await azureToken(settings, assertion) } catch (err) {
+    return { ok: false, error: `Azure sign-in could not be completed: ${String(err instanceof Error ? err.message : err).slice(0, 200)}` }
+  }
   if (!t.ok) return t
-  const page = (query: string) => graphFirstPage(t.token, settings.subscription_id, query, LIST_TOP)
+  const token = t.token
+  const page = (query: string) => graphFirstPage(token, settings.subscription_id, query, LIST_TOP)
   let complete = true
   const ips = new Map<string, string[]>()
   const addIps = (rows: Row[]) => {
@@ -281,7 +286,7 @@ export async function listAzure(settings: AzureSettings, assertion: string, filt
   }
 
   let vms: AzureVm[]
-  let ids: { list: string | null; dropped: boolean }
+  let ids: { list: string | null; sent: string[]; dropped: boolean }
   if (filter === 'public') {
     const pub = await page(publicNicQuery(null))
     if (!pub.ok) return pub
@@ -294,6 +299,9 @@ export async function listAzure(settings: AzureSettings, assertion: string, filt
     if (!vmRows.ok) return vmRows
     if (vmRows.more) complete = false
     vms = parseVms(vmRows.rows)
+    // a public NIC whose VM did not come back (not readable, or being deleted): its VM is not in the list
+    const got = new Set(vms.map((vm) => vm.id.toLowerCase()))
+    if (ids.sent.some((id) => !got.has(id))) complete = false
   } else {
     const vmRows = await page(`${VM_QUERY}${LIST_POWER[filter]}\n| order by name asc`)
     if (!vmRows.ok) return vmRows
@@ -311,7 +319,11 @@ export async function listAzure(settings: AzureSettings, assertion: string, filt
   const nicRows = await page(`${NIC_QUERY}\n| where vm in (${ids.list})`)
   if (!nicRows.ok) return nicRows
   if (nicRows.more) complete = false
-  const records = toRecords(vms, parseNics(nicRows.rows), settings.directory_id)
+  const nics = parseNics(nicRows.rows)
+  // every Azure VM has at least one NIC: a listed VM without one here was not fully read (its IPs, public or not)
+  const withNic = new Set(nics.map((n) => n.vm))
+  if (vms.some((vm) => !withNic.has(vm.id.toLowerCase()))) complete = false
+  const records = toRecords(vms, nics, settings.directory_id)
   const publicIps: Record<string, string[]> = {}
   for (const r of records) { const p = ips.get(r.external_id); if (p) publicIps[r.external_id] = p }
   return { ok: true, records, publicIps, complete }

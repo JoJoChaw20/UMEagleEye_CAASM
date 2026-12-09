@@ -161,8 +161,12 @@ export async function listSnipe(settings: SnipeSettings, token: string): Promise
   const urlError = snipeUrlError(settings.url)
   if (urlError) return { ok: false, error: urlError }
   const base = snipeBase(settings.url)
-  const page = await getHardware(`${base}/api/v1/hardware?limit=${LIST_TOP}&offset=0&sort=id&order=asc`, token)
+  let page: Awaited<ReturnType<typeof getHardware>>
+  try { page = await getHardware(`${base}/api/v1/hardware?limit=${LIST_TOP}&offset=0&sort=id&order=asc`, token) } catch (err) {
+    return { ok: false, error: `Snipe-IT answer could not be read: ${String(err instanceof Error ? err.message : err).slice(0, 200)}` }
+  }
   if (!page.ok) return page
+  if (!Array.isArray(page.rows)) return { ok: false, error: 'Snipe-IT returned an unreadable asset list' }
   const records = page.rows.filter((row) => row['id'] != null).map((row) => toRecord(row, base)).slice(0, LIST_TOP)
   const total = typeof page.total === 'number' && Number.isFinite(page.total) ? page.total : null
   return { ok: true, records, total }
