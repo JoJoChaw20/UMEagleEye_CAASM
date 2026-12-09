@@ -1188,6 +1188,9 @@ function knowledgeMessage(s: RunState, question: string, advisory: AdvisoryConte
 // Wording that asks for security knowledge rather than for this company's records: how to secure or choose
 // something, what something is, a difference, best practice, mistakes, or which option is risky or better.
 const KNOWLEDGE_CUE = /\b(?:how\s+(?:should|do|can|would|to)\s+(?:i\s+|we\s+|you\s+)?(?:secure|harden|protect|configure|encrypt|lock\s+down|prevent|mitigate|defend|set\s+up|choose|prioriti[sz]e)|difference\s+between|best\s+practices?|common\s+mistakes?|pitfalls?|what\s+(?:is|are)\s+(?:an?\s+)?(?!our\b|my\b|the\s+status\b)|explain|which\s+[^?]{0,80}?\b(?:risky|safer?|better|recommended)|should\s+(?:i|we)\s+use)\b/i
+// Wording about an incident the company is in ("we were hit by ransomware", "we've been hacked", "should we pay"):
+// it asks what to do, so it asks for security knowledge too. "Have we been breached?" asks for records, not this.
+const INCIDENT_CUE = /\b(?:we|i)(?:['’]ve|['’]re|\s+(?:were|was|got|are|am|have|had))(?:\s+just)?(?:\s+been)?\s+(?:hit|attacked|compromised|breached|infected|hacked)\b|\bshould\s+(?:we|i)\s+pay\b|\bpay\s+(?:the\s+|a\s+)?ransom\b/i
 // A knowledge-base match this strong names the topic (a tag, title or several words); weaker ones are noise.
 const KNOWLEDGE_MIN_SCORE = 6
 
@@ -1196,16 +1199,23 @@ const KNOWLEDGE_MIN_SCORE = 6
  * "CVSS or EPSS?"), the strongly matching knowledge-base entries are given up front as K refs, as a fix answer
  * gets them: the model on this path searched the graph, found nothing and said "I don't know" (staging, 9 Dec
  * 2026). The search is local, so it costs no subrequest. A question with no knowledge wording gets nothing.
+ * An overview question gets entries only for incident wording: "We were hit by ransomware. What should we do
+ * first?" is an overview question, which offers no knowledge search, so the ransomware entries never reached the
+ * model (staging, 9 Dec 2026). A plain overview question still gets none (eval v6).
  */
 function systemKnowledgeMessage(s: RunState, question: string): ChatMessage[] {
-  if (!KNOWLEDGE_CUE.test(question)) return []
+  const incident = INCIDENT_CUE.test(question)
+  if (!incident && (s.overview || !KNOWLEDGE_CUE.test(question))) return []
   const hits = scoredKnowledge(question, [], 4).filter(h => h.score >= KNOWLEDGE_MIN_SCORE).map(h => h.entry)
   if (hits.length === 0) return []
   const out = resultText({ results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })) })
   s.evidence.push(out)
+  const more = s.overview
+    ? 'This question also asks what to do about an incident: after the overview, add "## Expert guidance" that answers it from these entries, each paragraph citing the [K#] it follows. That section is allowed for this question.'
+    : 'Call search_knowledge for more.'
   return [{
     role: 'system',
-    content: `Security guidance from the knowledge base for this question. Answer the general security part from it and cite each entry used as [K#]; an answer may rest on these entries alone. Facts about this company still come only from tool results, cited [S#]. Call search_knowledge for more.\n${wrapUntrusted(out)}`,
+    content: `Security guidance from the knowledge base for this question. Answer the general security part from it and cite each entry used as [K#]; an answer may rest on these entries alone. Facts about this company still come only from tool results, cited [S#]. ${more}\n${wrapUntrusted(out)}`,
   }]
 }
 
@@ -1558,8 +1568,8 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
       { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
-      // Not for an overview (it offers no knowledge search) or a role limited to the overall status.
-      ...(kind === 'system' && !advisory && !s.overview && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []),
+      // Not for a role limited to the overall status. An overview gets entries only for incident wording.
+      ...(kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []),
       ...historyMessages(history),
       { role: 'user', content: question },
     ]
