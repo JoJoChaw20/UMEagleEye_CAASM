@@ -159,7 +159,7 @@ export function extractIdentification(r: Row): GraphDelta {
   const aiFields = (['type', 'vendor', 'model', 'os'] as const).filter(f => (f === 'model' ? idn.model_name : idn[f])?.ai)
   const values = [valueText('type', idn.type), valueText('maker', idn.vendor), valueText('model', idn.model_name), valueText('OS', idn.os)].filter(Boolean)
   const body = [
-    deviceType ? `Device type ${deviceType}, set ${deviceTypeSource === 'manual' ? 'by hand' : 'automatically by scans'}.` : '',
+    deviceType ? `Device type ${deviceType}, set ${deviceTypeSource === 'manual' ? 'by hand' : deviceTypeSource === 'agent' ? "by the device's own agent" : 'automatically by scans'}.` : '',
     values.length ? `Identified ${values.join(', ')}.` : 'Nothing identified yet.',
     evidence.length ? `Evidence: ${evidence.map(e => clip(`${e.field} ${e.value} (${e.confidence}) from ${e.source}: ${e.detail}`, EVIDENCE_CHARS)).join('; ')}.` : '',
     hint ? `Classifier hint: ${hint.label}, rule ${hint.rule}, confidence ${hint.confidence}${hint.auto ? ', applied automatically' : ''}.` : '',

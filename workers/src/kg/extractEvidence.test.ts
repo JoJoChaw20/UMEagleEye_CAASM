@@ -87,6 +87,14 @@ test('extractIdentification builds the evidence node', () => {
   assert.equal((n.props.hint as Record<string, unknown>).rule, 'mac_vendor')
 })
 
+test('extractIdentification says who set the device type: agent, scan or hand', () => {
+  const body = (src: string | null) => extractIdentification({ ...idRow(), device_type: 'server', device_type_source: src }).nodes[0]!.body
+  assert.match(body('agent'), /Device type server, set by the device's own agent\./)
+  assert.doesNotMatch(body('agent'), /by scans/)
+  assert.match(body('manual'), /set by hand/)
+  assert.match(body('auto'), /set automatically by scans/)
+})
+
 test('evidence is capped at 12 items of at most 160 characters', () => {
   assert.equal(EVIDENCE_MAX, 12)
   assert.equal(EVIDENCE_CHARS, 160)
