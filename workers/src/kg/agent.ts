@@ -900,8 +900,13 @@ const OUTCOME_RULE = 'A result with an "outcome" (such as no live integration se
 /** Whether the question asks how soon something must be fixed (a fix-time target, SLA or deadline). The company's
  *  own targets (get_section alert_rules) answer it, not general guidance: KEV exposed is 7 days by default here. */
 export function asksFixTime(question: string): boolean {
-  return /\bhow (quickly|fast|soon|long)\b.*\b(fix|patch|remediat)|\bsla\b|\bdeadline|\bdue dates?\b|\bfix[- ]time|\btempoh\b/i.test(question)
+  if (/\bhow (quickly|fast|soon|long)\b.*\b(fix|patch|remediat)|\bdeadline|\bdue dates?\b|\bfix[- ]time|\btempoh\b/i.test(question)) return true
+  // "What is an SLA in vulnerability management?" asks what the word means, which general guidance answers;
+  // "what is our SLA" and "the SLA for critical" ask for the company's own targets (staging, 9 Dec 2026).
+  return /\bsla\b/i.test(question) && !(SLA_DEFINITION.test(question) && !refersToOwnOrganisation(question))
 }
+
+const SLA_DEFINITION = /\bwhat\s+(?:is|are|does)\s+(?:an?\s+|the\s+)?slas?\b(?!\s+(?:for|of|on)\b)|\bdefin(?:e|es|ition)\b|\bmeaning\s+of\b|\bexplain\b|\bstands?\s+for\b/i
 
 async function syncCompany(ctx: GraphCtx, tenantId: string, tools: ToolStep[], emit: Emit, question = ''): Promise<boolean> {
   const step: ToolStep = { name: 'sync_graph', title: 'Checking for new data', status: 'done', ok: true }

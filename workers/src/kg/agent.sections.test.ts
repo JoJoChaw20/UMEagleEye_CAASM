@@ -302,3 +302,14 @@ test('R3: public names, versions and catalogue ids stay general', async () => {
     assert.equal(await kindOf(q, { frameworks: async () => FRAMEWORKS, sections: async () => SECTION }), 'general', q)
   }
 })
+
+// ── R4: "what is an SLA" is a definition, not a fix-time question ──
+test('R4: an SLA definition question stays general; own SLA and deadline questions do not', async () => {
+  for (const q of ['What is an SLA in vulnerability management?', 'What does SLA mean?', 'Define SLA for patching', 'Explain what an SLA is']) {
+    assert.equal(agentModule.asksFixTime(q), false, q)
+  }
+  for (const q of ['What is my SLA for critical?', 'What is our deadline for this CVE?', 'How long must I fix a high alert in?', 'What SLA do we have for KEV?']) {
+    assert.equal(agentModule.asksFixTime(q), true, q)
+  }
+  assert.equal(await kindOf('What is an SLA in vulnerability management?', { sections: async () => SECTION }), 'general')
+})
