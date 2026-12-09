@@ -64,6 +64,11 @@ available; phones keep their own four checks.
 
 ### 4. OpenSCAP on Linux (optional)
 
+> **Removed 9 Dec 2026.** Built as described below, then taken out of the agent, the Worker and the dashboard
+> (commits 5d64360, e4cb27f). It ran on Linux only, needed extra content installed per OS version, and gave Linux a
+> second, differently scored result beside the baseline. The BNM RMiT baseline is now the one security check on
+> every OS. Saved `openscap` settings are ignored, and old OpenSCAP results in stored inventories are not shown.
+
 When `oscap` and the SCAP Security Guide content are installed, the agent can run the CIS Level 1 profile
 weekly (off by default; it takes minutes) and upload the result per rule. It is shown as its own section on the
 asset page ("OpenSCAP: 212 of 240 rules pass") and does **not** replace our 30 checks, because Windows has no

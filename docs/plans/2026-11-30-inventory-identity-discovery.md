@@ -506,6 +506,9 @@ One list, one definition each, used by the Inventory filters, the dashboard and 
 | **Unidentified** | Device type unknown after discovery |
 | **Network not covered** | A network with assets but no discovery sensor, or no full scan in 90 days |
 
+Each asset finding opens its Inventory list; **Network not covered** opens the Network page (changed 9 Dec 2026
+from Discovery, which has no card for a network no agent watches).
+
 The dashboard "Asset visibility" card becomes these counts with links; the measure **% of assets confirmed by 2
 or more sources** stays.
 
