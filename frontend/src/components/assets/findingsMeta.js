@@ -1,6 +1,6 @@
 // Coverage findings (backend lib/coverageFindings.ts, GET /assets/findings): one label and one definition
 // each, used by the Inventory bar and the dashboard card. scope: the Inventory tab the list opens in (the
-// finding's own SQL holds the My Assets part); network opens Discovery instead of a list of assets.
+// finding's own SQL holds the My Assets part); network opens the Network page instead of a list of assets.
 export const FINDING_META = {
   retired_active:  { label: 'Retired but active', definition: 'Marked retired, lost or disposed (here or in a register), yet seen on the network in the last 7 days', tone: 'text-red-400', scope: 'any' },
   not_seen:        { label: 'Not seen for 30 days', definition: 'In My Assets and in use, but no agent, scan or listening saw it in 30 days', tone: 'text-amber-400', scope: 'mine' },
@@ -14,9 +14,9 @@ export const FINDING_META = {
 export const FINDING_KEYS = Object.keys(FINDING_META)
 export const isAssetFinding = (k) => !!FINDING_META[k]?.scope
 
-/** Where a finding's count opens: an Inventory list in its tab, or Discovery for the networks. */
+/** Where a finding's count opens: an Inventory list in its tab, or the Network page for the networks. */
 export function findingHref(key, tenantId) {
-  if (key === 'network') return '/discovery'
+  if (key === 'network') return tenantId ? `/network-map?tenant_id=${encodeURIComponent(tenantId)}` : '/network-map'
   const p = new URLSearchParams({ scope: FINDING_META[key].scope, finding: key })
   if (tenantId) p.set('tenant_id', tenantId)
   return `/inventory?${p}`
