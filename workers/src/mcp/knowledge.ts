@@ -49,7 +49,7 @@ const lookupIntegration: ToolDef<{ query: z.ZodString; integration: z.ZodOptiona
 const listIntegration: ToolDef<{ integration: z.ZodEnum<['azure', 'aws', 'snipeit']>; filter: z.ZodOptional<z.ZodEnum<['all', 'running', 'stopped', 'public']>> }> = {
   name: 'list_integration',
   title: 'Live integration list',
-  description: "What the organisation's own Azure, AWS or Snipe-IT lists RIGHT NOW: up to 25 VMs, EC2 instances or Snipe-IT assets with power state, region, size and private and public IPs. filter running, stopped or public (has a public IP address; firewall rules not checked). Use for 'which EC2 instances are public' or 'list my Azure VMs'. For one resource use lookup_integration; for counts of the synced inventory use count_nodes. When the result says it is not complete, say so. Azure ids are shown as resource-group/vm-name.",
+  description: "What the organisation's own Azure, AWS or Snipe-IT lists RIGHT NOW: up to 25 VMs, EC2 instances or Snipe-IT assets with power state, region, size and private and public IPs. filter running, stopped or public (has a public IP address; firewall rules not checked). Use for 'which EC2 instances are public' or 'list my Azure VMs'. For one resource use lookup_integration. When the result says it is not complete, say so. Azure ids are shown as resource-group/vm-name. Tenant Superadmin only.",
   input: {
     integration: z.enum(['azure', 'aws', 'snipeit']),
     filter: z.enum(['all', 'running', 'stopped', 'public']).optional(),

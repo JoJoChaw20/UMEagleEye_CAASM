@@ -14,6 +14,8 @@ test('mcp exposes list_integration', () => {
   const d = tool('list_integration').description
   assert.ok(d.includes('Azure ids are shown as resource-group/vm-name.'))
   assert.ok(d.includes('When the result says it is not complete, say so.'))
+  assert.ok(!d.includes('count_nodes'), 'MCP has no count_nodes')
+  assert.ok(d.includes('Tenant Superadmin only'))
 })
 
 test('mcp list_integration is tenant superadmin only', async () => {
