@@ -44,6 +44,7 @@ const PAID: CatalogModel[] = [
 
 // Readable names for the paid OpenRouter models CHAT_PAID_MODELS may list; any other id is shown as it is.
 const PAID_LABELS: Record<string, string> = {
+  'anthropic/claude-sonnet-5.5': 'Claude Sonnet 5.5',
   'anthropic/claude-haiku-5.5': 'Claude Haiku 5.5',
   'openai/gpt-6-luna': 'GPT-6 Luna',
   'deepseek/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
