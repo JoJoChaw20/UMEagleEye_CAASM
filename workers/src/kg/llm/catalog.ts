@@ -98,6 +98,8 @@ export function fallbackOrder(env: Env, first: CatalogModel): CatalogModel[] {
   // a free model tries the other free models, then the paid ones.
   if (base && !base.free) {
     const paid = [base, ...catalogFor(env).filter((m) => !m.free && m.id !== base.id)].filter((m) => m.id !== first.id)
+    // CHAT_FREE_STAYS_FREE=1: a chat the user put on a free model is never moved to a paid one.
+    if (first.free && env.CHAT_FREE_STAYS_FREE === '1') return [first, ...free]
     return first.free ? [first, ...free, ...paid] : [first, ...paid, ...free]
   }
   if (!first.free) return [first]

@@ -20,6 +20,7 @@ export interface Env {
   CHAT_DEFAULT_MODEL?: string      // the picker's default model id; "paid:deepseek-chat" (with CHAT_ALLOW_PAID=1) makes DeepSeek the base, free models its fallbacks
   CHAT_PAID_MODELS?: string        // extra paid OpenRouter model ids for the picker (with CHAT_ALLOW_PAID=1 and OPENROUTER_API_KEY)
   CHAT_HIDDEN_MODELS?: string      // model ids taken out of the picker and the fallbacks
+  CHAT_FREE_STAYS_FREE?: string    // "1": a chat on a free model never falls back to a paid model; unset keeps free-to-paid fallback
   CHAT_ALLOW_PAID?: string         // "1" lists DeepSeek in the chatbot's picker; never a fallback. Unset on every instance
   // ── Vars ──
   APP_ENV: string
