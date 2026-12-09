@@ -1,12 +1,13 @@
 /**
- * mcp/knowledge.ts - get_section, get_frameworks and lookup_integration for MCP clients, the same lookups
- * the chat has (kg/sections.ts, kg/integrationLookup.ts). The runners enforce the finer permissions; the
+ * mcp/knowledge.ts - get_section, get_frameworks, lookup_integration and list_integration for MCP clients, the same lookups
+ * the chat has (kg/sections.ts, kg/integrationLookup.ts, kg/integrationList.ts). The runners enforce the finer permissions; the
  * tenant is ctx.tenantId (the user's own, or the Platform Superadmin's pick), never an argument.
- * lookup_integration answers only the Tenant Superadmin: anyone else gets a permission error and no cloud API is reached.
+ * lookup_integration and list_integration answer only the Tenant Superadmin: anyone else gets a permission error and no cloud API is reached.
  */
 import { z } from 'zod'
 import { FRAMEWORK_IDS, frameworksRunner, SECTION_NAMES, sectionsRunner } from '../kg/sections'
 import { integrationRunner } from '../kg/integrationLookup'
+import { integrationListRunner } from '../kg/integrationList'
 import type { ToolContext, ToolDef } from './tools'
 
 const getSection: ToolDef<{ section: z.ZodEnum<[typeof SECTION_NAMES[number], ...typeof SECTION_NAMES[number][]]>; value: z.ZodOptional<z.ZodString> }> = {
@@ -45,4 +46,17 @@ const lookupIntegration: ToolDef<{ query: z.ZodString; integration: z.ZodOptiona
   run: (ctx: ToolContext, a) => integrationRunner(ctx.env, ctx.user, ctx.tenantId)(a),
 }
 
-export const KNOWLEDGE_TOOLS: ToolDef[] = [getSection, getFrameworks, lookupIntegration] as unknown as ToolDef[]
+const listIntegration: ToolDef<{ integration: z.ZodEnum<['azure', 'aws', 'snipeit']>; filter: z.ZodOptional<z.ZodEnum<['all', 'running', 'stopped', 'public']>> }> = {
+  name: 'list_integration',
+  title: 'Live integration list',
+  description: "What the organisation's own Azure, AWS or Snipe-IT lists RIGHT NOW: up to 25 VMs, EC2 instances or Snipe-IT assets with power state, region, size and private and public IPs. filter running, stopped or public (has a public IP address; firewall rules not checked). Use for 'which EC2 instances are public' or 'list my Azure VMs'. For one resource use lookup_integration; for counts of the synced inventory use count_nodes. When the result says it is not complete, say so. Azure ids are shown as resource-group/vm-name.",
+  input: {
+    integration: z.enum(['azure', 'aws', 'snipeit']),
+    filter: z.enum(['all', 'running', 'stopped', 'public']).optional(),
+  },
+  access: 'analyst',
+  // The runner refuses every role but the Tenant Superadmin before any database or cloud call.
+  run: (ctx: ToolContext, a) => integrationListRunner(ctx.env, ctx.user, ctx.tenantId)(a),
+}
+
+export const KNOWLEDGE_TOOLS: ToolDef[] = [getSection, getFrameworks, lookupIntegration, listIntegration] as unknown as ToolDef[]
