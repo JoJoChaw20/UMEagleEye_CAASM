@@ -21,7 +21,7 @@ import type { Env } from '../types'
 import { ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix } from '../lib/advisoryScope'
 import { decide, refusalMessage } from '../lib/actions'
 import { accessFor, accessSql, analystAccess, type Access } from './access'
-import { breachCountRefusal } from './breachAccess'
+import { breachCountRefusal, countTypeOf } from './breachAccess'
 import { clip, type Row } from './extract'
 import { FOUND_HINT, GUIDANCE_PRUNED_NOTE, IDK, STEPS_HINT, citationProblems, citedRefs, classify, closureClaimProblems, generalAnswerProblems, isTypedConfirmation, labelSuggestedSteps, onlyAsksToClose, refersToOwnOrganisation, stripFormatEcho, structureProblems, isOverviewQuestion, isPlainRefusal, superadminRefusal, toolMarkupProblems, citedRefsOf, confidenceProblems, expertCitationProblems, pruneGuidance, pruneGuidanceContaining, verifyAnswer, wantsAdvisoryClosed, wrapUntrusted, type ChatMessage, type Kind, type ModelCall, type ModelOptions, type ModelReply, type ToolCall } from './guard'
 import { refreshIfStale, refreshPlatformProblems } from './problems'
@@ -402,7 +402,7 @@ const nodeOf = (r: Row): NodeView => ({ key: r.key, type: r.type, title: r.title
 // A filtered-out type counts as zero, and a zero is a citable "all clear". These say so instead.
 const STATUS_TYPES = new Set(['status', 'posture'])
 const COMPANY_TYPES = new Set(['asset', 'address', 'software', 'identifier', 'relationship', 'sbom', 'dependency', 'event', 'cve', 'indicator',
-  'advisory', 'ti_event', 'agent', 'topology', 'link', 'scan', 'posture', 'status', 'problem', 'drift', 'sensor'])
+  'advisory', 'ti_event', 'agent', 'topology', 'link', 'scan', 'posture', 'status', 'problem', 'drift', 'sensor', 'breach', 'identification'])
 
 // Only the UMEagleEye team sees these: speed history, and records built from UMEagleEye's own code.
 const PLATFORM_TYPES = new Set(['performance_window', 'route', 'table', 'queue', 'cron', 'class', 'function'])
@@ -498,7 +498,7 @@ const TOOLS: ToolSpec[] = [
     description: 'Finds records by meaning and keyword. Returns a partial sample, so never use it to count.',
     parameters: { type: 'object', additionalProperties: false, required: ['query'], properties: {
       query: stringProp('What to look for.'),
-      types: { type: 'array', items: { type: 'string' }, description: 'Only these node types: asset, address, software, identifier, relationship, sbom, dependency, event (an alert), cve, indicator, advisory, ti_event, agent, topology, link, scan, posture, status, problem, drift (a recorded device change), sensor (the discovery sensors of a company), doc, page, route, table, file.' },
+      types: { type: 'array', items: { type: 'string' }, description: 'Only these node types: asset, address, software, identifier, relationship, sbom, dependency, event (an alert), cve, indicator, advisory, ti_event, agent, topology, link, scan, posture, status, problem, drift (a recorded device change), sensor (the discovery sensors of a company), breach (a PDPA breach register entry; only for roles that may view the breach register), identification (how a device was identified, with the evidence), doc, page, route, table, file.' },
       limit: { type: 'integer', minimum: 1, maximum: 25 },
     } },
     args: SearchArgs,
@@ -534,7 +534,7 @@ const TOOLS: ToolSpec[] = [
     name: 'count_nodes', title: 'Counting records',
     description: 'The exact number of records of one type, with exact-match property filters, optionally grouped by a property, or listed. For open alerts use type event with {"open":true}; closed alerts also count unless you filter. For open advisories use type advisory with {"active":true}.',
     parameters: { type: 'object', additionalProperties: false, required: ['type'], properties: {
-      type: stringProp('The node type, such as asset, event, advisory, drift (a recorded device change) or sensor (the discovery sensors of a company). indicator counts only the indicators matched to an alert; the threat feed itself (its total and sources) is get_section threat_feed.'),
+      type: stringProp('The node type, such as asset, event, advisory, drift (a recorded device change), sensor (the discovery sensors of a company), breach (a PDPA breach register entry; only for roles that may view the breach register) or identification (how a device was identified, with the evidence). indicator counts only the indicators matched to an alert; the threat feed itself (its total and sources) is get_section threat_feed.'),
       where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality, inService (assets are counted in service only, as on the dashboard; inService false counts retired, lost, disposed or archived ones). agent: status, retired, kind. scan: status, scanType.' },
       group_by: stringProp('A property name to group the count by, one of the where properties. Alerts per device: type event, group_by assetKey.'),
     } },
@@ -542,7 +542,9 @@ const TOOLS: ToolSpec[] = [
     run: async (rawArgs: z.infer<typeof CountArgs>, s) => {
       // Round 3, M-A: "which asset has the most open alerts" needs alerts per device; counted without a grouping, the
       // per-device numbers had to be tallied from titles, and a tallied number fails verification.
-      const args = rawArgs.type === 'event' && !rawArgs.group_by && !s.countsOnly && asksAssetRanking(s.question ?? '') ? { ...rawArgs, group_by: 'assetKey' } : rawArgs
+      // Any spelling of breach ("Breaches") is the breach type: refused without access, counted with it (not a wrong 0).
+      const typed = countTypeOf(rawArgs.type) === rawArgs.type ? rawArgs : { ...rawArgs, type: countTypeOf(rawArgs.type) }
+      const args = typed.type === 'event' && !typed.group_by && !s.countsOnly && asksAssetRanking(s.question ?? '') ? { ...typed, group_by: 'assetKey' } : typed
       const refusal = countRefusal(args.type, s.countAccess, args.where) ?? (s.countsOnly ? statisticRefusal(args.where, args.group_by) : null)
       if (refusal) return { error: refusal }
       if (args.type === 'indicator' && s.ctx.sections && asksThreatFeed(s.question ?? '')) return { error: FEED_NOT_IN_GRAPH }

@@ -20,6 +20,7 @@ import {
   extractTopology, safeDelta, type GraphDelta, type Row,
 } from './extract'
 import { extractDrift, extractSensors, withAssetExtras } from './extractMore'
+import { extractBreach, extractIdentification } from './extractEvidence'
 import { backfillEmbeddings, deleteStatements, edgesStatements, embedChanged, kgQuery, nodesStatement, runBatch, type Q, type Stmt } from './store'
 import { refreshProblems } from './problems'
 import { recordJob } from './perf'
@@ -126,6 +127,27 @@ const SOURCES: Record<string, Source> = {
           FROM discovery_sensors ds JOIN agents g ON g.agent_id = ds.agent_id AND g.tenant_id IS NOT DISTINCT FROM ds.tenant_id
           WHERE ds.tenant_id = ANY($1::uuid[]) GROUP BY ds.tenant_id`,
   },
+  // The narratives (root_cause, consequences, chronology, containment, no_notice_reason, commissioner_ref) and
+  // created_by are never read: only whether a reason for not notifying was recorded. events has no tenant_id,
+  // so an event is joined only when its device belongs to the breach's company.
+  breach_register: {
+    prefix: 'breach', pk: 'breach_id', extract: extractBreach,
+    sql: `SELECT b.breach_id, b.tenant_id, b.asset_id, b.event_id, b.title, b.aware_at, b.occurred_at, b.data_types, b.sensitive,
+            b.people_affected, b.records_affected, b.system_involved, b.harm_criteria, b.commissioner_notified_at, b.subjects_notified_at,
+            (b.no_notice_reason IS NOT NULL AND btrim(b.no_notice_reason) <> '') AS notice_reason_recorded,
+            a.hostname, a.ip_address, e.event_type
+          FROM breach_register b
+          LEFT JOIN assets a ON a.asset_id = b.asset_id AND a.tenant_id = b.tenant_id
+          LEFT JOIN events e ON e.event_id = b.event_id AND EXISTS (SELECT 1 FROM assets ea WHERE ea.asset_id = e.asset_id AND ea.tenant_id = b.tenant_id)
+          WHERE b.breach_id = ANY($1::uuid[])`,
+  },
+  // How each device was identified. Reads the asset row only: never an integration or its secret, settings or SNMP communities.
+  asset_identification: {
+    prefix: 'identification', pk: 'asset_id', extract: extractIdentification,
+    sql: `SELECT asset_id, tenant_id, hostname, ip_address, mac_address, hardware_vendor, os_info, device_type, device_type_source, device_type_hint,
+            jsonb_build_object('os', endpoint_inventory -> 'os', 'hardware', endpoint_inventory -> 'hardware') AS id_inventory
+          FROM assets WHERE asset_id = ANY($1::uuid[])`,
+  },
 }
 
 export const SOURCES_FOR_TEST = SOURCES
@@ -202,6 +224,9 @@ async function trySplitting<T>(run: DrainRun, items: T[], idOf: (item: T) => str
 async function readDeltas(q: Q, byTable: Map<string, string[]>, tenants: Set<string>, run: DrainRun): Promise<{ deltas: RowDelta[]; blocked: number }> {
   const deltas: RowDelta[] = []
   let blocked = 0
+  // Counts only, never values: nodes the secret check blocked by node type, and devices with no identification node.
+  const blockedByType = new Map<string, number>()
+  let noIdentification = 0
   const toDeltas = (table: string, ids: string[], rows: Row[]) => {
     const source = SOURCES[table]!
     const gone = new Set(ids)
@@ -209,7 +234,14 @@ async function readDeltas(q: Q, byTable: Map<string, string[]>, tenants: Set<str
       const id = String(r[source.pk])
       let delta: ReturnType<typeof safeDelta>
       try {
-        delta = safeDelta(source.extract(r))
+        const raw = source.extract(r)
+        delta = safeDelta(raw)
+        if (delta.blocked > 0) {
+          const kept = new Set(delta.nodes.map(n => n.key))
+          for (const n of raw.nodes) if (!kept.has(n.key)) blockedByType.set(n.type, (blockedByType.get(n.type) ?? 0) + 1)
+        }
+        // The extractor drops a device whose identification would carry a secret, or that has no company.
+        if (table === 'asset_identification' && raw.nodes.length === 0) noIdentification++
       } catch (err) {
         // The row exists, so it must not read as deleted. It fails alone and the rest carry on.
         console.error(`[kg] extract of ${outboxId(table, id)} failed (attempt counted):`, err)
@@ -236,6 +268,8 @@ async function readDeltas(q: Q, byTable: Map<string, string[]>, tenants: Set<str
     if (results.length !== entries.length) throw new Error('the read batch returned too few results')
     entries.forEach(([table, ids], i) => toDeltas(table, ids, results[i] ?? []))
   })
+  if (blockedByType.size > 0) console.warn(`[kg] blocked by the secret check: ${[...blockedByType].map(([type, n]) => `${type} ${n}`).join(', ')}`)
+  if (noIdentification > 0) console.warn(`[kg] ${noIdentification} device(s) got no identification node (a secret in its evidence, or no company)`)
   return { deltas, blocked }
 }
 

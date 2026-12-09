@@ -13,6 +13,14 @@ function isBreachType(type: string): boolean {
 }
 
 /**
+ * `breach` for any spelling of the breach type, so an authorised count of "Breaches" counts the breach nodes
+ * rather than a type no node has (a wrong 0). Every other type is returned as given.
+ */
+export function countTypeOf(type: string): string {
+  return isBreachType(type) ? BREACH_TYPE : type
+}
+
+/**
  * The refusal for a count of breach nodes by a user without breach access (analyst access and breach.view);
  * null otherwise. It says nothing about whether any breaches exist.
  */
