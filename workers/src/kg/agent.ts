@@ -250,10 +250,11 @@ const OVERVIEW_RULE = [
   'Write no "## Expert guidance" section and no how-to-fix steps: how to fix an item is in its advisory, so give the advisory ID for the user to open.',
 ].join('\n')
 /** An overview question that describes an incident ("we were hit by ransomware, what should we do first?") and was
- *  given knowledge-base entries: the same layout, then Expert guidance for the incident from those entries only. */
+ *  given knowledge-base entries: the same layout, then Expert guidance for the incident from those entries only. "Prevent a ransomware attack" fires
+ *  the same cue, so the line covers a threat to prevent too and does not assume an attack under way. */
 const OVERVIEW_INCIDENT_RULE = [
   ...OVERVIEW_LINES,
-  'No how-to-fix steps for the items above: give each item\'s advisory ID. Then "## Expert guidance": what to do about the incident the user describes, only from the knowledge-base entries given below, each paragraph citing its [K#].',
+  'No how-to-fix steps for the items above: give each item\'s advisory ID. Then "## Expert guidance": what to do about the situation the user asks about (an incident they describe, or the threat they ask how to prevent), only from the knowledge-base entries given below, each paragraph citing its [K#].',
 ].join('\n')
 
 /** The Platform Superadmin sees companies as statistics: counts and totals, never one record. */

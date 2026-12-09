@@ -114,6 +114,10 @@ const OVERVIEW_RULE_BEFORE = [
   'Write no "## Expert guidance" section and no how-to-fix steps: how to fix an item is in its advisory, so give the advisory ID for the user to open.',
 ].join('\n')
 
+// The last line of the incident overview rule (fix round 2): it covers an incident described or a threat to prevent,
+// so a prevention question is not answered as an attack under way.
+const INCIDENT_LINE = 'Then "## Expert guidance": what to do about the situation the user asks about (an incident they describe, or the threat they ask how to prevent), only from the knowledge-base entries given below, each paragraph citing its [K#].'
+
 // Sorted as system: a fix question gets its knowledge entries from the fix path, which is not what these tests check.
 const overviewRun = async (q: string) => {
   const ov = buildOverview(rows(), { tenantId: 't', detail: true }, NOW)
@@ -126,7 +130,8 @@ test('incident: on the overview path the grounded prompt asks for Expert guidanc
   const s = await overviewRun(RANSOM)
   const prompt = String(s.seen[0]!.messages[0]!.content)
   assert.doesNotMatch(prompt, /Write no "## Expert guidance"/)
-  assert.match(prompt, /"## Expert guidance": what to do about the incident the user describes, only from the knowledge-base entries/)
+  assert.ok(prompt.includes(INCIDENT_LINE), INCIDENT_LINE)
+  assert.ok(!prompt.includes('the incident the user describes'))
   // The rest of the overview rule is unchanged.
   for (const line of OVERVIEW_RULE_BEFORE.split('\n').slice(0, 4)) assert.ok(prompt.includes(line), line)
   assert.doesNotMatch(knowledgeOf(s.seen), /is allowed for this question/)
@@ -159,5 +164,19 @@ test('incident: "our files were encrypted by ransomware" gets the ransomware ent
   for (const w of [q, 'Our servers got hit by ransomware.', 'We had a ransomware attack overnight.', 'A ransomware infection is spreading on our file server.']) assert.equal(asksAboutIncident(w), true, w)
   const s = await overviewRun(q)
   assert.match(knowledgeOf(s.seen), /Ransomware: the CISA guide/)
-  assert.match(String(s.seen[0]!.messages[0]!.content), /"## Expert guidance": what to do about the incident/)
+  assert.ok(String(s.seen[0]!.messages[0]!.content).includes(INCIDENT_LINE))
+})
+
+// ── Fix round 2 (re-review of 2bf255e) ──
+test('incident: a prevention question on the overview path gets the rule worded for a threat to prevent, not an attack under way', async () => {
+  const q = 'What should we do to prevent a ransomware attack?'
+  assert.equal(isOverviewQuestion(q), true)
+  const s = await overviewRun(q)
+  const prompt = String(s.seen[0]!.messages[0]!.content)
+  assert.ok(prompt.includes(INCIDENT_LINE), INCIDENT_LINE)
+  assert.ok(!prompt.includes('the incident the user describes'))
+  // kb-194, kb-195 and kb-196 score at least 6 here; kb-193 ("preventing") does not.
+  assert.match(knowledgeOf(s.seen), /Backups against ransomware/)
+  // "We had a ransomware attack overnight" still counts as an incident: the cue is not tightened.
+  assert.equal(asksAboutIncident('We had a ransomware attack overnight.'), true)
 })
