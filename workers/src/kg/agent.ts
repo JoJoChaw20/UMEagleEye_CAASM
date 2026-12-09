@@ -502,7 +502,7 @@ const TOOLS: ToolSpec[] = [
     name: 'count_nodes', title: 'Counting records',
     description: 'The exact number of records of one type, with exact-match property filters, optionally grouped by a property, or listed. For open alerts use type event with {"open":true}; closed alerts also count unless you filter. For open advisories use type advisory with {"active":true}.',
     parameters: { type: 'object', additionalProperties: false, required: ['type'], properties: {
-      type: stringProp('The node type, such as asset, event, advisory, drift (a recorded device change) or sensor (the discovery sensors of a company).'),
+      type: stringProp('The node type, such as asset, event, advisory, drift (a recorded device change) or sensor (the discovery sensors of a company). indicator counts only the indicators matched to an alert; the threat feed itself (its total and sources) is get_section threat_feed.'),
       where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality, inService (assets are counted in service only, as on the dashboard; inService false counts retired, lost, disposed or archived ones). agent: status, retired, kind. scan: status, scanType.' },
       group_by: stringProp('A property name to group the count by, one of the where properties. Alerts per device: type event, group_by assetKey.'),
     } },
@@ -510,6 +510,7 @@ const TOOLS: ToolSpec[] = [
     run: async (args: z.infer<typeof CountArgs>, s) => {
       const refusal = countRefusal(args.type, s.countAccess, args.where) ?? (s.countsOnly ? statisticRefusal(args.where, args.group_by) : null)
       if (refusal) return { error: refusal }
+      if (args.type === 'indicator' && s.ctx.sections && asksThreatFeed(s.question ?? '')) return { error: FEED_NOT_IN_GRAPH }
       const result = await countNodes(s.ctx.query, s.countAccess, { type: args.type, where: args.where, groupBy: args.group_by, list: !s.countsOnly })
       if ('error' in result) return result
       const groupHint = args.group_by ? unknownGroupHint(args.type, args.group_by, result.groups) : null
@@ -556,7 +557,7 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": fix-time targets (SLA) per severity, for "how fast must we fix". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
+    description: 'One section of the dashboard, live. section "alert_rules": fix-time targets (SLA) per severity, for "how fast must we fix". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
       value: stringProp('An IP, domain or hash to look up. Only for threat_feed.'),
@@ -808,6 +809,22 @@ function metered(ctx: GraphCtx, budget: Budget, deadline: number): { ctx: GraphC
 export function namesFramework(question: string): boolean {
   return /\b(rmit|pdpa|pdp|frameworks?|compliance|compliant|bnm|personal data protection|pematuhan|perlindungan data)\b/i.test(question)
 }
+
+const FEED_WORDS = /\bthreat[- ]?(?:intel(?:ligence)?[- ])?feeds?\b|\b(?:cti|ti|intel)\s+feeds?\b|\biocs?\b|\bindicators?\b/i
+// Indicators tied to this company's own records are in the graph: those questions keep the graph tools.
+const MATCHED_WORDS = /\b(?:alerts?|match(?:ed|es|ing)?|hits?|detections?|devices?|assets?|hosts?|servers?)\b/i
+
+/**
+ * Whether the question is about the threat feed itself: its indicators, their sources, or whether a value is in
+ * it. The graph holds only the indicators matched to an alert (extract.ts MATCHED_INDICATOR), so count_nodes said
+ * "0 indicators" for a feed of about 120,000 (staging, 9 Dec 2026); get_section threat_feed reads the feed.
+ */
+export function asksThreatFeed(question: string): boolean {
+  return FEED_WORDS.test(question) && !MATCHED_WORDS.test(question)
+}
+
+const THREAT_FEED_RULE = 'This question is about the threat feed. Call get_section with section "threat_feed": it gives the feed\'s total indicators, the counts by type and by source, and with value (an IP, domain or file hash) whether that value is in the feed. The graph holds only the indicators matched to this company\'s alerts, so count_nodes and search_graph do not answer it.'
+const FEED_NOT_IN_GRAPH = 'The graph holds only the indicators matched to this company\'s alerts, not the threat feed. For the feed\'s total, its sources, or whether a value is in it, call get_section with section "threat_feed".'
 
 /** Whether the question asks how soon something must be fixed (a fix-time target, SLA or deadline). The company's
  *  own targets (get_section alert_rules) answer it, not general guidance: KEV exposed is 7 days by default here. */
@@ -1296,7 +1313,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // cited. Nothing the user or the model wrote goes in: the asked-time line holds only the parsed time.
     s.evidence.push(...perfFacts)
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + `\n${answerLanguage(ctx.lang ?? 'en')} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...historyMessages(history),

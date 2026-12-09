@@ -156,3 +156,61 @@ test('asksFixTime: fix-time and SLA wording only', () => {
   for (const q of [KEV_QUESTION, 'How fast should we fix critical alerts?', 'What is our SLA for high?', 'When is the deadline for this CVE?', 'what is the due date', 'fix-time for medium', 'Berapa tempoh untuk membaiki?', 'how long do I have to fix a critical?']) assert.equal(asksFixTime!(q), true, q)
   for (const q of ['What is CVSS?', 'How do I fix CVE-2024-3094?', 'How long is an IPv6 address?', 'explain KEV']) assert.equal(asksFixTime!(q), false, q)
 })
+
+// ── R1: threat-feed questions read the feed, not the graph's matched indicators ──
+const FEED = { total: 119919, by_type: { sha256_hash: 50000, ip: 69919 }, by_source: { ThreatFox: 100000, URLhaus: 19919 } }
+
+/** A grounded run that records the system prompt, the offered tools and the tool messages. */
+function feedRun(question: string, replies: ModelReply[], extra: Partial<GraphCtx> = {}) {
+  const prompts: string[] = []
+  const tools: { function: { name: string; description: string; parameters: { properties: Record<string, { description?: string }> } } }[][] = []
+  const toolMessages: string[] = []
+  const sqls: string[] = []
+  const ai = async (messages: ChatMessage[], offered?: unknown[]) => {
+    if (String(messages[0]?.content ?? '').includes('Sort the question')) return text('general')
+    if (offered) { prompts.push(String(messages[0]?.content ?? '')); tools.push(offered as typeof tools[number]) }
+    for (const m of messages) if (m.role === 'tool' && !toolMessages.includes(m.content)) toolMessages.push(m.content)
+    return replies.shift() ?? text("I don't know.")
+  }
+  const query = (async (q: string) => { sqls.push(q); return [] }) as any
+  const ctx = { query, env: {} as Env, ai, user, pickedTenant: null, sections: async () => FEED, ...extra } as unknown as GraphCtx
+  return { ctx, prompts, tools, toolMessages, sqls, run: () => runGraphAgent(ctx, question, [], async () => {}) }
+}
+
+const FEED_QUESTION = 'How many indicators are in my threat feed, and from which sources?'
+
+test('R1: a threat-feed question is told to read get_section threat_feed', async () => {
+  const f = feedRun(FEED_QUESTION, [text("I don't know.")])
+  await f.run()
+  assert.match(f.prompts[0] ?? '', /threat_feed/)
+})
+
+test('R1: count_nodes on indicators sends a threat-feed question to get_section threat_feed', async () => {
+  const f = feedRun(FEED_QUESTION, [call('count_nodes', '{"type":"indicator"}'), text('There are 0 indicators in the feed [S1].')])
+  const r = await f.run()
+  assert.match(f.toolMessages[0] ?? '', /get_section/)
+  assert.match(f.toolMessages[0] ?? '', /threat_feed/)
+  assert.doesNotMatch(r.content, /0 indicators/)
+})
+
+test('R1: the feed answer from get_section threat_feed is released, cited', async () => {
+  const f = feedRun(FEED_QUESTION, [call('get_section', '{"section":"threat_feed"}'), text('The threat feed holds 119919 indicators, 100000 of them from ThreatFox [S1].')])
+  const r = await f.run()
+  assert.match(r.content, /119919 indicators/)
+  assert.equal(r.sources[0]?.type, 'section')
+})
+
+test('R1: tool descriptions: get_section names the feed totals and sources, count_nodes does not claim the feed', async () => {
+  const f = feedRun(FEED_QUESTION, [text("I don't know.")])
+  await f.run()
+  const byName = new Map((f.tools[0] ?? []).map(t => [t.function.name, t.function]))
+  assert.match(byName.get('get_section')!.description, /threat_feed[^.]*(total|how many)[^.]*source/i)
+  const countType = byName.get('count_nodes')!.parameters.properties.type?.description ?? ''
+  assert.match(countType + byName.get('count_nodes')!.description, /indicator[^.]*(matched|alert)[^.]*threat_feed/i)
+})
+
+test('R1: indicators matched to our alerts are still counted from the graph', async () => {
+  const f = feedRun('How many indicators matched our alerts?', [call('count_nodes', '{"type":"indicator"}'), text("I don't know.")])
+  await f.run()
+  assert.doesNotMatch(f.toolMessages[0] ?? '', /get_section/)
+})
