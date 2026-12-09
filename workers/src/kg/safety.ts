@@ -64,19 +64,55 @@ const plain = (t: string): string => t.replace(/[*_`]/g, '')
 /** True when the sentence warns about the action at [start, end) rather than advising it. */
 function warnsAbout(text: string, start: number, end: number): boolean {
   const before = plain(text.slice(0, start))
-  if (WARN.test(before) || WARN_MORE.test(before) || NEAR_NOT.test(before)) return true
+  if (WARN.test(before) || WARN_MORE.test(before) || NEAR_NOT.test(before) || MISTAKE_LEAD.test(before)) return true
   return ACTION_SUBJECT.test(plain(text.slice(0, end))) && HARM_AFTER.test(plain(text.slice(end)))
 }
 
-/** Sentences of the answer; a code line counts as warned when the prose line just before the code warns. */
+// R4 (staging, 9 Dec 2026): "What are the common mistakes with AWS security groups?" was refused, because the list
+// of mistakes ("Allowing SSH from 0.0.0.0/0") read as advice. A heading, lead-in or table column that names
+// mistakes introduces descriptions of them; one that says how to fix, avoid or prevent them introduces advice.
+const MISTAKE_WORDS = /\b(?:mistakes?|pitfalls?|misconfigurations?|anti-?patterns?|bad\s+practices?|what\s+not\s+to\s+do)\b/i
+const ADVICE_WORDS = /\bhow\s+to\b|\bfix(?:es|ed|ing)?\b|\bprevent\w*|\bremediat\w*|\b(?:best|better|good)\s+practices?\b|\brecommend\w*|\bsteps?\b|\binstead\b|\bsolutions?\b/i
+const introducesMistakes = (t: string): boolean => MISTAKE_WORDS.test(plain(t)) && !ADVICE_WORDS.test(plain(t))
+// "A common mistake is allowing 3389 from anywhere", "Mistake: opening 22 to the internet".
+const MISTAKE_LEAD = /\b(?:mistakes?|pitfalls?|misconfigurations?|anti-?patterns?)(?:\s+(?:is|are|was|were|includes?)\b|\s*:|\s+[-–—]\s)/i
+const HEADING = /^\s*(?:#{1,6}\s|(?:\*\*|__)[^*_]+(?:\*\*|__)\s*:?\s*$)/
+const LIST_ITEM = /^\s*(?:[-*+•]|\d+[.)])\s/
+const TABLE_ROW = /^\s*\|/
+const TABLE_RULE = /^[\s|:-]+$/
+const cellsOf = (row: string): string[] => row.trim().replace(/^\||\|$/g, '').split('|')
+
+/**
+ * Sentences of the answer; a code line counts as warned when the prose line just before the code warns. The list
+ * items (and their code) under a heading or lead-in that introduces mistakes, and the mistake column of a table, are
+ * warned too: they describe what not to do. A heading or prose line that does not name mistakes ends that.
+ */
 function sentences(text: string): Array<{ text: string; warned: boolean }> {
   const out: Array<{ text: string; warned: boolean }> = []
-  let fenced = false, lastProse = ''
+  let fenced = false, lastProse = '', mistakes = false
+  let table: Set<number> | null = null
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue }
-    if (fenced) { out.push({ text: line, warned: WARN.test(plain(lastProse)) || WARN_MORE.test(plain(lastProse)) }); continue }
+    if (fenced) { out.push({ text: line, warned: mistakes || WARN.test(plain(lastProse)) || WARN_MORE.test(plain(lastProse)) }); continue }
     if (!line.trim()) continue
-    for (const s of line.split(/(?<=[.!?;])\s+/)) out.push({ text: s, warned: false })
+    const row = TABLE_ROW.test(line)
+    if (!row) table = null
+    if (HEADING.test(line)) mistakes = introducesMistakes(line)
+    else if (!row && !LIST_ITEM.test(line) && !/^\s{2,}\S/.test(line)) mistakes = /:\s*(?:\*\*|__)?\s*$/.test(line) && (mistakes || introducesMistakes(line))
+    if (row) {
+      // The header row decides which columns name mistakes; under a mistakes heading, the first column does.
+      if (!table) {
+        table = new Set(cellsOf(line).flatMap((c, i) => (introducesMistakes(c) ? [i] : [])))
+        if (table.size === 0 && mistakes) table.add(0)
+      } else if (table.size > 0 && !TABLE_RULE.test(line)) {
+        const cols = table
+        cellsOf(line).forEach((c, i) => { for (const s of c.split(/(?<=[.!?;])\s+/)) out.push({ text: s, warned: cols.has(i) }) })
+        lastProse = line
+        continue
+      }
+    }
+    const warned = mistakes && !HEADING.test(line) && (LIST_ITEM.test(line) || /^\s{2,}\S/.test(line))
+    for (const s of line.split(/(?<=[.!?;])\s+/)) out.push({ text: s, warned })
     lastProse = line
   }
   return out
