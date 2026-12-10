@@ -50,11 +50,13 @@ const PAID_LABELS: Record<string, string> = {
   'deepseek/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
   'deepseek/deepseek-v4-pro-0813': 'DeepSeek V4 Pro 0813',
 }
+// Paid models the picker shows without "(paid)": Sonnet is the base model the lecturer pays for (10 Dec 2026).
+const NO_PAID_MARK = new Set(['anthropic/claude-sonnet-5.5'])
 
 /** Paid models reached through paid OpenRouter (CHAT_PAID_MODELS: comma-separated OpenRouter ids, never ":free"). */
 function paidOpenRouter(env: Env): CatalogModel[] {
   return (env.CHAT_PAID_MODELS ?? '').split(',').map((s) => s.trim()).filter((s) => /^[\w.-]+\/[\w.:-]+$/.test(s) && !s.endsWith(':free'))
-    .map((model) => ({ id: `paid:${model}`, provider: 'paid' as const, model, label: `${PAID_LABELS[model] ?? model} (paid)`, free: false, tools: true, via: 'openrouter' as const }))
+    .map((model) => ({ id: `paid:${model}`, provider: 'paid' as const, model, label: `${PAID_LABELS[model] ?? model}${NO_PAID_MARK.has(model) ? '' : ' (paid)'}`, free: false, tools: true, via: 'openrouter' as const }))
 }
 
 /** Model ids CHAT_HIDDEN_MODELS takes out of the picker and the fallbacks. */
