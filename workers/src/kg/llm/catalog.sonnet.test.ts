@@ -12,7 +12,7 @@ const env = {
   CHAT_HIDDEN_MODELS: 'paid:deepseek-chat,paid:deepseek/deepseek-v4-pro-0813',
 } as unknown as Env
 
-// 10 Dec 2026: Sonnet is the base model the lecturer pays for; the picker shows it without "(paid)".
+// 10 Dec 2026: the picker shows model names without "(paid)".
 test('claude sonnet 5.5 has a readable label without (paid)', () => {
   const sonnet = catalogFor(env).find(m => m.id === 'paid:anthropic/claude-sonnet-5.5')
   assert.equal(sonnet?.label, 'Claude Sonnet 5.5')

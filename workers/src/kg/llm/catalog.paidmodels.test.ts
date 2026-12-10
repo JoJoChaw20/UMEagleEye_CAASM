@@ -17,7 +17,7 @@ const ids = (e: Env) => catalogFor(e).map(m => m.id)
 test('paid models: CHAT_PAID_MODELS lists valid paid OpenRouter ids, with a readable label', () => {
   const list = catalogFor(env())
   const haiku = list.find(m => m.id === 'paid:anthropic/claude-haiku-5.5')
-  assert.equal(haiku?.label, 'Claude Haiku 5.5 (paid)')
+  assert.equal(haiku?.label, 'Claude Haiku 5.5')
   assert.equal(haiku?.free, false)
   assert.ok(ids(env()).includes('paid:openai/gpt-6-luna'))
   assert.ok(!ids(env()).some(id => id.includes('bad id') || id.includes(':free') && id.startsWith('paid:')))
@@ -25,7 +25,7 @@ test('paid models: CHAT_PAID_MODELS lists valid paid OpenRouter ids, with a read
 
 test('paid models: the DeepSeek V4 Pro release (0813) has a readable label', () => {
   const pro = catalogFor(env({ CHAT_PAID_MODELS: 'deepseek/deepseek-v4-pro-0813' })).find(m => m.id === 'paid:deepseek/deepseek-v4-pro-0813')
-  assert.equal(pro?.label, 'DeepSeek V4 Pro 0813 (paid)')
+  assert.equal(pro?.label, 'DeepSeek V4 Pro 0813')
 })
 
 test('paid models: not listed without CHAT_ALLOW_PAID or without the paid OpenRouter key', () => {
@@ -65,4 +65,12 @@ test('hidden models: CHAT_HIDDEN_MODELS removes them from the picker and the fal
   assert.ok(ids(e).includes('wa:gpt-oss-20b'))
   assert.ok(!fallbackOrder(e, pickModel(e, 'wa:gpt-oss-20b')!).some(m => m.id === 'wa:gpt-oss-120b'))
   assert.equal(pickModel(e, 'wa:gpt-oss-120b')?.id, 'paid:deepseek-chat')
+})
+
+// 10 Dec 2026: no model name in the picker ends in "(paid)", including DeepSeek's own key.
+test('no model label says (paid)', () => {
+  const all = env({ DEEPSEEK_API_KEY: 'd' })
+  const labels = catalogFor(all).map(m => m.label)
+  assert.ok(labels.includes('DeepSeek'))
+  assert.deepEqual(labels.filter(l => l.includes('(paid)')), [])
 })
