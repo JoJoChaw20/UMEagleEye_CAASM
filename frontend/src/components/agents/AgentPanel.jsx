@@ -233,13 +233,6 @@ function AgentSettings({ agent, onSaved }) {
           <span>The agent does not run as Administrator/root, so it cannot read DNS answers; it still checks the computer's connections.</span>
         </div>
       )}
-      {/* A Linux agent older than the OpenSCAP setting does not report `openscap` (other systems do not show it) */}
-      {byKey.openscap?.value === true && agentOs?.startsWith('linux') && policy.capabilities.openscap !== true && (
-        <div className="flex items-start gap-2 text-sm text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
-          <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-          <span>OpenSCAP is on, but this agent is older than the setting. Update it from the Agents page.</span>
-        </div>
-      )}
 
       <div className="flex flex-wrap gap-2">
         {roles.map((r) => {

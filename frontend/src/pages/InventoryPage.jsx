@@ -215,10 +215,10 @@ export default function InventoryPage() {
     setSearchParams(next, { replace: true })
   }
 
-  // A finding in the bar: its list, in the tab it lives in (a second press clears it); a network opens Discovery
+  // A finding in the bar: its list, in the tab it lives in (a second press clears it); a network opens the Network page
   const activeFinding = linkFilter?.params.finding ?? ''
   const openFinding = (key) => {
-    if (key === 'network') { navigate('/discovery'); return }
+    if (key === 'network') { navigate(findingHref(key, tenantFilter)); return }
     if (activeFinding === key) { clearLinkFilter(); return }
     const next = new URLSearchParams(findingHref(key).split('?')[1])
     if (tenantFilter) next.set('tenant_id', tenantFilter)

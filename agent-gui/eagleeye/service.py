@@ -48,7 +48,7 @@ from .pipeline import EventKind, Pipeline, PipelineContext, PipelineEvent, Pipel
 from .schedule import ScheduleState
 from .stages.scan_own import active_scan_stage
 from .stages import (
-    CveCheckStage, InventoryUploadStage, LocalInventoryStage, OpenScapStage, PassiveCollectStage,
+    CveCheckStage, InventoryUploadStage, LocalInventoryStage, PassiveCollectStage,
     PassiveEnrichStage, SbomBuildStage, SbomUploadStage, UploadStage,
 )
 
@@ -287,7 +287,6 @@ class AgentService:
         ctx = PipelineContext("inventory", scan_id=scan_id, scan_type="inventory")
         result = Pipeline("inventory", [
             LocalInventoryStage(options=self.settings.inventory_options),
-            *([OpenScapStage()] if self.settings.openscap else []),
             InventoryUploadStage(self.client),
         ], self.on_event).run(ctx)
         if result.status == "failed" and "not available on" in (result.error or ""):

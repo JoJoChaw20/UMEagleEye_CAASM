@@ -21,7 +21,7 @@ import { isLocallyAdministeredMac } from '../utils/mac'
 import { groupSeenBy } from '../utils/seenBy'
 import DeviceTypePicker from '../components/assets/DeviceTypePicker'
 import { NetworkDeviceSection, NetworkLocationField } from '../components/assets/NetworkSections'
-import BaselineSection, { OpenScapSection } from '../components/assets/BaselineSection'
+import BaselineSection from '../components/assets/BaselineSection'
 import SourcesSection from '../components/assets/SourcesSection'
 import IdentificationSection from '../components/assets/IdentificationSection'
 import MergeHistory from '../components/assets/MergeHistory'
@@ -644,7 +644,6 @@ export default function AssetDetailPage() {
         )}
         {inv && <PatchesSection inv={inv} checks={asset.postureChecks} />}
         {inv && BASELINE_PLATFORMS.includes(inv.platform) && <BaselineSection baseline={asset.baseline} />}
-        {inv?.openscap && <OpenScapSection result={inv.openscap} />}
 
         {/* Services (a phone: only when a network scan found some, the app never lists ports) */}
         {(!phone || services.length > 0) && <Section icon={Network} title="Open ports & services" className="xl:col-span-2"

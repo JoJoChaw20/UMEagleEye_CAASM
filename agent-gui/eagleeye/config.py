@@ -69,9 +69,6 @@ class Settings:
     # Threat sightings (sightings/): this computer's DNS answers and outbound connections are
     # checked here against the organisation's bad domains and IPs; only matches are sent.
     sightings: bool = False
-    # OpenSCAP (openscap.py, Linux): the SCAP Security Guide's CIS Level 1 profile, at most weekly,
-    # its results sent with the inventory. Off unless set on the dashboard.
-    openscap: bool = False
     # Port tier of the agent's scans ("Scan depth" on the dashboard): base | consumer | wide
     # (engine/ports.py). Every scan starts from the dashboard (no local scans or schedules since 8b).
     scan_ports: str = "base"
@@ -143,7 +140,6 @@ _ENV_VARS = {
     "sbom_extra_paths": "EAGLEEYE_SBOM_EXTRA_PATHS",
     "sbom_include_binaries": "EAGLEEYE_SBOM_INCLUDE_BINARIES",
     "sightings": "EAGLEEYE_SIGHTINGS",
-    "openscap": "EAGLEEYE_OPENSCAP",
     "scan_ports": "EAGLEEYE_SCAN_PORTS",
     "kind": "EAGLEEYE_KIND",
     "snmp_version": "EAGLEEYE_SNMP_VERSION",
