@@ -12,6 +12,8 @@ export interface CatalogColumn {
   generated: boolean
   kind: ColKind
   enumValues?: string[]
+  /** The Postgres default expression (pg_get_expr text), if any. */
+  default?: string
 }
 
 export interface CatalogFk {
@@ -36,11 +38,22 @@ export interface CatalogTable {
   primaryKey: string[]
   foreignKeys: CatalogFk[]
   indexes: CatalogIndex[]
+  /** CHECK constraints (Postgres text, pg_get_constraintdef). */
+  checks?: { name: string; expr: string }[]
+}
+
+export interface CatalogTrigger {
+  name: string
+  table: string
+  timing: 'BEFORE' | 'AFTER'
+  events: string[]
+  def: string
 }
 
 export interface Catalog {
   capturedAt: string
   tables: CatalogTable[]
+  triggers?: CatalogTrigger[]
 }
 
 const TEXT_UDTS = new Set(['uuid', 'varchar', 'text', 'bpchar', 'numeric', 'date'])
@@ -110,6 +123,7 @@ export function sqlitePredicate(pred: string): string | null {
   p = p.replace(new RegExp(String.raw`('(?:[^']|'')*')::${PG_TYPE}`, 'gi'), '$1')          // 'x'::type
   p = p.replace(new RegExp(String.raw`\(([a-z_][a-z0-9_]*)\)::${PG_TYPE}`, 'gi'), '$1')    // (col)::type
   p = p.replace(new RegExp(String.raw`= ANY \(\(ARRAY\[([^\]]*)\]\)::${PG_TYPE}\)`, 'gi'), 'IN ($1)')
+  p = p.replace(/= ANY \(ARRAY\[([^\]]*)\]\)/gi, 'IN ($1)')
   p = stripParens(p)
   return PG_ONLY.test(p) ? null : p
 }
@@ -149,4 +163,25 @@ export function catalogDiff(a: Catalog, b: Catalog): string[] {
 export function subsetDiff(schema: Catalog, source: Catalog): string[] {
   const ss = new Map(schema.tables.map((t) => [t.name, shape(t)]))
   return source.tables.filter((t) => ss.get(t.name) !== shape(t)).map((t) => t.name).sort()
+}
+
+/** SQLite expression for a random version-4 UUID in the usual 8-4-4-4-12 lowercase form. */
+export const SQLITE_UUID = "(lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',1+(abs(random())%4),1)||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))))"
+export const SQLITE_NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+const NOW_FNS = new Set(['now()', 'clock_timestamp()', 'current_timestamp', 'statement_timestamp()', 'transaction_timestamp()'])
+
+/** The SQLite DDL default for a Postgres default expression; throws on anything not mapped. */
+export function sqliteDefault(pg: string, kind: ColKind): string {
+  const d = stripParens(pg)
+  const fail = (): never => { throw new Error(`unmapped default ${pg}`) }
+  if (d === 'gen_random_uuid()') return SQLITE_UUID
+  if (NOW_FNS.has(d.toLowerCase())) return SQLITE_NOW
+  if (d === 'true' || d === 'false') return kind === 'bool' ? (d === 'true' ? '1' : '0') : fail()
+  if (/^-?\d+(\.\d+)?$/.test(d)) return d
+  const lit = d.match(/^'((?:[^']|'')*)'(?:::([a-z_][a-z0-9_ ]*?)(\[\])?)?$/i)
+  if (!lit) return fail()
+  const [, value, , isArray] = lit
+  if (isArray || kind === 'array') return value === '{}' ? "'[]'" : fail()
+  if ((kind === 'int' || kind === 'bool') && /^-?\d+$/.test(value!)) return value!
+  return `'${value}'`
 }

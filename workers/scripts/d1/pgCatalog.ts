@@ -1,12 +1,12 @@
 // Reads the structure (never the rows) of a Neon database's public schema, for the D1 copy tools.
 import type pg from 'pg'
-import { kindOf, sqlitePredicate, type Catalog, type CatalogFk, type CatalogIndex, type CatalogTable } from '../../src/db/d1copy/catalog'
+import { kindOf, sqlitePredicate, type Catalog, type CatalogFk, type CatalogIndex, type CatalogTable, type CatalogTrigger } from '../../src/db/d1copy/catalog'
 
 const ON_DELETE: Record<string, CatalogFk['onDelete']> = { a: 'no action', r: 'restrict', c: 'cascade', n: 'set null' }
 
 export async function readCatalog(client: pg.Client): Promise<Catalog> {
   const cols = await client.query(`
-    SELECT c.table_name, c.column_name, c.udt_name, c.data_type, c.is_nullable, c.is_generated
+    SELECT c.table_name, c.column_name, c.udt_name, c.data_type, c.is_nullable, c.is_generated, c.column_default
     FROM information_schema.columns c
     JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
     WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
@@ -27,6 +27,20 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
     LEFT JOIN pg_class frel ON frel.oid = con.confrelid
     WHERE ns.nspname = 'public' AND con.contype IN ('p', 'f')
     ORDER BY rel.relname, con.conname`)
+  const checks = await client.query(`
+    SELECT rel.relname AS table_name, con.conname AS name, pg_get_constraintdef(con.oid) AS def
+    FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid = con.conrelid
+    JOIN pg_namespace ns ON ns.oid = rel.relnamespace
+    WHERE ns.nspname = 'public' AND con.contype = 'c'
+    ORDER BY rel.relname, con.conname`)
+  const trg = await client.query(`
+    SELECT t.tgname AS name, c.relname AS table_name, pg_get_triggerdef(t.oid) AS def
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND NOT t.tgisinternal
+    ORDER BY c.relname, t.tgname`)
   const idx = await client.query(`
     SELECT i.relname AS name, t.relname AS table_name, ix.indisunique AS is_unique, ix.indisprimary AS is_primary,
       am.amname AS method, pg_get_indexdef(ix.indexrelid) AS def,
@@ -54,6 +68,7 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
     t.columns.push({
       name: r.column_name, udt: r.udt_name, dataType: r.data_type, notNull: r.is_nullable === 'NO', generated,
       kind: kindOf(r.udt_name, r.data_type, generated), ...(ev ? { enumValues: ev } : {}),
+      ...(r.column_default != null && !generated ? { default: r.column_default } : {}),
     })
   }
   for (const r of cons.rows) {
@@ -76,5 +91,16 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
     if (where) ix.where = where
     t.indexes.push(ix)
   }
-  return { capturedAt: new Date().toISOString(), tables: [...tables.values()] }
+  for (const r of checks.rows) {
+    const t = tables.get(r.table_name)
+    if (t) (t.checks ??= []).push({ name: r.name, expr: String(r.def).replace(/^CHECK \((.*)\)$/s, '$1') })
+  }
+  const triggers: CatalogTrigger[] = trg.rows.map((r) => {
+    const def = String(r.def)
+    const m = def.match(/ (BEFORE|AFTER) (.+?) ON /)
+    if (!m) throw new Error(`unparsed trigger ${r.name}`)
+    const events = m[2]!.split(' OR ').map((e) => e.trim().split(' ')[0]!)
+    return { name: r.name, table: r.table_name, timing: m[1] as 'BEFORE' | 'AFTER', events, def }
+  })
+  return { capturedAt: new Date().toISOString(), tables: [...tables.values()], triggers }
 }

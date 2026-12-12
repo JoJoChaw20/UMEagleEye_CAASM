@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-12T04:31:03.624Z",
+  "capturedAt": "2026-12-12T05:16:42.102Z",
   "tables": [
     {
       "name": "advisories",
@@ -10,7 +10,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "event_id",
@@ -48,7 +49,8 @@
             "acknowledged",
             "in_progress",
             "resolved"
-          ]
+          ],
+          "default": "'open'::advisory_status"
         },
         {
           "name": "assigned_to",
@@ -64,7 +66,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "resolved_at",
@@ -119,7 +122,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -156,7 +160,8 @@
             "online",
             "offline",
             "degraded"
-          ]
+          ],
+          "default": "'offline'::agent_status"
         },
         {
           "name": "last_heartbeat",
@@ -188,7 +193,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "created_at",
@@ -196,7 +202,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "host_asset_id",
@@ -220,7 +227,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'host'::character varying"
         },
         {
           "name": "policy",
@@ -228,7 +236,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "reported",
@@ -236,7 +245,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "public_ip",
@@ -301,7 +311,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -349,7 +360,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -357,7 +369,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "ended_at",
@@ -436,7 +449,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -516,7 +530,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -596,7 +611,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -636,7 +652,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'agent'::character varying"
         },
         {
           "name": "first_seen",
@@ -644,7 +661,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -652,7 +670,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -714,7 +733,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -746,7 +766,8 @@
           "dataType": "ARRAY",
           "notNull": true,
           "generated": false,
-          "kind": "array"
+          "kind": "array",
+          "default": "'{}'::text[]"
         },
         {
           "name": "evidence",
@@ -754,7 +775,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'[]'::jsonb"
         },
         {
           "name": "reason",
@@ -794,7 +816,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "undone_at",
@@ -889,7 +912,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "source_asset_id",
@@ -944,7 +968,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "updated_at",
@@ -952,7 +977,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -1021,7 +1047,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -1085,7 +1112,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'agent'::character varying"
         },
         {
           "name": "first_seen",
@@ -1093,7 +1121,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -1101,7 +1130,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -1173,7 +1203,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "''::character varying"
         },
         {
           "name": "first_seen",
@@ -1181,7 +1212,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -1189,7 +1221,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -1241,7 +1274,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -1297,7 +1331,8 @@
             "iot",
             "unknown",
             "mobile"
-          ]
+          ],
+          "default": "'unknown'::device_type"
         },
         {
           "name": "hardware_vendor",
@@ -1313,7 +1348,8 @@
           "dataType": "jsonb",
           "notNull": false,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "criticality_score",
@@ -1321,7 +1357,8 @@
           "dataType": "smallint",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "5"
         },
         {
           "name": "baseline_state",
@@ -1337,7 +1374,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "last_scanned",
@@ -1353,7 +1391,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "updated_at",
@@ -1361,7 +1400,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "source",
@@ -1376,7 +1416,8 @@
             "scan_passive",
             "agent",
             "scan_network"
-          ]
+          ],
+          "default": "'manual'::asset_source"
         },
         {
           "name": "host_key",
@@ -1400,7 +1441,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "device_type_source",
@@ -1408,7 +1450,8 @@
           "dataType": "text",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'auto'::text"
         },
         {
           "name": "endpoint_inventory",
@@ -1432,7 +1475,8 @@
           "dataType": "smallint",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "2"
         },
         {
           "name": "posture_score",
@@ -1589,7 +1633,8 @@
           "dataType": "ARRAY",
           "notNull": true,
           "generated": false,
-          "kind": "array"
+          "kind": "array",
+          "default": "'{}'::text[]"
         },
         {
           "name": "lifecycle",
@@ -1605,7 +1650,8 @@
             "retired",
             "lost",
             "disposed"
-          ]
+          ],
+          "default": "'in_use'::asset_lifecycle"
         },
         {
           "name": "lifecycle_at",
@@ -1621,7 +1667,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "archived_at",
@@ -1730,7 +1777,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "user_id",
@@ -1786,7 +1834,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "actor_username",
@@ -1843,7 +1892,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -1915,7 +1965,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "people_affected",
@@ -1971,7 +2022,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'[]'::jsonb"
         },
         {
           "name": "commissioner_notified_at",
@@ -2019,7 +2071,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "updated_at",
@@ -2027,7 +2080,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -2097,7 +2151,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "source",
@@ -2105,7 +2160,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'MyCERT'::character varying"
         },
         {
           "name": "indicator_type",
@@ -2146,7 +2202,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -2154,7 +2211,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "tenant_id",
@@ -2178,7 +2236,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         },
         {
           "name": "comment",
@@ -2300,7 +2359,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "event_id",
@@ -2356,7 +2416,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "''::character varying"
         },
         {
           "name": "severity",
@@ -2378,7 +2439,8 @@
           "dataType": "numeric",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'0'::numeric"
         },
         {
           "name": "epss",
@@ -2394,7 +2456,8 @@
           "dataType": "ARRAY",
           "notNull": true,
           "generated": false,
-          "kind": "array"
+          "kind": "array",
+          "default": "'{}'::text[]"
         },
         {
           "name": "cwe_ids",
@@ -2402,7 +2465,8 @@
           "dataType": "ARRAY",
           "notNull": true,
           "generated": false,
-          "kind": "array"
+          "kind": "array",
+          "default": "'{}'::text[]"
         },
         {
           "name": "description",
@@ -2410,7 +2474,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "''::character varying"
         },
         {
           "name": "kev",
@@ -2418,7 +2483,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "has_cti_match",
@@ -2426,7 +2492,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "ti_event_titles",
@@ -2434,7 +2501,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'[]'::jsonb"
         },
         {
           "name": "dismissed",
@@ -2442,7 +2510,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "first_seen",
@@ -2450,7 +2519,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -2458,7 +2528,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "fixed_at",
@@ -2544,7 +2615,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -2608,7 +2680,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -2697,7 +2770,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -2767,7 +2841,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -2799,7 +2874,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'[]'::jsonb"
         },
         {
           "name": "dismissed_by",
@@ -2815,7 +2891,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -2894,7 +2971,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -2926,7 +3004,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'host'::character varying"
         },
         {
           "name": "max_uses",
@@ -2942,7 +3021,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "0"
         },
         {
           "name": "expires_at",
@@ -2982,7 +3062,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -3088,7 +3169,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -3143,7 +3225,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "composite_risk_score",
@@ -3159,7 +3242,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "status",
@@ -3174,7 +3258,8 @@
             "resolved",
             "false_positive",
             "accepted_risk"
-          ]
+          ],
+          "default": "'open'::event_status"
         },
         {
           "name": "assigned_to",
@@ -3190,7 +3275,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -3198,7 +3284,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "occurrences",
@@ -3206,7 +3293,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "1"
         },
         {
           "name": "resolved_at",
@@ -3238,7 +3326,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "reopened_at",
@@ -3254,7 +3343,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "0"
         }
       ],
       "primaryKey": [
@@ -3332,7 +3422,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -3364,7 +3455,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "secret",
@@ -3388,7 +3480,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         },
         {
           "name": "last_sync_at",
@@ -3436,7 +3529,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "updated_at",
@@ -3444,7 +3538,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "create_assets",
@@ -3452,7 +3547,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         }
       ],
       "primaryKey": [
@@ -3590,7 +3686,8 @@
           "dataType": "text",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'analyst'::text"
         },
         {
           "name": "type",
@@ -3614,7 +3711,8 @@
           "dataType": "text",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "''::text"
         },
         {
           "name": "props",
@@ -3622,7 +3720,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "source_ref",
@@ -3654,7 +3753,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -3711,6 +3811,20 @@
           "supported": true,
           "where": "embedding IS NULL"
         }
+      ],
+      "checks": [
+        {
+          "name": "kg_nodes_check",
+          "expr": "((visibility = 'company'::text) = (tenant_id IS NOT NULL))"
+        },
+        {
+          "name": "kg_nodes_role_group_check",
+          "expr": "(role_group = ANY (ARRAY['all'::text, 'analyst'::text]))"
+        },
+        {
+          "name": "kg_nodes_visibility_check",
+          "expr": "(visibility = ANY (ARRAY['company'::text, 'all_staff'::text, 'platform'::text]))"
+        }
       ]
     },
     {
@@ -3738,7 +3852,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "clock_timestamp()"
         },
         {
           "name": "claimed_until",
@@ -3754,7 +3869,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "0"
         },
         {
           "name": "tenant_id",
@@ -3801,7 +3917,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "user_id",
@@ -3833,7 +3950,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -3873,7 +3991,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -3945,7 +4064,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'[]'::jsonb"
         },
         {
           "name": "first_seen",
@@ -3953,7 +4073,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_seen",
@@ -3961,7 +4082,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -4052,7 +4174,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -4092,7 +4215,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'awaiting_approval'::character varying"
         },
         {
           "name": "approver1_at",
@@ -4116,7 +4240,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "expires_at",
@@ -4200,7 +4325,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -4240,7 +4366,8 @@
           "dataType": "ARRAY",
           "notNull": true,
           "generated": false,
-          "kind": "array"
+          "kind": "array",
+          "default": "'{}'::text[]"
         },
         {
           "name": "deactivate_on",
@@ -4256,7 +4383,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'pending'::character varying"
         },
         {
           "name": "created_at",
@@ -4264,7 +4392,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "expires_at",
@@ -4340,7 +4469,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "user_id",
@@ -4380,7 +4510,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'requested'::character varying"
         },
         {
           "name": "requested_at",
@@ -4388,7 +4519,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "confirmed_at",
@@ -4451,7 +4583,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -4475,7 +4608,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "0"
         },
         {
           "name": "total_critical_assets",
@@ -4483,7 +4617,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "0"
         },
         {
           "name": "open_critical_events",
@@ -4491,7 +4626,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "0"
         },
         {
           "name": "top_risks",
@@ -4507,7 +4643,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -4546,7 +4683,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -4570,7 +4708,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'agent'::character varying"
         },
         {
           "name": "status",
@@ -4578,7 +4717,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'unconfirmed'::character varying"
         },
         {
           "name": "note",
@@ -4634,7 +4774,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "updated_at",
@@ -4642,7 +4783,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -4701,7 +4843,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -4721,7 +4864,8 @@
           "enumValues": [
             "cyclonedx",
             "spdx"
-          ]
+          ],
+          "default": "'cyclonedx'::sbom_format"
         },
         {
           "name": "format_version",
@@ -4729,7 +4873,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'1.5'::character varying"
         },
         {
           "name": "raw_data",
@@ -4737,7 +4882,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "generated_at",
@@ -4745,7 +4891,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "tool_used",
@@ -4753,7 +4900,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'syft'::character varying"
         },
         {
           "name": "r2_path",
@@ -4790,7 +4938,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "agent_id",
@@ -4814,7 +4963,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'active'::character varying"
         },
         {
           "name": "subnet",
@@ -4830,7 +4980,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'completed'::character varying"
         },
         {
           "name": "hosts_discovered",
@@ -4838,7 +4989,8 @@
           "dataType": "integer",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "0"
         },
         {
           "name": "raw_results",
@@ -4846,7 +4998,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'[]'::jsonb"
         },
         {
           "name": "started_at",
@@ -4854,7 +5007,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "completed_at",
@@ -4947,7 +5101,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "integration_id",
@@ -5011,7 +5166,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "changed_at",
@@ -5019,7 +5175,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "removed_at",
@@ -5097,7 +5254,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -5137,7 +5295,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "expires_at",
@@ -5224,7 +5383,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -5283,7 +5443,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "name",
@@ -5307,7 +5468,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         },
         {
           "name": "created_at",
@@ -5315,7 +5477,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "criticality_model",
@@ -5323,7 +5486,8 @@
           "dataType": "smallint",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "2"
         },
         {
           "name": "auto_investigate_new_devices",
@@ -5331,7 +5495,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         },
         {
           "name": "allow_local_scans",
@@ -5339,7 +5504,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "agent_policy",
@@ -5347,7 +5513,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "sla_policy",
@@ -5355,7 +5522,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "shared_event_alerts",
@@ -5363,7 +5531,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "security_baseline_target",
@@ -5371,7 +5540,8 @@
           "dataType": "smallint",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "95"
         },
         {
           "name": "dpo",
@@ -5387,7 +5557,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'en'::character varying"
         },
         {
           "name": "discovery_sensor",
@@ -5395,7 +5566,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         },
         {
           "name": "weekly_network_scan",
@@ -5403,7 +5575,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         },
         {
           "name": "snmp_communities",
@@ -5480,7 +5653,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -5530,7 +5704,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -5567,7 +5742,8 @@
             "low",
             "medium",
             "high"
-          ]
+          ],
+          "default": "'medium'::ti_threat_level"
         },
         {
           "name": "status",
@@ -5579,7 +5755,8 @@
           "enumValues": [
             "draft",
             "published"
-          ]
+          ],
+          "default": "'draft'::ti_event_status"
         },
         {
           "name": "distribution",
@@ -5592,7 +5769,8 @@
             "organisation",
             "all_tenants",
             "platform"
-          ]
+          ],
+          "default": "'organisation'::ti_distribution"
         },
         {
           "name": "tags",
@@ -5600,7 +5778,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'[]'::jsonb"
         },
         {
           "name": "created_by",
@@ -5616,7 +5795,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "updated_at",
@@ -5624,7 +5804,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "published_at",
@@ -5749,7 +5930,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "asset_id",
@@ -5788,7 +5970,8 @@
             "switch",
             "access_point",
             "host"
-          ]
+          ],
+          "default": "'host'::topology_node_type"
         },
         {
           "name": "layer",
@@ -5796,7 +5979,8 @@
           "dataType": "smallint",
           "notNull": true,
           "generated": false,
-          "kind": "int"
+          "kind": "int",
+          "default": "4"
         },
         {
           "name": "label",
@@ -5812,7 +5996,8 @@
           "dataType": "jsonb",
           "notNull": true,
           "generated": false,
-          "kind": "json"
+          "kind": "json",
+          "default": "'{}'::jsonb"
         },
         {
           "name": "created_at",
@@ -5820,7 +6005,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "updated_at",
@@ -5828,7 +6014,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -5887,7 +6074,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "username",
@@ -5924,7 +6112,8 @@
             "superadmin",
             "tenant_superadmin",
             "tenant_user"
-          ]
+          ],
+          "default": "'tenant_user'::user_role"
         },
         {
           "name": "tenant_id",
@@ -5956,7 +6145,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "is_active",
@@ -5964,7 +6154,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "true"
         },
         {
           "name": "created_at",
@@ -5972,7 +6163,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         },
         {
           "name": "last_login",
@@ -6004,7 +6196,8 @@
           "dataType": "ARRAY",
           "notNull": true,
           "generated": false,
-          "kind": "array"
+          "kind": "array",
+          "default": "'{}'::text[]"
         },
         {
           "name": "mfa_pending_secret",
@@ -6044,7 +6237,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "language",
@@ -6052,7 +6246,8 @@
           "dataType": "character varying",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "'en'::character varying"
         }
       ],
       "primaryKey": [
@@ -6137,7 +6332,8 @@
           "dataType": "uuid",
           "notNull": true,
           "generated": false,
-          "kind": "text"
+          "kind": "text",
+          "default": "gen_random_uuid()"
         },
         {
           "name": "tenant_id",
@@ -6169,7 +6365,8 @@
           "dataType": "boolean",
           "notNull": true,
           "generated": false,
-          "kind": "bool"
+          "kind": "bool",
+          "default": "false"
         },
         {
           "name": "created_at",
@@ -6177,7 +6374,8 @@
           "dataType": "timestamp with time zone",
           "notNull": true,
           "generated": false,
-          "kind": "timestamptz"
+          "kind": "timestamptz",
+          "default": "now()"
         }
       ],
       "primaryKey": [
@@ -6207,6 +6405,265 @@
           "supported": true
         }
       ]
+    }
+  ],
+  "triggers": [
+    {
+      "name": "kg_advisories",
+      "table": "advisories",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_advisories AFTER INSERT OR DELETE OR UPDATE ON public.advisories FOR EACH ROW EXECUTE FUNCTION kg_capture('advisory_id')"
+    },
+    {
+      "name": "kg_agents_change",
+      "table": "agents",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_agents_change AFTER UPDATE ON public.agents FOR EACH ROW WHEN (((old.status IS DISTINCT FROM new.status) OR ((old.name)::text IS DISTINCT FROM (new.name)::text) OR ((old.version)::text IS DISTINCT FROM (new.version)::text) OR (old.retired_at IS DISTINCT FROM new.retired_at) OR (old.host_asset_id IS DISTINCT FROM new.host_asset_id) OR ((old.gateway_ip)::text IS DISTINCT FROM (new.gateway_ip)::text))) EXECUTE FUNCTION kg_capture('agent_id')"
+    },
+    {
+      "name": "kg_agents_write",
+      "table": "agents",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_agents_write AFTER INSERT OR DELETE ON public.agents FOR EACH ROW EXECUTE FUNCTION kg_capture('agent_id')"
+    },
+    {
+      "name": "kg_addresses_change",
+      "table": "asset_addresses",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_addresses_change AFTER UPDATE ON public.asset_addresses FOR EACH ROW WHEN (((old.ended_at IS DISTINCT FROM new.ended_at) OR ((old.ip_address)::text IS DISTINCT FROM (new.ip_address)::text) OR ((old.mac_address)::text IS DISTINCT FROM (new.mac_address)::text) OR (old.asset_id IS DISTINCT FROM new.asset_id))) EXECUTE FUNCTION kg_capture('address_id')"
+    },
+    {
+      "name": "kg_addresses_write",
+      "table": "asset_addresses",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_addresses_write AFTER INSERT OR DELETE ON public.asset_addresses FOR EACH ROW EXECUTE FUNCTION kg_capture('address_id')"
+    },
+    {
+      "name": "kg_identifiers",
+      "table": "asset_identifiers",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_identifiers AFTER INSERT OR DELETE ON public.asset_identifiers FOR EACH ROW EXECUTE FUNCTION kg_capture('identifier_id')"
+    },
+    {
+      "name": "kg_identifiers_move",
+      "table": "asset_identifiers",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_identifiers_move AFTER UPDATE ON public.asset_identifiers FOR EACH ROW WHEN ((old.asset_id IS DISTINCT FROM new.asset_id)) EXECUTE FUNCTION kg_capture('identifier_id')"
+    },
+    {
+      "name": "kg_relationships",
+      "table": "asset_relationships",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_relationships AFTER INSERT OR DELETE OR UPDATE ON public.asset_relationships FOR EACH ROW EXECUTE FUNCTION kg_capture('relationship_id')"
+    },
+    {
+      "name": "kg_software",
+      "table": "asset_software",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_software AFTER INSERT OR DELETE ON public.asset_software FOR EACH ROW EXECUTE FUNCTION kg_capture('software_id')"
+    },
+    {
+      "name": "kg_software_move",
+      "table": "asset_software",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_software_move AFTER UPDATE ON public.asset_software FOR EACH ROW WHEN ((old.asset_id IS DISTINCT FROM new.asset_id)) EXECUTE FUNCTION kg_capture('software_id')"
+    },
+    {
+      "name": "assets_keep_criticality_override",
+      "table": "assets",
+      "timing": "BEFORE",
+      "events": [
+        "INSERT",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER assets_keep_criticality_override BEFORE INSERT OR UPDATE ON public.assets FOR EACH ROW EXECUTE FUNCTION keep_criticality_override()"
+    },
+    {
+      "name": "kg_assets",
+      "table": "assets",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_assets AFTER INSERT OR DELETE OR UPDATE ON public.assets FOR EACH ROW EXECUTE FUNCTION kg_capture('asset_id')"
+    },
+    {
+      "name": "kg_dependencies",
+      "table": "dependencies",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_dependencies AFTER INSERT OR DELETE ON public.dependencies FOR EACH ROW EXECUTE FUNCTION kg_capture('dependency_id')"
+    },
+    {
+      "name": "kg_dependencies_move",
+      "table": "dependencies",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_dependencies_move AFTER UPDATE ON public.dependencies FOR EACH ROW WHEN ((old.asset_id IS DISTINCT FROM new.asset_id)) EXECUTE FUNCTION kg_capture('dependency_id')"
+    },
+    {
+      "name": "kg_event_cti",
+      "table": "event_cti_indicators",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_event_cti AFTER INSERT OR DELETE ON public.event_cti_indicators FOR EACH ROW EXECUTE FUNCTION kg_capture('event_id', 'events')"
+    },
+    {
+      "name": "events_reopen",
+      "table": "events",
+      "timing": "BEFORE",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER events_reopen BEFORE UPDATE OF status ON public.events FOR EACH ROW WHEN (((old.status = ANY (ARRAY['resolved'::event_status, 'false_positive'::event_status, 'accepted_risk'::event_status])) AND (new.status = ANY (ARRAY['open'::event_status, 'in_progress'::event_status])))) EXECUTE FUNCTION events_mark_reopen()"
+    },
+    {
+      "name": "kg_events_change",
+      "table": "events",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_events_change AFTER UPDATE ON public.events FOR EACH ROW WHEN (((old.status IS DISTINCT FROM new.status) OR (old.severity IS DISTINCT FROM new.severity) OR (old.details IS DISTINCT FROM new.details) OR (old.composite_risk_score IS DISTINCT FROM new.composite_risk_score) OR (old.occurrences IS DISTINCT FROM new.occurrences) OR (old.asset_id IS DISTINCT FROM new.asset_id))) EXECUTE FUNCTION kg_capture('event_id')"
+    },
+    {
+      "name": "kg_events_move_advisories",
+      "table": "events",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_events_move_advisories AFTER UPDATE ON public.events FOR EACH ROW WHEN ((old.asset_id IS DISTINCT FROM new.asset_id)) EXECUTE FUNCTION kg_capture_event_advisories()"
+    },
+    {
+      "name": "kg_events_write",
+      "table": "events",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_events_write AFTER INSERT OR DELETE ON public.events FOR EACH ROW EXECUTE FUNCTION kg_capture('event_id')"
+    },
+    {
+      "name": "kg_links",
+      "table": "network_links",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_links AFTER INSERT OR DELETE OR UPDATE ON public.network_links FOR EACH ROW EXECUTE FUNCTION kg_capture('link_id')"
+    },
+    {
+      "name": "kg_posture",
+      "table": "posture_metrics",
+      "timing": "AFTER",
+      "events": [
+        "INSERT"
+      ],
+      "def": "CREATE TRIGGER kg_posture AFTER INSERT ON public.posture_metrics FOR EACH ROW EXECUTE FUNCTION kg_capture('snapshot_id')"
+    },
+    {
+      "name": "kg_sboms",
+      "table": "sboms",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_sboms AFTER INSERT OR DELETE OR UPDATE ON public.sboms FOR EACH ROW EXECUTE FUNCTION kg_capture('sbom_id')"
+    },
+    {
+      "name": "kg_scans_change",
+      "table": "scan_results",
+      "timing": "AFTER",
+      "events": [
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_scans_change AFTER UPDATE ON public.scan_results FOR EACH ROW WHEN ((((old.status)::text IS DISTINCT FROM (new.status)::text) OR (old.failure_reason IS DISTINCT FROM new.failure_reason) OR (old.hosts_discovered IS DISTINCT FROM new.hosts_discovered))) EXECUTE FUNCTION kg_capture('scan_id')"
+    },
+    {
+      "name": "kg_scans_write",
+      "table": "scan_results",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE"
+      ],
+      "def": "CREATE TRIGGER kg_scans_write AFTER INSERT OR DELETE ON public.scan_results FOR EACH ROW EXECUTE FUNCTION kg_capture('scan_id')"
+    },
+    {
+      "name": "kg_ti_events",
+      "table": "ti_events",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_ti_events AFTER INSERT OR DELETE OR UPDATE ON public.ti_events FOR EACH ROW EXECUTE FUNCTION kg_capture('ti_event_id')"
+    },
+    {
+      "name": "kg_topology",
+      "table": "topology_nodes",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "DELETE",
+        "UPDATE"
+      ],
+      "def": "CREATE TRIGGER kg_topology AFTER INSERT OR DELETE OR UPDATE ON public.topology_nodes FOR EACH ROW EXECUTE FUNCTION kg_capture('node_id')"
     }
   ]
 }

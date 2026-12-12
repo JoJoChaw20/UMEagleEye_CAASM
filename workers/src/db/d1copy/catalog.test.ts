@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { catalogDiff, copiedColumns, kindOf, loadOrder, sqlitePredicate, subsetDiff } from './catalog'
+import { catalogDiff, copiedColumns, kindOf, loadOrder, sqliteDefault, sqlitePredicate, subsetDiff } from './catalog'
 import { fixture, fx, withCycle } from './fixtures/fx'
 
 test('kindOf maps every type found on staging', () => {
@@ -83,3 +83,24 @@ test('subsetDiff names source tables missing from the schema or shaped different
   }
   assert.deepEqual(subsetDiff(fixture, source), ['extra', 'pair'])
 })
+
+test('sqliteDefault maps every default kind found on staging', () => {
+  assert.match(sqliteDefault('gen_random_uuid()', 'text'), /^\(lower\(hex\(randomblob\(4\)\)\)/)
+  for (const d of ['now()', 'clock_timestamp()', 'CURRENT_TIMESTAMP'])
+    assert.equal(sqliteDefault(d, 'timestamptz'), "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+  assert.equal(sqliteDefault("'open'::event_status", 'text'), "'open'")
+  assert.equal(sqliteDefault("'x'::character varying", 'text'), "'x'")
+  assert.equal(sqliteDefault('true', 'bool'), '1')
+  assert.equal(sqliteDefault('false', 'bool'), '0')
+  assert.equal(sqliteDefault('0', 'int'), '0')
+  assert.equal(sqliteDefault("'{}'::text[]", 'array'), "'[]'")
+  assert.equal(sqliteDefault("'{}'::uuid[]", 'array'), "'[]'")
+  assert.equal(sqliteDefault("'{}'::jsonb", 'json'), "'{}'")
+  assert.equal(sqliteDefault("'[]'::jsonb", 'json'), "'[]'")
+})
+
+test('sqliteDefault refuses an unknown default', () =>
+  assert.throws(() => sqliteDefault("nextval('s'::regclass)", 'int'), /unmapped default/))
+
+test('sqlitePredicate also turns = ANY (ARRAY[...]) without an outer cast into IN (...)', () =>
+  assert.equal(sqlitePredicate("(role_group = ANY (ARRAY['all'::text, 'analyst'::text]))"), "role_group IN ('all', 'analyst')"))
