@@ -1,8 +1,9 @@
 // The database side of the exposure rules (lib/exposureRules.ts): after an ACTIVE scan upload, each
 // scanned device's exposures are raised, refreshed, reopened or closed. One read and one batch for the
 // whole upload (the Workers free plan counts every query as a subrequest).
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson } from '../db/d1Sql'
 import { assets, events } from '../db/schema.d1'
 import { exposuresOf, planExposure, type ExposureFinding, type OpenExposure } from '../lib/exposureRules'
 export interface ExposureResult { created: number; refreshed: number; reopened: number; resolved: number }
@@ -17,9 +18,9 @@ export async function applyExposures(db: DB, assetIds: string[], scannedPorts: n
   const [devices, existing] = await Promise.all([
     db.select({ assetId: assets.assetId, osInfo: assets.osInfo, internetFacing: assets.isInternetFacing,
       criticality: assets.criticalityScore, deviceType: assets.deviceType })
-      .from(assets).where(inArray(assets.assetId, ids)),
+      .from(assets).where(inJson(assets.assetId, ids)),
     db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details })
-      .from(events).where(and(eq(events.eventType, 'exposure'), inArray(events.assetId, ids))),
+      .from(events).where(and(eq(events.eventType, 'exposure'), inJson(events.assetId, ids))),
   ])
   const byAsset = new Map<string, OpenExposure[]>()
   for (const e of existing) {
@@ -52,7 +53,7 @@ export async function applyExposures(db: DB, assetIds: string[], scannedPorts: n
     if (plan.resolve.length) {
       stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now,
         resolutionNote: 'No longer seen: an active scan checked the port and the problem is gone.' })
-        .where(inArray(events.eventId, plan.resolve)))
+        .where(inJson(events.eventId, plan.resolve)))
     }
     result.created += plan.create.length
     result.refreshed += plan.refresh.length

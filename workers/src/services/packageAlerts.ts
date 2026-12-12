@@ -4,8 +4,9 @@
  * Used by the CVE ingest (routes/sbom.ts), threat-intel refresh (services/threatIntel.ts),
  * alert-score refresh (services/alertScores.ts) and scripts/db/convert-package-alerts.mjs.
  */
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { chunkFor, inJson, jsonList, rows, type Decode } from '../db/d1Sql'
 import { advisories, cveFindings, events } from '../db/schema.d1'
 import type { Severity } from '../lib/riskScore'
 import { sameJson } from '../lib/rescore'
@@ -14,23 +15,24 @@ import {
   type AlertStatus, type ExistingAlert, type Finding, type PackagePlan,
 } from '../lib/packageAlerts'
 
-// Statements per db.batch (one subrequest each); findings rows per INSERT (≈19 parameters
-// each, far under Postgres' 65,535).
+// Statements per db.batch (one subrequest each). A findings row binds 21 values and D1 allows 100 per statement, so
+// findings are inserted 4 rows to a statement (chunkFor).
 export const WRITE_BATCH = 300
-const FINDINGS_PER_INSERT = 500
+const FINDING_COLUMNS = 21
 
 const LIVE_ADVISORY = sql`adv.status IN ('open', 'acknowledged', 'in_progress')`
 
 /** Every cve_detected alert of an asset, with what the planner needs. One query. */
 export async function loadAlerts(db: DB, assetId: string): Promise<ExistingAlert[]> {
-  const res = await db.execute(sql`
-    SELECT e.event_id, e.status::text AS status, e.severity::text AS severity, e.details, e.first_seen, e.assigned_to,
+  const res = await rows<Record<string, unknown>>(db, sql`
+    SELECT e.event_id, e.status, e.severity, e.details, e.first_seen, e.assigned_to,
            EXISTS (SELECT 1 FROM advisories adv WHERE adv.event_id = e.event_id AND ${LIVE_ADVISORY}) AS live_advisory,
-           COALESCE((SELECT array_agg(DISTINCT f.cve_id) FROM cve_findings f WHERE f.event_id = e.event_id), '{}') AS cves
-    FROM events e WHERE e.asset_id = ${assetId} AND e.event_type = 'cve_detected'`)
-  return (res.rows as Record<string, unknown>[]).map((r) => {
+           (SELECT json_group_array(DISTINCT f.cve_id) FROM cve_findings f WHERE f.event_id = e.event_id) AS cves
+    FROM events e WHERE e.asset_id = ${assetId} AND e.event_type = 'cve_detected'`,
+    { details: 'json', live_advisory: 'bool', cves: 'json' })
+  return res.map((r) => {
     const details = (r['details'] ?? {}) as Record<string, unknown>
-    const cves = (r['cves'] as string[] | null) ?? []
+    const cves = [...((r['cves'] as string[] | null) ?? [])].sort()   // array_agg(DISTINCT) came back sorted
     return {
       eventId: r['event_id'] as string, status: r['status'] as AlertStatus, severity: r['severity'] as Severity,
       details, firstSeen: new Date(r['first_seen'] as string), assignedTo: (r['assigned_to'] as string | null) ?? null,
@@ -39,6 +41,9 @@ export async function loadAlerts(db: DB, assetId: string): Promise<ExistingAlert
     }
   })
 }
+
+// What a raw finding row decodes to (booleans are 0/1 and the arrays are JSON text in SQLite)
+const FINDING_DECODE = { kev: 'bool', has_cti_match: 'bool', dismissed: 'bool', fix_versions: 'json', cwe_ids: 'json', ti_event_titles: 'json' } as const
 
 const rowToFinding = (r: Record<string, unknown>): Finding => ({
   cveId: r['cve_id'] as string, advisoryId: (r['advisory_id'] as string | null) ?? null,
@@ -52,11 +57,11 @@ const rowToFinding = (r: Record<string, unknown>): Finding => ({
 
 /** An asset's findings that are present now (not fixed). One query. */
 export async function loadPresentFindings(db: DB, assetId: string): Promise<Finding[]> {
-  const res = await db.execute(sql`
-    SELECT cve_id, advisory_id, package_type, package_name, package_version, severity::text AS severity, cvss, epss,
+  const res = await rows<Record<string, unknown>>(db, sql`
+    SELECT cve_id, advisory_id, package_type, package_name, package_version, severity, cvss, epss,
            fix_versions, cwe_ids, description, kev, has_cti_match, ti_event_titles, dismissed
-    FROM cve_findings WHERE asset_id = ${assetId} AND fixed_at IS NULL`)
-  return (res.rows as Record<string, unknown>[]).map(rowToFinding)
+    FROM cve_findings WHERE asset_id = ${assetId} AND fixed_at IS NULL`, FINDING_DECODE as Decode<Record<string, unknown>>)
+  return res.map(rowToFinding)
 }
 
 /**
@@ -83,10 +88,10 @@ export function planStatements(db: DB, assetId: string, plan: PackagePlan, findi
   }
   for (const m of plan.merge.filter((x) => x.moveAdvisory)) {
     stmts.push(db.update(advisories).set({ eventId: m.into })
-      .where(and(eq(advisories.eventId, m.from), inArray(advisories.status, ['open', 'acknowledged', 'in_progress']))))
+      .where(and(eq(advisories.eventId, m.from), inJson(advisories.status, ['open', 'acknowledged', 'in_progress']))))
   }
   const folded = plan.merge.map((m) => m.from)
-  for (let i = 0; i < folded.length; i += 500) stmts.push(db.delete(events).where(inArray(events.eventId, folded.slice(i, i + 500))))
+  for (let i = 0; i < folded.length; i += 500) stmts.push(db.delete(events).where(inJson(events.eventId, folded.slice(i, i + 500))))
 
   const rows = findings.flatMap((f) => {
     const eventId = plan.owner.get(findingKey(f))
@@ -100,8 +105,8 @@ export function planStatements(db: DB, assetId: string, plan: PackagePlan, findi
     }] : []
   })
   const ex = (c: string) => sql.raw(`excluded.${c}`)
-  for (let i = 0; i < rows.length; i += FINDINGS_PER_INSERT) {
-    stmts.push(db.insert(cveFindings).values(rows.slice(i, i + FINDINGS_PER_INSERT)).onConflictDoUpdate({
+  for (const part of chunkFor(rows, FINDING_COLUMNS)) {
+    stmts.push(db.insert(cveFindings).values(part).onConflictDoUpdate({
       target: [cveFindings.assetId, cveFindings.cveId, cveFindings.packageName, cveFindings.packageVersion],
       set: {
         eventId: ex('event_id'), advisoryId: ex('advisory_id'), packageType: ex('package_type'), severity: ex('severity'),
@@ -121,10 +126,10 @@ export function planStatements(db: DB, assetId: string, plan: PackagePlan, findi
   for (const r of plan.resolve) notes.set(r.note, [...(notes.get(r.note) ?? []), r.eventId])
   for (const [note, ids] of notes) {
     stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now, resolutionNote: note })
-      .where(and(inArray(events.eventId, ids), inArray(events.status, ['open', 'in_progress']))))
+      .where(and(inJson(events.eventId, ids), inJson(events.status, ['open', 'in_progress']))))
     // the scanner confirmed the fix: the alert's advisory is resolved too
     stmts.push(db.update(advisories).set({ status: 'resolved', resolvedAt: now })
-      .where(and(inArray(advisories.eventId, ids), inArray(advisories.status, ['open', 'acknowledged', 'in_progress']))))
+      .where(and(inJson(advisories.eventId, ids), inJson(advisories.status, ['open', 'acknowledged', 'in_progress']))))
   }
   return stmts
 }
@@ -140,10 +145,9 @@ export async function runBatches(db: DB, stmts: unknown[]): Promise<void> {
 export type RecomputeScope = { tenantId: string } | { assetIds: string[] } | { eventIds: string[] }
 
 function scopeSql(scope: RecomputeScope): SQL | null {
-  const list = (ids: string[]) => sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)
   if ('tenantId' in scope) return sql`a.tenant_id = ${scope.tenantId}`
-  if ('assetIds' in scope) return scope.assetIds.length ? sql`e.asset_id IN (${list(scope.assetIds)})` : null
-  return scope.eventIds.length ? sql`e.event_id IN (${list(scope.eventIds)})` : null
+  if ('assetIds' in scope) return scope.assetIds.length ? sql`e.asset_id IN ${jsonList(scope.assetIds)}` : null
+  return scope.eventIds.length ? sql`e.event_id IN ${jsonList(scope.eventIds)}` : null
 }
 
 /**
@@ -155,19 +159,20 @@ function scopeSql(scope: RecomputeScope): SQL | null {
 export async function recomputePackageAlerts(db: DB, scope: RecomputeScope): Promise<number> {
   const where = scopeSql(scope)
   if (!where) return 0
-  const res = await db.execute(sql`
-    SELECT e.event_id, e.severity::text AS alert_severity, e.composite_risk_score::float AS stored_score, e.details AS alert_details,
+  const res = await rows<Record<string, unknown>>(db, sql`
+    SELECT e.event_id, e.severity AS alert_severity, e.composite_risk_score AS stored_score, e.details AS alert_details,
            a.criticality_score AS crit, f.cve_id, f.advisory_id, f.package_type, f.package_name, f.package_version,
-           f.severity::text AS severity, f.cvss, f.epss, f.fix_versions, f.cwe_ids, '' AS description, f.kev, f.has_cti_match,
+           f.severity AS severity, f.cvss, f.epss, f.fix_versions, f.cwe_ids, '' AS description, f.kev, f.has_cti_match,
            f.ti_event_titles, f.dismissed
     FROM events e
     JOIN assets a ON a.asset_id = e.asset_id
     JOIN cve_findings f ON f.event_id = e.event_id AND f.fixed_at IS NULL AND NOT f.dismissed
-    WHERE e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress') AND ${where}`)
+    WHERE e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress') AND ${where}`,
+    { ...FINDING_DECODE, alert_details: 'json' } as Decode<Record<string, unknown>>)
   const byEvent = new Map<string, { rows: Record<string, unknown>[] }>()
-  for (const r of res.rows as Record<string, unknown>[]) {
+  for (const r of res) {
     const id = r['event_id'] as string
-    const g = byEvent.get(id) ?? { rows: [] }
+    const g = byEvent.get(id) ?? { rows: [] as Record<string, unknown>[] }
     g.rows.push(r)
     byEvent.set(id, g)
   }

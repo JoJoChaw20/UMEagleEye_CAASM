@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, desc, sql, inArray } from 'drizzle-orm'
+import { eq, and, sql } from 'drizzle-orm'
+import { descPg, inJson } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
@@ -70,10 +71,10 @@ app.get('/', authMiddleware, requireAction('advisory.view'), async (c) => {
         .from(advisories)
         .leftJoin(users, eq(advisories.assignedTo, users.userId))
         .where(whereClause)
-        .orderBy(desc(advisories.createdAt))
+        .orderBy(descPg(advisories.createdAt))
         .limit(limit)
         .offset(offset),
-      db.select({ count: sql<number>`count(*)::int` }).from(advisories).where(whereClause),
+      db.select({ count: sql<number>`count(*)` }).from(advisories).where(whereClause),
     ])
 
     // Automation label per item: one batched device lookup for every listed advisory. Never fails the list.
@@ -84,7 +85,7 @@ app.get('/', authMiddleware, requireAction('advisory.view'), async (c) => {
         const evRows = await db
           .select({ eventId: events.eventId, assetId: events.assetId })
           .from(events)
-          .where(inArray(events.eventId, withContent.map(r => r.advisory.eventId)))
+          .where(inJson(events.eventId, withContent.map(r => r.advisory.eventId)))
         const assetOfEvent = new Map(evRows.map(e => [e.eventId, e.assetId]))
         const devices = await deviceInfoForAssets(db, evRows.map(e => e.assetId))
         for (const { advisory } of withContent) {

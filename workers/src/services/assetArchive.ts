@@ -10,7 +10,7 @@
 // the ids first, and both its statements re-check the conditions, the audit running before the delete.
 import { and, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { NOW_ISO, inJson, isoShift } from '../db/d1Sql'
+import { NEW_ID, NOW_ISO, inJson, isoShift } from '../db/d1Sql'
 import { assets, auditLogs } from '../db/schema.d1'
 import { ARCHIVE_DAYS, ARCHIVE_KEEP_DAYS } from '../lib/assetLifecycle'
 
@@ -19,8 +19,6 @@ const MAX_BATCHES = 20
 // Postgres GREATEST ignores a NULL; scalar max() does not, so each side falls back to the other
 const LAST_SEEN = `max(coalesce(assets.last_scanned, assets.inventory_collected_at), coalesce(assets.inventory_collected_at, assets.last_scanned))`
 const HIDDEN = `(assets.archived_at IS NOT NULL AND (${LAST_SEEN} IS NULL OR ${LAST_SEEN} <= assets.archived_at))`
-// the default of every id column (schema.d1.ts), for the audit rows an INSERT ... SELECT writes
-const NEW_ID = sql.raw(`lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',1+(abs(random())%4),1)||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6)))`)
 
 /** One audit row per tenant of the rows `where` selects; every column of audit_logs, in table order. */
 function auditPerTenant(db: DB, action: string, noun: 'archived' | 'deleted', days: Record<string, number>, where: SQL) {

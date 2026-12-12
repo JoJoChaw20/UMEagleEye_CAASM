@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm'
+import { NOW_ISO } from '../db/d1Sql'
 import { events, assets } from '../db/schema.d1'
 import { RISKY_PORTS } from './exposure'
 import { EFFORT_HOURS, SLA_DEFAULTS } from './alertRank'
@@ -11,12 +12,13 @@ import { EFFORT_HOURS, SLA_DEFAULTS } from './alertRank'
 //
 // Requires `assets` to be joined on events.asset_id.
 
-const d = (key: string) => sql`${events.details}->>${key}`
+// The key is written into the SQL, not bound: these expressions repeat many times in one query and D1 allows 100 parameters.
+const d = (key: string) => sql`${events.details}->>${sql.raw(`'${key.replace(/[^a-z_]/g, '')}'`)}`
 const num = (key: string) => sql`COALESCE(CAST(${d(key)} AS REAL), 0)`
 // SQLite's ->> turns a JSON true into 1, where Postgres gave the text 'true'; a string "true" stays text.
 const KEV = sql`(${d('kev')} = 'true' OR json_type(${events.details}, '$.kev') = 'true' OR ${num('kev_count')} > 0)`
 const RISKY = sql.raw(Object.keys(RISKY_PORTS).join(','))
-const CRIT10 = sql`GREATEST(COALESCE(${assets.criticalityScore}, 5), 1) * 10`
+const CRIT10 = sql`max(COALESCE(${assets.criticalityScore}, 5), 1) * 10`
 // Postgres: (port) ~ '^[0-9]+$' AND (port)::int = ANY(ARRAY[...]). The GLOB pair is the same digits-only test.
 const RISKY_PORT = sql`(CAST(${d('port')} AS TEXT) GLOB '[0-9]*' AND CAST(${d('port')} AS TEXT) NOT GLOB '*[^0-9]*' AND CAST(${d('port')} AS INTEGER) IN (${RISKY}))`
 
@@ -31,21 +33,24 @@ export const tierExpr = sql<number>`(CASE
 const BASE = sql`(CASE ${events.severity} WHEN 'critical' THEN 85 WHEN 'high' THEN 70 WHEN 'medium' THEN 50 ELSE 30 END)`
 const baseScoreExpr = sql`(CASE
   WHEN ${events.eventType} = 'cve_detected' AND ${events.compositeRiskScore} IS NOT NULL THEN
-    ${events.compositeRiskScore}::numeric
-    * CASE WHEN ${d('shape')} = 'package' AND COALESCE((${d('fixable_count')})::int, 1) = 0 AND NOT ${KEV} THEN 0.5 ELSE 1 END
+    CAST(${events.compositeRiskScore} AS REAL)
+    * CASE WHEN ${d('shape')} = 'package' AND COALESCE(CAST(${d('fixable_count')} AS INTEGER), 1) = 0 AND NOT ${KEV} THEN 0.5 ELSE 1 END
   WHEN ${events.eventType} = 'vulnerable_service' AND ${d('max_cvss')} IS NOT NULL THEN
-    0.40 * (${d('max_cvss')})::numeric * 10 + 0.15 * ${CRIT10} + CASE WHEN ${KEV} THEN 10 ELSE 0 END
+    0.40 * CAST(${d('max_cvss')} AS REAL) * 10 + 0.15 * ${CRIT10} + CASE WHEN ${KEV} THEN 10 ELSE 0 END
   WHEN ${events.eventType} = 'os_patch_missing' THEN
     0.40 * CASE WHEN ${num('exploited')} > 0 OR ${num('critical')} > 0 THEN 9.0 ELSE 7.5 END * 10 + 0.15 * ${CRIT10}
     + CASE WHEN ${num('exploited')} > 0 THEN 10 ELSE 0 END
   ELSE 0.85 * ${BASE} + 0.15 * ${CRIT10} END)`
 
 /** 0-100. Internet-facing adds 15 once, for alert types whose severity does not already include it. */
-export const rankScoreExpr = sql<number>`round(LEAST(100, ${baseScoreExpr}
+// Postgres rounded an exact numeric half away from zero. A double such as 21.45 sits a hair below it, and SQLite's
+// round(x, 1) works on that binary value (21.4); so the tenths are counted first: round(x * 10) to 6 places, then to a
+// whole number (half away from zero), then divide.
+export const rankScoreExpr = sql<number>`(round(round(min(100, ${baseScoreExpr}
   + CASE WHEN ${assets.isInternetFacing} AND ${events.eventType} NOT IN ('exposure', 'vulnerable_service', 'port_opened', 'new_device', 'config_change')
-         THEN 15 ELSE 0 END)::numeric, 1)::float`
+         THEN 15 ELSE 0 END) * 10, 6), 0) / 10.0)`
 
-export const priorityExpr = sql<number>`((5 - ${tierExpr}) * 1000 + ${rankScoreExpr})::float`
+export const priorityExpr = sql<number>`((5 - ${tierExpr}) * 1000 + ${rankScoreExpr})`
 
 /** The fix-time target that applies (lib/alertRank.ts slaKeyOf). */
 export const slaKeyExpr = sql<string>`(CASE ${tierExpr}
@@ -75,13 +80,13 @@ export const effortKeyExpr = sql<string>`(CASE
   ELSE 'review' END)`
 const EFFORT_WHENS = sql.raw(Object.entries(EFFORT_HOURS).map(([k, h]) => `WHEN '${k}' THEN ${Number(h)}`).join(' '))
 /** Estimated hours of work (lib/alertRank.ts EFFORT_HOURS). */
-export const effortHoursExpr = sql<number>`(CASE ${effortKeyExpr} ${EFFORT_WHENS} ELSE 0.25 END)::float`
+export const effortHoursExpr = sql<number>`(CASE ${effortKeyExpr} ${EFFORT_WHENS} ELSE 0.25 END)`
 
 /** When the fix-time clock started: first seen, or the last time the alert reopened. */
 export const clockStartExpr = sql`COALESCE(${events.reopenedAt}, ${events.firstSeen})`
 export const dueAtExpr = sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', ${clockStartExpr}, '+' || ${slaHoursExpr} || ' hours')`
 /** overdue / due_soon (last quarter of the window) / on_track */
 export const dueStatusExpr = sql<string>`(CASE
-  WHEN now() > ${dueAtExpr} THEN 'overdue'
-  WHEN now() > ${dueAtExpr} - make_interval(hours => ${slaHoursExpr}) / 4 THEN 'due_soon'
+  WHEN ${NOW_ISO} > ${dueAtExpr} THEN 'overdue'
+  WHEN ${NOW_ISO} > strftime('%Y-%m-%dT%H:%M:%fZ', ${dueAtExpr}, '-' || (${slaHoursExpr} * 900) || ' seconds') THEN 'due_soon'
   ELSE 'on_track' END)`

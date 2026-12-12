@@ -10,7 +10,8 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, or, desc, sql, gte, inArray, isNull, ilike, ne } from 'drizzle-orm'
+import { eq, and, or, sql, gte, isNull, ne } from 'drizzle-orm'
+import { NOW_ISO, chunkFor, ciLike, descPg, inJson, isoShift } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { assignableUsers, canBeAssignedAlerts } from '../lib/accountRows'
@@ -73,7 +74,7 @@ function typeCondition(raw: string | undefined) {
   const list = csv(raw, FILTER_TYPE_VALUES)
   if (list.length === 0) return undefined
   const real = list.filter((t): t is typeof EVENT_TYPE_VALUES[number] => t !== 'cti_sighting')
-  return or(real.length ? inArray(events.eventType, real) : undefined, list.includes('cti_sighting') ? isSighting : undefined)
+  return or(real.length ? inJson(events.eventType, real) : undefined, list.includes('cti_sighting') ? isSighting : undefined)
 }
 // A threat-intel match's kind (details.match_kind; none = 'ioc', the oldest R5 matches): what the
 // Threat Intel Matches page filters on. ?match_kind=sighting,address
@@ -81,7 +82,7 @@ export const MATCH_KINDS = ['sighting', 'ioc', 'watchlist', 'malicious_package',
 export const MATCH_KIND_SQL = sql`COALESCE(${events.details}->>'match_kind', 'ioc')`
 function matchKindCondition(raw: string | undefined) {
   const list = csv(raw, MATCH_KINDS)
-  return list.length ? and(eq(events.eventType, 'cti_match'), inArray(MATCH_KIND_SQL, list)) : undefined
+  return list.length ? and(eq(events.eventType, 'cti_match'), inJson(MATCH_KIND_SQL, list)) : undefined
 }
 const DRIFT_TYPES = new Set([
   'port_opened', 'port_closed', 'version_downgrade', 'version_upgrade',
@@ -102,14 +103,14 @@ function ageCondition(id: string | undefined, now: number) {
   const b = AGE_BUCKETS.find(x => x.id === id)
   if (!b) return undefined
   return and(
-    sql`${events.firstSeen} <= ${new Date(now - b.minH * 3600000)}`,
-    b.maxH != null ? sql`${events.firstSeen} > ${new Date(now - b.maxH * 3600000)}` : undefined,
+    sql`${events.firstSeen} <= ${new Date(now - b.minH * 3600000).toISOString()}`,
+    b.maxH != null ? sql`${events.firstSeen} > ${new Date(now - b.maxH * 3600000).toISOString()}` : undefined,
   )
 }
 
 // Past its fix-time target (needs assets joined; callers also require the alert to be open)
 function overdueCondition() {
-  return sql`now() > ${dueAtExpr}`
+  return sql`${NOW_ISO} > ${dueAtExpr}`
 }
 
 type User = { userId: string; role: string; tenantId?: string }
@@ -127,10 +128,10 @@ function csv<T extends string>(raw: string | undefined, allowed: readonly T[]): 
 // otherwise a comma list of exact statuses. Omitted = every status.
 function statusCondition(raw: string | undefined) {
   if (!raw || raw === 'all') return undefined
-  if (raw === 'open') return inArray(events.status, OPEN_STATUSES)
-  if (raw === 'closed') return inArray(events.status, CLOSED_STATUSES)
+  if (raw === 'open') return inJson(events.status, OPEN_STATUSES)
+  if (raw === 'closed') return inJson(events.status, CLOSED_STATUSES)
   const list = csv(raw, STATUS_VALUES)
-  return list.length > 0 ? inArray(events.status, list) : undefined
+  return list.length > 0 ? inJson(events.status, list) : undefined
 }
 
 // ── GET / ────────────────────────────────────────────────────────
@@ -154,7 +155,7 @@ export function listConditions(user: User, q: (k: string) => string | undefined)
     const conditions = [
       tenantId ? eq(assets.tenantId, tenantId) : undefined,
       statusCondition(q('status')),
-      severities.length ? inArray(events.severity, severities) : undefined,
+      severities.length ? inJson(events.severity, severities) : undefined,
       typeCondition(q('event_type') ?? q('type')),
       q('asset_id') && z.string().uuid().safeParse(q('asset_id')).success ? eq(events.assetId, q('asset_id')!) : undefined,
       q('internet_facing') === 'true' ? eq(assets.isInternetFacing, true) : undefined,
@@ -170,19 +171,19 @@ export function listConditions(user: User, q: (k: string) => string | undefined)
       /^[1-4]$/.test(q('tier') ?? '') ? sql`${tierExpr} = ${Number(q('tier'))}` : undefined,
       q('due') === 'soon' ? and(isOpenEvent(), sql`${dueStatusExpr} = 'due_soon'`) : undefined,
       // due in the next 7 days and not yet overdue: the Dashboard's fix-time count (services/fixTime.ts)
-      q('due') === '7d' ? and(isOpenEvent(), sql`${dueAtExpr} between now() and now() + interval '7 days'`) : undefined,
+      q('due') === '7d' ? and(isOpenEvent(), sql`${dueAtExpr} between ${NOW_ISO} and ${isoShift('+7 days')}`) : undefined,
       assignedTo === 'me' ? eq(events.assignedTo, user.userId)
         : assignedTo === 'unassigned' ? isNull(events.assignedTo)
         : assignedTo && z.string().uuid().safeParse(assignedTo).success ? eq(events.assignedTo, assignedTo)
         : undefined,
       search ? or(
-        ilike(assets.hostname, `%${search}%`),
-        ilike(assets.ipAddress, `%${search}%`),
-        sql`${events.details}->>'cve_id' ILIKE ${'%' + search + '%'}`,
+        ciLike(assets.hostname, `%${search}%`),
+        ciLike(assets.ipAddress, `%${search}%`),
+        ciLike(sql`${events.details}->>'cve_id'`, `%${search}%`),
         // a package alert holds its CVEs as findings
-        sql`EXISTS (SELECT 1 FROM cve_findings f WHERE f.event_id = ${events.eventId} AND f.fixed_at IS NULL AND f.cve_id ILIKE ${'%' + search + '%'})`,
-        sql`${events.details}->>'package_name' ILIKE ${'%' + search + '%'}`,
-        sql`${events.details}->>'package' ILIKE ${'%' + search + '%'}`,
+        sql`EXISTS (SELECT 1 FROM cve_findings f WHERE f.event_id = ${events.eventId} AND f.fixed_at IS NULL AND ${ciLike(sql`f.cve_id`, `%${search}%`)})`,
+        ciLike(sql`${events.details}->>'package_name'`, `%${search}%`),
+        ciLike(sql`${events.details}->>'package'`, `%${search}%`),
       ) : undefined,
     ]
     return conditions
@@ -200,8 +201,8 @@ app.get('/', authMiddleware, requireAction('alert.view'), async (c) => {
     const whereClause = and(...listConditions(user, q))
 
     const order = q('sort') === 'priority'
-      ? [desc(priorityExpr), desc(events.lastSeen)]
-      : [desc(events.lastSeen)]
+      ? [descPg(priorityExpr), descPg(events.lastSeen)]
+      : [descPg(events.lastSeen)]
 
     const [rows, countRows] = await Promise.all([
       db
@@ -242,7 +243,7 @@ app.get('/', authMiddleware, requireAction('alert.view'), async (c) => {
         .orderBy(...order)
         .limit(pageSize)
         .offset(offset),
-      db.select({ count: sql<number>`count(*)::int` })
+      db.select({ count: sql<number>`count(*)` })
         .from(events)
         .innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(whereClause),
@@ -255,8 +256,8 @@ app.get('/', authMiddleware, requireAction('alert.view'), async (c) => {
       const advRows = await db
         .select({ eventId: advisories.eventId, advisoryId: advisories.advisoryId, status: advisories.status })
         .from(advisories)
-        .where(inArray(advisories.eventId, pageEventIds))
-        .orderBy(desc(advisories.createdAt))
+        .where(inJson(advisories.eventId, pageEventIds))
+        .orderBy(descPg(advisories.createdAt))
       for (const a of advRows) if (!advisoryByEvent.has(a.eventId)) advisoryByEvent.set(a.eventId, a)
     }
 
@@ -332,7 +333,7 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
 
     const tenantId   = scopeTenant(user, c.req.query('tenant_id'))
     const tenantCond = tenantId ? eq(assets.tenantId, tenantId) : undefined
-    const base = () => db.select({ count: sql<number>`count(*)::int` })
+    const base = () => db.select({ count: sql<number>`count(*)` })
       .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
 
     const now     = Date.now()
@@ -341,7 +342,7 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
     const ageCase = sql.join([
       sql`CASE`,
       ...AGE_BUCKETS.filter(b => b.maxH != null).map(b =>
-        sql`WHEN ${events.firstSeen} > ${new Date(now - b.maxH! * 3600000)} THEN ${b.id}`),
+        sql`WHEN ${events.firstSeen} > ${new Date(now - b.maxH! * 3600000).toISOString()} THEN ${b.id}`),
       sql`ELSE 'gt30' END`,
     ], sql` `)
 
@@ -349,40 +350,41 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
       byStatus, bySeverity, byType, avgRisk, newCount, resolvedCount,
       mttr, recent30, slaBreaches, dailyNew, dailyResolved, agingRows, concernRows, policyRow, byTier,
     ] = await Promise.all([
-      db.select({ status: events.status, count: sql<number>`count(*)::int` })
+      db.select({ status: events.status, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(tenantCond).groupBy(events.status),
-      db.select({ severity: events.severity, count: sql<number>`count(*)::int` })
+      db.select({ severity: events.severity, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent())).groupBy(events.severity),
       // cti_sighting (a filter-only type) is counted inside cti_match too
-      db.select({ event_type: sql<string>`CASE WHEN ${isSighting} THEN 'cti_sighting' ELSE ${events.eventType}::text END`, count: sql<number>`count(*)::int` })
+      db.select({ event_type: sql<string>`CASE WHEN ${isSighting} THEN 'cti_sighting' ELSE ${events.eventType} END`, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent())).groupBy(sql`1`),
-      db.select({ avg: sql<number>`round(avg(${events.compositeRiskScore})::numeric, 1)::float` })
+      // the tenths are counted first (round half away from zero on the exact average, as numeric did): see lib/priority.ts rankScoreExpr
+      db.select({ avg: sql<number>`round(round(avg(${events.compositeRiskScore}) * 10, 6), 0) / 10.0` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent(), sql`${events.compositeRiskScore} IS NOT NULL`)),
       base().where(and(tenantCond, gte(events.firstSeen, days7))),
-      base().where(and(tenantCond, inArray(events.status, CLOSED_STATUSES), gte(events.resolvedAt, days7))),
-      db.select({ hours: sql<number>`round((avg(extract(epoch from (${events.resolvedAt} - ${events.firstSeen}))) / 3600)::numeric, 1)::float` })
+      base().where(and(tenantCond, inJson(events.status, CLOSED_STATUSES), gte(events.resolvedAt, days7))),
+      db.select({ hours: sql<number>`round(round(avg(unixepoch(${events.resolvedAt}, 'subsec') - unixepoch(${events.firstSeen}, 'subsec')) / 3600.0 * 10, 6), 0) / 10.0` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, eq(events.status, 'resolved'), gte(events.resolvedAt, days30))),
       db.select({
-          total:  sql<number>`count(*)::int`,
-          closed: sql<number>`count(*) filter (where ${events.status} in ('resolved','false_positive','accepted_risk'))::int`,
+          total:  sql<number>`count(*)`,
+          closed: sql<number>`count(*) filter (where ${events.status} in ('resolved','false_positive','accepted_risk'))`,
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, gte(events.firstSeen, days30))),
       base().where(and(tenantCond, isOpenEvent(), overdueCondition())),
-      db.select({ day: sql<string>`date_trunc('day', ${events.firstSeen})::date::text`, count: sql<number>`count(*)::int` })
+      db.select({ day: sql<string>`substr(${events.firstSeen}, 1, 10)`, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, gte(events.firstSeen, days7)))
-        .groupBy(sql`date_trunc('day', ${events.firstSeen})`),
-      db.select({ day: sql<string>`date_trunc('day', ${events.resolvedAt})::date::text`, count: sql<number>`count(*)::int` })
+        .groupBy(sql`substr(${events.firstSeen}, 1, 10)`),
+      db.select({ day: sql<string>`substr(${events.resolvedAt}, 1, 10)`, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-        .where(and(tenantCond, inArray(events.status, CLOSED_STATUSES), gte(events.resolvedAt, days7)))
-        .groupBy(sql`date_trunc('day', ${events.resolvedAt})`),
-      db.select({ severity: events.severity, bucket: sql<string>`${ageCase}`, count: sql<number>`count(*)::int` })
+        .where(and(tenantCond, inJson(events.status, CLOSED_STATUSES), gte(events.resolvedAt, days7)))
+        .groupBy(sql`substr(${events.resolvedAt}, 1, 10)`),
+      db.select({ severity: events.severity, bucket: sql<string>`${ageCase}`, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent()))
         .groupBy(events.severity, sql`2`),
@@ -394,7 +396,7 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
         ? db.select({ policy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
         : Promise.resolve([] as { policy: unknown }[]),
       // open alerts per tier (lib/alertRank.ts), for the Alerts page's tier filter
-      db.select({ tier: sql<number>`${tierExpr}`, count: sql<number>`count(*)::int` })
+      db.select({ tier: sql<number>`${tierExpr}`, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent())).groupBy(sql`1`),
     ])
@@ -469,7 +471,7 @@ app.get('/assignees', authMiddleware, requireAction('alert.manage', 'advisory.up
       .where(and(
         eq(users.tenantId, tenantId),
         eq(users.isActive, true),
-        sql`(${users.scheduledDeactivationAt} is null or ${users.scheduledDeactivationAt} > now())`,
+        sql`(${users.scheduledDeactivationAt} is null or ${users.scheduledDeactivationAt} > ${NOW_ISO})`,
         // Any tenant member.
         ne(users.role, 'superadmin'),
       ))
@@ -510,7 +512,7 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
         ? db.select({ username: users.username }).from(users).where(eq(users.userId, event.assignedTo)).limit(1)
         : Promise.resolve([]),
       db.select().from(advisories).where(eq(advisories.eventId, event.eventId))
-        .orderBy(desc(advisories.createdAt)).limit(1),
+        .orderBy(descPg(advisories.createdAt)).limit(1),
       db.select({ type: assetRelationships.relationshipType, assetId: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, deviceType: assets.deviceType })
         .from(assetRelationships)
         .innerJoin(assets, eq(assetRelationships.targetAssetId, assets.assetId))
@@ -526,7 +528,7 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
           confidence: ctiIndicators.confidenceScore,
           event_id: tiEvents.tiEventId, event_title: tiEvents.title, event_level: tiEvents.threatLevel,
           // another tenant's shared event that this tenant opted into
-          shared_by: sql<string | null>`CASE WHEN ${tiEvents.tenantId} IS NOT NULL AND ${tiEvents.tenantId} IS DISTINCT FROM ${asset.tenantId}
+          shared_by: sql<string | null>`CASE WHEN ${tiEvents.tenantId} IS NOT NULL AND ${tiEvents.tenantId} IS NOT ${asset.tenantId}
             THEN (SELECT name FROM tenants tn WHERE tn.tenant_id = ${tiEvents.tenantId}) END`,
         })
         .from(eventCtiIndicators)
@@ -537,7 +539,7 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
         .from(auditLogs)
         .leftJoin(users, eq(auditLogs.userId, users.userId))
         .where(eq(auditLogs.targetEntity, event.eventId))
-        .orderBy(desc(auditLogs.timestamp)).limit(20),
+        .orderBy(descPg(auditLogs.timestamp)).limit(20),
     ])
 
     const osInfo = (asset.osInfo ?? {}) as Record<string, unknown>
@@ -624,7 +626,7 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
         // documented: ATT&CK's own entry for the family; inferred: from the malware's kind or the
         // indicator's role (lib/malwareKind.ts), or named by the feed
         const documented = new Set(techniquesFor(i.attack_software, []))
-        const all = techniquesFor(i.attack_software, named_techniques)
+        const all = techniquesFor(i.attack_software, named_techniques as string[] | null)
         return {
           ...i,
           confidence: i.confidence != null ? Number(i.confidence) : null,
@@ -814,7 +816,7 @@ export async function applyUpdateMany(
       : current
   const set: Record<string, unknown> = { updatedAt: now }
   if (body.assigned_to !== undefined) set.assignedTo = body.assigned_to
-  else if (body.status === 'in_progress') set.assignedTo = sql`COALESCE(${events.assignedTo}, ${user.userId}::uuid)`
+  else if (body.status === 'in_progress') set.assignedTo = sql`COALESCE(${events.assignedTo}, ${user.userId})`
   if (body.status !== undefined) {
     set.status = body.status
     set.resolvedAt = closing ? now : null
@@ -826,8 +828,9 @@ export async function applyUpdateMany(
   for (let i = 0; i < rows.length; i += 500) {
     const chunk = rows.slice(i, i + 500)
     stmts.push(db.update(events).set(set as Partial<typeof events.$inferInsert>)
-      .where(inArray(events.eventId, chunk.map(r => r.event.eventId))))
-    stmts.push(db.insert(auditLogs).values(chunk.map(r => ({
+      .where(inJson(events.eventId, chunk.map(r => r.event.eventId))))
+    // an audit row binds up to 9 values and D1 allows 100 per statement
+    for (const part of chunkFor(chunk, 9)) stmts.push(db.insert(auditLogs).values(part.map(r => ({
       userId:        user.userId,
       tenantId:      r.asset.tenantId ?? user.tenantId ?? null,
       actionType:    'alert_update',
@@ -898,7 +901,7 @@ app.get('/:eventId/cves', authMiddleware, requireAction('alert.view'), async (c)
     const where = and(
       eq(cveFindings.eventId, row.event.eventId),
       fixed ? sql`${cveFindings.fixedAt} IS NOT NULL` : sql`${cveFindings.fixedAt} IS NULL`,
-      search ? ilike(cveFindings.cveId, `%${search}%`) : undefined,
+      search ? ciLike(cveFindings.cveId, `%${search}%`) : undefined,
     )
     const [items, [total]] = await Promise.all([
       db.select({
@@ -909,9 +912,9 @@ app.get('/:eventId/cves', authMiddleware, requireAction('alert.view'), async (c)
           first_seen: cveFindings.firstSeen, fixed_at: cveFindings.fixedAt,
         })
         .from(cveFindings).where(where)
-        .orderBy(desc(cveFindings.kev), sql`${cveFindings.epss} DESC NULLS LAST`, desc(cveFindings.cvss), cveFindings.cveId, cveFindings.packageVersion)
+        .orderBy(descPg(cveFindings.kev), sql`${cveFindings.epss} DESC NULLS LAST`, descPg(cveFindings.cvss), cveFindings.cveId, cveFindings.packageVersion)
         .limit(pageSize).offset((page - 1) * pageSize),
-      db.select({ n: sql<number>`count(*)::int` }).from(cveFindings).where(where),
+      db.select({ n: sql<number>`count(*)` }).from(cveFindings).where(where),
     ])
     return c.json({
       total: total?.n ?? 0, page, page_size: pageSize,
@@ -960,7 +963,7 @@ app.post('/bulk', authMiddleware, requireAction('alert.bulk_update'), zValidator
       .from(events)
       .innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(
-        inArray(events.eventId, event_ids),
+        inJson(events.eventId, event_ids),
         user.role !== 'superadmin' && user.tenantId ? eq(assets.tenantId, user.tenantId) : undefined,
       ))
 

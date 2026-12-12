@@ -1,4 +1,5 @@
-import { inArray, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
+import { inJson } from '../db/d1Sql'
 import { events } from '../db/schema.d1'
 
 export type EventStatus = typeof events.$inferSelect['status']
@@ -9,14 +10,14 @@ export type EventStatus = typeof events.$inferSelect['status']
 export const OPEN_STATUSES: EventStatus[] = ['open', 'in_progress']
 export const CLOSED_STATUSES: EventStatus[] = ['resolved', 'false_positive', 'accepted_risk']
 
-export const isOpenEvent = () => inArray(events.status, OPEN_STATUSES)
+export const isOpenEvent = () => inJson(events.status, OPEN_STATUSES)
 
 // An event was open at `at` if it had been raised by then and was not yet
 // closed. False positives never counted, so they are excluded outright.
 export const wasOpenAt = (at: Date) => sql`(
-  ${events.firstSeen} <= ${at}
+  ${events.firstSeen} <= ${at.toISOString()}
   AND ${events.status} <> 'false_positive'
-  AND (${events.resolvedAt} IS NULL OR ${events.resolvedAt} > ${at})
+  AND (${events.resolvedAt} IS NULL OR ${events.resolvedAt} > ${at.toISOString()})
 )`
 
 // Posture score shared by /posture/current, /posture/history and the cron

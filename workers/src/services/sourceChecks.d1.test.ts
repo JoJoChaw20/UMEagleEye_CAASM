@@ -18,7 +18,7 @@ const ago = (days: number) => new Date(Date.now() - DAY * days)
 const json = async (r: Response) => (await r.json()) as any
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 // what other areas still log until they are ported
-const PENDING_AREAS = [/threat-intel matching failed/, /alert follow-up failed/, /closing the/]
+const PENDING_AREAS = [/threat-intel matching failed/]
 
 async function world() {
   const t = testDb()

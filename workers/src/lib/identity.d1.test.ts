@@ -14,7 +14,7 @@ const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - DAY * days)
 const json = async (r: Response) => (await r.json()) as any
 // what other areas still log until they are ported
-const PENDING_AREAS = [/threat-intel matching failed/, /alert follow-up failed/, /closing the/]
+const PENDING_AREAS = [/threat-intel matching failed/]
 const NET = '10.0.0.0/24'
 
 test('resolveAssetIdentity follows the rules in order, with the most recent sighting first', async () => {

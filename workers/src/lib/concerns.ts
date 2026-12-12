@@ -1,4 +1,5 @@
-import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, ne, or, sql, type SQL } from 'drizzle-orm'
+import { inJson } from '../db/d1Sql'
 import { events, assets } from '../db/schema.d1'
 
 // "Concerns" are the handful of alert categories a security engineer should look
@@ -14,18 +15,19 @@ export type ConcernId = typeof CONCERN_IDS[number]
 // EPSS at or above this = meaningful chance of exploitation within 30 days
 export const EPSS_LIKELY = 0.1
 
-const hasCtiMatch = sql`${events.details}->'has_cti_match' = 'true'::jsonb`
+// JSON true only (SQLite's ->> turns it into 1; json_type tells it from a string "true" or the number 1)
+const hasCtiMatch = sql`json_type(${events.details}, '$.has_cti_match') = 'true'`
 // A feed naming a CVE (CISA KEV, later MyCERT advisories) says the flaw is exploited in
 // the wild, not that this asset was attacked, so those CVE alerts are 'exploitable'.
 const isCve = eq(events.eventType, 'cve_detected')
 // cti_match on watched software (rule R6) is exposure, not compromise
 const isWatchlist = and(eq(events.eventType, 'cti_match'), sql`${events.details}->>'match_kind' = 'watchlist'`)!
 const isExploitedPatch = and(eq(events.eventType, 'os_patch_missing'),
-  sql`COALESCE((${events.details}->>'exploited')::int, 0) > 0`)!
+  sql`COALESCE(CAST(${events.details}->>'exploited' AS INTEGER), 0) > 0`)!
 // SBOM package alerts keep their worst CVE's EPSS as max_epss; other alerts as epss_score
 const epssAtLeast = (v: number) => sql`(CASE
-  WHEN jsonb_typeof(${events.details}->'max_epss') = 'number' THEN (${events.details}->>'max_epss')::float
-  WHEN jsonb_typeof(${events.details}->'epss_score') = 'number' THEN (${events.details}->>'epss_score')::float
+  WHEN json_type(${events.details}, '$.max_epss') IN ('integer', 'real') THEN CAST(${events.details}->>'max_epss' AS REAL)
+  WHEN json_type(${events.details}, '$.epss_score') IN ('integer', 'real') THEN CAST(${events.details}->>'epss_score' AS REAL)
   ELSE 0 END) >= ${v}`
 
 export function concernCondition(id: ConcernId): SQL {
@@ -41,10 +43,10 @@ export function concernCondition(id: ConcernId): SQL {
       // password, RDP from the internet: lib/exposureRules.ts), a service version with known
       // CVEs (services/serviceCves.ts), or a host that just became internet-facing.
       return or(
-        and(inArray(events.eventType, ['port_opened', 'exposure', 'vulnerable_service']), inArray(events.severity, ['critical', 'high'])),
+        and(inJson(events.eventType, ['port_opened', 'exposure', 'vulnerable_service']), inJson(events.severity, ['critical', 'high'])),
         and(eq(events.eventType, 'config_change'),
           sql`${events.details}->>'changed_attribute' = 'internet_facing'`,
-          sql`${events.details}->'to' = 'true'::jsonb`),
+          sql`json_type(${events.details}, '$.to') = 'true'`),
       )!
     case 'identity':
       return and(eq(events.eventType, 'config_change'),
@@ -67,5 +69,5 @@ export function isConcernId(v: string | undefined): v is ConcernId {
 
 // One SELECT list computing every concern count with FILTER clauses.
 export const concernCountColumns = Object.fromEntries(
-  CONCERN_IDS.map(id => [id, sql<number>`count(*) filter (where ${concernCondition(id)})::int`]),
+  CONCERN_IDS.map(id => [id, sql<number>`count(*) filter (where ${concernCondition(id)})`]),
 ) as Record<ConcernId, SQL<number>>

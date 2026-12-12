@@ -1,7 +1,8 @@
 import type { KVNamespace } from '@cloudflare/workers-types'
 import type { DB } from '../db/client'
 import { advisories, events, assets, assetRelationships, cveFindings, agents, ctiIndicators } from '../db/schema.d1'
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { descPg, inJson, row } from '../db/d1Sql'
 import { isPackageAlert } from '../lib/packageAlerts'
 import { buildContent, type DeviceInfo, type AdvisoryContent } from '../lib/advisoryContent'
 import { softwareName, techniqueIds, techniqueName, techniquesFor } from '../lib/attack'
@@ -104,7 +105,7 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
     const ids = [...new Set(rels.map(r => (r.s === asset.assetId ? r.t : r.s)))]
     if (ids.length) {
       const rows = await db.select({ c: assets.criticalityScore }).from(assets)
-        .where(and(inArray(assets.assetId, ids.slice(0, 200)), asset.tenantId ? eq(assets.tenantId, asset.tenantId) : undefined))
+        .where(and(inJson(assets.assetId, ids.slice(0, 200)), asset.tenantId ? eq(assets.tenantId, asset.tenantId) : undefined))
       neighbours = { total: rows.length, critical: rows.filter(r => (r.c ?? 0) >= 8).length }
     }
   }
@@ -134,7 +135,7 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
       })
       .from(cveFindings)
       .where(and(eq(cveFindings.eventId, event.eventId), isNull(cveFindings.fixedAt), eq(cveFindings.dismissed, false)))
-      .orderBy(desc(cveFindings.kev), desc(cveFindings.epss), desc(cveFindings.cvss))
+      .orderBy(descPg(cveFindings.kev), descPg(cveFindings.epss), descPg(cveFindings.cvss))
       .limit(500)
     const lead = rows[0]
     if (lead) {
@@ -177,7 +178,7 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
     const pkg = typeof d.package_name === 'string' ? d.package_name : null
     const siblings = asset && pkg
       ? (await db.select({ details: events.details }).from(events)
-          .where(and(eq(events.assetId, asset.assetId), eq(events.eventType, 'cve_detected'), inArray(events.status, OPEN_STATUSES)))
+          .where(and(eq(events.assetId, asset.assetId), eq(events.eventType, 'cve_detected'), inJson(events.status, OPEN_STATUSES)))
           .limit(500))
           .map(r => (r.details ?? {}) as Record<string, unknown>)
           .filter(x => x.package_name === pkg)
@@ -223,11 +224,11 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
       const [ind] = await db.select({
         family: ctiIndicators.malwareFamily, software: ctiIndicators.attackSoftware, techniques: ctiIndicators.attackTechniques,
       }).from(ctiIndicators)
-        .where(and(sql`${ctiIndicators.indicatorType}::text = ${d.indicator_type}`, eq(ctiIndicators.value, d.indicator_value)))
+        .where(and(sql`${ctiIndicators.indicatorType} = ${d.indicator_type}`, eq(ctiIndicators.value, d.indicator_value)))
         .limit(1)
       if (ind?.family) other.malware_family = sanitizeText(ind.family, 80)
       if (ind?.software) other.attack_software = sanitizeText(softwareName(ind.software) ?? ind.software, 80)
-      fromIndicator = ind ? techniquesFor(ind.software, ind.techniques) : []
+      fromIndicator = ind ? techniquesFor(ind.software, ind.techniques as string[] | null) : []
     }
     const techs = [...new Set([...named, ...fromIndicator])]
       .map((t) => { const name = techniqueName(t); return name ? `${t} ${name}` : null })
@@ -305,8 +306,8 @@ export async function deviceInfoForAssets(db: DB, assetIds: string[]): Promise<M
   if (ids.length === 0) return out
   const [agentRows, assetRows] = await Promise.all([
     db.select({ id: agents.hostAssetId }).from(agents)
-      .where(and(inArray(agents.hostAssetId, ids), eq(agents.kind, 'host'), isNull(agents.retiredAt))),
-    db.select({ id: assets.assetId, t: assets.deviceType }).from(assets).where(inArray(assets.assetId, ids)),
+      .where(and(inJson(agents.hostAssetId, ids), eq(agents.kind, 'host'), isNull(agents.retiredAt))),
+    db.select({ id: assets.assetId, t: assets.deviceType }).from(assets).where(inJson(assets.assetId, ids)),
   ])
   const withAgent = new Set(agentRows.map(r => r.id))
   const type = new Map(assetRows.map(r => [r.id, r.t]))
@@ -404,14 +405,14 @@ export async function generateAdvisory(
   // second. The insert only happens when no live one exists, in one statement.
   const active = liveAdvisoryOf(eventId)
   const [current] = await db.select({ advisoryId: advisories.advisoryId }).from(advisories)
-    .where(active).orderBy(desc(advisories.createdAt)).limit(1)
+    .where(active).orderBy(descPg(advisories.createdAt)).limit(1)
   let inserted: typeof advisories.$inferSelect | undefined
   if (current) {
     [inserted] = await db.update(advisories).set({ summary: draft.summary, recommendedAction, ...(content ? { content } : {}) })
       .where(eq(advisories.advisoryId, current.advisoryId)).returning()
   } else {
-    const res = await db.execute(insertAdvisoryIfNoneSql(eventId, draft.summary, recommendedAction, content))
-    const id = (res.rows[0] as { advisory_id?: string } | undefined)?.advisory_id
+    const res = await row<{ advisory_id?: string }>(db, insertAdvisoryIfNoneSql(eventId, draft.summary, recommendedAction, content))
+    const id = res?.advisory_id
     // Lost a race with a parallel job for the same alert: that job's advisory stands.
     if (!id) return null
     ;[inserted] = await db.select().from(advisories).where(eq(advisories.advisoryId, id)).limit(1)

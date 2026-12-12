@@ -138,6 +138,9 @@ export function chunkFor<R>(list: R[], paramsPerRow: number): R[][] {
   return out
 }
 
+/** The default of every id column (schema.d1.ts), for rows an INSERT ... SELECT writes. */
+export const NEW_ID: SQL = sql.raw(`lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',1+(abs(random())%4),1)||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6)))`)
+
 export function newId(): string {
   return crypto.randomUUID()
 }

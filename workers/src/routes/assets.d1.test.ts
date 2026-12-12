@@ -20,7 +20,7 @@ const json = async (r: Response) => (await r.json()) as any
 const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - days * DAY)
 // what other areas still log until they are ported (threat-intel match, "Seen by" write, alert hygiene)
-const PENDING_AREAS = [/threat-intel matching failed/, /alert follow-up failed/, /closing the/]
+const PENDING_AREAS = [/threat-intel matching failed/]
 
 async function world() {
   const t = testDb()
@@ -340,6 +340,8 @@ test('POST assets/bulk sets one value for 150 assets with the lists as one param
     const back = await json(await w.send('POST', '/bulk', { asset_ids: ids.slice(0, 5), importance: 'auto' }))
     assert.equal(back.updated, 5)
     assert.equal((w.t.raw.prepare('SELECT criticality_override o FROM assets WHERE asset_id = ?').get(ids[0]!) as any).o, null)
+    // back to automatic: the score is worked out again right away, so the pin of 7 is gone
+    assert.deepEqual(w.t.raw.prepare('SELECT DISTINCT criticality_score s FROM assets WHERE asset_id IN (?, ?)').all(ids[0]!, ids[4]!).map((r: any) => r.s), [3], 'rescored from the model, not left at 7')
 
     // validation and tenant scope
     assert.equal((await w.send('POST', '/bulk', { asset_ids: [...ids.slice(0, 2), foreign], owner: 'x' })).status, 404)

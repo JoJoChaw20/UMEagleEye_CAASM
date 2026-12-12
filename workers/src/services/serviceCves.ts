@@ -5,12 +5,13 @@
 // raised, refreshed or closed. On a device with an SBOM, a product the SBOM lists at that version
 // is left to Grype; the rest (containers, programs installed by hand) is checked here. NVD is asked for at most NVD_PER_JOB product versions per job; the
 // devices still waiting go into a follow-up job.
-import { and, eq, ilike, inArray, or, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson, rows } from '../db/d1Sql'
 import { assets, dependencies, events, sboms } from '../db/schema.d1'
 import { identifyServices, inSbom, isBuildStamp, planServices, productKey, sbomNames, serviceFinding, type CveRef, type OpenServiceAlert,
   type SbomPackage, type ServiceFinding } from '../lib/serviceIdentity'
-import { cveExploitedSql } from './threatIntel'
+import { KEV_SOURCE } from './threatIntel'
 
 const NVD_PER_JOB = 10
 const CACHE_SECONDS = 86_400
@@ -63,10 +64,10 @@ export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | u
   if (!ids.length) return result
   const [devices, withSbom, existing] = await Promise.all([
     db.select({ assetId: assets.assetId, osInfo: assets.osInfo, internetFacing: assets.isInternetFacing })
-      .from(assets).where(inArray(assets.assetId, ids)),
-    db.select({ assetId: sboms.assetId }).from(sboms).where(inArray(sboms.assetId, ids)),
+      .from(assets).where(inJson(assets.assetId, ids)),
+    db.select({ assetId: sboms.assetId }).from(sboms).where(inJson(sboms.assetId, ids)),
     db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details })
-      .from(events).where(and(eq(events.eventType, 'vulnerable_service'), inArray(events.assetId, ids))),
+      .from(events).where(and(eq(events.eventType, 'vulnerable_service'), inJson(events.assetId, ids))),
   ])
   const sbomSet = new Set(withSbom.map((r) => r.assetId))
   const checked = job.scannedPorts?.length ? new Set(job.scannedPorts) : null
@@ -82,7 +83,9 @@ export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | u
   if (names.length) {
     const rows = await db.selectDistinct({ assetId: dependencies.assetId, name: dependencies.name, version: dependencies.version })
       .from(dependencies)
-      .where(and(inArray(dependencies.assetId, [...sbomSet]), or(...names.map((n) => ilike(dependencies.name, `%${n}%`)))))
+      // one bound list of names (a case-insensitive substring match each, as ILIKE '%name%' was)
+      .where(and(inJson(dependencies.assetId, [...sbomSet]),
+        sql`EXISTS (SELECT 1 FROM json_each(${JSON.stringify(names)}) j WHERE ${dependencies.name} LIKE '%' || j.value || '%' ESCAPE '\\')`)) // d1-lint-ok: Postgres ILIKE ported (SQLite LIKE folds ASCII case)
     for (const r of rows) packagesOf.set(r.assetId, [...(packagesOf.get(r.assetId) ?? []), { name: r.name, version: r.version }])
   }
   const coveredOf = new Map<string, Set<string>>()          // "key@port" the device's SBOM lists
@@ -115,10 +118,15 @@ export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | u
   // exploited in the wild: on CISA KEV, or named exploited by a published MyCERT advisory
   const kev = new Set<string>()
   if (kevNeeded.size) {
-    const res = await db.execute(sql`
-      SELECT v.id FROM jsonb_array_elements_text(${JSON.stringify([...kevNeeded])}::jsonb) AS v(id)
-      WHERE ${cveExploitedSql(sql`v.id`)}`)
-    for (const r of res.rows as { id: string }[]) kev.add(r.id)
+    // threatIntel.cveExploitedSql is still Postgres SQL until the CTI area is ported: the same rule here (CISA KEV entry, or
+    // a published platform event naming it in exploited_cves)
+    const res = await rows<{ id: string }>(db, sql`
+      SELECT v.value AS id FROM json_each(${JSON.stringify([...kevNeeded])}) v
+      WHERE EXISTS (SELECT 1 FROM cti_indicators c WHERE c.indicator_type = 'cve' AND c.value = v.value
+                      AND c.ti_event_id IS NULL AND c.source = ${KEV_SOURCE})
+         OR EXISTS (SELECT 1 FROM ti_events te WHERE te.status = 'published' AND te.distribution = 'platform'
+                      AND EXISTS (SELECT 1 FROM json_each(te.exploited_cves) x WHERE x.value = v.value))`)
+    for (const r of res) kev.add(r.id)
   }
 
   // 2) the alerts

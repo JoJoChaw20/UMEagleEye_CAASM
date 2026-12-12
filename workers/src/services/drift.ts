@@ -1,7 +1,8 @@
 import { ALWAYS_EXPOSED_PORTS } from '../lib/exposureRules'
 import type { DB } from '../db/client'
 import { assetDrift, assets, assetIdentifiers, events } from '../db/schema.d1'
-import { isNotNull, and, eq, inArray, sql } from 'drizzle-orm'
+import { isNotNull, and, eq, sql } from 'drizzle-orm'
+import { chunkFor, csLike, inJson, isoShift, jsonMerge } from '../db/d1Sql'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { compareVersions, newPortSeverity } from '../lib/exposure'
 import { normalizeMac } from '../lib/mac'
@@ -490,9 +491,9 @@ function dedupFilter(drift: DriftEvent): DedupFilter {
 // to one alert. Works for a candidate drift and a stored event alike.
 function driftKey(assetId: string, type: EventType, details: Record<string, unknown>): string {
   const f = dedupFilter({ type, severity: 'low', details })
-  if (f.kind === 'port')   return `${assetId}|${type}::port:${f.port}`
-  if (f.kind === 'config') return `${assetId}|${type}::attr:${f.attribute}`
-  if (f.kind === 'pkg')    return `${assetId}|${type}::pkg:${f.pkg}`
+  if (f.kind === 'port')   return `${assetId}|${type}::port:${f.port}` // d1-lint-ok: a key separator, not a cast
+  if (f.kind === 'config') return `${assetId}|${type}::attr:${f.attribute}` // d1-lint-ok: a key separator, not a cast
+  if (f.kind === 'pkg')    return `${assetId}|${type}::pkg:${f.pkg}` // d1-lint-ok: a key separator, not a cast
   // OS and each package version change are separate conditions
   return `${assetId}|${type}::${String(details.package ?? 'os')}`
 }
@@ -650,7 +651,7 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
   const assetRows = await db.select().from(assets).where(and(
     isNotNull(assets.baselineState),
     tenantId ? eq(assets.tenantId, tenantId) : undefined,
-    assetIds ? inArray(assets.assetId, assetIds) : undefined,
+    assetIds ? inJson(assets.assetId, assetIds) : undefined,
   ))
   if (assetRows.length === 0) return 0
   const now = new Date()
@@ -663,24 +664,24 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
   const [macRows, existing, exposureRows] = await Promise.all([
     db.select({ assetId: assetIdentifiers.assetId, value: assetIdentifiers.value })
       .from(assetIdentifiers)
-      .where(and(inArray(assetIdentifiers.assetId, ids), eq(assetIdentifiers.kind, 'mac'))),
+      .where(and(inJson(assetIdentifiers.assetId, ids), eq(assetIdentifiers.kind, 'mac'))),
     db.select({ eventId: events.eventId, assetId: events.assetId, eventType: events.eventType, details: events.details,
                 status: events.status, severity: events.severity, lastSeen: events.lastSeen, resolvedAt: events.resolvedAt })
       .from(events)
       .where(and(
-        inArray(events.assetId, ids),
-        inArray(events.eventType, DRIFT_TYPES),
+        inJson(events.assetId, ids),
+        inJson(events.eventType, DRIFT_TYPES),
         // a false positive keeps the change quiet for FALSE_POSITIVE_DAYS, then it may alert again
         sql`(${events.status} IN ('open', 'in_progress')
           OR (${events.status} = 'false_positive'
-              AND COALESCE(${events.resolvedAt}, ${events.updatedAt}) > now() - make_interval(days => ${FALSE_POSITIVE_DAYS}))
-          OR (${events.status} = 'resolved' AND ${events.resolutionNote} LIKE 'Auto-resolved%'
-              AND ${events.resolvedAt} > now() - make_interval(days => ${REOPEN_WITHIN_DAYS})))`,
+              AND COALESCE(${events.resolvedAt}, ${events.updatedAt}) > ${isoShift(`-${FALSE_POSITIVE_DAYS} days`)})
+          OR (${events.status} = 'resolved' AND ${csLike(events.resolutionNote, 'Auto-resolved%')}
+              AND ${events.resolvedAt} > ${isoShift(`-${REOPEN_WITHIN_DAYS} days`)}))`,
       )),
     // Ports with an exposure alert (lib/exposureRules.ts): a new port there says nothing more.
     db.select({ assetId: events.assetId, details: events.details }).from(events)
-      .where(and(inArray(events.assetId, ids), eq(events.eventType, 'exposure'),
-        inArray(events.status, ['open', 'in_progress', 'accepted_risk', 'false_positive']))),
+      .where(and(inJson(events.assetId, ids), eq(events.eventType, 'exposure'),
+        inJson(events.status, ['open', 'in_progress', 'accepted_risk', 'false_positive']))),
   ])
   const exposedPorts = new Set(exposureRows.map((r) => `${r.assetId}:${(r.details as { port?: number } | null)?.port}`))
   const agentMacs = new Map<string, Set<string>>()
@@ -722,7 +723,7 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     }
     if (patch) {
       stmts.push(db.update(assets)
-        .set({ baselineState: sql`${assets.baselineState} || ${JSON.stringify(patch)}::jsonb`, updatedAt: now })
+        .set({ baselineState: jsonMerge(assets.baselineState, patch), updatedAt: now })
         .where(eq(assets.assetId, asset.assetId)))
     }
     for (const attr of ruleRefreshed) {
@@ -817,7 +818,7 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     stmts.push(db.update(events)
       .set({ status: 'resolved', resolvedAt: now, updatedAt: now,
              resolutionNote: 'Merged into an identical open alert on the same asset' })
-      .where(inArray(events.eventId, duplicates)))
+      .where(inJson(events.eventId, duplicates)))
   }
   const unseen: string[] = [], ruleChanged: string[] = [], gone: string[] = []
   for (const [key, e] of openByKey) {
@@ -842,11 +843,12 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     if (closeIds.length === 0) continue
     stmts.push(db.update(events)
       .set({ status: 'resolved', resolvedAt: now, resolutionNote: note, updatedAt: now })
-      .where(inArray(events.eventId, closeIds)))
+      .where(inJson(events.eventId, closeIds)))
   }
 
   // the drift history, after the alerts it points at
-  for (let i = 0; i < history.length; i += 200) stmts.push(db.insert(assetDrift).values(history.slice(i, i + 200)))
+  // 10 columns a row, D1 binds at most 100 a statement
+  for (const part of chunkFor(history, 10)) stmts.push(db.insert(assetDrift).values(part))
 
   await runBatched(db, stmts)
   return driftCount

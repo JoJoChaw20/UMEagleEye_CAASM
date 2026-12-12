@@ -11,6 +11,7 @@
  */
 import { and, eq, gte, sql, type SQL } from 'drizzle-orm'
 import type { getDb } from '../db/client'
+import { NOW_ISO, isoShift } from '../db/d1Sql'
 import { assets, events } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
 import { clockStartExpr, dueAtExpr, effortHoursExpr, effortKeyExpr } from '../lib/priority'
@@ -32,43 +33,51 @@ export interface FixTime {
   min_resolved: number
 }
 
-const resolvedHours = sql`extract(epoch from (${events.resolvedAt} - ${clockStartExpr})) / 3600`
+const resolvedHours = sql<number>`(unixepoch(${events.resolvedAt}, 'subsec') - unixepoch(${clockStartExpr}, 'subsec')) / 3600.0`
 const round1 = (n: unknown) => Math.round(Number(n ?? 0) * 10) / 10
 
-/** Median hours to resolve per alert type, last 90 days, in `scope` (one type when given). */
+/** Postgres percentile_cont for sorted values: linear interpolation between the two nearest ranks (null when there are none). */
+export function percentileCont(sorted: number[], p: number): number | null {
+  if (sorted.length === 0) return null
+  const pos = p * (sorted.length - 1)
+  const lo = Math.floor(pos)
+  const hi = Math.ceil(pos)
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo)
+}
+
+/** Median hours to resolve per alert type, last 90 days, in `scope` (one type when given). D1 has no percentile_cont: the hours are read
+ *  (sorted) and the median is taken here. */
 async function timeToResolve(db: DB, scope: SQL | undefined, type?: string) {
-  const rows = await db.select({
-      type: events.eventType,
-      n: sql<number>`count(*)::int`,
-      median: sql<number>`percentile_cont(0.5) within group (order by ${resolvedHours})::float`,
-    })
+  const rows = await db.select({ type: events.eventType, hours: resolvedHours })
     .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
     .where(and(scope, eq(events.status, 'resolved'), gte(events.resolvedAt, new Date(Date.now() - 90 * DAY)),
       sql`${events.resolvedAt} >= ${clockStartExpr}`, type ? sql`${events.eventType} = ${type}` : undefined))
-    .groupBy(events.eventType)
-  return rows.map((r) => ({ type: String(r.type), resolved: r.n, median_hours: round1(r.median), reliable: r.n >= MIN_RESOLVED }))
+    .orderBy(events.eventType, resolvedHours)
+  const byType = new Map<string, number[]>()
+  for (const r of rows) byType.set(r.type, [...(byType.get(r.type) ?? []), Number(r.hours)])
+  return [...byType].map(([t, hours]) => ({ type: t, resolved: hours.length, median_hours: round1(percentileCont(hours, 0.5)), reliable: hours.length >= MIN_RESOLVED }))
     .sort((a, b) => b.resolved - a.resolved)
 }
 
 export async function fixTimeSummary(db: DB, tenantId: string | undefined): Promise<FixTime> {
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
-  const week = sql`now() + interval '7 days'`
+  const week = isoShift('+7 days')
   const [workRows, onTime, ttr] = await Promise.all([
     db.select({
         key: sql<string>`${effortKeyExpr}`,
-        open: sql<number>`count(*)::int`,
-        hours: sql<number>`sum(${effortHoursExpr})::float`,
-        overdue: sql<number>`count(*) filter (where now() > ${dueAtExpr})::int`,
-        overdueHours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where now() > ${dueAtExpr}), 0)::float`,
-        due7: sql<number>`count(*) filter (where ${dueAtExpr} between now() and ${week})::int`,
-        due7Hours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${dueAtExpr} between now() and ${week}), 0)::float`,
+        open: sql<number>`count(*)`,
+        hours: sql<number>`sum(${effortHoursExpr})`,
+        overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
+        overdueHours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${NOW_ISO} > ${dueAtExpr}), 0)`,
+        due7: sql<number>`count(*) filter (where ${dueAtExpr} between ${NOW_ISO} and ${week})`,
+        due7Hours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${dueAtExpr} between ${NOW_ISO} and ${week}), 0)`,
       })
       .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(scope, isOpenEvent()))
       .groupBy(sql`1`),
     db.select({
-        resolved: sql<number>`count(*)::int`,
-        onTime: sql<number>`count(*) filter (where ${events.resolvedAt} <= ${dueAtExpr})::int`,
+        resolved: sql<number>`count(*)`,
+        onTime: sql<number>`count(*) filter (where ${events.resolvedAt} <= ${dueAtExpr})`,
       })
       .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(scope, eq(events.status, 'resolved'), gte(events.resolvedAt, new Date(Date.now() - 30 * DAY)))),

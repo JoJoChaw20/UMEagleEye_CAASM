@@ -27,5 +27,6 @@ export function kbLabel(kb: unknown): string | null {
   return /^\d+$/.test(s) ? `KB${s}` : s
 }
 
-export const KEV_ALERT =sql`(${events.details}->>'kev' = 'true' OR COALESCE((${events.details}->>'kev_count')::int, 0) > 0)`
+// SQLite's ->> turns a JSON true into 1, where Postgres gave 'true': json_type reads it, and a string "true" still counts
+export const KEV_ALERT = sql`(${events.details}->>'kev' = 'true' OR json_type(${events.details}, '$.kev') = 'true' OR COALESCE(CAST(${events.details}->>'kev_count' AS INTEGER), 0) > 0)`
 export const DIRECT_INTEL = sql`(${events.eventType} = 'cti_match' AND COALESCE(${events.details}->>'match_kind', '') <> 'watchlist')`

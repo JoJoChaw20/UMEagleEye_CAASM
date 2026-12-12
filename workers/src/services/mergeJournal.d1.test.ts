@@ -22,7 +22,7 @@ const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - DAY * days)
 const json = async (r: Response) => (await r.json()) as any
 // what other areas still log until they are ported
-const PENDING_AREAS = [/threat-intel matching failed/, /alert follow-up failed/, /closing the/]
+const PENDING_AREAS = [/threat-intel matching failed/]
 
 const TABLES = ['assets', 'asset_addresses', 'events', 'sboms', 'dependencies', 'cve_findings', 'asset_software', 'asset_identifiers',
   'asset_sources', 'source_records', 'network_links', 'breach_register', 'asset_drift', 'agents', 'asset_relationships',

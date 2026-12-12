@@ -1,5 +1,7 @@
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { isoShift, jsonList, jsonMerge, row, rows } from '../db/d1Sql'
+import { events } from '../db/schema.d1'
 import { jobRefusal } from '../lib/agentPolicy'
 import { agentPolicy } from './agentPolicy'
 import { classifyMac, isSharedVirtualMac } from '../lib/identity'
@@ -53,29 +55,29 @@ export async function queueInvestigations(
   const { tenantId, agentId, assetIds } = opts
   if (!tenantId || assetIds.length === 0) return 0
 
-  const setting = await db.execute(sql`SELECT auto_investigate_new_devices AS on FROM tenants WHERE tenant_id = ${tenantId}`)
-  if (!(setting.rows[0] as { on?: boolean } | undefined)?.on) return 0
+  const setting = await row<{ enabled: number | null }>(db, sql`SELECT auto_investigate_new_devices AS enabled FROM tenants WHERE tenant_id = ${tenantId}`)
+  if (!setting?.enabled) return 0
   // The agent that heard the device scans it: not one whose Scanner role is off.
   if (jobRefusal((await agentPolicy(db, agentId))?.resolved.effective ?? {}, 'active')) return 0
 
   // New-device alerts this upload just raised (first seen in the last few minutes), not
   // yet investigated, on assets without an agent and not scanned actively lately.
-  const found = await db.execute(sql`
+  const found = await rows<Candidate>(db, sql`
     SELECT e.event_id, a.asset_id, a.ip_address, a.mac_address, a.hostname
     FROM events e JOIN assets a ON a.asset_id = e.asset_id
-    WHERE e.asset_id IN ${assetIds}
+    WHERE e.asset_id IN ${jsonList(assetIds)}
       AND a.tenant_id = ${tenantId}
       AND e.event_type = 'new_device' AND e.status = 'open'
-      AND e.first_seen > now() - interval '10 minutes'
+      AND e.first_seen > ${isoShift('-10 minutes')}
       AND e.details->>'source' = 'passive_scan'
-      AND NOT (e.details ? 'investigation')
+      AND json_type(e.details, '$.investigation') IS NULL
       AND NOT EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = a.asset_id AND g.retired_at IS NULL)
       AND NOT EXISTS (
         SELECT 1 FROM scan_results s
         WHERE s.tenant_id = a.tenant_id AND s.scan_type = 'active' AND s.subnet = a.ip_address
-          AND s.started_at > now() - make_interval(hours => ${INVESTIGATE_REPEAT_HOURS}))
+          AND s.started_at > ${isoShift(`-${INVESTIGATE_REPEAT_HOURS} hours`)})
     ORDER BY e.first_seen`)
-  let candidates = found.rows as unknown as Candidate[]
+  let candidates = found
   if (candidates.length === 0) return 0
 
   // A private MAC with a specific name another private-MAC asset already has: the same
@@ -83,19 +85,19 @@ export async function queueInvestigations(
   const named = candidates.filter(c => privateMac(c.mac_address) && c.hostname && !isGenericHostname(c.hostname))
   if (named.length) {
     const names = [...new Set(named.map(c => c.hostname!.toLowerCase()))]
-    const others = await db.execute(sql`
+    const others = await rows<{ name: string; mac_address: string | null }>(db, sql`
       SELECT lower(hostname) AS name, mac_address FROM assets
-      WHERE tenant_id = ${tenantId} AND lower(hostname) IN ${names} AND asset_id NOT IN ${assetIds}`)
-    const rotated = new Set((others.rows as { name: string; mac_address: string | null }[])
+      WHERE tenant_id = ${tenantId} AND lower(hostname) IN ${jsonList(names)} AND asset_id NOT IN ${jsonList(assetIds)}`)
+    const rotated = new Set(others
       .filter(r => privateMac(r.mac_address)).map(r => r.name))
     candidates = candidates.filter(c => !(named.includes(c) && rotated.has(c.hostname!.toLowerCase())))
   }
 
-  const recent = await db.execute(sql`
-    SELECT count(*)::int AS n FROM scan_results
+  const recent = await row<{ n: number }>(db, sql`
+    SELECT count(*) AS n FROM scan_results
     WHERE tenant_id = ${tenantId} AND network_info->>'trigger' = ${INVESTIGATE_TRIGGER}
-      AND started_at > now() - interval '1 hour'`)
-  const room = INVESTIGATE_MAX_PER_HOUR - ((recent.rows[0] as { n?: number } | undefined)?.n ?? 0)
+      AND started_at > ${isoShift('-1 hours')}`)
+  const room = INVESTIGATE_MAX_PER_HOUR - Number(recent?.n ?? 0)
   // One job per IP, even if two new assets share it in this upload.
   const seen = new Set<string>()
   const chosen = candidates.filter(c => !seen.has(c.ip_address) && seen.add(c.ip_address)).slice(0, Math.max(room, 0))
@@ -107,11 +109,11 @@ export async function queueInvestigations(
   const notBefore = new Date(Date.now() + INVESTIGATE_DELAY_MINUTES * 60_000).toISOString()
   for (const c of chosen) {
     const info: InvestigationInfo = { trigger: INVESTIGATE_TRIGGER, event_id: c.event_id, asset_id: c.asset_id, not_before: notBefore }
-    const inserted = await db.execute(sql`
+    const inserted = await row<{ scan_id: string }>(db, sql`
       INSERT INTO scan_results (agent_id, tenant_id, scan_type, subnet, status, hosts_discovered, raw_results, network_info)
-      VALUES (${agentId}, ${tenantId}, 'active', ${c.ip_address}, 'pending', 0, '[]'::jsonb, ${JSON.stringify(info)}::jsonb)
+      VALUES (${agentId}, ${tenantId}, 'active', ${c.ip_address}, 'pending', 0, '[]', ${JSON.stringify(info)})
       RETURNING scan_id`)
-    const scanId = (inserted.rows[0] as { scan_id: string }).scan_id
+    const scanId = inserted!.scan_id
     await setInvestigation(db, c.event_id, { scan_id: scanId, status: 'queued', agent_id: agentId, queued_at: new Date().toISOString() })
   }
   console.log(`auto-investigate: queued ${chosen.length} targeted scan(s) for agent ${agentId}`)
@@ -119,10 +121,7 @@ export async function queueInvestigations(
 }
 
 async function setInvestigation(db: DB, eventId: string, investigation: Record<string, unknown>): Promise<void> {
-  await db.execute(sql`
-    UPDATE events SET details = details || jsonb_build_object('investigation', ${JSON.stringify(investigation)}::jsonb),
-      updated_at = now()
-    WHERE event_id = ${eventId}`)
+  await db.update(events).set({ details: jsonMerge(events.details, { investigation }), updatedAt: new Date() }).where(eq(events.eventId, eventId))
 }
 
 /** An investigation scan's results arrived: what it found goes on the new-device alert. */
