@@ -6,10 +6,11 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { descPg } from '../db/d1Sql'
 import { audit } from '../services/audit'
 import { integrations } from '../db/schema.d1'
 import { MAX_FILE_BYTES, parseSpreadsheet } from '../lib/spreadsheet'
@@ -25,7 +26,7 @@ router.get('/', async (c) => {
   const tenantId = tenantOf(c)
   if (!tenantId) return c.json({ spreadsheets: [] })
   const rows = await getDb(c.env).select().from(integrations)
-    .where(and(eq(integrations.tenantId, tenantId), eq(integrations.kind, 'spreadsheet'))).orderBy(desc(integrations.updatedAt))
+    .where(and(eq(integrations.tenantId, tenantId), eq(integrations.kind, 'spreadsheet'))).orderBy(descPg(integrations.updatedAt))
   return c.json({ spreadsheets: rows.map((r) => ({
     spreadsheet_id: r.integrationId, name: r.name, last_upload_at: r.lastSyncAt, last_counts: r.lastCounts,
     file_name: (r.settings as { file_name?: string } | null)?.file_name ?? null,

@@ -4,7 +4,7 @@ import { lt, sql } from 'drizzle-orm'
 import { assets } from './schema.d1'
 import { testDb } from './testing/sqliteDb'
 import { seedAsset, seedTenant } from './testing/seed'
-import { ascPg, chunkFor, ciLike, csLike, descPg, inJson, isoShift, likeToGlob, row, rows } from './d1Sql'
+import { ascPg, chunkFor, ciLike, csLike, descPg, inJson, isoShift, jsonMerge, likeToGlob, rawStatement, row, rows } from './d1Sql'
 
 test('inJson matches 150 ids in one parameter', async () => {
   const t = testDb()
@@ -77,4 +77,33 @@ test('chunkFor keeps every chunk under 100 parameters', () => {
   assert.equal(chunks.length, 18)
   assert.ok(chunks.every((c) => c.length * 7 <= 100))
   assert.deepEqual(chunks.flat(), list)
+})
+
+test('jsonMerge replaces top-level keys and keeps nulls and nested objects whole, like jsonb ||', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const a = await seedAsset(t.db, { tenantId, osInfo: { keep: 1, nested: { a: 1, b: 2 }, old: 'x' } })
+    const b = await seedAsset(t.db, { tenantId })
+    const patch = { old: 'y', nested: { a: 9 }, gone: null, list: [1, null] }
+    await t.db.update(assets).set({ osInfo: jsonMerge(assets.osInfo, patch) as never })
+    const got = await t.db.select({ id: assets.assetId, os: assets.osInfo }).from(assets)
+    assert.deepEqual(got.find((r) => r.id === a)!.os, { keep: 1, nested: { a: 9 }, old: 'y', gone: null, list: [1, null] })
+    assert.deepEqual(got.find((r) => r.id === b)!.os, { old: 'y', nested: { a: 9 }, gone: null, list: [1, null] })
+    assert.throws(() => jsonMerge(assets.osInfo, { "a'b": 1 }), /unsupported key/)
+  } finally { t.close() }
+})
+
+test('rawStatement runs inside db.batch with parameters', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const a = await seedAsset(t.db, { tenantId, hostname: 'a' })
+    const b = await seedAsset(t.db, { tenantId, hostname: 'b' })
+    await t.db.batch([
+      rawStatement(t.db, sql`UPDATE assets SET hostname = ${'renamed'} WHERE asset_id = ${a}`),
+      rawStatement(t.db, sql`DELETE FROM assets WHERE asset_id = ${b}`),
+    ])
+    assert.deepEqual((await t.db.select({ h: assets.hostname }).from(assets)).map((r) => r.h), ['renamed'])
+  } finally { t.close() }
 })

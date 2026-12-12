@@ -1,24 +1,27 @@
 // Writes "Seen by" (asset_sources, lib/assetSources.ts). One multi-row upsert per upload; an existing
 // row's last_seen moves only when it is more than an hour old, so a passive upload every 5 minutes
 // rewrites nothing (the database stays quiet).
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { inJson } from '../db/d1Sql'
+import { inJson, isoShiftFrom } from '../db/d1Sql'
 import { agents, assetSources, integrations } from '../db/schema.d1'
 import { dedupeSightings, SENSOR_KINDS, SOURCE_REFRESH_MS, type SourceSighting } from '../lib/assetSources'
 
 type Db = ReturnType<typeof getDb>
 
-/** The upsert statement for these sightings (for a db.batch), or null when there are none. */
+/** The upsert statement for these sightings (for a db.batch), or null when there are none. The rows travel
+ *  as ONE json parameter (a scan upload names hundreds of devices; D1 allows 100 parameters). */
 export function sourcesStatement(db: Db, sightings: readonly SourceSighting[]) {
   const rows = dedupeSightings(sightings)
   if (rows.length === 0) return null
+  const list = JSON.stringify(rows.map(r => ({ a: r.assetId, t: r.tenantId, k: r.kind, r: r.ref ?? '', at: r.at.toISOString() })))
   return db.insert(assetSources)
-    .values(rows.map(r => ({ assetId: r.assetId, tenantId: r.tenantId, sourceKind: r.kind, sourceRef: r.ref ?? '', firstSeen: r.at, lastSeen: r.at })))
+    .select(sql`SELECT json_extract(j.value, '$.a'), json_extract(j.value, '$.t'), json_extract(j.value, '$.k'), json_extract(j.value, '$.r'),
+      json_extract(j.value, '$.at'), json_extract(j.value, '$.at') FROM json_each(${list}) j WHERE true`)
     .onConflictDoUpdate({
       target: [assetSources.assetId, assetSources.sourceKind, assetSources.sourceRef],
       set: { lastSeen: sql`excluded.last_seen` },
-      setWhere: sql`${assetSources.lastSeen} < excluded.last_seen - ${`${SOURCE_REFRESH_MS / 1000} seconds`}::interval`,
+      setWhere: sql`${assetSources.lastSeen} < ${isoShiftFrom(sql`excluded.last_seen`, `-${SOURCE_REFRESH_MS / 1000} seconds`)}`,
     })
 }
 
@@ -35,7 +38,7 @@ export async function seenByOf(db: Db, assetIds: readonly string[]): Promise<Map
     name: sql<string | null>`COALESCE(${agents.name}, ${integrations.name})`,
   }).from(assetSources)
     .leftJoin(agents, and(eq(assetSources.sourceKind, 'agent'), sql`${agents.agentId} = ${assetSources.sourceRef}`))
-    .leftJoin(integrations, and(inArray(assetSources.sourceKind, ['integration', 'spreadsheet']), sql`${integrations.integrationId} = ${assetSources.sourceRef}`))
+    .leftJoin(integrations, and(inJson(assetSources.sourceKind, ['integration', 'spreadsheet']), sql`${integrations.integrationId} = ${assetSources.sourceRef}`))
     .where(inJson(assetSources.assetId, [...assetIds]))
   const sensor = (k: string) => ((SENSOR_KINDS as readonly string[]).includes(k) ? 0 : 1)
   for (const r of rows) {

@@ -9,8 +9,9 @@
  *   2. DB wrapper (resolveAssetIdentity) — fetches candidate rows for the pure
  *      matcher and returns a decision the caller executes.
  */
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { ascPg, descPg, inJson } from '../db/d1Sql'
 import { assets, assetAddresses, assetIdentifiers } from '../db/schema.d1'
 import { normalizeMac } from './mac'
 import { isGenericHostname } from './hostnames'
@@ -397,7 +398,7 @@ export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise
 
   // Tiebreaker ordering for all candidate sets: most-recent last_seen, then oldest
   // created_at — so legacy duplicates resolve to a single deterministic asset.
-  const tiebreak = [desc(assetAddresses.lastSeen), asc(assets.createdAt)] as const
+  const tiebreak = [descPg(assetAddresses.lastSeen), ascPg(assets.createdAt)] as const
 
   // Candidate set 1 — current addresses with this MAC (any network), + device type.
   let macAddresses: CandidateAddress[] = []
@@ -468,7 +469,7 @@ export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise
   if (macClass === 'global' && mac && input.tenantId) {
     const rows = await db.select({ assetId: assetIdentifiers.assetId, source: assetIdentifiers.source }).from(assetIdentifiers)
       .where(and(eq(assetIdentifiers.tenantId, input.tenantId), eq(assetIdentifiers.kind, 'mac'), eq(assetIdentifiers.value, mac)))
-      .orderBy(desc(assetIdentifiers.lastSeen), asc(assetIdentifiers.assetId))
+      .orderBy(descPg(assetIdentifiers.lastSeen), ascPg(assetIdentifiers.assetId))
     agentMacAssetIds = [...new Set(rows.filter(r => r.source !== 'integration').map(r => r.assetId))]
     listedMacAssetIds = [...new Set(rows.filter(r => r.source === 'integration').map(r => r.assetId))]
   }
@@ -489,7 +490,7 @@ export async function resolveAssetIdentity(db: DB, input: ResolveInput): Promise
       .from(assetAddresses)
       .innerJoin(assets, eq(assets.assetId, assetAddresses.assetId))
       .where(and(tenantCond(input.tenantId), isNotNull(assetAddresses.endedAt), eq(assetAddresses.macAddress, mac)))
-      .orderBy(desc(assetAddresses.lastSeen), asc(assets.createdAt))
+      .orderBy(descPg(assetAddresses.lastSeen), ascPg(assets.createdAt))
       .limit(5)
     pastMacAddresses = rows as CandidateAddress[]
   }
@@ -578,15 +579,17 @@ export async function prefetchIdentity(
     agentRole: sql<string | null>`${assets.endpointInventory}->'os'->>'role'`,
     // Criticality v3: personal data, and the inventory's roles and listening programs (not the whole blob)
     personalData: assets.personalData,
-    scoringInventory: sql<unknown>`CASE WHEN ${assets.endpointInventory} IS NULL THEN NULL ELSE jsonb_build_object(
-      'software_roles', COALESCE(${assets.endpointInventory}->'software_roles', '[]'::jsonb),
-      'network', jsonb_build_object('listening', COALESCE(${assets.endpointInventory}->'network'->'listening', '[]'::jsonb))) END`,
-    agentManaged: sql<boolean>`(${assets.inventoryCollectedAt} IS NOT NULL)`,
+    scoringInventory: sql<unknown>`CASE WHEN ${assets.endpointInventory} IS NULL THEN NULL ELSE json_object(
+      'software_roles', json(COALESCE(${assets.endpointInventory}->'software_roles', '[]')),
+      'network', json_object('listening', json(COALESCE(${assets.endpointInventory}->'network'->'listening', '[]')))) END`
+      .mapWith((v) => (typeof v === 'string' ? JSON.parse(v) : v ?? null)),
+    agentManaged: sql<boolean>`(${assets.inventoryCollectedAt} IS NOT NULL)`.mapWith((v) => Number(v) !== 0),
     // The IPv4 addresses its agent's last inventory listed on its cards (addressesToEnd)
-    agentIps: sql<string[] | null>`ARRAY(SELECT jsonb_array_elements_text(nic->'ipv4')
-      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${assets.endpointInventory}->'network'->'interfaces') = 'array'
-        THEN ${assets.endpointInventory}->'network'->'interfaces' ELSE '[]'::jsonb END) nic
-      WHERE jsonb_typeof(nic->'ipv4') = 'array')`,
+    agentIps: sql<string[] | null>`(SELECT json_group_array(ip.value)
+      FROM json_each(CASE WHEN json_type(${assets.endpointInventory}, '$.network.interfaces') = 'array'
+        THEN ${assets.endpointInventory}->'network'->'interfaces' ELSE '[]' END) nic,
+        json_each(nic.value, '$.ipv4') ip
+      WHERE json_type(nic.value, '$.ipv4') = 'array')`.mapWith((v) => (typeof v === 'string' ? JSON.parse(v) : v ?? null)),
   }
   const toMs = (v: unknown): number => (v ? new Date(v as string | Date).getTime() : 0)
   const absorb = (r: Record<string, unknown>, asAddress = true) => {
@@ -633,26 +636,26 @@ export async function prefetchIdentity(
   if (macs.length > 0) {
     const rows = await db.select(sel).from(assetAddresses)
       .innerJoin(assets, eq(assets.assetId, assetAddresses.assetId))
-      .where(and(tCondAddr, isNull(assetAddresses.endedAt), inArray(assetAddresses.macAddress, macs)))
+      .where(and(tCondAddr, isNull(assetAddresses.endedAt), inJson(assetAddresses.macAddress, macs)))
     for (const r of rows) absorb(r as Record<string, unknown>)
   }
   if (names.length > 0) {
     const rows = await db.select(sel).from(assetAddresses)
       .innerJoin(assets, eq(assets.assetId, assetAddresses.assetId))
-      .where(and(tCondAddr, isNull(assetAddresses.endedAt), inArray(sql`lower(${assets.hostname})`, names)))
+      .where(and(tCondAddr, isNull(assetAddresses.endedAt), inJson(sql`lower(${assets.hostname})`, names)))
       .limit(200)
     for (const r of rows) absorb(r as Record<string, unknown>)
   }
   if (ips.length > 0) {
     const rows = await db.select(sel).from(assetAddresses)
       .innerJoin(assets, eq(assets.assetId, assetAddresses.assetId))
-      .where(and(tCondAddr, isNull(assetAddresses.endedAt), inArray(assetAddresses.ipAddress, ips)))
+      .where(and(tCondAddr, isNull(assetAddresses.endedAt), inJson(assetAddresses.ipAddress, ips)))
     for (const r of rows) absorb(r as Record<string, unknown>)
   }
   if (hostKeys.length > 0) {
     const rows = await db.select(sel).from(assets)
       .innerJoin(assetAddresses, and(eq(assetAddresses.assetId, assets.assetId), isNull(assetAddresses.endedAt)))
-      .where(and(tCondAsset, inArray(assets.hostKey, hostKeys)))
+      .where(and(tCondAsset, inJson(assets.hostKey, hostKeys)))
     for (const r of rows) absorb(r as Record<string, unknown>)
   }
   // MACs an agent reported for its own machine (rule 1-agent), and MACs a connected tool lists for a device
@@ -663,14 +666,14 @@ export async function prefetchIdentity(
   if (macs.length > 0 && tenantId) {
     const idRows = await db.select({ mac: assetIdentifiers.value, assetId: assetIdentifiers.assetId, source: assetIdentifiers.source })
       .from(assetIdentifiers)
-      .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'mac'), inArray(assetIdentifiers.value, macs)))
-      .orderBy(desc(assetIdentifiers.lastSeen), asc(assetIdentifiers.assetId))
+      .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'mac'), inJson(assetIdentifiers.value, macs)))
+      .orderBy(descPg(assetIdentifiers.lastSeen), ascPg(assetIdentifiers.assetId))
     for (const r of idRows) (r.source === 'integration' ? listedMacs : agentMacs).push({ mac: r.mac, assetId: r.assetId })
     const missing = [...new Set(idRows.map(r => r.assetId))].filter(id => !assetById.has(id))
     if (missing.length > 0) {
       const rows = await db.select({ ...sel, assetId: assets.assetId }).from(assets)
         .leftJoin(assetAddresses, and(eq(assetAddresses.assetId, assets.assetId), isNull(assetAddresses.endedAt)))
-        .where(and(tCondAsset, inArray(assets.assetId, missing)))
+        .where(and(tCondAsset, inJson(assets.assetId, missing)))
       for (const r of rows) absorb(r as Record<string, unknown>, r.addressId != null)
     }
   }
@@ -681,8 +684,8 @@ export async function prefetchIdentity(
   if (macs.length > 0) {
     const rows = await db.select(sel).from(assetAddresses)
       .innerJoin(assets, eq(assets.assetId, assetAddresses.assetId))
-      .where(and(tCondAddr, isNotNull(assetAddresses.endedAt), inArray(assetAddresses.macAddress, macs)))
-      .orderBy(desc(assetAddresses.lastSeen))
+      .where(and(tCondAddr, isNotNull(assetAddresses.endedAt), inJson(assetAddresses.macAddress, macs)))
+      .orderBy(descPg(assetAddresses.lastSeen))
       .limit(macs.length * 3)
     const perMac = new Map<string, number>()
     for (const r of rows) {

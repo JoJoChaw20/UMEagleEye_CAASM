@@ -78,7 +78,7 @@ test('retention deletes feed rows that can no longer alert (retired, safe-listed
   await purgeStaleCti(db)
   const q = seen[0]!
   assert.match(q.sql, /c\.ti_event_id IS NULL\s+AND \(c\.last_seen < now\(\) - make_interval\(days => \$\d+\) OR c\.source IN \(\$\d+, \$\d+, \$\d+\)\s+OR c\.warning IS NOT NULL OR NOT \(\(c\.ti_event_id IS NOT NULL AND c\.source <> 'MyCERT'\)/)
-  assert.match(q.sql, /c\.last_seen > now\(\) - \(CASE WHEN c\.indicator_type = 'ip' THEN 30\s+ELSE 90 END\)/)
+  assert.match(q.sql, /c\.last_seen > \(CASE WHEN c\.indicator_type = 'ip' THEN strftime\('%Y-%m-%dT%H:%M:%fZ','now','-30 days'\)\s+ELSE strftime\('%Y-%m-%dT%H:%M:%fZ','now','-90 days'\) END\)/)
   assert.match(q.sql, /NOT EXISTS \(SELECT 1 FROM event_cti_indicators e WHERE e\.indicator_id = c\.indicator_id\)/)
   for (const s of RETIRED_SOURCES) assert.ok(q.params.includes(s))
 })

@@ -6,9 +6,10 @@
 // and their type hint is worked out again, so the asset page's Identification card can use them. A failed
 // or late call stores nothing: those devices are asked about again with the next upload that brings them.
 
-import { eq, inArray, sql } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
+import { inJson, jsonMerge } from '../db/d1Sql'
 import { assets } from '../db/schema.d1'
 import { AI_SYSTEM_PROMPT, aiOsFields, parseAiAnswers, payloadFromAsset, storedEvidenceKey, type AiHostPayload } from '../lib/aiIdentify'
 import { deviceTypeHint } from '../lib/deviceHints'
@@ -43,7 +44,7 @@ export async function identifyHosts(env: Env, jobs: AiJob[], opts: IdentifyOptio
   const gateway = new Set(jobs.filter((j) => j.isGateway).map((j) => j.assetId))
   const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress, mac: assets.macAddress, hostname: assets.hostname,
     vendor: assets.hardwareVendor, osInfo: assets.osInfo, deviceType: assets.deviceType, owner: assets.owner })
-    .from(assets).where(inArray(assets.assetId, [...new Set(jobs.map((j) => j.assetId))]))
+    .from(assets).where(inJson(assets.assetId, [...new Set(jobs.map((j) => j.assetId))]))
   const todo: Prepared[] = []
   for (const r of rows) {
     if (!r.ip) continue                         // nothing to go on, and answers are matched by address
@@ -101,7 +102,7 @@ async function identifyBatch(env: Env, batch: Prepared[], fetchFn: typeof fetch,
   const byIp = new Map(batch.map((j) => [j.payload.ip, j]))
   const ids = [...new Set(answers.map((a) => byIp.get(a.ip)!.assetId))]
   const rows = await db.select({ assetId: assets.assetId, hostname: assets.hostname, mac: assets.macAddress,
-    vendor: assets.hardwareVendor, osInfo: assets.osInfo }).from(assets).where(inArray(assets.assetId, ids))
+    vendor: assets.hardwareVendor, osInfo: assets.osInfo }).from(assets).where(inJson(assets.assetId, ids))
   const rowById = new Map(rows.map((r) => [r.assetId, r]))
   const now = new Date()
   const stmts = answers.flatMap((a) => {
@@ -113,7 +114,7 @@ async function identifyBatch(env: Env, batch: Prepared[], fetchFn: typeof fetch,
     const hint = deviceTypeHint({ hostname: row.hostname, mac: row.mac, vendor: row.vendor, osInfo: merged })
     // merged onto what is stored now (a scan may have written since): only the AI's keys change
     return [db.update(assets).set({
-      osInfo: sql`COALESCE(${assets.osInfo}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`,
+      osInfo: jsonMerge(assets.osInfo, patch) as never,
       deviceTypeHint: hint,
     }).where(eq(assets.assetId, job.assetId))]
   })

@@ -4,6 +4,7 @@
 
 import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
+import { isoShift } from '../db/d1Sql'
 import { agents, assets, networkLinks } from '../db/schema.d1'
 import { buildNetworkMap, type MapDevice, type MapHost, type MapLink, type MapNode } from '../lib/networkMap'
 import { buildMapNetworks, placeMeasured, type AgentVisit, type AssetAlerts, type GatewaySighting, type NetAddress, type NetAgent } from '../lib/mapNetworks'
@@ -15,12 +16,12 @@ type Db = ReturnType<typeof getDb>
 export const MAP_DAYS = 30
 
 export async function loadNetworkMap(db: Db, tenantId: string) {
-  const recent = (col: unknown) => sql`(${col} ->> 'seen_at')::timestamptz > now() - make_interval(days => ${MAP_DAYS})`
+  const recent = (col: unknown) => sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${col} ->> 'seen_at') > ${isoShift(`-${MAP_DAYS} days`)}`
   const [deviceRows, linkRows, hostRows] = await Promise.all([
     db.select({ assetId: assets.assetId, ip: assets.ipAddress, nd: assets.networkDevice }).from(assets)
       .where(and(eq(assets.tenantId, tenantId), isNotNull(assets.networkDevice), recent(assets.networkDevice))),
     db.select().from(networkLinks)
-      .where(and(eq(networkLinks.tenantId, tenantId), sql`${networkLinks.lastSeen} > now() - make_interval(days => ${MAP_DAYS})`))
+      .where(and(eq(networkLinks.tenantId, tenantId), sql`${networkLinks.lastSeen} > ${isoShift(`-${MAP_DAYS} days`)}`))
       .limit(10000),
     db.select({
       assetId: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, mac: assets.macAddress,

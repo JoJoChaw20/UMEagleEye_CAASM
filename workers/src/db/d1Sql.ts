@@ -79,6 +79,29 @@ export function likeToGlob(pattern: string): string {
   return out
 }
 
+/**
+ * Postgres `col || '{...}'::jsonb`: the keys of `patch` replace the same keys of the stored object (shallow, and a
+ * null value stays a null: json_patch would delete the key, and merge nested objects). A NULL column starts as {}.
+ */
+export function jsonMerge(col: SQLWrapper, patch: Record<string, unknown>): SQL {
+  const keys = Object.keys(patch).filter((k) => patch[k] !== undefined)
+  if (keys.some((k) => !/^[A-Za-z0-9_ .-]+$/.test(k))) throw new Error('jsonMerge: unsupported key')
+  if (keys.length === 0) return sql`COALESCE(${col}, '{}')`
+  return sql`json_set(COALESCE(${col}, '{}'), ${sql.join(keys.map((k) => sql`${sql.raw(`'$."${k}"'`)}, json(${JSON.stringify(patch[k])})`), sql`, `)})`
+}
+
+/**
+ * A raw SQL statement for db.batch([...]). Drizzle's own db.run(sql) cannot go into a batch when it has
+ * parameters (the d1 session binds `stmt` of the prepared query, which a raw query lacks); this gives it one.
+ */
+export function rawStatement(db: DB, q: SQL): ReturnType<DB['run']> {
+  const query = db.run(q).getQuery()          // lazy: nothing runs until the batch does
+  const client = (db as unknown as { $client: D1Database }).$client
+  return {
+    _prepare: () => ({ getQuery: () => query, stmt: client.prepare(query.sql), mapResult: (r: unknown) => r }),
+  } as unknown as ReturnType<DB['run']>
+}
+
 export type Decode<T> = Partial<Record<keyof T, 'bool' | 'json' | 'date' | 'int' | 'string' | ['decimal', number]>>
 
 function decodeValue(v: unknown, how: Decode<Record<string, unknown>>[string]): unknown {

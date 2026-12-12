@@ -17,6 +17,7 @@
  * edited or deleted), both ways: a flag can also be cleared.
  */
 import { sql, type SQL } from 'drizzle-orm'
+import { isoShift } from '../db/d1Sql'
 import type { getDb } from '../db/client'
 import { recomputePackageAlerts } from './packageAlerts'
 import { MYCERT_SOURCE } from '../lib/mycert'
@@ -52,8 +53,7 @@ export function cveExploitedSql(cveId: SQL): SQL {
  * matching. Its CVEs and hashes do not expire.
  */
 export const FEED_FRESH_DAYS = { ip: 30, domain: 90, url: 90 } as const
-// The day counts as SQL literals (constants above): bound as parameters they arrive as text,
-// and "text * interval" fails (it broke the agents' list download on 22 Nov until fixed).
+// The day counts are constants (above), written into the SQL (isoShift) as the modifiers SQLite takes.
 // A retired feed's rows stop matching at once; retention deletes them. AlienVault OTX was dropped on
 // 22 Nov 2026; URLhaus and Feodo Tracker on 27 Nov 2026, when MyCERT became the main source.
 export const RETIRED_SOURCES = ['AlienVault OTX', 'URLhaus', 'Feodo Tracker']
@@ -66,8 +66,8 @@ export function freshSql(a: string): SQL {
   const t = sql.raw(a)
   return sql`((${t}.ti_event_id IS NOT NULL AND ${t}.source <> ${AGEING_EVENT_SOURCE}) OR (${t}.source NOT IN (${RETIRED_LIST})
   AND (${t}.indicator_type NOT IN ('ip', 'domain', 'url')
-  OR ${t}.last_seen > now() - (CASE WHEN ${t}.indicator_type = 'ip' THEN ${sql.raw(String(Number(FEED_FRESH_DAYS.ip)))}
-                                 ELSE ${sql.raw(String(Number(FEED_FRESH_DAYS.domain)))} END) * interval '1 day')))`
+  OR ${t}.last_seen > (CASE WHEN ${t}.indicator_type = 'ip' THEN ${isoShift(`-${Number(FEED_FRESH_DAYS.ip)} days`)}
+                           ELSE ${isoShift(`-${Number(FEED_FRESH_DAYS.domain)} days`)} END))))`
 }
 export const FEED_FRESH = freshSql('c')
 

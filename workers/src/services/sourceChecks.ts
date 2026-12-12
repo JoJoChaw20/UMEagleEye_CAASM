@@ -3,9 +3,9 @@
 // listed-only records, and the Retired but active alerts.
 // Column names inside sub-selects are written out ("assets"."asset_id"): in a one-table select Drizzle
 // renders ${assets.assetId} bare, which would bind to the sub-select's own table.
-import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { inJson } from '../db/d1Sql'
+import { ciLike, descPg, inJson, isoShift } from '../db/d1Sql'
 import { assets, events, integrations, sourceRecords } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
@@ -15,7 +15,11 @@ import {
 } from '../lib/sourceChecks'
 
 const list = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '))   // constants only
-const LAST_SEEN = sql.raw(`GREATEST("assets"."last_scanned", "assets"."inventory_collected_at")`)
+// Postgres GREATEST skips a NULL; SQLite's scalar max() returns NULL when any argument is NULL, so each side falls back to the other
+const LAST_SEEN = sql.raw(`max(coalesce("assets"."last_scanned", "assets"."inventory_collected_at"), coalesce("assets"."inventory_collected_at", "assets"."last_scanned"))`)
+// the day counts are constants (lib/sourceChecks.ts)
+const SEEN_RECENT = isoShift(`-${SEEN_RECENT_DAYS} days`)
+const NOT_SEEN_SINCE = isoShift(`-${NOT_SEEN_DAYS} days`)
 const RECORD = (extra = '') => sql.raw(`EXISTS (SELECT 1 FROM source_records sr WHERE sr.asset_id = "assets"."asset_id" AND sr.removed_at IS NULL${extra})`)
 const ACTIVE = ` AND COALESCE(sr.data->>'status', 'active') = 'active'`
 
@@ -30,8 +34,8 @@ export function sourceCheckSql(check: SourceCheck): SQL {
     case 'retired_active':
       return sql`(${RECORD(` AND sr.data->>'status' IN (${RETIRED_STATUSES.map((s) => `'${s}'`).join(', ')})`)}
           OR ("assets"."lifecycle" IN (${list(OUT_OF_SERVICE_STATUSES)})
-              AND ${LAST_SEEN} > COALESCE("assets"."lifecycle_at", '-infinity'::timestamptz)))
-        AND ${LAST_SEEN} >= now() - make_interval(days => ${SEEN_RECENT_DAYS})`
+              AND ${LAST_SEEN} > COALESCE("assets"."lifecycle_at", '')))
+        AND ${LAST_SEEN} >= ${SEEN_RECENT}`
     // seen by a sensor (an asset only a person typed in is not shadow IT)
     case 'not_in_register':
       return sql`"assets"."device_type" IN (${list(REGISTER_DEVICE_TYPES)}) AND ${LAST_SEEN} IS NOT NULL AND NOT ${RECORD()}
@@ -40,7 +44,7 @@ export function sourceCheckSql(check: SourceCheck): SQL {
     case 'no_agent':
       return sql`"assets"."device_type" IN (${list(COMPUTER_TYPES)}) AND "assets"."endpoint_inventory" IS NULL AND ${RECORD(ACTIVE)}`
     case 'not_seen':
-      return sql`${RECORD(ACTIVE)} AND (${LAST_SEEN} IS NULL OR ${LAST_SEEN} < now() - make_interval(days => ${NOT_SEEN_DAYS}))`
+      return sql`${RECORD(ACTIVE)} AND (${LAST_SEEN} IS NULL OR ${LAST_SEEN} < ${NOT_SEEN_SINCE})`
   }
 }
 
@@ -79,7 +83,7 @@ const NO_TOOLS: SourceSummary = {
 export async function sourceSummary(db: DB, tenantId: string | undefined): Promise<SourceSummary> {
   // Every Inventory and Dashboard load asks: a tenant with no tool connected costs one indexed lookup,
   // not a count over its assets (the pages hide the tool views when integrations is 0).
-  const [connected] = await db.select({ n: sql<number>`count(*)::int` }).from(integrations)
+  const [connected] = await db.select({ n: sql<number>`count(*)` }).from(integrations)
     .where(tenantId ? eq(integrations.tenantId, tenantId) : undefined)
   if (!connected?.n) return NO_TOOLS
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
@@ -87,21 +91,21 @@ export async function sourceSummary(db: DB, tenantId: string | undefined): Promi
   const [[a], [l], [i]] = await Promise.all([
     // Retired, lost and disposed assets leave every count except the check that is about them
     db.select({
-      total: sql<number>`count(*) filter (where ${inService()})::int`,
-      confirmed: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('confirmed')})::int`,
-      not_seen: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('not_seen')})::int`,
-      not_in_register: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('not_in_register')})::int`,
-      retired_active: sql<number>`count(*) filter (where ${sourceCheckSql('retired_active')})::int`,
-      no_agent: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('no_agent')})::int`,
+      total: sql<number>`count(*) filter (where ${inService()})`,
+      confirmed: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('confirmed')})`,
+      not_seen: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('not_seen')})`,
+      not_in_register: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('not_in_register')})`,
+      retired_active: sql<number>`count(*) filter (where ${sourceCheckSql('retired_active')})`,
+      no_agent: sql<number>`count(*) filter (where ${inService()} and ${sourceCheckSql('no_agent')})`,
     }).from(assets).where(scope),
     db.select({
-      total: sql<number>`count(*)::int`,
-      not_seen: sql<number>`count(*) filter (where ${LISTED_ACTIVE})::int`,
-      no_agent: sql<number>`count(*) filter (where ${LISTED_ACTIVE} AND ${LISTED_COMPUTER})::int`,
+      total: sql<number>`count(*)`,
+      not_seen: sql<number>`count(*) filter (where ${LISTED_ACTIVE})`,
+      no_agent: sql<number>`count(*) filter (where ${LISTED_ACTIVE} AND ${LISTED_COMPUTER})`,
       // already added to the inventory from their record (D1), "listed, not seen yet" in My Assets
-      in_inventory: sql<number>`count(*) filter (where ${sourceRecords.assetId} IS NOT NULL)::int`,
+      in_inventory: sql<number>`count(*) filter (where ${sourceRecords.assetId} IS NOT NULL)`,
     }).from(sourceRecords).where(and(LISTED, recScope)),
-    db.select({ n: sql<number>`count(*)::int` }).from(integrations).where(tenantId ? eq(integrations.tenantId, tenantId) : undefined),
+    db.select({ n: sql<number>`count(*)` }).from(integrations).where(tenantId ? eq(integrations.tenantId, tenantId) : undefined),
   ])
   return {
     integrations: i?.n ?? 0,
@@ -155,9 +159,9 @@ export async function listedOnly(db: DB, tenantId: string | undefined, opts: {
   const conds = [LISTED, tenantId ? eq(sourceRecords.tenantId, tenantId) : undefined]
   if (opts.search) {
     const like = `%${opts.search}%`
-    conds.push(sql`(${sourceRecords.data}->>'name' ILIKE ${like} OR ${sourceRecords.data}->>'serial' ILIKE ${like}
-      OR ${sourceRecords.data}->>'asset_tag' ILIKE ${like} OR ${sourceRecords.data}->>'owner' ILIKE ${like}
-      OR ${sourceRecords.data}::text ILIKE ${like})`)
+    conds.push(sql`(${ciLike(sql`${sourceRecords.data}->>'name'`, like)} OR ${ciLike(sql`${sourceRecords.data}->>'serial'`, like)}
+      OR ${ciLike(sql`${sourceRecords.data}->>'asset_tag'`, like)} OR ${ciLike(sql`${sourceRecords.data}->>'owner'`, like)}
+      OR ${ciLike(sql`CAST(${sourceRecords.data} AS TEXT)`, like)})`)
   }
   const base = and(...conds)
   const statusCond = opts.status === 'in_use' ? LISTED_ACTIVE : opts.status === 'not_in_use' ? sql`NOT ${LISTED_ACTIVE}` : undefined
@@ -171,15 +175,15 @@ export async function listedOnly(db: DB, tenantId: string | undefined, opts: {
       // set when the record already added its device to the inventory (D1)
       asset_id: sourceRecords.assetId,
     }).from(sourceRecords).innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
-      .where(where).orderBy(integrations.name, sql`${sourceRecords.data}->>'name' NULLS LAST`, sourceRecords.externalId)
+      .where(where).orderBy(integrations.name, sql`${sourceRecords.data}->>'name' ASC NULLS LAST`, sourceRecords.externalId)
       .limit(opts.limit).offset((opts.page - 1) * opts.limit),
-    db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords).where(where),
+    db.select({ n: sql<number>`count(*)` }).from(sourceRecords).where(where),
     db.select({
-      all: sql<number>`count(*)::int`,
-      in_use: sql<number>`count(*) filter (where ${LISTED_ACTIVE})::int`,
-      not_in_use: sql<number>`count(*) filter (where NOT ${LISTED_ACTIVE})::int`,
+      all: sql<number>`count(*)`,
+      in_use: sql<number>`count(*) filter (where ${LISTED_ACTIVE})`,
+      not_in_use: sql<number>`count(*) filter (where NOT ${LISTED_ACTIVE})`,
     }).from(sourceRecords).where(and(base, computerCond)),
-    db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords).where(and(base, statusCond, LISTED_COMPUTER)),
+    db.select({ n: sql<number>`count(*)` }).from(sourceRecords).where(and(base, statusCond, LISTED_COMPUTER)),
   ])
   return {
     total: total?.n ?? 0, items: rows,
@@ -201,10 +205,10 @@ export async function syncRetiredAlerts(db: DB, tenantId: string, now = new Date
         sql`${sourceRecords.assetId} IS NOT NULL AND ${sourceRecords.data}->>'status' IN (${list(RETIRED_STATUSES)})`)),
     db.select({ assetId: assets.assetId }).from(assets)
       .where(and(eq(assets.tenantId, tenantId), sql`${assets.lifecycle} IN (${list(OUT_OF_SERVICE_STATUSES)})
-        AND ${LAST_SEEN} > COALESCE(${assets.lifecycleAt}, '-infinity'::timestamptz)
-        AND ${LAST_SEEN} >= now() - make_interval(days => ${SEEN_RECENT_DAYS})`)),
+        AND ${LAST_SEEN} > COALESCE(${assets.lifecycleAt}, '')
+        AND ${LAST_SEEN} >= ${SEEN_RECENT}`)),
     db.selectDistinct({ assetId: events.assetId }).from(events).innerJoin(assets, eq(assets.assetId, events.assetId))
-      .where(and(eq(events.eventType, 'retired_active'), eq(assets.tenantId, tenantId), inArray(events.status, OPEN_STATUSES))),
+      .where(and(eq(events.eventType, 'retired_active'), eq(assets.tenantId, tenantId), inJson(events.status, OPEN_STATUSES))),
   ])
   const ids = [...new Set([...flagged.map((r) => r.assetId!), ...marked.map((r) => r.assetId), ...alerted.map((r) => r.assetId)])]
   if (!ids.length) return counts
@@ -212,10 +216,10 @@ export async function syncRetiredAlerts(db: DB, tenantId: string, now = new Date
     db.select({
       assetId: assets.assetId, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt,
       lifecycle: assets.lifecycle, lifecycleAt: assets.lifecycleAt, assetTag: assets.assetTag, owner: assets.owner,
-    }).from(assets).where(inArray(assets.assetId, ids)),
+    }).from(assets).where(inJson(assets.assetId, ids)),
     linkedRecords(db, ids),
     db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details }).from(events)
-      .where(and(eq(events.eventType, 'retired_active'), inArray(events.assetId, ids))).orderBy(desc(events.updatedAt)),
+      .where(and(eq(events.eventType, 'retired_active'), inJson(events.assetId, ids))).orderBy(descPg(events.updatedAt)),
   ])
   const stmts: unknown[] = []
   for (const row of seenRows) {

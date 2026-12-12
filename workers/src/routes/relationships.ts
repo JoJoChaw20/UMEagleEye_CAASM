@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, or, sql } from 'drizzle-orm'
-import { alias } from 'drizzle-orm/pg-core'
+import { eq, and, or } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { chunkFor, inJson } from '../db/d1Sql'
 import { assets, assetRelationships, tenants, topologyNodes } from '../db/schema.d1'
 import { inferForTenant, resolveParents } from './topology'
 import { measuredEdges } from '../lib/networkMap'
@@ -15,7 +16,6 @@ import { computeBlastRadius, clampDepth, normalizeDirection, type BlastNodeInput
 
 // Chunk size for the relationship rebuild INSERT, so one statement never grows without
 // bound now that a host can link to several equal-level gateways/switches.
-const REL_INSERT_CHUNK = 200
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -59,11 +59,6 @@ async function getTenantAssetIds(db: ReturnType<typeof getDb>, tenantId: string)
   return rows.map(r => r.assetId)
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function anyOfUuids(col: any, ids: string[]) {
-  return sql`${col} = ANY(ARRAY[${sql.join(ids.map(id => sql`${id}::uuid`), sql`, `)}])`
-}
-
 // ── GET /graph/:assetId — subgraph for one asset ─────────────────
 app.get('/graph/:assetId', authMiddleware, requireAction('relationship.view'), async (c) => {
   try {
@@ -90,7 +85,7 @@ app.get('/graph/:assetId', authMiddleware, requireAction('relationship.view'), a
     let neighbors: (typeof asset)[] = []
     if (neighborIds.size > 0) {
       const ids = Array.from(neighborIds)
-      neighbors = await db.select().from(assets).where(anyOfUuids(assets.assetId, ids))
+      neighbors = await db.select().from(assets).where(inJson(assets.assetId, ids))
     }
 
     const allNodes = [asset, ...neighbors]
@@ -230,11 +225,12 @@ export async function inferRelationshipsForTenant(db: DbClient, tenantId: string
     topoNodes = await db.select().from(topologyNodes).where(eq(topologyNodes.tenantId, tenantId))
   }
 
-  // Clear old relationships for this tenant
-  await db.delete(assetRelationships).where(
+  // The tenant's old relationships are cleared in the same batch as the new ones (below), so a failure
+  // between the two cannot leave the tenant with none.
+  const clearOld = db.delete(assetRelationships).where(
     or(
-      anyOfUuids(assetRelationships.sourceAssetId, tenantAssetIds),
-      anyOfUuids(assetRelationships.targetAssetId, tenantAssetIds),
+      inJson(assetRelationships.sourceAssetId, tenantAssetIds),
+      inJson(assetRelationships.targetAssetId, tenantAssetIds),
     )
   )
 
@@ -279,11 +275,10 @@ export async function inferRelationshipsForTenant(db: DbClient, tenantId: string
     }
   }
 
-  // Chunked insert so one statement stays bounded even with redundant links; the
-  // unique index on (source, target, type) dedups.
-  for (let i = 0; i < newRels.length; i += REL_INSERT_CHUNK) {
-    await db.insert(assetRelationships).values(newRels.slice(i, i + REL_INSERT_CHUNK)).onConflictDoNothing()
-  }
+  // One batch: the delete, then the inserts in chunks of at most 100 bound parameters (5 per row). The unique
+  // index on (source, target, type) dedups.
+  const inserts = chunkFor(newRels, 5).map(chunk => db.insert(assetRelationships).values(chunk).onConflictDoNothing())
+  await db.batch([clearOld, ...inserts])
   return newRels.length
 }
 

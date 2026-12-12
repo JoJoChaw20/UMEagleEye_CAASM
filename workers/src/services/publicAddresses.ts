@@ -2,8 +2,9 @@
 // listing them, and the blocklist check (rule R11). Spamhaus DROP (criminal network ranges) was part of it
 // until 28 Nov 2026: it never matched a real address, and the user keeps the sources few (MyCERT, CISA KEV,
 // ThreatFox); an address is still checked against ThreatFox's IPs and URL hosts and the published events.
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson, isoShift, jsonMerge, rows } from '../db/d1Sql'
 import { auditLogs, events, publicAddresses } from '../db/schema.d1'
 import { matchableSql } from './threatIntel'
 import {
@@ -21,20 +22,24 @@ export interface AddressWithAsset {
  *  gateway when the agent that last reported the address named one and it is in the inventory, else
  *  that agent's own computer, else an asset holding the address itself; null when none. */
 export async function addressesWithAsset(db: DB, where: SQL): Promise<AddressWithAsset[]> {
-  const res = await db.execute(sql`
+  // the /24 of the gateway: '192.168.1.1' -> '192.168.1.0/24' (a value that does not end in .digits stays as it is, as the regexp did)
+  const gw = sql`la.config->>'default_gateway'`
+  const head = sql`rtrim(${gw}, '0123456789')`
+  const net = sql`(CASE WHEN substr(${head}, -1) = '.' AND ${head} <> ${gw} THEN ${head} || '0' ELSE ${gw} END) || '/24'`
+  return rows<AddressWithAsset>(db, sql`
     SELECT p.public_address_id, p.tenant_id, p.ip, p.status, p.blocklists,
       COALESCE(
-        (SELECT ad.asset_id FROM asset_addresses ad JOIN assets s ON s.asset_id = ad.asset_id
-          WHERE s.tenant_id = p.tenant_id AND ad.ended_at IS NULL AND ad.ip_address = la.config->>'default_gateway'
-          ORDER BY (ad.network_key = regexp_replace(la.config->>'default_gateway', '[.][0-9]+$', '.0') || '/24') DESC
+        (SELECT g.asset_id FROM (
+           SELECT ad.asset_id, (ad.network_key = ${net}) AS on_net FROM asset_addresses ad JOIN assets s ON s.asset_id = ad.asset_id
+           WHERE s.tenant_id = p.tenant_id AND ad.ended_at IS NULL AND ad.ip_address = ${gw}) g
+          ORDER BY g.on_net DESC NULLS FIRST
           LIMIT 1),
         la.host_asset_id,
         (SELECT s.asset_id FROM assets s WHERE s.tenant_id = p.tenant_id AND s.ip_address = p.ip LIMIT 1)
       ) AS asset_id
     FROM public_addresses p
     LEFT JOIN agents la ON la.agent_id = p.last_agent_id AND la.tenant_id = p.tenant_id
-    WHERE ${where}`)
-  return res.rows as unknown as AddressWithAsset[]
+    WHERE ${where}`, { blocklists: 'json' })
 }
 
 export interface CheckResult { addresses: number; listed: number; created: number; updated: number; reopened: number; resolved: number }
@@ -48,30 +53,39 @@ export interface CheckResult { addresses: number; listed: number; created: numbe
  */
 export async function checkPublicAddresses(db: DB, scope: AddressScope): Promise<CheckResult> {
   const out: CheckResult = { addresses: 0, listed: 0, created: 0, updated: 0, reopened: 0, resolved: 0 }
-  const where: SQL = 'tenantId' in scope ? sql`p.tenant_id = ${scope.tenantId}::uuid` : sql`true`
+  const where: SQL = 'tenantId' in scope ? sql`p.tenant_id = ${scope.tenantId}` : sql`true`
   const addrs = await addressesWithAsset(db, where)
   out.addresses = addrs.length
 
   const listings = new Map<string, Listing[]>(addrs.map((a) => [a.public_address_id, []]))
   if (addrs.length) {
     const visible = matchableSql(sql.raw('p.tenant_id'))
-    const hits = await db.execute(sql`
-      SELECT p.public_address_id, c.source, c.indicator_type::text AS itype, c.value,
-             c.confidence_score::float8 AS conf, c.malware_family AS family, c.ti_event_id, te.title
+    // A URL indicator counts for the address its host is (a bare IPv4 between '://' and the first of : / ? #, after a
+    // scheme of letters, digits and + . -): the regexp the Postgres query used, written with instr/GLOB.
+    const urlHost = sql`(SELECT w.*, substr(w.rest, 1, min(
+        CASE WHEN instr(w.rest, ':') = 0 THEN length(w.rest) + 1 ELSE instr(w.rest, ':') END,
+        CASE WHEN instr(w.rest, '/') = 0 THEN length(w.rest) + 1 ELSE instr(w.rest, '/') END,
+        CASE WHEN instr(w.rest, '?') = 0 THEN length(w.rest) + 1 ELSE instr(w.rest, '?') END,
+        CASE WHEN instr(w.rest, '#') = 0 THEN length(w.rest) + 1 ELSE instr(w.rest, '#') END) - 1) AS host
+      FROM (SELECT u.*, substr(u.value, 1, instr(u.value, '://') - 1) AS scheme, substr(u.value, instr(u.value, '://') + 3) AS rest
+            FROM cti_indicators u WHERE u.indicator_type = 'url' AND instr(u.value, '://') > 1) w
+      WHERE w.scheme GLOB '[A-Za-z]*' AND w.scheme NOT GLOB '*[^A-Za-z0-9+.-]*')`
+    const hits = await rows<{ public_address_id: string; source: string; itype: string; value: string; conf: number | null; family: string | null; ti_event_id: string | null; title: string | null }>(db, sql`
+      SELECT p.public_address_id, c.source, c.indicator_type AS itype, c.value,
+             c.confidence_score AS conf, c.malware_family AS family, c.ti_event_id, te.title
       FROM public_addresses p
       JOIN cti_indicators c ON c.indicator_type = 'ip' AND c.value = p.ip
       LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
       WHERE ${where} AND ${visible}
       UNION ALL
-      SELECT p.public_address_id, c.source, c.indicator_type::text, c.value,
-             c.confidence_score::float8, c.malware_family, c.ti_event_id, te.title
+      SELECT p.public_address_id, c.source, c.indicator_type, c.value,
+             c.confidence_score, c.malware_family, c.ti_event_id, te.title
       FROM public_addresses p
-      JOIN cti_indicators c ON c.indicator_type = 'url'
-        AND substring(c.value from '^[A-Za-z][A-Za-z0-9+.-]*://([0-9.]+)([:/?#]|$)') = p.ip
+      JOIN ${urlHost} c ON c.host <> '' AND c.host NOT GLOB '*[^0-9.]*' AND c.host = p.ip
       LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
       WHERE ${where} AND ${visible}
       LIMIT 5000`)
-    for (const h of hits.rows as { public_address_id: string; source: string; itype: string; value: string; conf: number | null; family: string | null; ti_event_id: string | null; title: string | null }[]) {
+    for (const h of hits) {
       const fromEvent = !!h.ti_event_id
       listings.get(h.public_address_id)?.push({
         kind: listKindOf(h.source, h.itype, h.conf, fromEvent), source: fromEvent ? (h.title ?? 'Threat-intel event') : h.source,
@@ -80,15 +94,26 @@ export async function checkPublicAddresses(db: DB, scope: AddressScope): Promise
     }
   }
 
-  // What each list says now, on the address (the Network page)
+  // What each list says now, on the address (the Network page): the values travel as json, a few hundred
+  // addresses (and under 60 KB) per statement
   const now = new Date()
-  for (let i = 0; i < addrs.length; i += 200) {
-    const values = sql.join(addrs.slice(i, i + 200).map((a) =>
-      sql`(${a.public_address_id}::uuid, ${JSON.stringify({ listings: listings.get(a.public_address_id) })}::jsonb)`), sql`, `)
-    await db.execute(sql`
-      UPDATE public_addresses p SET blocklists = v.b, checked_at = ${now.toISOString()}::timestamptz
-      FROM (VALUES ${values}) AS v(id, b) WHERE p.public_address_id = v.id`)
+  const stamp = now.toISOString()
+  let part: { id: string; b: { listings: Listing[] | undefined } }[] = []
+  let size = 0
+  const flush = async () => {
+    if (!part.length) return
+    await db.run(sql`
+      UPDATE public_addresses AS p SET blocklists = json_extract(v.value, '$.b'), checked_at = ${stamp}
+      FROM json_each(${JSON.stringify(part)}) AS v WHERE p.public_address_id = json_extract(v.value, '$.id')`)
+    part = []; size = 0
   }
+  for (const a of addrs) {
+    const item = { id: a.public_address_id, b: { listings: listings.get(a.public_address_id) } }
+    const len = JSON.stringify(item).length
+    if (part.length >= 200 || (part.length && size + len > 60_000)) await flush()
+    part.push(item); size += len
+  }
+  await flush()
   out.listed = addrs.filter((a) => listings.get(a.public_address_id)!.length > 0).length
 
   // The alerts
@@ -100,13 +125,12 @@ export async function checkPublicAddresses(db: DB, scope: AddressScope): Promise
     if (!severity || !a.asset_id) continue
     want.push({ assetId: a.asset_id, ip: a.ip, severity, details: r11Details(a.ip, a.public_address_id, status, list) })
   }
-  const haveRes = await db.execute(sql`
-    SELECT e.event_id, e.asset_id, a.tenant_id, e.status::text AS status, e.severity::text AS severity, e.details
+  const haveRows = await rows<{ event_id: string; asset_id: string; tenant_id: string; status: string; severity: string; details: Record<string, unknown> }>(db, sql`
+    SELECT e.event_id, e.asset_id, a.tenant_id, e.status AS status, e.severity AS severity, e.details
     FROM events e JOIN assets a ON a.asset_id = e.asset_id
     WHERE e.event_type = 'cti_match' AND e.details->>'match_kind' = 'public_address'
-      AND ${'tenantId' in scope ? sql`a.tenant_id = ${scope.tenantId}::uuid` : sql`true`}
-    ORDER BY (e.status IN ('open', 'in_progress')) DESC, e.last_seen DESC`)
-  const haveRows = haveRes.rows as { event_id: string; asset_id: string; tenant_id: string; status: string; severity: string; details: Record<string, unknown> }[]
+      AND ${'tenantId' in scope ? sql`a.tenant_id = ${scope.tenantId}` : sql`true`}
+    ORDER BY (e.status IN ('open', 'in_progress')) DESC, e.last_seen DESC NULLS FIRST`, { details: 'json' })
   const have: R11Have[] = haveRows.map((r) => ({
     eventId: r.event_id, assetId: r.asset_id, ip: String(r.details?.indicator_value ?? ''), status: r.status,
     severity: r.severity, details: r.details ?? {},
@@ -121,7 +145,7 @@ export async function checkPublicAddresses(db: DB, scope: AddressScope): Promise
   }
   for (const u of plan.update) {
     stmts.push(db.update(events).set({
-      severity: u.want.severity, details: sql`${events.details} || ${JSON.stringify(u.want.details)}::jsonb`, lastSeen: now, updatedAt: now,
+      severity: u.want.severity, details: jsonMerge(events.details, u.want.details), lastSeen: now, updatedAt: now,
       ...(u.reopen ? {
         status: 'open' as const, resolvedAt: null, resolvedBy: null,
         resolutionNote: 'Reopened: the address is on a blocklist again', occurrences: sql`${events.occurrences} + 1`,
@@ -135,7 +159,7 @@ export async function checkPublicAddresses(db: DB, scope: AddressScope): Promise
   if (plan.resolve.length) {
     stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now,
       resolutionNote: 'Auto-resolved: the address is no longer listed, was marked not ours, or was removed' })
-      .where(and(inArray(events.eventId, plan.resolve), inArray(events.status, ['open', 'in_progress']))))
+      .where(and(inJson(events.eventId, plan.resolve), inJson(events.status, ['open', 'in_progress']))))
     for (const id of plan.resolve) {
       stmts.push(db.insert(auditLogs).values({ userId: null, tenantId: tenantOfEvent.get(id) ?? null, actionType: 'alert_auto',
         targetEntity: id, previousState: { status: statusOfEvent.get(id) ?? 'open' }, newState: { status: 'resolved', note: 'the address is no longer listed, was marked not ours, or was removed' } }))
@@ -172,17 +196,17 @@ const SHARED_DAYS = 30
 /** A heartbeat came from `ip`: add the address (unconfirmed) or refresh when and by whom it was last seen.
  *  Returns true when the address is new for the tenant. */
 export async function recordPublicAddress(db: DB, tenantId: string, agentId: string, ip: string, now: Date): Promise<boolean> {
-  const rows = await db.insert(publicAddresses)
+  // an insert that finds the address already there returns no row; that is how a new address is told from a known one
+  const inserted = await db.insert(publicAddresses)
     .values({ tenantId, ip, source: 'agent', status: 'unconfirmed', firstSeen: now, lastSeen: now, lastAgentId: agentId })
-    .onConflictDoUpdate({
-      target: [publicAddresses.tenantId, publicAddresses.ip],
-      set: {
-        lastSeen: now, lastAgentId: agentId, updatedAt: now,
-        firstSeen: sql`COALESCE(${publicAddresses.firstSeen}, ${now.toISOString()}::timestamptz)`,
-      },
-    })
-    .returning({ inserted: sql<boolean>`(xmax = 0)` })
-  return rows[0]?.inserted === true
+    .onConflictDoNothing({ target: [publicAddresses.tenantId, publicAddresses.ip] })
+    .returning({ id: publicAddresses.publicAddressId })
+  if (inserted.length > 0) return true
+  await db.update(publicAddresses).set({
+    lastSeen: now, lastAgentId: agentId, updatedAt: now,
+    firstSeen: sql`COALESCE(${publicAddresses.firstSeen}, ${now.toISOString()})`,
+  }).where(and(eq(publicAddresses.tenantId, tenantId), eq(publicAddresses.ip, ip)))
+  return false
 }
 
 export interface PublicAddressRow {
@@ -205,39 +229,35 @@ export interface PublicAddressRow {
  *  2 hours; a changed address reaches the database at once, the AgentHub only answers unchanged ones) and
  *  whether another tenant's agents use it too (never which tenant). */
 export async function listPublicAddresses(db: DB, tenantId: string): Promise<PublicAddressRow[]> {
-  const res = await db.execute(sql`
+  return rows<PublicAddressRow>(db, sql`
     SELECT p.public_address_id, p.ip, p.source, p.status, p.note, p.first_seen, p.last_seen,
            p.blocklists, p.checked_at,
            CASE WHEN la.agent_id IS NULL THEN NULL
-                ELSE json_build_object('agent_id', la.agent_id, 'name', la.name) END AS last_agent,
-           COALESCE((
-             SELECT json_agg(json_build_object('agent_id', a.agent_id, 'name', a.name) ORDER BY a.name)
+                ELSE json_object('agent_id', la.agent_id, 'name', la.name) END AS last_agent,
+           (SELECT json_group_array(json(x.o)) FROM (
+             SELECT json_object('agent_id', a.agent_id, 'name', a.name) AS o
              FROM agents a
              WHERE a.tenant_id = p.tenant_id AND a.public_ip = p.ip AND a.retired_at IS NULL
-               AND a.last_heartbeat > now() - interval '2 hours'
-           ), '[]'::json) AS agents_now,
+               AND a.last_heartbeat > ${isoShift('-2 hours')}
+             ORDER BY a.name) x) AS agents_now,
            EXISTS (
              SELECT 1 FROM public_addresses o
              WHERE o.ip = p.ip AND o.tenant_id <> p.tenant_id AND o.source = 'agent'
-               AND o.last_seen > now() - make_interval(days => ${SHARED_DAYS})
+               AND o.last_seen > ${isoShift(`-${SHARED_DAYS} days`)}
            ) AS shared
     FROM public_addresses p
     LEFT JOIN agents la ON la.agent_id = p.last_agent_id
-    WHERE p.tenant_id = ${tenantId}::uuid
-      AND (p.status = 'ours' OR p.source = 'manual' OR p.last_seen > now() - make_interval(days => ${LIST_DAYS}))
+    WHERE p.tenant_id = ${tenantId}
+      AND (p.status = 'ours' OR p.source = 'manual' OR p.last_seen > ${isoShift(`-${LIST_DAYS} days`)})
     ORDER BY (p.status = 'ours') DESC, (p.status = 'not_ours') ASC, p.last_seen DESC NULLS LAST, p.ip
     LIMIT 200
-  `)
-  return res.rows as unknown as PublicAddressRow[]
+  `, { blocklists: 'json', last_agent: 'json', agents_now: 'json', shared: 'bool' })
 }
 
 /** Nightly retention: addresses only agents saw, nobody marked as the organisation's, unused for RETENTION_DAYS. */
 export async function pruneUnusedPublicAddresses(db: DB): Promise<number> {
-  const res = await db.execute(sql`
-    DELETE FROM public_addresses
-    WHERE source = 'agent' AND status <> 'ours'
-      AND last_seen < now() - make_interval(days => ${RETENTION_DAYS})
-    RETURNING 1
-  `)
-  return res.rows.length
+  const gone = await db.delete(publicAddresses)
+    .where(sql`${publicAddresses.source} = 'agent' AND ${publicAddresses.status} <> 'ours' AND ${publicAddresses.lastSeen} < ${isoShift(`-${RETENTION_DAYS} days`)}`)
+    .returning({ id: publicAddresses.publicAddressId })
+  return gone.length
 }
