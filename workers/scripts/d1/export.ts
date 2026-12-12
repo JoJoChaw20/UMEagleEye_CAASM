@@ -8,7 +8,7 @@ import path from 'node:path'
 import type pg from 'pg'
 import { catalogDiff, loadOrder, type Catalog, type CatalogTable } from '../../src/db/d1copy/catalog'
 import { TableDigest, exportSelect, pkLiteral, rowLiteral } from '../../src/db/d1copy/rows'
-import { ROWS_PER_FILE, fitsOneStatement, insertStatements, splitRowStatements } from '../../src/db/d1copy/sqlFile'
+import { ROWS_PER_FILE, fileHeader, fitsOneStatement, insertStatements, splitRowStatements } from '../../src/db/d1copy/sqlFile'
 import {
   CATALOG_FILE, assertStagingMarker, newExportDir, openSnapshot, resolveTarget, writeManifest,
   type Manifest, type ManifestTable,
@@ -38,7 +38,7 @@ async function exportTable(client: pg.Client, t: CatalogTable, ord: number, dir:
     if (!rowsInFile) return
     const name = `${String(ord).padStart(3, '0')}-${t.name}-${String(files.length + 1).padStart(3, '0')}.sql`
     const body = [...insertStatements(t, pending), ...split].join('\n')
-    writeFileSync(path.join(dir, name), `PRAGMA defer_foreign_keys = true;\n${body}\n`)
+    writeFileSync(path.join(dir, name), `${fileHeader(t, files.length)}${body}\n`)
     files.push(name)
     pending = []
     split = []

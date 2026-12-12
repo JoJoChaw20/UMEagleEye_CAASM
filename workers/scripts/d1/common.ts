@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { redactSql } from '../../src/db/d1copy/redact'
 import { checkTarget, type CopyTarget } from '../../src/db/d1copy/target'
+import { wranglerEnv } from '../../src/db/d1copy/wrangler'
 import { loadEnvFile, productionHost } from '../db/lib.mjs'
 
 export const WORKERS = process.cwd()
@@ -125,14 +126,15 @@ export function writeManifest(dir: string, m: Manifest): void {
 // ── wrangler ──────────────────────────────────────────────────────
 
 /**
- * Runs `wrangler <args> --config scripts/d1/wrangler.d1.toml` without a shell. `out` is stdout and
+ * Runs `wrangler <args> --config scripts/d1/wrangler.d1.toml` without a shell and without wrangler's
+ * own log files (they would hold --json row data). `out` is stdout and
  * stderr after redactSql; `raw` is the unredacted stdout, for parsing --json results only — it is
  * never printed or written anywhere.
  */
 export function runWrangler(args: string[]): { ok: boolean; out: string; raw: string } {
   const bin = path.join(WORKERS, 'node_modules', 'wrangler', 'bin', 'wrangler.js')
   const r = spawnSync(process.execPath, [bin, ...args, '--config', D1_CONFIG], {
-    cwd: WORKERS, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, env: { ...process.env, CI: '1' },
+    cwd: WORKERS, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, env: wranglerEnv(process.env),
   })
   const raw = r.stdout ?? ''
   return { ok: r.status === 0, out: redactSql(`${raw}\n${r.stderr ?? ''}${r.error ? `\n${r.error.message}` : ''}`), raw }

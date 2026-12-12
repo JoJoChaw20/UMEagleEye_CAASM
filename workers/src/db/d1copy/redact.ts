@@ -2,12 +2,13 @@
 // secret ciphertext). Everything the copy tools print from wrangler goes through redactSql first.
 
 /**
- * Replaces every SQL string literal ('...' with '' inside, including one cut off at the end of the
- * text) with '?', in one left-to-right pass so quote pairing is never lost; a blob X'..' becomes
- * X'?' the same way. The token in SQLite's `near "...":` becomes "?".
+ * Cuts everything from the first ' in the text to the end, leaving '?. This does not depend on
+ * quote pairing, so an apostrophe outside SQL ("Couldn't") or a literal spanning lines cannot
+ * expose a value; the price is losing diagnostic text after the first '. The token in SQLite's
+ * `near "...":` becomes "?".
  */
 export function redactSql(text: string): string {
   return text
-    .replace(/'(?:[^']|'')*(?:'|$)/g, "'?'")
+    .replace(/'[\s\S]*$/, "'?")
     .replace(/near "[^"]*"/g, 'near "?"')
 }

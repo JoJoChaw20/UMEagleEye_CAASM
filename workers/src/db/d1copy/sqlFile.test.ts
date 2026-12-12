@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_STMT_BYTES, OversizeRowError, ROWS_PER_FILE, fitsOneStatement, insertStatements, splitRowStatements } from './sqlFile'
+import { MAX_STMT_BYTES, OversizeRowError, ROWS_PER_FILE, fileHeader, fitsOneStatement, insertStatements, splitRowStatements } from './sqlFile'
 import { fx, fxNamed } from './fixtures/fx'
 
 test('limits are 90,000 bytes per statement and 5,000 rows per file', () => {
@@ -73,4 +73,11 @@ test('splitRowStatements refuses a table without a primary key', () =>
 test('fitsOneStatement tells whether a row literal fits a single INSERT', () => {
   assert.equal(fitsOneStatement(fx('pair'), "'a',1"), true)
   assert.equal(fitsOneStatement(fx('pair'), `'${'s'.repeat(95_000)}',1`), false)
+})
+
+test('fileHeader defers FKs, and empties a table without a PK so a re-run cannot duplicate', () => {
+  assert.equal(fileHeader(fx('pair'), 0), 'PRAGMA defer_foreign_keys = true;\n')
+  assert.equal(fileHeader(fx('pair'), 3), 'PRAGMA defer_foreign_keys = true;\n')
+  assert.equal(fileHeader(fx('nopk'), 0), 'PRAGMA defer_foreign_keys = true;\nDELETE FROM "nopk";\n')
+  assert.throws(() => fileHeader(fx('nopk'), 1), /nopk has no primary key and needs more than one file/)
 })

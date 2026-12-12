@@ -5,8 +5,7 @@ import { redactSql } from './redact'
 test('redactSql hides every literal', () => {
   const r = redactSql(`INSERT INTO "integrations" VALUES ('s3cr''et',1,X'ABCD'); -- near "'tok'": syntax error`)
   assert.ok(!/s3cr|et'|ABCD|tok/.test(r))
-  assert.match(r, /'\?'/)
-  assert.match(r, /X'\?'/)
+  assert.equal(r, `INSERT INTO "integrations" VALUES ('?`)
 })
 
 test('redactSql hides a literal cut off by truncated output', () => {
@@ -26,4 +25,9 @@ test('redactSql keeps text without literals', () =>
 test('redactSql is not fooled by a literal ending in x', () => {
   const r = redactSql(`VALUES ('x','secret1'),('box','secret2')`)
   assert.ok(!/secret|box/.test(r))
+})
+
+test('redactSql is not fooled by an apostrophe outside SQL', () => {
+  const r = redactSql(`Couldn't apply file\nVALUES ('secret3','multi\nline secret4')`)
+  assert.ok(!/secret/.test(r))
 })

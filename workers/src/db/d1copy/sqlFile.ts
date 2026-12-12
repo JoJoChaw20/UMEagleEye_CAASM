@@ -115,3 +115,14 @@ export function splitRowStatements(t: CatalogTable, row: Record<string, string |
   }
   return out
 }
+
+/**
+ * The first lines of an export SQL file. A table without a primary key is emptied first, because
+ * ON CONFLICT DO NOTHING cannot stop a re-applied file duplicating its rows; it must fit one file.
+ */
+export function fileHeader(t: CatalogTable, fileIndex: number): string {
+  const pragma = 'PRAGMA defer_foreign_keys = true;\n'
+  if (t.primaryKey.length) return pragma
+  if (fileIndex > 0) throw new Error(`${t.name} has no primary key and needs more than one file`)
+  return `${pragma}DELETE FROM ${qi(t.name)};\n`
+}

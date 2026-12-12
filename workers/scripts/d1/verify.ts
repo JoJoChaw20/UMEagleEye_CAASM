@@ -6,21 +6,18 @@
 import { readFileSync } from 'node:fs'
 import type { Catalog, CatalogTable } from '../../src/db/d1copy/catalog'
 import { TableDigest, d1QuoteSelect } from '../../src/db/d1copy/rows'
-import { CATALOG_FILE, errorLines, latestExportDir, readManifest, refuse, resolveTarget, runWrangler, writeManifest } from './common'
+import { parseD1Json } from '../../src/db/d1copy/wrangler'
+import { CATALOG_FILE, latestExportDir, readManifest, refuse, resolveTarget, runWrangler, writeManifest } from './common'
 
 const PAGE = 1000
 const MIN_PAGE = 25
 
 type D1Row = Record<string, unknown>
 
-/** Runs one read-only query on the remote D1 and returns its rows; exits on failure. */
+/** Runs one read-only query on the remote D1 and returns its rows, or null on any failure. */
 function query(d1Name: string, sql: string): D1Row[] | null {
   const r = runWrangler(['d1', 'execute', d1Name, '--remote', '--json', '--command', sql])
-  if (!r.ok) return null
-  const start = r.raw.indexOf('[')
-  const parsed = JSON.parse(r.raw.slice(start)) as { results: D1Row[]; success: boolean }[]
-  if (!parsed[0]?.success) return null
-  return parsed[0].results
+  return r.ok ? parseD1Json(r.raw) : null
 }
 
 function verifyTable(d1Name: string, t: CatalogTable): { count: number; digest: TableDigest } {
@@ -77,4 +74,5 @@ function main() {
   console.log(`ALL ${m.tables.length} TABLES PASS`)
 }
 
-try { main() } catch (e) { console.error(`ERROR: ${errorLines(String(e instanceof Error ? e.message : e))}`); process.exit(1) }
+// A thrown message could quote row data (e.g. a parse error's snippet), so only its kind is printed.
+try { main() } catch (e) { console.error(`ERROR: verify stopped (${e instanceof Error ? e.name : 'unknown'})`); process.exit(1) }
