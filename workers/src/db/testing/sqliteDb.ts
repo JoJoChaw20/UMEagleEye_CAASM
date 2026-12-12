@@ -11,8 +11,16 @@ import * as schemaD1 from '../schema.d1'
 const MAX_PARAMS = 100
 const MAX_STATEMENT_BYTES = 100_000
 
-/** Throws the error D1 would give for a statement over its bound-parameter or size limit. */
+const TX_STATEMENT = /^\s*(BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i
+
+/**
+ * Throws the error D1 would give for a statement over its bound-parameter or size limit, or for a
+ * transaction statement (D1 has no BEGIN/COMMIT/SAVEPOINT; atomic work uses db.batch).
+ */
 export function guardD1(sql: string, params: unknown[]): void {
+  if (TX_STATEMENT.test(sql)) {
+    throw new Error('D1 limit: transaction statements (BEGIN/COMMIT/SAVEPOINT) are not supported; use db.batch')
+  }
   if (params.length > MAX_PARAMS) throw new Error(`D1 limit: ${params.length} bound parameters (max ${MAX_PARAMS})`)
   const bytes = Buffer.byteLength(sql, 'utf8')
   if (bytes > MAX_STATEMENT_BYTES) throw new Error(`D1 limit: statement is ${bytes} bytes (max ${MAX_STATEMENT_BYTES})`)
@@ -31,11 +39,18 @@ function loadSetupSql(): string[] {
   return setupSql
 }
 
-/** D1 binds booleans as 1/0 and refuses undefined. */
+/**
+ * D1 binds booleans as 1/0 and byte arrays as blobs, and refuses undefined and any other object
+ * (a Date included). node:sqlite would read an object as a named-parameter map and bind NULL.
+ */
 function bindable(params: unknown[]): SQLInputValue[] {
   return params.map((p) => {
     if (p === undefined) throw new Error('D1_TYPE_ERROR: Type \'undefined\' not supported')
-    return (typeof p === 'boolean' ? (p ? 1 : 0) : p) as SQLInputValue
+    if (typeof p === 'boolean') return p ? 1 : 0
+    if (p !== null && typeof p === 'object' && !ArrayBuffer.isView(p)) {
+      throw new Error(`D1_TYPE_ERROR: Type '${p.constructor?.name ?? 'object'}' not supported`)
+    }
+    return p as SQLInputValue
   })
 }
 

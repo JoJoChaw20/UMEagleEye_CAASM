@@ -66,3 +66,22 @@ test('testDb has the post-load triggers', () => {
     assert.equal((raw.prepare(`SELECT count(*) AS n FROM kg_outbox WHERE table_name = 'assets'`).get() as { n: number }).n, 1)
   } finally { close() }
 })
+
+test('testDb refuses a Date or other object parameter, as D1 does (final review I1)', async () => {
+  const { db, close } = testDb()
+  try {
+    await assert.rejects(db.all(sql`SELECT ${new Date()} AS d`), /D1_TYPE_ERROR/)
+    await assert.rejects(db.all(sql`SELECT ${{ a: 1 }} AS d`), /D1_TYPE_ERROR/)
+    assert.deepEqual(await db.all(sql`SELECT ${new Uint8Array([1])} IS NOT NULL AS ok`), [[1]])
+  } finally { close() }
+})
+
+test('testDb refuses BEGIN/COMMIT/SAVEPOINT, so db.transaction fails as on D1 (final review I2)', async () => {
+  const { db, close } = testDb()
+  try {
+    await assert.rejects(db.transaction(async (tx) => { await tx.insert(tenants).values({ name: 'x', slug: 'x' }) }),
+      /D1 limit: transaction statements/)
+    assert.throws(() => guardD1('  savepoint a', []), /D1 limit: transaction statements/)
+    assert.doesNotThrow(() => guardD1('SELECT 1 AS begin_at', []))
+  } finally { close() }
+})

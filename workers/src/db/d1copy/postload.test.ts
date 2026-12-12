@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Catalog } from './catalog'
-import { KG_TRIGGERS, postloadSql, postloadTriggerNames, preloadDropSql } from './postload'
+import { KG_TRIGGERS, migrationRebuilds, postloadSql, postloadTriggerNames, preloadDropSql } from './postload'
 
 const WORKERS = process.cwd()
 const catalog = JSON.parse(readFileSync(path.join(WORKERS, 'scripts/d1/catalog.staging.json'), 'utf8')) as Catalog
@@ -187,4 +187,21 @@ test('preloadDropSql removes every trigger postloadSql made', () => {
   assert.equal(count(), postloadTriggerNames(catalog).length)
   db.exec(preloadDropSql(catalog))
   assert.equal(count(), 0)
+})
+
+test('migrationRebuilds finds the tables a drizzle-kit migration rebuilds (final review I4)', () => {
+  const rebuild = 'PRAGMA foreign_keys=OFF;--> statement-breakpoint\nCREATE TABLE `__new_assets` (\n\t`asset_id` text\n);\n' +
+    '--> statement-breakpoint\nINSERT INTO `__new_assets`("asset_id") SELECT "asset_id" FROM `assets`;--> statement-breakpoint\n' +
+    'DROP TABLE `assets`;--> statement-breakpoint\nALTER TABLE `__new_assets` RENAME TO `assets`;'
+  assert.deepEqual(migrationRebuilds(rebuild), ['assets'])
+  assert.deepEqual(migrationRebuilds('ALTER TABLE `assets` ADD `x` text;'), [])
+})
+
+test('no D1 migration after the first rebuilds a table (it would drop triggers, FTS rowids and FK children)', () => {
+  const files = readdirSync(migrationDir).filter((f) => f.endsWith('.sql')).sort().slice(1)
+  for (const f of files) {
+    assert.deepEqual(migrationRebuilds(readFileSync(path.join(migrationDir, f), 'utf8')), [],
+      `${f} rebuilds a table. On D1 that drops the table's triggers (re-run npm run d1:postload), renumbers ` +
+      `kg_nodes rowids (FTS rebuild) and can cascade-delete child rows: hand-write it instead.`)
+  }
 })

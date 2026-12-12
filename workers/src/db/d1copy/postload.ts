@@ -181,3 +181,12 @@ export function postloadSql(c: Catalog): string {
 export function preloadDropSql(c: Catalog): string {
   return postloadTriggerNames(c).map((n) => `DROP TRIGGER IF EXISTS ${n};`).join('\n') + '\n'
 }
+
+/**
+ * The tables a migration rebuilds (drizzle-kit's `__new_<table>` copy-and-rename). On D1 a rebuild
+ * drops the table's triggers, renumbers its rowids (kg_nodes_fts points by rowid) and, with foreign
+ * keys enforced, can cascade-delete child rows; the migration test refuses any such migration.
+ */
+export function migrationRebuilds(sql: string): string[] {
+  return [...sql.matchAll(/CREATE TABLE [`"]__new_([A-Za-z0-9_]+)[`"]/g)].map((m) => m[1]!)
+}
