@@ -22,7 +22,7 @@ const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - DAY * days)
 const json = async (r: Response) => (await r.json()) as any
 // what other areas still log until they are ported
-const PENDING_AREAS = [/threat-intel matching failed/, /alert follow-up failed/, /closing the/, /Retired but active failed/]
+const PENDING_AREAS = [/threat-intel matching failed/, /alert follow-up failed/, /closing the/]
 
 const TABLES = ['assets', 'asset_addresses', 'events', 'sboms', 'dependencies', 'cve_findings', 'asset_software', 'asset_identifiers',
   'asset_sources', 'source_records', 'network_links', 'breach_register', 'asset_drift', 'agents', 'asset_relationships',
@@ -217,6 +217,51 @@ test('undo reads a journal copied from Neon (to_jsonb rows: objects, true/false,
     await undoMerge(t.db, (await t.db.select().from(assetMerges).where(eq(assetMerges.mergeId, mergeId)))[0]!, userId)
     const back = (await t.db.select().from(assets).where(eq(assets.assetId, L)))[0]!
     assert.deepEqual([back.osInfo, back.tags, back.inMyAssets, back.createdAt.toISOString()], [{ k: [1, 2] }, ['a'], true, created.toISOString()])
+  } finally { t.close() }
+})
+
+test('undo of a Neon-era merge reverts every survivor column the merge changed, and keeps one changed since', async () => {
+  const t = testDb()
+  try {
+    const tenant = await seedTenant(t.db)
+    const userId = await seedUser(t.db, { tenantId: tenant, role: 'tenant_superadmin' })
+    const S = await seedAsset(t.db, { tenantId: tenant, hostname: 's', lastScanned: ago(5) })
+    const L = await seedAsset(t.db, { tenantId: tenant, hostname: 'l', lastScanned: ago(1) })
+    const p = await plan(t.db, S, [L])
+    const mergeId = await runMerge(t.db, { survivor: p.survivor, losers: p.losers, plan: p.plan, userId, evidence: [], reason: 'checked by hand' })
+    // the survivor as the merge left it
+    const afterTime = new Date('2026-12-01T10:00:00.123Z')
+    const beforeTime = new Date('2026-11-01T08:30:00.500Z')
+    await t.db.update(assets).set({
+      createdAt: afterTime, lastScanned: afterTime, osInfo: { b: 2, a: { y: 1, x: 2 } }, tags: ['new'], endpointInventory: { n: 2 } as never,
+      isInternetFacing: true, criticalityScore: 5,
+    }).where(eq(assets.assetId, S))
+    const cur = t.raw.prepare('SELECT * FROM assets WHERE asset_id = ?').get(S) as Record<string, unknown>
+    // what Neon's to_jsonb wrote: timestamps with an offset and microseconds, jsonb as values, booleans as true/false
+    const neon = (over: Record<string, unknown>) => {
+      const o: Record<string, unknown> = { ...cur }
+      for (const k of ['os_info', 'tags', 'endpoint_inventory']) if (typeof o[k] === 'string') o[k] = JSON.parse(o[k] as string)
+      o.is_internet_facing = Boolean(o.is_internet_facing)
+      o.created_at = '2026-12-01T10:00:00.123000+00:00'
+      o.last_scanned = '2026-12-01 10:00:00.123+00'
+      return { ...o, ...over }
+    }
+    const after = neon({})
+    const before = neon({
+      created_at: '2026-11-01T08:30:00.500000+00:00', last_scanned: '2026-11-01T08:30:00.500000+00:00',
+      os_info: { a: { x: 2, y: 1 }, b: 1 }, tags: ['old'], endpoint_inventory: { n: 1 }, is_internet_facing: false, criticality_score: 3,
+    })
+    const [m0] = await t.db.select().from(assetMerges).where(eq(assetMerges.mergeId, mergeId))
+    await t.db.update(assetMerges).set({ journal: { ...(m0!.journal as object), survivor: before } as never, survivorAfter: after as never }).where(eq(assetMerges.mergeId, mergeId))
+    // a person changed the score after the merge: it stays
+    await t.db.update(assets).set({ criticalityScore: 9 }).where(eq(assets.assetId, S))
+    const r = await undoMerge(t.db, (await t.db.select().from(assetMerges).where(eq(assetMerges.mergeId, mergeId)))[0]!, userId)
+    const back = (await t.db.select().from(assets).where(eq(assets.assetId, S)))[0]!
+    assert.deepEqual([back.createdAt.toISOString(), back.lastScanned!.toISOString()], [beforeTime.toISOString(), beforeTime.toISOString()])
+    assert.deepEqual([back.osInfo, back.tags, back.endpointInventory, back.isInternetFacing], [{ a: { x: 2, y: 1 }, b: 1 }, ['old'], { n: 1 }, false])
+    assert.equal(back.criticalityScore, 9, 'a column changed after the merge is kept')
+    for (const k of ['created_at', 'last_scanned', 'os_info', 'tags', 'endpoint_inventory', 'is_internet_facing']) assert.ok(r.fieldsReverted.includes(k), k)
+    assert.equal(r.fieldsReverted.includes('criticality_score'), false)
   } finally { t.close() }
 })
 

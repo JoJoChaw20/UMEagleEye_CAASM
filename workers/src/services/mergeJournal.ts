@@ -14,7 +14,7 @@ import { csLike, inJson, jsonList, rawStatement, row, type Decode } from '../db/
 import {
   assetIdentifiers, assetMerges, assetRelationships, assetSources, assets, auditLogs, cveFindings, duplicateDismissals, events, topologyNodes,
 } from '../db/schema.d1'
-import { survivorRevert } from '../lib/mergeUndo'
+import { canonByKind, instantOf, survivorRevert } from '../lib/mergeUndo'
 
 type Db = DB
 type Pair = [string, string]          // [row id, the asset it belonged to]
@@ -183,7 +183,16 @@ export async function undoMerge(db: Db, m: typeof assetMerges.$inferSelect, user
   const S = sql`${m.survivorId}`
   const stamp = new Date()
   const current = (await row<{ row: string | null }>(db, sql`SELECT ${sql.raw(rowJson('assets', 'a'))} AS row FROM assets a WHERE a.asset_id = ${S}`, { row: 'json' }))?.row ?? {}
-  const revert = survivorRevert(j.survivor, (m.survivorAfter ?? {}) as Row, current as Row)
+  // A journal written on Neon holds to_jsonb values (timestamps with +00:00, JSON as objects, booleans as true/false);
+  // D1 holds ISO text, JSON text and 0/1. Compare by column kind, and write timestamps back as ISO.
+  const kinds = new Map(columnsOf('assets').map((c): [string, 'time' | 'json' | 'bool'] | null => isTime(c) ? [c.name, 'time']
+    : /Json/.test(c.columnType) ? [c.name, 'json'] : /Boolean/.test(c.columnType) ? [c.name, 'bool'] : null).filter((e): e is [string, 'time' | 'json' | 'bool'] => !!e))
+  const revert = survivorRevert(j.survivor, (m.survivorAfter ?? {}) as Row, current as Row, canonByKind(kinds))
+  for (const [k, kind] of kinds) {
+    if (kind !== 'time' || !(k in revert) || revert[k] == null) continue
+    const ms = instantOf(revert[k])
+    if (ms != null) revert[k] = new Date(ms).toISOString()
+  }
   const json = (v: unknown) => sql`${JSON.stringify(v)}`
   const stmts: SQL[] = []
 

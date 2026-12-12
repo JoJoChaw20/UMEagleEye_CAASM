@@ -20,7 +20,7 @@ const json = async (r: Response) => (await r.json()) as any
 const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - days * DAY)
 // what other areas still log until they are ported (threat-intel match, "Seen by" write, alert hygiene)
-const PENDING_AREAS = [/threat-intel matching failed/, /asset_sources write failed/, /alert follow-up failed/, /closing the/, /Retired but active failed/]
+const PENDING_AREAS = [/threat-intel matching failed/, /alert follow-up failed/, /closing the/]
 
 async function world() {
   const t = testDb()
