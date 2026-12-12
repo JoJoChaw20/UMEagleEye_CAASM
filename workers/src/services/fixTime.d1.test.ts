@@ -4,7 +4,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { testDb } from '../db/testing/sqliteDb'
 import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
-import { MIN_RESOLVED, expectedTimeToResolve, fixTimeSummary, percentileCont } from './fixTime'
+import { eq } from 'drizzle-orm'
+import { assets } from '../db/schema.d1'
+import { MIN_RESOLVED, expectedTimeToResolve, fixTimeSummary, percentileCont, timeToResolveRows } from './fixTime'
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -102,4 +104,19 @@ test('expectedTimeToResolve: the tenant median once enough alerts are resolved, 
     assert.equal(await expectedTimeToResolve(t.db, tenantId, 'port_opened'), null)
     assert.equal(await expectedTimeToResolve(t.db, other, 'exposure'), null)
   } finally { t.close() }
+})
+
+test('time to resolve reads at most two rows per alert type, however many were resolved', async () => {
+  const w = await world()
+  try {
+    for (let h = 1; h <= 150; h++) await resolved(w.t, w.assetId, 'cve_detected', h, HOUR)
+    await resolved(w.t, w.assetId, 'exposure', 3, HOUR)
+    const rows = await timeToResolveRows(w.t.db, eq(assets.tenantId, w.tenantId), 'cve_detected')
+    assert.ok(rows.length <= 2, `rows read: ${rows.length}`)
+    assert.ok(rows.every((r) => Number(r.n) === 150))
+    // 150 values of 1..150 hours: the mean of the 75th and 76th
+    assert.deepEqual(await expectedTimeToResolve(w.t.db, w.tenantId, 'cve_detected'), { median_hours: 75.5, resolved: 150 })
+    const all = await timeToResolveRows(w.t.db, eq(assets.tenantId, w.tenantId))
+    assert.ok(all.length <= 3, `rows read for two types: ${all.length}`)
+  } finally { w.t.close() }
 })

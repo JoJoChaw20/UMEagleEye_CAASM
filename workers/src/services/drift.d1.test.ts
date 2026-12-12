@@ -163,3 +163,79 @@ test('runDriftAudit with 150 assetIds and 120 drifting assets stays inside D1 li
     assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
   } finally { errors.restore(); t.close() }
 })
+
+test('a 1,000-asset audit stays far under D1\'s 1000 queries per invocation and writes what the per-alert path wrote', async () => {
+  const t = testDb()
+  const errors = catchErrors()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const ids: string[] = []
+    // baselines captured under the old internet_facing rule: every asset gets a baseline patch as well as a new port alert
+    const old = baselineOf({ rule_versions: {}, is_internet_facing: false })
+    for (let i = 0; i < 1000; i++) {
+      ids.push(await driftAsset(t, tenantId, 1, { ipAddress: `10.${Math.floor(i / 250)}.${i % 250}.7`, isInternetFacing: i % 2 === 0, baselineState: old }))
+    }
+    const stat = (sqlText: string) => t.raw.prepare(sqlText).get() as any
+    t.stats.statements = 0
+    assert.equal(await runDriftAudit(t.db, undefined, ids), 1000)
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed`)
+    assert.equal(stat("SELECT count(*) n FROM events WHERE event_type = 'port_opened'").n, 1000)
+    assert.equal(stat("SELECT count(*) n FROM asset_drift WHERE outcome = 'alerted' AND event_id IS NOT NULL").n, 1000)
+    const b = stat(`SELECT count(*) n, sum(json_extract(baseline_state, '$.is_internet_facing') = is_internet_facing) same,
+      count(DISTINCT json_extract(baseline_state, '$.rule_versions.internet_facing')) v, min(json_array_length(json_extract(baseline_state, '$.ports'))) p FROM assets`)
+    assert.deepEqual([b.n, b.same, b.v, b.p], [1000, 1000, 1, 1], 'the patch is merged: rule version, follows the asset, other keys kept')
+
+    // a newer active scan: every alert is bumped; 100 have a stale severity and are only corrected, with no sighting
+    await t.db.update(assets).set({ portsSeenAt: new Date(Date.now() + 1000) }).where(eq(assets.assetId, ids[0]!))
+    t.raw.prepare("UPDATE assets SET ports_seen_at = ? WHERE asset_id <> ?").run(new Date(Date.now() + 1000).toISOString(), ids[0]!)
+    t.raw.prepare("UPDATE events SET severity = 'low' WHERE event_id IN (SELECT event_id FROM events ORDER BY event_id LIMIT 100)").run()
+    t.stats.statements = 0
+    assert.equal(await runDriftAudit(t.db, undefined, ids), 0)
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the second audit`)
+    const bump = stat("SELECT min(occurrences) a, max(occurrences) b, count(*) n FROM events WHERE event_type = 'port_opened'")
+    assert.deepEqual([bump.a, bump.b, bump.n], [2, 2, 1000])
+    const sev = stat("SELECT count(DISTINCT CASE WHEN a.is_internet_facing = 1 THEN e.severity END) hot, count(DISTINCT CASE WHEN a.is_internet_facing = 0 THEN e.severity END) cold FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE e.event_type = 'port_opened'")
+    assert.deepEqual([sev.hot, sev.cold], [1, 1], 'the 100 stale severities were corrected')
+    assert.equal(stat("SELECT count(*) n FROM events WHERE severity = 'low' AND event_type = 'port_opened'").n < 1000, true)
+
+    // the port closes everywhere: 1000 alerts auto-resolved, each with a history row
+    t.raw.prepare("UPDATE assets SET os_info = '{\"ports\":[22]}'").run()
+    t.stats.statements = 0
+    await runDriftAudit(t.db, undefined, ids)
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the closing audit`)
+    assert.equal(stat("SELECT count(*) n FROM events WHERE status = 'resolved' AND resolution_note = 'Auto-resolved: condition no longer detected by drift audit'").n, 1000)
+    assert.equal(stat("SELECT count(*) n FROM asset_drift WHERE outcome = 'reverted'").n, 1000)
+
+    // and back, seen by a later scan: every one reopens, with the reopen trigger counting it
+    t.raw.prepare("UPDATE assets SET os_info = '{\"ports\":[22,80]}', ports_seen_at = ?").run(new Date(Date.now() + 5000).toISOString())
+    t.stats.statements = 0
+    assert.equal(await runDriftAudit(t.db, undefined, ids), 0)
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the reopening audit`)
+    const re = stat("SELECT count(*) n, min(reopen_count) c, count(reopened_at) r, count(resolved_at) x FROM events WHERE status = 'open' AND event_type = 'port_opened'")
+    assert.deepEqual([re.n, re.c, re.r, re.x], [1000, 1, 1000, 0])
+    assert.equal(stat("SELECT count(*) n FROM events WHERE resolution_note = 'Reopened: the change was detected again'").n, 1000)
+    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+  } finally { errors.restore(); t.close() }
+})
+
+test('baseline patches with different key sets are each merged into the right assets, values keeping their JSON types', async () => {
+  const t = testDb()
+  const errors = catchErrors()
+  try {
+    const tenantId = await seedTenant(t.db)
+    // two key sets: {hostname, rule_versions, is_internet_facing} (generic name replaced) and {rule_versions, is_internet_facing}
+    const named = await driftAsset(t, tenantId, 1, { hostname: 'Marias-Laptop', isInternetFacing: true, osInfo: { ports: [22] }, baselineState: baselineOf({ hostname: 'localhost', rule_versions: {}, is_internet_facing: false }) })
+    const plain = await driftAsset(t, tenantId, 2, { hostname: 'h', isInternetFacing: false, osInfo: { ports: [22] }, baselineState: baselineOf({ rule_versions: {}, is_internet_facing: true }) })
+    const keepBaseline = baselineOf()
+    const keep = await driftAsset(t, tenantId, 3, { osInfo: { ports: [22] }, baselineState: keepBaseline })
+    await runDriftAudit(t.db, tenantId, [named, plain, keep])
+    const bs = async (id: string) => (await t.db.select().from(assets).where(eq(assets.assetId, id)))[0]!.baselineState as any
+    const n = await bs(named)
+    assert.deepEqual([n.hostname, n.is_internet_facing, n.rule_versions, n.ports, n.ports_known], ['Marias-Laptop', true, { internet_facing: 2 }, [22], true])
+    const p = await bs(plain)
+    assert.deepEqual([p.hostname, p.is_internet_facing, p.rule_versions, p.device_type], ['h', false, { internet_facing: 2 }, 'server'])
+    assert.deepEqual(await bs(keep), keepBaseline, 'no patch, no change')
+    assert.deepEqual((await history(t, named)).map((h) => [h.field, h.fromValue, h.toValue, h.outcome]), [['hostname', 'localhost', 'Marias-Laptop', 'recorded']])
+    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+  } finally { errors.restore(); t.close() }
+})

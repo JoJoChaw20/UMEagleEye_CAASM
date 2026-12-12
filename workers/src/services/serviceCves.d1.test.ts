@@ -129,3 +129,46 @@ test('NVD is asked for at most 10 product versions per job; the rest are deferre
     assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
   } finally { globalThis.fetch = realFetch; errors.restore(); t.close() }
 })
+
+test('a 500-asset job stays far under D1\'s 1000 queries per invocation and writes what the per-alert path wrote', async () => {
+  const t = testDb()
+  const errors = catchErrors()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const ids: string[] = []
+    for (let i = 0; i < 500; i++) ids.push(await seedAsset(t.db, { tenantId, hostname: `s${i}`, ipAddress: `10.${Math.floor(i / 250)}.${i % 250}.1`, isInternetFacing: i % 2 === 0, osInfo: { services: [NGINX] } }))
+    const cache = kv()
+    cache.m.set(`nvd:cpe:${cpeOf(NGINX)}`, JSON.stringify([{ id: 'CVE-2099-0500', cvss: 7.5 }]))
+    const t0 = new Date('2026-12-01T00:00:00.000Z')
+    t.stats.statements = 0
+    const r1 = await runServiceCves(t.db, cache, undefined, { type: 'service_cves', assetIds: ids }, t0)
+    assert.deepEqual([r1.devices, r1.created, r1.refreshed, r1.resolved], [500, 500, 0, 0])
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed`)
+    const c = t.raw.prepare("SELECT count(*) n, count(DISTINCT asset_id) a, min(first_seen) f, sum(severity = 'critical') hi, sum(severity = 'high') h FROM events WHERE event_type = 'vulnerable_service'").get() as any
+    assert.deepEqual([c.n, c.a, c.f], [500, 500, t0.toISOString()])
+    assert.equal(c.hi + c.h, 500)
+    assert.equal(c.hi, 250, 'an internet-facing host is one level higher')
+
+    t.stats.statements = 0
+    const r2 = await runServiceCves(t.db, cache, undefined, { type: 'service_cves', assetIds: ids }, new Date('2026-12-02T00:00:00.000Z'))
+    assert.deepEqual([r2.created, r2.refreshed, r2.resolved], [0, 500, 0])
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the second job`)
+    const o = t.raw.prepare("SELECT min(occurrences) a, max(occurrences) b, min(last_seen) l FROM events WHERE event_type = 'vulnerable_service'").get() as any
+    assert.deepEqual([o.a, o.b, o.l], [2, 2, '2026-12-02T00:00:00.000Z'])
+
+    // the product is gone from every checked port: all closed with the planner's reason; then it returns and every one reopens
+    for (const id of ids) await t.db.update(assets).set({ osInfo: { services: [] } }).where(eq(assets.assetId, id))
+    t.stats.statements = 0
+    const r3 = await runServiceCves(t.db, cache, undefined, { type: 'service_cves', assetIds: ids, scannedPorts: [80] }, new Date('2026-12-03T00:00:00.000Z'))
+    assert.deepEqual([r3.refreshed, r3.resolved], [0, 500])
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the closing job`)
+    assert.equal((t.raw.prepare("SELECT count(*) n FROM events WHERE event_type = 'vulnerable_service' AND status = 'resolved' AND resolution_note IS NOT NULL").get() as any).n, 500)
+    for (const id of ids) await t.db.update(assets).set({ osInfo: { services: [NGINX] } }).where(eq(assets.assetId, id))
+    t.stats.statements = 0
+    await runServiceCves(t.db, cache, undefined, { type: 'service_cves', assetIds: ids }, new Date('2026-12-04T00:00:00.000Z'))
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the reopening job`)
+    const b = t.raw.prepare("SELECT count(*) n, min(reopen_count) c, count(resolution_note) r FROM events WHERE event_type = 'vulnerable_service' AND status = 'open'").get() as any
+    assert.deepEqual([b.n, b.c, b.r], [500, 1, 0], 'reopened by the trigger, note cleared')
+    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+  } finally { errors.restore(); t.close() }
+})

@@ -2,7 +2,8 @@ import { ALWAYS_EXPOSED_PORTS } from '../lib/exposureRules'
 import type { DB } from '../db/client'
 import { assetDrift, assets, assetIdentifiers, events } from '../db/schema.d1'
 import { isNotNull, and, eq, sql } from 'drizzle-orm'
-import { chunkFor, csLike, inJson, isoShift, jsonMerge } from '../db/d1Sql'
+import { csLike, inJson, isoShift, jsonChunks, jx, rawStatement } from '../db/d1Sql'
+import { insertEvents, refreshEvents, resolveEvents, runStatements, type EventRefresh, type NewEvent } from './eventWrites'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { compareVersions, newPortSeverity } from '../lib/exposure'
 import { normalizeMac } from '../lib/mac'
@@ -511,15 +512,6 @@ const REOPEN_WITHIN_DAYS = 14
 // A change closed as a false positive stays quiet this long; if it is still there after, it alerts again.
 export const FALSE_POSITIVE_DAYS = 180
 
-// Run statements in ~100-statement chunks (one db.batch = one subrequest).
-async function runBatched(db: DB, stmts: unknown[]): Promise<void> {
-  for (let i = 0; i < stmts.length; i += 100) {
-    const slice = stmts.slice(i, i + 100)
-    if (slice.length === 0) continue
-    await db.batch(slice as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])
-  }
-}
-
 // ── Audit decisions (pure) ────────────────────────────────────────
 /** Not observed for DRIFT_UNSEEN_DAYS (never observed: counted from when it was created). */
 export function isUnseen(observed: Date | null, createdAt: Date | string | null | undefined, now: Date): boolean {
@@ -696,7 +688,11 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
   //    drift are written instead of alerting; a scan that saw no open port freezes port
   //    alerts; a device not observed for DRIFT_UNSEEN_DAYS raises nothing.
   const candidates: { assetId: string; type: EventType; severity: DriftEvent['severity']; details: Record<string, unknown> }[] = []
-  const stmts: unknown[] = []   // every write, run in db.batch chunks (one subrequest each)
+  // Every write is set-based (services/eventWrites.ts): one statement per few hundred rows, not one per alert, so a 1,000 asset audit
+  // stays under D1's 1000 queries per invocation. Collected here, run in db.batch chunks at the end.
+  const patches = new Map<string, { keys: string[]; rows: Record<string, unknown>[] }>()   // baseline patches by key set
+  const created: NewEvent[] = []
+  const refreshed: EventRefresh[] = []
   const history: (typeof assetDrift.$inferInsert)[] = []   // the drift history (asset_drift), written last
   const historyOf = (assetId: string, type: EventType, details: Record<string, unknown>, outcome: string, eventId: string) => {
     const a = assetById.get(assetId)
@@ -722,9 +718,11 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
         source: changeSource(r.field, asset), outcome: 'recorded', at: now })
     }
     if (patch) {
-      stmts.push(db.update(assets)
-        .set({ baselineState: jsonMerge(assets.baselineState, patch), updatedAt: now })
-        .where(eq(assets.assetId, asset.assetId)))
+      const keys = Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined).sort()
+      const sig = keys.join('\u0000')
+      const g = patches.get(sig) ?? { keys, rows: [] }
+      g.rows.push({ id: asset.assetId, ...Object.fromEntries(keys.map((k, i) => [`p${i}`, JSON.stringify((patch as Record<string, unknown>)[k])])) })
+      patches.set(sig, g)
     }
     for (const attr of ruleRefreshed) {
       const k = RULE_ATTRIBUTE_KEY[attr]
@@ -770,43 +768,22 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     if (open) {
       const changed = open.severity !== c.severity || JSON.stringify(open.details) !== JSON.stringify(c.details)
       const action = openAlertAction(observed, open.lastSeen, changed)
-      if (action === 'bump') {
-        stmts.push(db.update(events)
-          .set({ lastSeen: observed!, occurrences: sql`${events.occurrences} + 1`, severity: c.severity, details: c.details, updatedAt: now })
-          .where(eq(events.eventId, open.id)))
-      } else if (action === 'update') {
-        stmts.push(db.update(events)
-          .set({ severity: c.severity, details: c.details, updatedAt: now })
-          .where(eq(events.eventId, open.id)))
-      }
+      if (action === 'bump') refreshed.push({ eventId: open.id, severity: c.severity, details: c.details, lastSeen: observed!, bump: true })
+      else if (action === 'update') refreshed.push({ eventId: open.id, severity: c.severity, details: c.details })
       continue
     }
     const recent = recentlyResolved.get(key)
     if (recent) {
       if (shouldReopen(observed, recent.resolvedAt)) {
-        stmts.push(db.update(events)
-          .set({
-            status: 'open', resolvedAt: null, resolvedBy: null,
-            resolutionNote: 'Reopened: the change was detected again',
-            lastSeen: observed!, occurrences: sql`${events.occurrences} + 1`,
-            severity: c.severity, details: c.details, updatedAt: now,
-          })
-          .where(eq(events.eventId, recent.id)))
+        refreshed.push({ eventId: recent.id, severity: c.severity, details: c.details, lastSeen: observed!, bump: true,
+          reopen: { note: 'Reopened: the change was detected again' } })
         historyOf(c.assetId, c.type, c.details, 'alerted', recent.id)
       }
       continue   // not observed since it was resolved: the same data must not reopen it
     }
 
     const eventId = crypto.randomUUID()
-    stmts.push(db.insert(events).values({
-      eventId,
-      assetId:   c.assetId,
-      eventType: c.type,
-      severity:  c.severity,
-      details:   c.details,
-      firstSeen: now,
-      lastSeen:  observed ?? now,
-    }))
+    created.push({ eventId, assetId: c.assetId, eventType: c.type, severity: c.severity, details: c.details, firstSeen: now, lastSeen: observed ?? now })
     historyOf(c.assetId, c.type, c.details, 'alerted', eventId)
     driftCount++
   }
@@ -814,12 +791,6 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
   // 4) Collapse duplicates, close alerts on devices not seen for DRIFT_UNSEEN_DAYS (open
   //    ones only: someone working on an alert keeps it), and auto-resolve alerts whose
   //    condition is gone, saying when a rule change rather than the device made it go.
-  if (duplicates.length > 0) {
-    stmts.push(db.update(events)
-      .set({ status: 'resolved', resolvedAt: now, updatedAt: now,
-             resolutionNote: 'Merged into an identical open alert on the same asset' })
-      .where(inJson(events.eventId, duplicates)))
-  }
   const unseen: string[] = [], ruleChanged: string[] = [], gone: string[] = []
   for (const [key, e] of openByKey) {
     if (unseenAssets.has(e.assetId)) {
@@ -839,17 +810,38 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     [ruleChanged, RULE_CHANGE_NOTE],
     [gone, 'Auto-resolved: condition no longer detected by drift audit'],
   ]
-  for (const [closeIds, note] of closes) {
-    if (closeIds.length === 0) continue
-    stmts.push(db.update(events)
-      .set({ status: 'resolved', resolvedAt: now, resolutionNote: note, updatedAt: now })
-      .where(inJson(events.eventId, closeIds)))
-  }
+  const closeStmts = [
+    ...resolveEvents(db, duplicates, 'Merged into an identical open alert on the same asset', now),
+    ...closes.flatMap(([closeIds, note]) => resolveEvents(db, closeIds, note, now)),
+  ]
 
   // the drift history, after the alerts it points at
-  // 10 columns a row, D1 binds at most 100 a statement
-  for (const part of chunkFor(history, 10)) stmts.push(db.insert(assetDrift).values(part))
+  const stamp = now.toISOString()
+  const historyStmts = jsonChunks(history.map((h) => ({
+    assetId: h.assetId, tenantId: h.tenantId ?? null, field: h.field, fromValue: h.fromValue ?? null, toValue: h.toValue ?? null,
+    source: h.source, outcome: h.outcome, eventId: h.eventId ?? null,
+  }))).map((chunk) => rawStatement(db, sql`
+    INSERT INTO asset_drift (asset_id, tenant_id, field, from_value, to_value, source, outcome, event_id, at)
+    SELECT ${jx('assetId')}, ${jx('tenantId')}, ${jx('field')}, ${jx('fromValue')}, ${jx('toValue')}, ${jx('source')}, ${jx('outcome')}, ${jx('eventId')}, ${stamp}
+    FROM json_each(${chunk}) j`))
 
-  await runBatched(db, stmts)
+  // baseline patches, one UPDATE per set of keys and chunk of assets: the keys of the patch replace the same keys (jsonMerge's rule)
+  const patchStmts = [...patches.values()].flatMap(({ keys, rows }) => {
+    if (keys.some((k) => !/^[A-Za-z0-9_ .-]+$/.test(k))) throw new Error('drift: unsupported baseline key')
+    const set = sql.join(keys.map((k, i) => sql`${sql.raw(`'$."${k}"'`)}, json(j.p${sql.raw(String(i))})`), sql`, `)
+    const fields = sql.join(keys.map((_, i) => sql`${jx(`p${i}`)} AS p${sql.raw(String(i))}`), sql`, `)
+    return jsonChunks(rows).map((chunk) => rawStatement(db, sql`
+      UPDATE assets SET baseline_state = json_set(COALESCE(baseline_state, '{}'), ${set}), updated_at = ${stamp}
+      FROM (SELECT ${jx('id')} AS id, ${fields} FROM json_each(${chunk}) j) AS j
+      WHERE assets.asset_id = j.id`))
+  })
+
+  await runStatements(db, [
+    ...patchStmts,
+    ...insertEvents(db, created),
+    ...refreshEvents(db, refreshed, now),
+    ...closeStmts,
+    ...historyStmts,
+  ])
   return driftCount
 }

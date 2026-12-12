@@ -1,11 +1,12 @@
 // The database side of the exposure rules (lib/exposureRules.ts): after an ACTIVE scan upload, each
 // scanned device's exposures are raised, refreshed, reopened or closed. One read and one batch for the
 // whole upload (the Workers free plan counts every query as a subrequest).
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import { inJson } from '../db/d1Sql'
 import { assets, events } from '../db/schema.d1'
 import { exposuresOf, planExposure, type ExposureFinding, type OpenExposure } from '../lib/exposureRules'
+import { insertEvents, refreshEvents, resolveEvents, runStatements, type EventRefresh, type NewEvent } from './eventWrites'
 export interface ExposureResult { created: number; refreshed: number; reopened: number; resolved: number }
 
 const detailsOf = (f: ExposureFinding) => ({ rule: f.rule, port: f.port, title: f.title, fix: f.fix, evidence: f.evidence })
@@ -31,7 +32,10 @@ export async function applyExposures(db: DB, assetIds: string[], scannedPorts: n
     byAsset.set(e.assetId, list)
   }
   const checked = scannedPorts?.length ? new Set(scannedPorts) : null
-  const stmts: unknown[] = []
+  // set-based writes: one statement per few hundred alerts, not one per alert (D1 counts every statement of a batch)
+  const create: NewEvent[] = []
+  const refresh: EventRefresh[] = []
+  const resolve: string[] = []
   for (const d of devices) {
     const os = (d.osInfo ?? {}) as { services?: unknown; name?: string; os_name?: string }
     const findings = exposuresOf(os.services, {
@@ -40,29 +44,22 @@ export async function applyExposures(db: DB, assetIds: string[], scannedPorts: n
     })
     const plan = planExposure(findings, byAsset.get(d.assetId) ?? [], checked)
     for (const f of plan.create) {
-      stmts.push(db.insert(events).values({ assetId: d.assetId, eventType: 'exposure', severity: f.severity,
-        details: detailsOf(f), firstSeen: now, lastSeen: now }))
+      create.push({ assetId: d.assetId, eventType: 'exposure', severity: f.severity, details: detailsOf(f), firstSeen: now, lastSeen: now })
     }
     for (const r of plan.refresh) {
-      stmts.push(db.update(events).set({
-        severity: r.finding.severity, details: detailsOf(r.finding), lastSeen: now, updatedAt: now,
-        occurrences: sql`${events.occurrences} + 1`,
-        ...(r.reopen ? { status: 'open' as const, resolvedAt: null, resolvedBy: null, resolutionNote: null } : {}),
-      }).where(eq(events.eventId, r.eventId)))
+      refresh.push({ eventId: r.eventId, severity: r.finding.severity, details: detailsOf(r.finding), lastSeen: now, bump: true,
+        ...(r.reopen ? { reopen: { note: null } } : {}) })
     }
-    if (plan.resolve.length) {
-      stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now,
-        resolutionNote: 'No longer seen: an active scan checked the port and the problem is gone.' })
-        .where(inJson(events.eventId, plan.resolve)))
-    }
+    resolve.push(...plan.resolve)
     result.created += plan.create.length
     result.refreshed += plan.refresh.length
     result.reopened += plan.refresh.filter((r) => r.reopen).length
     result.resolved += plan.resolve.length
   }
-  for (let i = 0; i < stmts.length; i += 200) {
-    const part = stmts.slice(i, i + 200)
-    if (part.length) await db.batch(part as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])
-  }
+  await runStatements(db, [
+    ...insertEvents(db, create),
+    ...refreshEvents(db, refresh, now),
+    ...resolveEvents(db, resolve, 'No longer seen: an active scan checked the port and the problem is gone.', now),
+  ], 200)
   return result
 }

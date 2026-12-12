@@ -144,3 +144,34 @@ export const NEW_ID: SQL = sql.raw(`lower(hex(randomblob(4)))||'-'||lower(hex(ra
 export function newId(): string {
   return crypto.randomUUID()
 }
+
+/**
+ * Rows for a set-based write: each element of the result is one JSON array text, to bind as ONE parameter and read with
+ * `json_each(?) j` and jx(). A statement so costs one query however many rows it carries, where a multi-row VALUES binds a
+ * parameter per cell (100 at most) and costs a query per few rows (D1 counts every statement of a batch, 1000 per invocation).
+ * Cut by size (a bound value stays well under D1's 2 MB) and by row count. Put a value that must reach a JSON column
+ * unchanged in the row as an already stringified string.
+ */
+export function jsonChunks(list: readonly unknown[], maxBytes = 400_000, maxRows = 500): string[] {
+  const out: string[] = []
+  let cur: string[] = []
+  let bytes = 2
+  for (const item of list) {
+    const text = JSON.stringify(item)
+    if (cur.length && (cur.length >= maxRows || bytes + text.length + 1 > maxBytes)) {
+      out.push(`[${cur.join(',')}]`)
+      cur = []
+      bytes = 2
+    }
+    cur.push(text)
+    bytes += text.length + 1
+  }
+  if (cur.length) out.push(`[${cur.join(',')}]`)
+  return out
+}
+
+/** One field of the current json_each(...) j row. The key is a code literal, never user input. */
+export function jx(key: string): SQL {
+  if (!/^\w+$/.test(key)) throw new Error(`jx: unsafe key ${key}`)
+  return sql.raw(`json_extract(j.value, '$.${key}')`)
+}

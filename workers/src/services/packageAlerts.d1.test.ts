@@ -170,3 +170,38 @@ test('recomputePackageAlerts follows the asset criticality, ignores dismissed an
     assert.equal(await refreshCveAlertScores(t.db, { tenantId: other }), 0, 'every finding dismissed: no basis to rescore')
   } finally { t.close() }
 })
+
+test('a 10,000-finding upload stays far under D1\'s 1000 queries per invocation and writes the same rows', async () => {
+  const { t, assetId } = await world()
+  try {
+    // 2,000 packages with 5 CVEs each: 2,000 alerts and 10,000 findings
+    const many = Array.from({ length: 10_000 }, (_, i) => finding(`CVE-2024-${10_000 + i}`, {
+      packageName: `pkg-${i % 2000}`, packageVersion: '1.0', cvss: 4 + (i % 60) / 10, epss: i % 3 === 0 ? null : 0.01 * (i % 50),
+      kev: i % 97 === 0, tiEventTitles: i % 11 === 0 ? ['t'] : [], description: 'y'.repeat(120), fixVersions: ['2.0'], cweIds: ['CWE-1'],
+    }))
+    t.stats.statements = 0
+    const { plan } = await ingest(t, assetId, many)
+    assert.equal(plan.alerts.length, 2000)
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed`)
+    assert.equal((await eventsOf(t, assetId)).length, 2000)
+    const fs = await findingsOf(t, assetId)
+    assert.equal(fs.length, 10_000)
+    const one = fs.find((f) => f.cveId === 'CVE-2024-10004')!        // i = 4: epss 0.04, cvss 4.4
+    assert.deepEqual([one.packageName, one.cvss, one.epss, one.kev, one.dismissed, one.fixedAt, one.fixVersions, one.cweIds, one.description.length, one.eventId !== null],
+      ['pkg-4', '4.4', '0.04000', false, false, null, ['2.0'], ['CWE-1'], 120, true])
+    assert.ok(fs.every((f) => f.eventId))
+    // the second upload (every alert updated, half the findings gone) is also set-based
+    t.stats.statements = 0
+    await ingest(t, assetId, many.slice(0, 5000))
+    assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the second upload`)
+    assert.equal((await findingsOf(t, assetId)).filter((f) => f.fixedAt === null).length, 5000)
+    assert.ok((await eventsOf(t, assetId)).every((e) => e.occurrences >= 1))
+    // a rescore of all 2,000 alerts after a criticality change is also a handful of statements
+    await t.db.update(assets).set({ criticalityScore: 10 }).where(eq(assets.assetId, assetId))
+    t.stats.statements = 0
+    const moved = await recomputePackageAlerts(t.db, { assetIds: [assetId] })
+    assert.ok(moved > 0)
+    assert.ok(t.stats.statements <= 50, `${t.stats.statements} statements executed by the rescore`)
+    assert.equal(await recomputePackageAlerts(t.db, { assetIds: [assetId] }), 0, 'and the rows hold the new values')
+  } finally { t.close() }
+})

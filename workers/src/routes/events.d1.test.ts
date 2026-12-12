@@ -372,7 +372,9 @@ test('bulk update: 150 alerts, one audit row each, advisories resolved, tenant s
   } finally { errors.restore(); w.t.close() }
 })
 
-test('cvss >= 7 filter includes 10.0: CVE findings list orders KEV, EPSS (NULL last), CVSS and filters by search and fixed', async () => {
+// The brief's name was "cvss >= 7 filter includes 10.0", but this area has no SQL cvss threshold: the only SQL use of cvss is the sort key
+// (descPg(cveFindings.cvss)), so that is what is proven, with two findings tied on kev and epss so the cvss key decides.
+test('CVE findings sort by cvss as a number (10.0 above 9.8 on equal kev and epss), after KEV and EPSS; search and fixed filters', async () => {
   const w = await world()
   try {
     const d = w.t.db
@@ -383,13 +385,16 @@ test('cvss >= 7 filter includes 10.0: CVE findings list orders KEV, EPSS (NULL l
     await f('CVE-C', { cvss: '6.9', epss: '0.90000', kev: true })
     await f('CVE-D', { cvss: '7.0', epss: '0.50000' })
     await f('CVE-E', { cvss: '8.8', epss: '0.50000', fixedAt: ago(DAY) })
+    await f('CVE-F', { cvss: '10.0', epss: '0.30000' })   // same kev and epss as CVE-G: only cvss orders them
+    await f('CVE-G', { cvss: '9.8', epss: '0.30000' })
     const body = await json(await w.call('GET', `/${id}/cves`))
-    assert.deepEqual(body.items.map((i: any) => i.cve_id), ['CVE-C', 'CVE-D', 'CVE-A', 'CVE-B'])
-    assert.deepEqual(body.items.map((i: any) => i.cvss), [6.9, 7, 10, 9.8])
-    assert.equal(body.total, 4)
-    assert.deepEqual(body.items.map((i: any) => i.epss), [0.9, 0.5, 0.1, null])
+    assert.deepEqual(body.items.map((i: any) => i.cve_id), ['CVE-C', 'CVE-D', 'CVE-F', 'CVE-G', 'CVE-A', 'CVE-B'])
+    assert.deepEqual(body.items.map((i: any) => i.cvss), [6.9, 7, 10, 9.8, 10, 9.8])
+    assert.ok(body.items.every((i: any) => typeof i.cvss === 'number'))
+    assert.equal(body.total, 6)
+    assert.deepEqual(body.items.map((i: any) => i.epss), [0.9, 0.5, 0.3, 0.3, 0.1, null])
     assert.equal(body.items[0].kev, true)
-    assert.deepEqual(body.items.filter((i: any) => i.cvss >= 7).map((i: any) => i.cve_id), ['CVE-D', 'CVE-A', 'CVE-B'], '10.0 is >= 7 as a number')
+    assert.deepEqual(body.items.filter((i: any) => i.cvss >= 7).map((i: any) => i.cve_id), ['CVE-D', 'CVE-F', 'CVE-G', 'CVE-A', 'CVE-B'], '10.0 is >= 7 as a number')
     assert.deepEqual((await json(await w.call('GET', `/${id}/cves?q=cve-b`))).items.map((i: any) => i.cve_id), ['CVE-B'])
     assert.deepEqual((await json(await w.call('GET', `/${id}/cves?fixed=true`))).items.map((i: any) => i.cve_id), ['CVE-E'])
     assert.equal((await w.call('GET', `/${await ev(w)}/cves`)).status, 400)

@@ -6,7 +6,7 @@
  */
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { chunkFor, inJson, jsonList, rows, type Decode } from '../db/d1Sql'
+import { inJson, jsonChunks, jsonList, jx, rawStatement, rows, type Decode } from '../db/d1Sql'
 import { advisories, cveFindings, events } from '../db/schema.d1'
 import type { Severity } from '../lib/riskScore'
 import { sameJson } from '../lib/rescore'
@@ -15,10 +15,9 @@ import {
   type AlertStatus, type ExistingAlert, type Finding, type PackagePlan,
 } from '../lib/packageAlerts'
 
-// Statements per db.batch (one subrequest each). A findings row binds 21 values and D1 allows 100 per statement, so
-// findings are inserted 4 rows to a statement (chunkFor).
+// Statements per db.batch. Every statement of a batch counts toward D1's 1000 queries per invocation, so rows are written
+// set-based: each statement carries hundreds of rows as one JSON parameter (jsonChunks), not a parameter per cell.
 export const WRITE_BATCH = 300
-const FINDING_COLUMNS = 21
 
 const LIVE_ADVISORY = sql`adv.status IN ('open', 'acknowledged', 'in_progress')`
 
@@ -72,23 +71,40 @@ export async function loadPresentFindings(db: DB, assetId: string): Promise<Find
  */
 export function planStatements(db: DB, assetId: string, plan: PackagePlan, findings: Finding[], now: Date): unknown[] {
   const stmts: unknown[] = []
-  for (const a of plan.alerts) {
-    const reopen = a.status ? { status: a.status, resolvedAt: null, resolvedBy: null, resolutionNote: a.note ?? null } : {}
-    if (a.isNew) {
-      stmts.push(db.insert(events).values({
-        eventId: a.eventId, assetId, eventType: 'cve_detected', severity: a.severity,
-        compositeRiskScore: String(a.score), details: a.details, firstSeen: now, lastSeen: now,
-      }))
-    } else {
-      stmts.push(db.update(events).set({
-        severity: a.severity, compositeRiskScore: String(a.score), details: a.details,
-        lastSeen: now, occurrences: sql`${events.occurrences} + 1`, updatedAt: now, ...reopen,
-      }).where(eq(events.eventId, a.eventId)))
-    }
+  const nowIso = now.toISOString()
+  // new alerts: one INSERT ... SELECT per chunk (the AFTER INSERT triggers still fire per row)
+  const created = plan.alerts.filter((a) => a.isNew).map((a) => ({
+    eventId: a.eventId, severity: a.severity, score: String(a.score), details: JSON.stringify(a.details),
+  }))
+  for (const chunk of jsonChunks(created)) {
+    stmts.push(rawStatement(db, sql`
+      INSERT INTO events (event_id, asset_id, event_type, severity, composite_risk_score, details, first_seen, last_seen)
+      SELECT ${jx('eventId')}, ${assetId}, 'cve_detected', ${jx('severity')}, ${jx('score')}, ${jx('details')}, ${nowIso}, ${nowIso}
+      FROM json_each(${chunk}) j`))
   }
-  for (const m of plan.merge.filter((x) => x.moveAdvisory)) {
-    stmts.push(db.update(advisories).set({ eventId: m.into })
-      .where(and(eq(advisories.eventId, m.from), inJson(advisories.status, ['open', 'acknowledged', 'in_progress']))))
+  // existing alerts: one UPDATE ... FROM per chunk; a reopened one also takes its new status and note (as the per-alert set did)
+  const updated = plan.alerts.filter((a) => !a.isNew).map((a) => ({
+    eventId: a.eventId, severity: a.severity, score: String(a.score), details: JSON.stringify(a.details),
+    reopen: a.status ? 1 : 0, status: a.status ?? null, note: a.status ? a.note ?? null : null,
+  }))
+  for (const chunk of jsonChunks(updated)) {
+    stmts.push(rawStatement(db, sql`
+      UPDATE events SET severity = j.severity, composite_risk_score = j.score, details = j.details,
+        last_seen = ${nowIso}, occurrences = events.occurrences + 1, updated_at = ${nowIso},
+        status = CASE WHEN j.reopen = 1 THEN j.status ELSE events.status END,
+        resolved_at = CASE WHEN j.reopen = 1 THEN NULL ELSE events.resolved_at END,
+        resolved_by = CASE WHEN j.reopen = 1 THEN NULL ELSE events.resolved_by END,
+        resolution_note = CASE WHEN j.reopen = 1 THEN j.note ELSE events.resolution_note END
+      FROM (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('score')} AS score, ${jx('details')} AS details,
+                   ${jx('reopen')} AS reopen, ${jx('status')} AS status, ${jx('note')} AS note FROM json_each(${chunk}) j) AS j
+      WHERE events.event_id = j.id`))
+  }
+  const moves = plan.merge.filter((x) => x.moveAdvisory).map((m) => ({ from: m.from, into: m.into }))
+  for (const chunk of jsonChunks(moves)) {
+    stmts.push(rawStatement(db, sql`
+      UPDATE advisories SET event_id = j.into
+      FROM (SELECT ${jx('from')} AS from_id, ${jx('into')} AS into FROM json_each(${chunk}) j) AS j
+      WHERE advisories.event_id = j.from_id AND ${inJson(advisories.status, ['open', 'acknowledged', 'in_progress'])}`))
   }
   const folded = plan.merge.map((m) => m.from)
   for (let i = 0; i < folded.length; i += 500) stmts.push(db.delete(events).where(inJson(events.eventId, folded.slice(i, i + 500))))
@@ -96,28 +112,31 @@ export function planStatements(db: DB, assetId: string, plan: PackagePlan, findi
   const rows = findings.flatMap((f) => {
     const eventId = plan.owner.get(findingKey(f))
     return eventId ? [{
-      eventId, assetId, cveId: f.cveId.slice(0, 40), advisoryId: f.advisoryId, packageType: f.packageType,
+      eventId, cveId: f.cveId.slice(0, 40), advisoryId: f.advisoryId, packageType: f.packageType,
       packageName: f.packageName.slice(0, 255), packageVersion: f.packageVersion.slice(0, 100), severity: f.severity,
-      cvss: String(f.cvss), epss: f.epss == null ? null : String(f.epss), epssCheckedAt: f.epss == null ? null : now,
-      fixVersions: f.fixVersions, cweIds: f.cweIds,
-      description: f.description.slice(0, 500), kev: f.kev, hasCtiMatch: f.hasCtiMatch, tiEventTitles: f.tiEventTitles,
-      dismissed: f.dismissed || plan.dismiss.has(findingKey(f)), firstSeen: now, lastSeen: now, fixedAt: null,
+      cvss: String(f.cvss), epss: f.epss == null ? null : String(f.epss), hasEpss: f.epss == null ? 0 : 1,
+      fixVersions: JSON.stringify(f.fixVersions), cweIds: JSON.stringify(f.cweIds),
+      description: f.description.slice(0, 500), kev: f.kev ? 1 : 0, hasCtiMatch: f.hasCtiMatch ? 1 : 0, tiEventTitles: JSON.stringify(f.tiEventTitles),
+      dismissed: f.dismissed || plan.dismiss.has(findingKey(f)) ? 1 : 0,
     }] : []
   })
-  const ex = (c: string) => sql.raw(`excluded.${c}`)
-  for (const part of chunkFor(rows, FINDING_COLUMNS)) {
-    stmts.push(db.insert(cveFindings).values(part).onConflictDoUpdate({
-      target: [cveFindings.assetId, cveFindings.cveId, cveFindings.packageName, cveFindings.packageVersion],
-      set: {
-        eventId: ex('event_id'), advisoryId: ex('advisory_id'), packageType: ex('package_type'), severity: ex('severity'),
-        // an upload without an EPSS value (lookups are capped) keeps the one the nightly refresh found
-        cvss: ex('cvss'), epss: sql`COALESCE(excluded.epss, ${cveFindings.epss})`,
-        epssCheckedAt: sql`COALESCE(excluded.epss_checked_at, ${cveFindings.epssCheckedAt})`, fixVersions: ex('fix_versions'), cweIds: ex('cwe_ids'), description: ex('description'),
-        kev: ex('kev'), hasCtiMatch: ex('has_cti_match'), tiEventTitles: ex('ti_event_titles'),
-        // a dismissal is kept; a CVE that comes back after a fix is present again
-        dismissed: sql`${cveFindings.dismissed} OR excluded.dismissed`, lastSeen: ex('last_seen'), fixedAt: sql`NULL`,
-      },
-    }))
+  for (const chunk of jsonChunks(rows)) {
+    stmts.push(rawStatement(db, sql`
+      INSERT INTO cve_findings (event_id, asset_id, cve_id, advisory_id, package_type, package_name, package_version, severity, cvss, epss,
+        epss_checked_at, fix_versions, cwe_ids, description, kev, has_cti_match, ti_event_titles, dismissed, first_seen, last_seen)
+      SELECT ${jx('eventId')}, ${assetId}, ${jx('cveId')}, ${jx('advisoryId')}, ${jx('packageType')}, ${jx('packageName')}, ${jx('packageVersion')},
+             ${jx('severity')}, ${jx('cvss')}, ${jx('epss')}, CASE WHEN ${jx('hasEpss')} = 1 THEN ${nowIso} END, ${jx('fixVersions')}, ${jx('cweIds')},
+             ${jx('description')}, ${jx('kev')}, ${jx('hasCtiMatch')}, ${jx('tiEventTitles')}, ${jx('dismissed')}, ${nowIso}, ${nowIso}
+      FROM json_each(${chunk}) j WHERE true
+      ON CONFLICT (asset_id, cve_id, package_name, package_version) DO UPDATE SET
+        event_id = excluded.event_id, advisory_id = excluded.advisory_id, package_type = excluded.package_type, severity = excluded.severity,
+        -- an upload without an EPSS value (lookups are capped) keeps the one the nightly refresh found
+        cvss = excluded.cvss, epss = COALESCE(excluded.epss, cve_findings.epss),
+        epss_checked_at = COALESCE(excluded.epss_checked_at, cve_findings.epss_checked_at),
+        fix_versions = excluded.fix_versions, cwe_ids = excluded.cwe_ids, description = excluded.description,
+        kev = excluded.kev, has_cti_match = excluded.has_cti_match, ti_event_titles = excluded.ti_event_titles,
+        -- a dismissal is kept; a CVE that comes back after a fix is present again
+        dismissed = cve_findings.dismissed OR excluded.dismissed, last_seen = excluded.last_seen, fixed_at = NULL`))
   }
   stmts.push(db.update(cveFindings).set({ fixedAt: now })
     .where(and(eq(cveFindings.assetId, assetId), sql`${cveFindings.fixedAt} IS NULL`, sql`${cveFindings.lastSeen} < ${now.toISOString()}`)))
@@ -154,7 +173,7 @@ function scopeSql(scope: RecomputeScope): SQL | null {
  * Recompute open package alerts from their present, not-dismissed findings with the asset's
  * current criticality: after threat intel changed a finding's KEV / match flags, or a rescore
  * changed criticality. Writes only alerts whose severity, score or summary moved. Returns how
- * many changed. Subrequests: 1 read + 1 per 300 changed alerts.
+ * many changed. Queries: 1 read + 1 write per few hundred changed alerts.
  */
 export async function recomputePackageAlerts(db: DB, scope: RecomputeScope): Promise<number> {
   const where = scopeSql(scope)
@@ -176,16 +195,21 @@ export async function recomputePackageAlerts(db: DB, scope: RecomputeScope): Pro
     g.rows.push(r)
     byEvent.set(id, g)
   }
-  const stmts: unknown[] = []
+  const changed: { eventId: string; severity: string; score: string; details: string }[] = []
   for (const [eventId, { rows }] of byEvent) {
     const head = rows[0]!
     const s = summarisePackage(rows.map(rowToFinding), Number(head['crit'] ?? 5))
     const storedScore = head['stored_score'] == null ? null : Number(head['stored_score'])
     if (s.severity === head['alert_severity'] && storedScore !== null && Math.abs(storedScore - s.score) < 0.005
       && sameJson(s.details, head['alert_details'])) continue
-    stmts.push(db.update(events).set({ severity: s.severity, compositeRiskScore: String(s.score), details: s.details, updatedAt: new Date() })
-      .where(eq(events.eventId, eventId)))
+    changed.push({ eventId, severity: s.severity, score: String(s.score), details: JSON.stringify(s.details) })
   }
+  const stamp = new Date().toISOString()
+  // one UPDATE ... FROM per few hundred alerts, not one per alert (D1 counts every statement)
+  const stmts = jsonChunks(changed).map((chunk) => rawStatement(db, sql`
+    UPDATE events SET severity = j.severity, composite_risk_score = j.score, details = j.details, updated_at = ${stamp}
+    FROM (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('score')} AS score, ${jx('details')} AS details FROM json_each(${chunk}) j) AS j
+    WHERE events.event_id = j.id`))
   await runBatches(db, stmts)
-  return stmts.length
+  return changed.length
 }

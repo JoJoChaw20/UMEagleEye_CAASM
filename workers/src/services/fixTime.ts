@@ -38,24 +38,47 @@ const round1 = (n: unknown) => Math.round(Number(n ?? 0) * 10) / 10
 
 /** Postgres percentile_cont for sorted values: linear interpolation between the two nearest ranks (null when there are none). */
 export function percentileCont(sorted: number[], p: number): number | null {
-  if (sorted.length === 0) return null
-  const pos = p * (sorted.length - 1)
-  const lo = Math.floor(pos)
-  const hi = Math.ceil(pos)
-  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo)
+  return percentileAt(sorted.length, p, (i) => sorted[i]!)
 }
 
-/** Median hours to resolve per alert type, last 90 days, in `scope` (one type when given). D1 has no percentile_cont: the hours are read
- *  (sorted) and the median is taken here. */
-async function timeToResolve(db: DB, scope: SQL | undefined, type?: string) {
-  const rows = await db.select({ type: events.eventType, hours: resolvedHours })
+/** The same interpolation when only the two ranks it needs are at hand: n values in all, `at(i)` the i-th smallest (0-based). */
+export function percentileAt(n: number, p: number, at: (i: number) => number): number | null {
+  if (n === 0) return null
+  const pos = p * (n - 1)
+  const lo = Math.floor(pos)
+  const hi = Math.ceil(pos)
+  return at(lo) + (at(hi) - at(lo)) * (pos - lo)
+}
+
+/** One row per rank a median needs: the lower and upper middle of an alert type's resolve times (one row when they coincide),
+ *  with the number of resolved alerts of the type. Ranked in SQL so a tenant with thousands of resolved alerts reads two rows a type. */
+export async function timeToResolveRows(db: DB, scope: SQL | undefined, type?: string) {
+  const ranked = db.select({
+      type: events.eventType,
+      hours: resolvedHours.as('hours'),
+      rank: sql<number>`row_number() over (partition by ${events.eventType} order by ${resolvedHours})`.as('rank'),
+      n: sql<number>`count(*) over (partition by ${events.eventType})`.as('n'),
+    })
     .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
     .where(and(scope, eq(events.status, 'resolved'), gte(events.resolvedAt, new Date(Date.now() - 90 * DAY)),
       sql`${events.resolvedAt} >= ${clockStartExpr}`, type ? sql`${events.eventType} = ${type}` : undefined))
-    .orderBy(events.eventType, resolvedHours)
-  const byType = new Map<string, number[]>()
-  for (const r of rows) byType.set(r.type, [...(byType.get(r.type) ?? []), Number(r.hours)])
-  return [...byType].map(([t, hours]) => ({ type: t, resolved: hours.length, median_hours: round1(percentileCont(hours, 0.5)), reliable: hours.length >= MIN_RESOLVED }))
+    .as('ranked')
+  // median ranks, 0-based: (n-1)/2 and n/2 in integer division are floor and ceil of 0.5*(n-1)
+  return db.select({ type: ranked.type, hours: ranked.hours, rank: ranked.rank, n: ranked.n }).from(ranked)
+    .where(sql`${ranked.rank} - 1 IN ((${ranked.n} - 1) / 2, ${ranked.n} / 2)`)
+}
+
+/** Median hours to resolve per alert type, last 90 days, in `scope` (one type when given). D1 has no percentile_cont: the two middle
+ *  ranks are read (timeToResolveRows) and the median is interpolated here. */
+async function timeToResolve(db: DB, scope: SQL | undefined, type?: string) {
+  const rows = await timeToResolveRows(db, scope, type)
+  const byType = new Map<string, { n: number; at: Map<number, number> }>()
+  for (const r of rows) {
+    const g = byType.get(r.type) ?? { n: Number(r.n), at: new Map<number, number>() }
+    g.at.set(Number(r.rank) - 1, Number(r.hours))
+    byType.set(r.type, g)
+  }
+  return [...byType].map(([t, g]) => ({ type: t, resolved: g.n, median_hours: round1(percentileAt(g.n, 0.5, (i) => g.at.get(i)!)), reliable: g.n >= MIN_RESOLVED }))
     .sort((a, b) => b.resolved - a.resolved)
 }
 

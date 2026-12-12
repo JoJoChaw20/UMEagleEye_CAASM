@@ -12,6 +12,7 @@ import { assets, dependencies, events, sboms } from '../db/schema.d1'
 import { identifyServices, inSbom, isBuildStamp, planServices, productKey, sbomNames, serviceFinding, type CveRef, type OpenServiceAlert,
   type SbomPackage, type ServiceFinding } from '../lib/serviceIdentity'
 import { KEV_SOURCE } from './threatIntel'
+import { insertEvents, refreshEvents, resolveEvents, runStatements, type EventRefresh, type NewEvent } from './eventWrites'
 
 const NVD_PER_JOB = 10
 const CACHE_SECONDS = 86_400
@@ -138,7 +139,10 @@ export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | u
     list.push({ eventId: e.eventId, status: e.status, key: dd.key, port: dd.port })
     byAsset.set(e.assetId, list)
   }
-  const stmts: unknown[] = []
+  // set-based writes: one statement per few hundred alerts, not one per alert (D1 counts every statement of a batch)
+  const create: NewEvent[] = []
+  const refresh: EventRefresh[] = []
+  const resolve = new Map<string, string[]>()   // reason -> alert ids
   for (const d of devices) {
     const got = perDevice.get(d.assetId)
     if (!got) continue
@@ -163,27 +167,21 @@ export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | u
       checkedPortsOf: (key) => { const p = portOf(key); return !!checked && p != null && checked.has(p) },
     })
     for (const f of plan.create) {
-      stmts.push(db.insert(events).values({ assetId: d.assetId, eventType: 'vulnerable_service', severity: f.severity,
-        details: f.details, firstSeen: now, lastSeen: now }))
+      create.push({ assetId: d.assetId, eventType: 'vulnerable_service', severity: f.severity, details: f.details, firstSeen: now, lastSeen: now })
     }
     for (const r of plan.refresh) {
-      stmts.push(db.update(events).set({
-        severity: r.finding.severity, details: r.finding.details, lastSeen: now, updatedAt: now,
-        occurrences: sql`${events.occurrences} + 1`,
-        ...(r.reopen ? { status: 'open' as const, resolvedAt: null, resolvedBy: null, resolutionNote: null } : {}),
-      }).where(eq(events.eventId, r.eventId)))
+      refresh.push({ eventId: r.eventId, severity: r.finding.severity, details: r.finding.details, lastSeen: now, bump: true,
+        ...(r.reopen ? { reopen: { note: null } } : {}) })
     }
-    for (const r of plan.resolve) {
-      stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now, resolutionNote: r.why })
-        .where(eq(events.eventId, r.eventId)))
-    }
+    for (const r of plan.resolve) resolve.set(r.why, [...(resolve.get(r.why) ?? []), r.eventId])
     result.created += plan.create.length
     result.refreshed += plan.refresh.length
     result.resolved += plan.resolve.length
   }
-  for (let i = 0; i < stmts.length; i += 200) {
-    const part = stmts.slice(i, i + 200)
-    if (part.length) await db.batch(part as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])
-  }
+  await runStatements(db, [
+    ...insertEvents(db, create),
+    ...refreshEvents(db, refresh, now),
+    ...[...resolve].flatMap(([why, ids]) => resolveEvents(db, ids, why, now)),
+  ], 200)
   return result
 }
