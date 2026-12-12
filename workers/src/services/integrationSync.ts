@@ -8,7 +8,7 @@
 import { and, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import type { Env } from '../types'
-import { assetAddresses, assetIdentifiers, assets, integrations, sourceRecords } from '../db/schema'
+import { assetAddresses, assetIdentifiers, assets, integrations, sourceRecords } from '../db/schema.d1'
 import { connectorOf, fieldSourceOf } from '../lib/integrations/registry'
 import { AZURE_AUDIENCE, signAssertion, tenantSubject } from '../lib/oidcIssuer'
 import { openSecret } from '../lib/secretBox'

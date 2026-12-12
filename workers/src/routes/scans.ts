@@ -6,7 +6,7 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { decide, refusalMessage, scanActionFor } from '../lib/actions'
 import { getDb } from '../db/client'
-import { scanResults, agents, assets, assetAddresses, auditLogs, events, tenants } from '../db/schema'
+import { scanResults, agents, assets, assetAddresses, auditLogs, events, tenants } from '../db/schema.d1'
 import { matchIocs } from '../services/iocMatch'
 import { ACTIVE_MODEL, agentRoleOf, scoreAsset } from '../lib/rescore'
 import { applyHint, deviceTypeHint } from '../lib/deviceHints'
@@ -197,7 +197,7 @@ async function sha256Hex(input: string): Promise<string> {
 app.post('/drift-audit', authMiddleware, requireAction('scan.drift.run'), async (c) => {
   try {
     const user = c.get('user')
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const tenantId = user.role === 'superadmin' ? undefined : (user.tenantId ?? undefined)
     const count = await runDriftAudit(db, tenantId)
     // Also what the nightly job closes (CVE alerts without an SBOM, reviewed/stale new devices),
@@ -221,7 +221,7 @@ app.post('/drift-audit', authMiddleware, requireAction('scan.drift.run'), async 
 app.get('/', authMiddleware, requireAction('scan.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const tenantIdParam = c.req.query('tenant_id')
     const effectiveTenantId = user.role === 'superadmin'
@@ -322,7 +322,7 @@ app.get('/route', authMiddleware, requireAction('scan.route.view'), async (c) =>
   const user = c.get('user')
   const subnet = c.req.query('subnet') ?? ''
   if (!user.tenantId || !isValidSubnet(subnet)) return c.json({ detail: 'Enter an IPv4 address or range' }, 400)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const job = c.req.query('scan_type') === 'passive' ? 'passive' : 'active'
   return c.json(chooseAgent(subnet, await routeAgents(db, user.tenantId), job))
 })
@@ -330,7 +330,7 @@ app.get('/route', authMiddleware, requireAction('scan.route.view'), async (c) =>
 app.get('/networks', authMiddleware, requireAction('scan.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') || undefined) : (user.tenantId ?? undefined)
     if (user.role !== 'superadmin' && !tenantId) return c.json({ networks: [], days: NETWORK_DAYS })
     const inTenant = tenantId ? eq(scanResults.tenantId, tenantId) : undefined
@@ -417,7 +417,7 @@ app.put('/networks/sensor', authMiddleware, requireAction('agent.roles.assign'),
   try {
     const user = c.get('user')
     if (!user.tenantId) return c.json({ detail: 'Choose this in your own tenant' }, 403)
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { network, agent_id } = c.req.valid('json')
     const routing = await routeAgents(db, user.tenantId, { ignoreDiscovery: true })
     if (agent_id) {
@@ -441,7 +441,7 @@ app.put('/networks/sensor', authMiddleware, requireAction('agent.roles.assign'),
 app.get('/:scanId/hosts', authMiddleware, requireAction('scan.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const scanId = c.req.param('scanId')
     if (!/^[0-9a-f-]{36}$/i.test(scanId)) return c.json({ detail: 'Scan not found' }, 404)
     const [scan] = await db.select().from(scanResults).where(eq(scanResults.scanId, scanId)).limit(1)
@@ -503,7 +503,7 @@ app.get('/:scanId/hosts', authMiddleware, requireAction('scan.view'), async (c) 
 app.get('/compare', authMiddleware, requireAction('scan.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const tenantCond = (user.role !== 'superadmin' && user.tenantId)
       ? and(eq(scanResults.status, 'completed'), notInArray(scanResults.scanType, ['sbom', 'inventory']), eq(scanResults.tenantId, user.tenantId))
@@ -625,7 +625,7 @@ app.get('/pending', async (c) => {
     const agentId = c.req.header('X-Agent-ID')
     if (!agentId) return c.json({ detail: 'X-Agent-ID header required' }, 400)
 
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
     if (!agent || incomingKeyHash !== agent.apiKeyHash) {
       return c.json({ detail: 'Invalid agent credentials' }, 401)
@@ -652,7 +652,7 @@ app.post('/:scanId/cancel', authMiddleware,
   requireAction('scan.cancel'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { scanId } = c.req.param()
 
     const [scan] = await db
@@ -727,7 +727,7 @@ app.post('/active', authMiddleware, requireAction('scan.active.run', 'scan.passi
 }), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { subnet, agent_id: requestedAgent, tenant_id, scan_type } = c.req.valid('json')
 
     const effectiveScanType = scan_type ?? 'active'
@@ -870,7 +870,7 @@ async function authenticateAgent(c: { req: { header(name: string): string | unde
 // ── POST /agent-reset ── the agent (re)started and is running nothing ────────
 app.post('/agent-reset', async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
     if (!agent) return c.json({ detail: 'Invalid credentials' }, 401)
     const interrupted = await failInterruptedScans(db, agent.agentId)
@@ -886,7 +886,7 @@ app.post('/agent-reset', async (c) => {
 // marks it interrupted like a local scan). Only the agent's own pending scans.
 app.post('/:scanId/start', async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
     if (!agent) return c.json({ detail: 'Invalid credentials' }, 401)
     await db.update(scanResults)
@@ -956,7 +956,7 @@ const ingestSchema = z.object({
 app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.json({ detail: 'Upload too large (16 MB at most)' }, 413) }),
   zValidator('json', ingestSchema), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     // Agent authentication via API key
     const authHeader = c.req.header('Authorization')
@@ -1425,7 +1425,7 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
 // ── POST /fail ───────────────────────────────────────────────────
 app.post('/fail', async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const authHeader = c.req.header('Authorization')
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return c.json({ detail: 'Missing or invalid Authorization header' }, 401)
@@ -1478,7 +1478,7 @@ app.post('/fail', async (c) => {
 app.get('/status/:scanId', authMiddleware, requireAction('scan.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { scanId } = c.req.param()
 
     const [scan] = await db.select().from(scanResults).where(eq(scanResults.scanId, scanId)).limit(1)

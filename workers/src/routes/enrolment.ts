@@ -14,7 +14,7 @@ import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { agents, auditLogs, enrolmentTokens } from '../db/schema'
+import { agents, auditLogs, enrolmentTokens } from '../db/schema.d1'
 import { generateApiKey } from '../lib/auth'
 import { REFUSAL, agentName, tokenState } from '../lib/enrolment'
 
@@ -36,7 +36,7 @@ function tokenOut(t: typeof enrolmentTokens.$inferSelect) {
 app.get('/tokens', authMiddleware, requireAction('agent.enrol'), async (c) => {
   const user = c.get('user')
   if (!user.tenantId) return c.json({ tokens: [] })
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const rows = await db.select().from(enrolmentTokens)
     .where(eq(enrolmentTokens.tenantId, user.tenantId)).orderBy(desc(enrolmentTokens.createdAt)).limit(100)
   return c.json({ tokens: rows.map(tokenOut) })
@@ -53,7 +53,7 @@ app.post('/tokens', authMiddleware, requireAction('agent.enrol'), zValidator('js
   const user = c.get('user')
   if (!user.tenantId) return c.json({ detail: 'User has no tenant assigned' }, 400)
   const body = c.req.valid('json')
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const token = generateApiKey()
   const [row] = await db.insert(enrolmentTokens).values({
     tenantId: user.tenantId, name: body.name, kind: body.kind, tokenHash: await sha256Hex(token),
@@ -72,7 +72,7 @@ app.delete('/tokens/:id', authMiddleware, requireAction('agent.enrol'), async (c
   const user = c.get('user')
   const id = c.req.param('id')
   if (!user.tenantId || !z.string().uuid().safeParse(id).success) return c.json({ detail: 'Install code not found' }, 404)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [row] = await db.update(enrolmentTokens).set({ revokedAt: new Date() })
     .where(and(eq(enrolmentTokens.tokenId, id), eq(enrolmentTokens.tenantId, user.tenantId), isNull(enrolmentTokens.revokedAt)))
     .returning()
@@ -95,7 +95,7 @@ app.post('/enrol', zValidator('json', z.object({
 }), async (c) => {
   try {
     const body = c.req.valid('json')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const hash = await sha256Hex(body.token)
     const [token] = await db.select().from(enrolmentTokens).where(eq(enrolmentTokens.tokenHash, hash)).limit(1)
     if (!token) return c.json({ detail: 'This install code is not known. Check that it was copied whole.' }, 403)

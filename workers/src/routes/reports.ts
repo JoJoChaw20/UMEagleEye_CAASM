@@ -7,7 +7,7 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
-import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, users } from '../db/schema'
+import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
 import { LANGUAGES, langOf } from '../lib/language'
 
@@ -19,7 +19,7 @@ app.get('/data', authMiddleware, requireAction('report.view'), async (c) => {
   try {
     const user = c.get('user')
     if (user.role !== 'superadmin' && !user.tenantId) return c.json({ detail: 'Your account is not part of an organisation' }, 403)
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const tenantId = user.role !== 'superadmin' ? (user.tenantId ?? undefined) : undefined
     return c.json(await buildReportData(db, tenantId, c.req.query('type') ?? 'executive', c.env.KV_CACHE, langOf(c.req.query('lang'))))
   } catch (err) {
@@ -39,7 +39,7 @@ app.post('/generate', authMiddleware, requireAction('report.generate'), zValidat
   try {
     const user = c.get('user')
     const { report_type } = c.req.valid('json')
-    const [me] = await getDb(c.env.DATABASE_URL).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
+    const [me] = await getDb(c.env).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
     const language = c.req.valid('json').language ?? langOf(me?.language)
 
     const filename = `report_${report_type}_${Date.now()}.pdf`  // consumer honours this filename
@@ -244,7 +244,7 @@ app.delete('/delete/:filename', authMiddleware, requireAction('report.delete'), 
 app.post('/snapshot', authMiddleware, requireAction('report.snapshot'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const tenantCondition =
       user.role !== 'superadmin' && user.tenantId ? eq(assets.tenantId, user.tenantId) : undefined

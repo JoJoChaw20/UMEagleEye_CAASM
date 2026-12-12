@@ -7,7 +7,7 @@
 // devices still waiting go into a follow-up job.
 import { and, eq, ilike, inArray, or, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { assets, dependencies, events, sboms } from '../db/schema'
+import { assets, dependencies, events, sboms } from '../db/schema.d1'
 import { identifyServices, inSbom, isBuildStamp, planServices, productKey, sbomNames, serviceFinding, type CveRef, type OpenServiceAlert,
   type SbomPackage, type ServiceFinding } from '../lib/serviceIdentity'
 import { cveExploitedSql } from './threatIntel'

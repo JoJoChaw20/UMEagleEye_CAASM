@@ -13,7 +13,7 @@ import { maybeHarvestMycert } from '../services/mycert'
 import { MYCERT_ORIGIN, MYCERT_SOURCE } from '../lib/mycert'
 import { MATCH_KINDS } from './events'
 import { indicatorUseSql } from '../services/threatIntel'
-import { ctiIndicators, assets, assetAddresses, tiEvents, events, eventCtiIndicators } from '../db/schema'
+import { ctiIndicators, assets, assetAddresses, tiEvents, events, eventCtiIndicators } from '../db/schema.d1'
 import {
   ATTACK, buildMatrix, expandTechniques, type MatrixGroup, softwareName, softwareUsing, techniqueName, techniquesFor,
 } from '../lib/attack'
@@ -102,7 +102,7 @@ function matchedIndicatorIds(db: DB, user: { role: string; tenantId?: string | n
 // ── GET /indicators ──────────────────────────────────────────────
 app.get('/indicators', authMiddleware, requireAction('cti.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const page     = Math.max(1, parseInt(c.req.query('page')  ?? '1'))
     const limit    = Math.min(500, Math.max(1, parseInt(c.req.query('limit') ?? '100')))
@@ -154,7 +154,7 @@ app.get('/indicators', authMiddleware, requireAction('cti.view'), async (c) => {
 // ── GET /stats ───────────────────────────────────────────────────
 app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const isSuper = user.role === 'superadmin'
     const ownTenant = user.tenantId ?? NO_TENANT
@@ -377,7 +377,7 @@ export async function matrixGroups(
 
 app.get('/matrix', authMiddleware, requireAction('cti.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const wanted = c.req.query('scope')
     const scope: MatrixScope = wanted === 'matched' || wanted === 'events' ? wanted : 'feeds'
     const groups = await matrixGroups(db, scope, c.get('user'))
@@ -395,7 +395,7 @@ app.get('/matrix', authMiddleware, requireAction('cti.view'), async (c) => {
 // ── GET /lookup ──────────────────────────────────────────────────
 app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
   try {
-    const db    = getDb(c.env.DATABASE_URL)
+    const db    = getDb(c.env)
     const user  = c.get('user')
     const value = c.req.query('value')?.trim()
     if (!value) return c.json({ detail: 'value query param required' }, 422)
@@ -600,7 +600,7 @@ app.get('/debug', authMiddleware, requirePlatformSuperadmin, async (c) => {
 // the filter chips' counts).
 app.get('/mycert', authMiddleware, requireAction('cti.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     // a superadmin may scope it to one tenant (the dashboard's tenant picker, ?tenant_id=)
     const picked = user.role === 'superadmin' ? c.req.query('tenant_id') : undefined
@@ -686,7 +686,7 @@ app.get('/mycert', authMiddleware, requireAction('cti.view'), async (c) => {
 // The list itself is GET /events?event_type=cti_match&status=open&severity=&match_kind=&q=&page=.
 app.get('/matches/summary', authMiddleware, requireAction('cti.view'), requireAction('alert.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const picked = user.role === 'superadmin' ? c.req.query('tenant_id') : undefined
     const tenantCond = user.role === 'superadmin'

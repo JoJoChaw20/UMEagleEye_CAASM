@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { assets, events, tenants } from '../db/schema'
+import { assets, events, tenants } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { baselineColumns, DEFAULT_TARGET, planBaselineAlert, type StoredBaseline } from '../lib/baseline'
 import { sameJson } from '../lib/rescore'

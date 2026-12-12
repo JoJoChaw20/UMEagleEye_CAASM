@@ -9,7 +9,7 @@ import { and, desc, eq } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
-import { assets, breachRegister, events } from '../db/schema'
+import { assets, breachRegister, events } from '../db/schema.d1'
 import { HARM_CRITERIA, breachDeadlines, harmCriteriaOf, mayDelete } from '../lib/breach'
 import { audit } from '../services/audit'
 import { clearFrameworkCache } from '../services/frameworkMeasures'
@@ -58,7 +58,7 @@ async function listRows(db: DB, tenantId: string | undefined) {
 
 router.get('/', requireAction('breach.view'), async (c) => {
   const user = c.get('user') as User
-  const rows = await listRows(getDb(c.env.DATABASE_URL), scopeOf(user, c.req.query('tenant_id')))
+  const rows = await listRows(getDb(c.env), scopeOf(user, c.req.query('tenant_id')))
   const now = new Date()
   return c.json({ items: rows.map(({ r, hostname, eventType }) => present({ ...r, hostname, eventType }, now)), criteria: HARM_CRITERIA })
 })
@@ -66,7 +66,7 @@ router.get('/', requireAction('breach.view'), async (c) => {
 // The register as a CSV file, for the Commissioner when asked (G 14.3) or for the organisation's own records
 router.get('/export.csv', requireAction('breach.view'), async (c) => {
   const user = c.get('user') as User
-  const rows = await listRows(getDb(c.env.DATABASE_URL), scopeOf(user, c.req.query('tenant_id')))
+  const rows = await listRows(getDb(c.env), scopeOf(user, c.req.query('tenant_id')))
   const cols: [string, (p: ReturnType<typeof present>) => unknown][] = [
     ['Title', (p) => p.title], ['Became aware', (p) => p.aware_at], ['Occurred', (p) => p.occurred_at],
     ['Root cause', (p) => p.root_cause], ['Types of personal data', (p) => p.data_types], ['Sensitive data', (p) => (p.sensitive ? 'yes' : 'no')],
@@ -95,7 +95,7 @@ router.get('/export.csv', requireAction('breach.view'), async (c) => {
 // What an alert suggests for a new entry: the system, and the alert's first sighting as when it became known
 router.get('/prefill', requireAction('breach.edit'), zValidator('query', z.object({ event_id: z.string().uuid() })), async (c) => {
   const user = c.get('user') as User
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [e] = await db.select({ eventId: events.eventId, eventType: events.eventType, firstSeen: events.firstSeen, details: events.details,
     assetId: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, tenantId: assets.tenantId, personalData: assets.personalData })
     .from(events).innerJoin(assets, eq(assets.assetId, events.assetId)).where(eq(events.eventId, c.req.valid('query').event_id)).limit(1)
@@ -159,7 +159,7 @@ router.post('/', requireAction('breach.edit'), zValidator('json', entrySchema), 
   const user = c.get('user') as User
   const tenantId = user.tenantId!
   const body = c.req.valid('json')
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   if (!(await linksOk(db, tenantId, body.event_id, body.asset_id))) return c.json({ detail: 'The alert or asset is not in your organisation' }, 400)
   const [row] = await db.insert(breachRegister).values({ ...columnsOf(body), tenantId, createdBy: user.userId }).returning()
   await audit(db, c, { userId: user.userId, tenantId, actionType: 'breach.create', targetEntity: row!.breachId, newState: { title: row!.title, aware_at: row!.awareAt } })
@@ -173,7 +173,7 @@ router.patch('/:id', requireAction('breach.edit'), zValidator('json', entrySchem
   const id = c.req.param('id')
   if (!z.string().uuid().safeParse(id).success) return c.json({ detail: 'Not found' }, 404)
   const body = c.req.valid('json')
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [before] = await db.select().from(breachRegister).where(and(eq(breachRegister.breachId, id), eq(breachRegister.tenantId, tenantId))).limit(1)
   if (!before) return c.json({ detail: 'Not found' }, 404)
   if (!(await linksOk(db, tenantId, body.event_id, body.asset_id))) return c.json({ detail: 'The alert or asset is not in your organisation' }, 400)
@@ -189,7 +189,7 @@ router.delete('/:id', requireAction('breach.edit'), async (c) => {
   const tenantId = user.tenantId!
   const id = c.req.param('id')
   if (!z.string().uuid().safeParse(id).success) return c.json({ detail: 'Not found' }, 404)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [row] = await db.select().from(breachRegister).where(and(eq(breachRegister.breachId, id), eq(breachRegister.tenantId, tenantId))).limit(1)
   if (!row) return c.json({ detail: 'Not found' }, 404)
   const p = present(row)

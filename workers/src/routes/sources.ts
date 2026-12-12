@@ -8,7 +8,7 @@ import { and, eq } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { assets } from '../db/schema'
+import { assets } from '../db/schema.d1'
 import { linkedRecords, listedOnly, sourceSummary } from '../services/sourceChecks'
 
 const router = new Hono<{ Bindings: Env }>()
@@ -22,7 +22,7 @@ function scopeOf(c: { get: (k: 'user') => { role: string; tenantId?: string }; r
   return t && z.string().uuid().safeParse(t).success ? t : undefined
 }
 
-router.get('/summary', async (c) => c.json(await sourceSummary(getDb(c.env.DATABASE_URL), scopeOf(c))))
+router.get('/summary', async (c) => c.json(await sourceSummary(getDb(c.env), scopeOf(c))))
 
 const listedQuery = z.object({
   status: z.enum(['in_use', 'not_in_use']).optional(),
@@ -34,14 +34,14 @@ const listedQuery = z.object({
 
 router.get('/listed', zValidator('query', listedQuery), async (c) => {
   const q = c.req.valid('query')
-  const r = await listedOnly(getDb(c.env.DATABASE_URL), scopeOf(c), {
+  const r = await listedOnly(getDb(c.env), scopeOf(c), {
     status: q.status, computers: q.computers === '1', search: q.search || undefined, page: q.page, limit: q.limit,
   })
   return c.json({ ...r, page: q.page, limit: q.limit })
 })
 
 router.get('/asset/:assetId', zValidator('param', z.object({ assetId: z.string().uuid() })), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const { assetId } = c.req.valid('param')
   const tenantId = scopeOf(c)
   const [asset] = await db.select({ assetId: assets.assetId }).from(assets)

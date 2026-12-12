@@ -6,7 +6,7 @@ import { isServicePort } from './portCatalog'
 /** Ports at or above this are left out: Windows hands out 49152+ to RPC services at each start and Linux
  *  32768+ as its ephemeral range, so they change at every reboot and are not services anyone opened. */
 export const EPHEMERAL_FROM = 32768
-const LOOPBACK = /^(127\.|::1$|::ffff:127\.|localhost$)/i
+const LOOPBACK = /^(127\.|::1$|::ffff:127\.|localhost$)/i // d1-lint-ok: IPv6 regex, not a cast
 
 /**
  * The TCP ports the agent's own computer listens on from the network (not loopback-only, not ephemeral),

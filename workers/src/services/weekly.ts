@@ -13,7 +13,7 @@
  */
 import { desc, eq, gte, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { tenants, weeklySnapshots } from '../db/schema'
+import { tenants, weeklySnapshots } from '../db/schema.d1'
 import { clockStartExpr, dueAtExpr, tierExpr } from '../lib/priority'
 import { KEV_ALERT } from '../lib/alertSignals'
 import { addWeeks, finishedWeeks, weekBounds, weekStartOf, type WeekMetrics } from '../lib/weekly'

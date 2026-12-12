@@ -3,7 +3,7 @@
 // write is logged and never fails the action itself.
 import type { Context } from 'hono'
 import type { DB } from '../db/client'
-import { auditLogs } from '../db/schema'
+import { auditLogs } from '../db/schema.d1'
 
 export interface AuditEntry {
   userId: string | null

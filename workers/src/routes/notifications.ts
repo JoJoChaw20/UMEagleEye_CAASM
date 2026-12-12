@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { advisories, agents, assets, events } from '../db/schema'
+import { advisories, agents, assets, events } from '../db/schema.d1'
 import { dueAtExpr } from '../lib/priority'
 import { advisoryScope } from '../lib/advisoryScope'
 import { agentLiveness, livenessMinutes } from '../lib/agentLiveness'
@@ -39,7 +39,7 @@ function overdueAlerts(db: ReturnType<typeof getDb>, user: { role: string; tenan
 // ── GET / — aggregated notification feed ─────────────────────────
 app.get('/', authMiddleware, requireAction('dashboard.view'), async (c) => {
   const user = c.get('user')
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const items: Notification[] = []
 
   try {
@@ -143,7 +143,7 @@ app.get('/', authMiddleware, requireAction('dashboard.view'), async (c) => {
 
 // ── GET /count — lightweight unread count for header polling ──────
 app.get('/count', authMiddleware, requireAction('dashboard.view'), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const scope = advisoryScope(db, c.get('user'))
   try {
     const [recent, breach] = await Promise.all([

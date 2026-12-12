@@ -4,7 +4,7 @@
 
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { scanResults } from '../db/schema'
+import { scanResults } from '../db/schema.d1'
 import { UPDATE_FINISH_MINUTES, UPDATE_PICKUP_HOURS } from '../lib/agentUpdate'
 import {
   INVESTIGATE_EXPIRE_HOURS, INVESTIGATE_TRIGGER, isInvestigation, recordInvestigationFailure,

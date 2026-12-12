@@ -6,7 +6,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { assets, assetRelationships, tenants, topologyNodes } from '../db/schema'
+import { assets, assetRelationships, tenants, topologyNodes } from '../db/schema.d1'
 import { inferForTenant, resolveParents } from './topology'
 import { measuredEdges } from '../lib/networkMap'
 import { loadNetworkMap } from '../services/networkMap'
@@ -68,7 +68,7 @@ function anyOfUuids(col: any, ids: string[]) {
 app.get('/graph/:assetId', authMiddleware, requireAction('relationship.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
 
     const [asset] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
@@ -170,7 +170,7 @@ export async function loadBlastGraph(
 app.get('/blast-radius/:assetId', authMiddleware, requireAction('relationship.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     const maxDepth  = clampDepth(parseInt(c.req.query('max_depth') ?? '', 10))
     const direction = normalizeDirection(c.req.query('direction'))
@@ -295,7 +295,7 @@ export async function inferRelationshipsForTenant(db: DbClient, tenantId: string
 app.post('/infer', authMiddleware, requireAction('relationship.manage'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     if (!user.tenantId && user.role !== 'superadmin') {
       return c.json({ detail: 'User has no tenant assigned' }, 400)
@@ -336,7 +336,7 @@ app.post('/', authMiddleware, requireAction('relationship.manage'),
   async (c) => {
     try {
       const user = c.get('user')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const body = c.req.valid('json')
 
       const [srcAsset, tgtAsset] = await Promise.all([
@@ -372,7 +372,7 @@ app.post('/', authMiddleware, requireAction('relationship.manage'),
 app.delete('/:relationshipId', authMiddleware, requireAction('relationship.delete'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { relationshipId } = c.req.param()
 
     const [rel] = await db.select().from(assetRelationships)

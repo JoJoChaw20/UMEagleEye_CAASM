@@ -10,7 +10,7 @@
 import { and, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm'
 import { inService } from '../lib/assetLifecycle'
 import type { getDb } from '../db/client'
-import { advisories, agents, assets, events, scanResults } from '../db/schema'
+import { advisories, agents, assets, events, scanResults } from '../db/schema.d1'
 import { agentLiveness } from '../lib/agentLiveness'
 import { ACTIVE_ADVISORY_STATUSES } from '../lib/advisoryScope'
 import { OPEN_STATUSES, postureScore } from '../lib/eventStatus'

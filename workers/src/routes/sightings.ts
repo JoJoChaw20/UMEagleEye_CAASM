@@ -20,7 +20,7 @@ import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
-import { agents, auditLogs, eventCtiIndicators, events } from '../db/schema'
+import { agents, auditLogs, eventCtiIndicators, events } from '../db/schema.d1'
 import { FEED_FRESH, matchableSql, sharedBySql } from '../services/threatIntel'
 import { hubOf } from '../services/agentHub'
 import {
@@ -76,7 +76,7 @@ app.get('/indicators', async (c) => {
     }
   }
 
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const agent = await authenticateAgent(c, db)
   if (!agent) return c.json({ detail: 'Invalid credentials' }, 401)
   if (agent.kind !== 'host' || !agent.tenantId) return c.json({ detail: 'Sightings are for a computer\'s own agent' }, 403)
@@ -121,7 +121,7 @@ app.get('/indicators', async (c) => {
 })
 
 app.post('/', zValidator('json', z.object({ hits: z.array(z.unknown()).max(1000) })), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const agent = await authenticateAgent(c, db)
   if (!agent) return c.json({ detail: 'Invalid credentials' }, 401)
   if (agent.kind !== 'host' || !agent.tenantId) return c.json({ detail: 'Sightings are for a computer\'s own agent' }, 403)

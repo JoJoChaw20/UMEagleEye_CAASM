@@ -5,7 +5,7 @@
 // role change or a transfer between the read and the write cannot delete the new owner. No row back = 409.
 import { and, eq } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { auditLogs, users } from '../db/schema'
+import { auditLogs, users } from '../db/schema.d1'
 import { stillOwner } from '../lib/ownership'
 
 export const ACCOUNT_CHANGED = 'This account changed. Reload and try again.'

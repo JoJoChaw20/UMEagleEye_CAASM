@@ -27,7 +27,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { auditLogs, ctiIndicators, tenants, tiEventAlertChoices, tiEvents, users } from '../db/schema'
+import { auditLogs, ctiIndicators, tenants, tiEventAlertChoices, tiEvents, users } from '../db/schema.d1'
 import { IOC_TYPES, parseIocs, type IocType } from '../lib/iocParse'
 import { WARNINGLIST_LABELS, warninglistOf } from '../lib/warninglist'
 import { scopeForEvent } from '../services/threatIntel'
@@ -186,7 +186,7 @@ function allowedDistribution(user: User, wanted: string | undefined): { value?: 
 app.get('/', authMiddleware, requireAction('ti_event.view'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const status = c.req.query('status')
     // MyCERT's advisories are listed on their own tab (GET /cti/mycert), not among the events
     const conditions = [visibleWhere(user), isNull(tiEvents.origin)]
@@ -228,7 +228,7 @@ app.get('/', authMiddleware, requireAction('ti_event.view'), async (c) => {
 app.post('/', authMiddleware, requireAction('ti_event.create'), zValidator('json', eventBody, badRequest), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const body = c.req.valid('json')
     const dist = allowedDistribution(user, body.distribution)
     if (dist.error) return c.json({ detail: dist.error }, 403)
@@ -257,7 +257,7 @@ app.post('/', authMiddleware, requireAction('ti_event.create'), zValidator('json
 app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     // Open alerts this event drives now (in the viewer's own tenant; superadmins: all).
@@ -305,7 +305,7 @@ app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
 app.patch('/:id', authMiddleware, requireAction('ti_event.edit'), zValidator('json', eventBody.partial(), badRequest), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     if (!canEdit(user, ev)) return c.json({ detail: 'You cannot edit this event' }, 403)
@@ -347,7 +347,7 @@ app.patch('/:id', authMiddleware, requireAction('ti_event.edit'), zValidator('js
 app.delete('/:id', authMiddleware, requireAction('ti_event.delete'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     if (!canEdit(user, ev)) return c.json({ detail: 'You cannot delete this event' }, 403)
@@ -371,7 +371,7 @@ app.put('/:id/alerts', authMiddleware, requireAction('ti_event.publish'),
   zValidator('json', z.object({ alerts: z.boolean().nullable() }), badRequest), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     const tenantId = user.tenantId
@@ -404,7 +404,7 @@ app.put('/:id/alerts', authMiddleware, requireAction('ti_event.publish'),
 // ── POST /:id/publish · /:id/unpublish ────────────────────────
 async function setStatus(c: Context<{ Bindings: Env }>, status: 'draft' | 'published') {
   const user = c.get('user') as User
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const ev = await loadEvent(db, c.req.param('id') ?? '')
   if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
   if (!canEdit(user, ev)) return c.json({ detail: 'You cannot change this event' }, 403)
@@ -445,7 +445,7 @@ const addBody = z.object({
 app.post('/:id/attributes', authMiddleware, requireAction('ti_event.edit'), zValidator('json', addBody, badRequest), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     if (!canEdit(user, ev)) return c.json({ detail: 'You cannot change this event' }, 403)
@@ -515,7 +515,7 @@ const attrPatch = z.object({ to_ids: z.boolean().optional(), comment: z.string()
 app.patch('/:id/attributes/:attrId', authMiddleware, requireAction('ti_event.edit'), zValidator('json', attrPatch, badRequest), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     if (!canEdit(user, ev)) return c.json({ detail: 'You cannot change this event' }, 403)
@@ -537,7 +537,7 @@ app.patch('/:id/attributes/:attrId', authMiddleware, requireAction('ti_event.edi
 app.delete('/:id/attributes/:attrId', authMiddleware, requireAction('ti_event.edit'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     if (!canEdit(user, ev)) return c.json({ detail: 'You cannot change this event' }, 403)

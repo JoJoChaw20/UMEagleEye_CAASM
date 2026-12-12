@@ -9,7 +9,7 @@
 
 import { and, eq, gte, isNull, notInArray, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { agents, assets, breachRegister, events, scanResults, tenants } from '../db/schema'
+import { agents, assets, breachRegister, events, scanResults, tenants } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
 import { KEV_ALERT } from '../lib/alertSignals'
 import { DEFAULT_TARGET } from '../lib/baseline'

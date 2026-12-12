@@ -17,7 +17,7 @@ import { getDb } from '../db/client'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
 import { networkTargetErrors } from '../services/scanTargets'
-import { agents, assets, assetAddresses, assetDrift, assetIdentifiers, assetSoftware, auditLogs, scanResults, tenants } from '../db/schema'
+import { agents, assets, assetAddresses, assetDrift, assetIdentifiers, assetSoftware, auditLogs, scanResults, tenants } from '../db/schema.d1'
 import { softwareChanges } from '../lib/driftFacts'
 import { softwareRoles } from '../lib/assetRoles'
 import { matchIocs } from '../services/iocMatch'
@@ -116,7 +116,7 @@ const hostColumns = {
 
 // ── GET / — List agents ───────────────────────────────────────────
 router.get('/', authMiddleware, requireAction('agent.view'), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const user = c.get('user')
 
   if (user.role !== 'superadmin' && !user.tenantId) return c.json({ agents: [] })
@@ -146,7 +146,7 @@ router.post(
     name: z.string().trim().min(1).max(100),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { name } = c.req.valid('json')
 
@@ -258,7 +258,7 @@ router.get('/installer/download', authMiddleware, requireAction('agent.installer
 
 // ── GET /:agentId — Single agent detail ───────────────────────────
 router.get('/:agentId', authMiddleware, requireAction('agent.view'), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const user = c.get('user')
   const { agentId } = c.req.param()
 
@@ -300,7 +300,7 @@ router.get('/:agentId', authMiddleware, requireAction('agent.view'), async (c) =
 // checks the signature itself, downloads the package (GET /:agentId/package) and installs it. Done
 // when the agent checks in with the new build (heartbeat). Needs "Update agents".
 router.post('/:agentId/update', authMiddleware, requireAction('agent.update'), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const user = c.get('user')
   const { agentId } = c.req.param()
   const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
@@ -330,7 +330,7 @@ router.post('/:agentId/update', authMiddleware, requireAction('agent.update'), a
 // Agent key only, and only while it has an update job: the agent checks the signed manifest it got
 // with the job before installing what it downloads.
 router.get('/:agentId/package', async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const { agentId } = c.req.param()
   const auth = c.req.header('Authorization')
   if (!auth?.startsWith('Bearer ')) return c.json({ detail: 'Missing Authorization header' }, 401)
@@ -372,7 +372,7 @@ function policyOut(agent: AgentRow, resolved: ResolvedPolicy, canEdit: boolean) 
 }
 
 router.get('/:agentId/policy', authMiddleware, requireAction('agent.view'), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const user = c.get('user')
   const { agentId } = c.req.param()
   if (!z.string().uuid().safeParse(agentId).success) return c.json({ detail: 'Invalid agent id' }, 400)
@@ -398,7 +398,7 @@ router.patch(
     roles: z.record(z.enum(Object.keys(ROLE_KEYS) as [Role, ...Role[]]), z.boolean()).optional(),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { agentId } = c.req.param()
     if (!z.string().uuid().safeParse(agentId).success) return c.json({ detail: 'Invalid agent id' }, 400)
@@ -445,7 +445,7 @@ router.patch(
     name: z.string().trim().min(1).max(100).optional(),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { agentId } = c.req.param()
     const updates = c.req.valid('json')
@@ -475,7 +475,7 @@ router.post(
   authMiddleware,
   requireAction('agent.key.rotate'),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { agentId } = c.req.param()
     if (!z.string().uuid().safeParse(agentId).success) return c.json({ detail: 'Invalid agent id' }, 400)
@@ -505,7 +505,7 @@ router.delete(
   authMiddleware,
   requireAction('agent.remove'),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { agentId } = c.req.param()
 
@@ -544,7 +544,7 @@ router.post(
     install: z.unknown().optional(),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { agentId } = c.req.param()
     const body = c.req.valid('json')
     const { version, gateway_ip, default_gateway } = body
@@ -724,7 +724,7 @@ const inventorySchema = z.object({
 
 router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { agentId } = c.req.param()
     const authHeader = c.req.header('Authorization')
     if (!authHeader?.startsWith('Bearer ')) return c.json({ detail: 'Missing Authorization header' }, 401)

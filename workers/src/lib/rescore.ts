@@ -18,7 +18,7 @@
  */
 import { eq, inArray, and } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { assets } from '../db/schema'
+import { assets } from '../db/schema.d1'
 import { computeCriticalityV2, type ScoringResultV2 } from './criticalityV2'
 import { computeCriticalityV3, type ScoringResultV3 } from './criticalityV3'
 import { POSTURE_MODEL, evaluatePosture } from './endpointPosture'

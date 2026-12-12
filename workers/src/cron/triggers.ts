@@ -18,7 +18,7 @@ import { runKgSyncJob, signalKgSyncSafe } from '../kg/sync'
 import { kgQuery } from '../kg/store'
 import { recordJob, refreshPerf, timedJob } from '../kg/perf'
 import { refreshPlatformProblems } from '../kg/problems'
-import { tenants } from '../db/schema'
+import { tenants } from '../db/schema.d1'
 import { recordWeeks } from '../services/weekly'
 import { isoWeek } from '../lib/weekly'
 import { isMonthlyReportDay, monthlyReportName } from '../lib/monthlyReport'
@@ -53,7 +53,7 @@ async function step(env: Env, name: string, run: () => Promise<string>): Promise
 }
 
 export async function handleCron(controller: ScheduledController, env: Env): Promise<void> {
-  const db = getDb(env.DATABASE_URL)
+  const db = getDb(env)
   const name = getCronName(controller.cron)
   console.log(`[cron] Running: ${name} (${controller.cron})`)
 

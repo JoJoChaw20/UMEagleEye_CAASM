@@ -7,7 +7,7 @@ import { isDeactivated, sessionGate } from '../lib/sessionGate'
 import { flipIfDue } from '../services/deactivation'
 import { invalidateAgentHub, syncAgentHub } from '../services/agentHub'
 import { getDb } from '../db/client'
-import { users } from '../db/schema'
+import { users } from '../db/schema.d1'
 import { eq } from 'drizzle-orm'
 
 declare module 'hono' {
@@ -30,7 +30,7 @@ export const authMiddleware = createMiddleware<{ Bindings: Env }>(async (c, next
 
   // Role, tenant, active flag and actions are read fresh on every request, not trusted from the
   // token, so a change by an administrator (or a deactivation) takes effect at once.
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [row] = await db
     .select({ role: users.role, tenantId: users.tenantId, isActive: users.isActive, actions: users.actions,
       username: users.username, mfaEnabled: users.mfaEnabled, sessionsValidAfter: users.sessionsValidAfter,

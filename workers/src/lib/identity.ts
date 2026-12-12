@@ -11,7 +11,7 @@
  */
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { assets, assetAddresses, assetIdentifiers } from '../db/schema'
+import { assets, assetAddresses, assetIdentifiers } from '../db/schema.d1'
 import { normalizeMac } from './mac'
 import { isGenericHostname } from './hostnames'
 import type { IdentityPrefetch } from './ingest-plan'

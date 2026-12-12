@@ -18,7 +18,7 @@ import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, hasAction, requireAction, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { agents, assetAddresses, assetIdentifiers, assets, auditLogs, networkLinks, publicAddresses, scanResults, tenants } from '../db/schema'
+import { agents, assetAddresses, assetIdentifiers, assets, auditLogs, networkLinks, publicAddresses, scanResults, tenants } from '../db/schema.d1'
 import { audit } from '../services/audit'
 import { PUBLIC_ADDRESS_STATUSES, publicIpOf } from '../lib/publicAddress'
 import { checkTenantAddresses, listPublicAddresses } from '../services/publicAddresses'
@@ -124,7 +124,7 @@ app.post('/topology', zValidator('json', topologySchema, (result, c) => {
   if (!result.success) return c.json({ detail: result.error.issues[0]?.message ?? 'Invalid topology' }, 400)
 }), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
     if (!agent) return c.json({ detail: 'Invalid credentials' }, 401)
     if (agent.kind !== 'network' || !agent.tenantId) {
@@ -233,7 +233,7 @@ app.post('/topology', zValidator('json', topologySchema, (result, c) => {
 app.get('/links', authMiddleware, requireAction('network.view'), async (c) => {
   const user = c.get('user')
   if (!user.tenantId) return c.json({ links: [] })
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const rows = await db.select().from(networkLinks)
     .where(and(eq(networkLinks.tenantId, user.tenantId),
       sql`${networkLinks.lastSeen} > now() - make_interval(days => ${LINK_DAYS})`))
@@ -254,7 +254,7 @@ app.post('/run/:agentId', authMiddleware, requireAction('network.map.run'), asyn
   const user = c.get('user')
   const agentId = c.req.param('agentId')
   if (!z.string().uuid().safeParse(agentId).success) return c.json({ detail: 'Invalid agent id' }, 400)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const found = await agentPolicy(db, agentId)
   if (!found || found.agent.tenantId !== user.tenantId) return c.json({ detail: 'Agent not found' }, 404)
   if (found.agent.retiredAt) return c.json({ detail: 'This agent is retired' }, 400)
@@ -286,7 +286,7 @@ app.get('/map', authMiddleware, requireAction('network.view'), async (c) => {
     return c.json({ nodes: [], edges: [], agents: [], networks: [], days: MAP_DAYS })
   }
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const [map, netAgents] = await Promise.all([
       loadNetworkMap(db, tenantId),
       db.select({ agentId: agents.agentId, name: agents.name, lastHeartbeat: agents.lastHeartbeat }).from(agents)
@@ -313,7 +313,7 @@ app.get('/public-addresses', authMiddleware, requireAction('network.view'), asyn
   if (!tenantId || !z.string().uuid().safeParse(tenantId).success) {
     return c.json({ items: [], can_edit: false })
   }
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   return c.json({
     items: await listPublicAddresses(db, tenantId),
     can_edit: hasAction(user, 'network.public_address.edit'),
@@ -329,7 +329,7 @@ app.post('/public-addresses', authMiddleware, requireAction('network.public_addr
     const body = c.req.valid('json')
     const ip = publicIpOf(body.ip)
     if (!ip) return c.json({ detail: NOT_PUBLIC }, 400)
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const now = new Date()
     const note = body.note || null
     const [row] = await db.insert(publicAddresses)
@@ -356,7 +356,7 @@ app.patch('/public-addresses/:id', authMiddleware, requireAction('network.public
     if (!z.string().uuid().safeParse(id).success) return c.json({ detail: 'Invalid address id' }, 400)
     const body = c.req.valid('json')
     if (body.status === undefined && body.note === undefined) return c.json({ detail: 'Nothing to change' }, 400)
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const [current] = await db.select().from(publicAddresses)
       .where(and(eq(publicAddresses.publicAddressId, id), eq(publicAddresses.tenantId, user.tenantId!))).limit(1)
     if (!current) return c.json({ detail: 'Address not found' }, 404)
@@ -380,7 +380,7 @@ app.delete('/public-addresses/:id', authMiddleware, requireAction('network.publi
   const user = c.get('user')
   const id = c.req.param('id')
   if (!z.string().uuid().safeParse(id).success) return c.json({ detail: 'Invalid address id' }, 400)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [gone] = await db.delete(publicAddresses)
     .where(and(eq(publicAddresses.publicAddressId, id), eq(publicAddresses.tenantId, user.tenantId!)))
     .returning({ ip: publicAddresses.ip, status: publicAddresses.status, source: publicAddresses.source })

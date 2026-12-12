@@ -6,7 +6,7 @@
 //                  A watchlist hit (R6: software a threat event watches is installed) is not
 //                  evidence of a threat, and neither is a CVE merely named by a feed.
 import { sql } from 'drizzle-orm'
-import { events } from '../db/schema'
+import { events } from '../db/schema.d1'
 
 type Details = Record<string, unknown>
 

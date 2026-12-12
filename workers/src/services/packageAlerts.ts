@@ -6,7 +6,7 @@
  */
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { advisories, cveFindings, events } from '../db/schema'
+import { advisories, cveFindings, events } from '../db/schema.d1'
 import type { Severity } from '../lib/riskScore'
 import { sameJson } from '../lib/rescore'
 import {

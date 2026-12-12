@@ -10,7 +10,7 @@ import { eq, and, desc, ilike, isNull, sql, count, inArray } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { sboms, dependencies, assets, scanResults, agents } from '../db/schema'
+import { sboms, dependencies, assets, scanResults, agents } from '../db/schema.d1'
 import { buildPackageMap, planPackageBaselineCompletion, type AssetBaseline } from '../services/drift'
 import { cveIntelFor, linkCveIndicators, type CveIntel } from '../services/threatIntel'
 import { matchIocs } from '../services/iocMatch'
@@ -45,7 +45,7 @@ function componentCountOf(raw: Record<string, unknown>): number | null {
 app.get('/stats/summary', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const tenantIdParam = c.req.query('tenant_id')
     const effectiveTenantId = user.role === 'superadmin'
@@ -110,7 +110,7 @@ app.get('/stats/summary', authMiddleware, requireAction('sbom.view'), async (c) 
 app.get('/scans/active', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const tenantIdParam = c.req.query('tenant_id')
     const effectiveTenantId = user.role === 'superadmin'
       ? (tenantIdParam ?? undefined)
@@ -156,7 +156,7 @@ app.get('/scans/active', authMiddleware, requireAction('sbom.view'), async (c) =
 app.get('/', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const page = Math.max(1, parseInt(c.req.query('page') ?? '1'))
     const pageSize = Math.min(100, Math.max(1, parseInt(c.req.query('page_size') ?? '15')))
@@ -246,7 +246,7 @@ app.get('/', authMiddleware, requireAction('sbom.view'), async (c) => {
 app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') || null) : (user.tenantId ?? null)
     if (user.role !== 'superadmin' && !tenantId) return c.json({ items: [], stale_hours: SBOM_STALE_HOURS })
     const inTenant = tenantId ? sql`a.tenant_id = ${tenantId}` : sql`true`
@@ -352,7 +352,7 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
 app.get('/packages/search', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const q = (c.req.query('q') ?? '').trim()
     const version = (c.req.query('version') ?? '').trim()
     if (q.length < 2) return c.json({ detail: 'Type at least 2 characters of the package name' }, 400)
@@ -393,7 +393,7 @@ app.get('/packages/search', authMiddleware, requireAction('sbom.view'), async (c
 // Metadata only; the document itself comes from GET /:sbomId/download.
 app.get('/:sbomId', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const sbom = await visibleSbom(db, c.get('user'), c.req.param('sbomId'))
     if (!sbom) return c.json({ detail: 'SBOM not found' }, 404)
     const raw = (sbom.rawData ?? {}) as Record<string, unknown>
@@ -420,7 +420,7 @@ app.get('/:sbomId', authMiddleware, requireAction('sbom.view'), async (c) => {
 // ── GET /:sbomId/download ─── the CycloneDX document (R2, or the database for old SBOMs) ──
 app.get('/:sbomId/download', authMiddleware, requireAction('sbom.download'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const sbom = await visibleSbom(db, c.get('user'), c.req.param('sbomId'))
     if (!sbom) return c.json({ detail: 'SBOM not found' }, 404)
     const filename = `sbom-${sbom.assetId}.cdx.json`
@@ -441,7 +441,7 @@ app.get('/:sbomId/download', authMiddleware, requireAction('sbom.download'), asy
 // ── GET /:sbomId/dependencies ────────────────────────────────────
 app.get('/:sbomId/dependencies', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { sbomId } = c.req.param()
     if (!await visibleSbom(db, c.get('user'), sbomId)) return c.json({ detail: 'SBOM not found' }, 404)
     const limit = Math.min(1000, Math.max(1, parseInt(c.req.query('limit') ?? '500')))
@@ -491,7 +491,7 @@ app.delete('/by-asset/:assetId', authMiddleware,
   requireAction('sbom.delete'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
 
     // Authorize against the asset tenant before deleting any SBOM data.
@@ -561,7 +561,7 @@ const agentStartSchema = z.object({
 
 app.post('/agent-start', zValidator('json', agentStartSchema), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
     if (!agent) return c.json({ detail: 'Invalid agent credentials' }, 401)
     if (!agent.hostAssetId) return c.json({ detail: NOT_BOUND }, 409)
@@ -610,7 +610,7 @@ app.post('/agent-start', zValidator('json', agentStartSchema), async (c) => {
 // ── GET /agent-status/:scanId ─── lets the agent stop a run cancelled on the dashboard ──
 app.get('/agent-status/:scanId', async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
     if (!agent) return c.json({ detail: 'Invalid agent credentials' }, 401)
     const [scan] = await db.select({ status: scanResults.status }).from(scanResults)
@@ -651,7 +651,7 @@ const sbomIngestSchema = z.object({
 
 app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
     if (!agent) return c.json({ detail: 'Invalid agent credentials' }, 401)
 
@@ -833,7 +833,7 @@ async function queueMaliciousCheck(env: Env, assetId: string, osv: boolean) {
 
 app.post('/ingest-cve', zValidator('json', cveIngestSchema), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
     if (!agent) return c.json({ detail: 'Invalid agent credentials' }, 401)
 

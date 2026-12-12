@@ -5,7 +5,7 @@
 // renders ${assets.assetId} bare, which would bind to the sub-select's own table.
 import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { assets, events, integrations, sourceRecords } from '../db/schema'
+import { assets, events, integrations, sourceRecords } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
 import {

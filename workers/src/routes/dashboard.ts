@@ -11,7 +11,7 @@ import { eq, and, desc, sql, inArray, isNull } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { assets, agents, scanResults, sboms, events, advisories, users, cveFindings } from '../db/schema'
+import { assets, agents, scanResults, sboms, events, advisories, users, cveFindings } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
 import { dueAtExpr, dueStatusExpr, priorityExpr, rankScoreExpr, tierExpr } from '../lib/priority'
 import { DIRECT_INTEL, KEV_ALERT } from '../lib/alertSignals'
@@ -35,7 +35,7 @@ const PATCH_TOP = 6
 app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const tenantIdParam = c.req.query('tenant_id')
     const tenantId = user.role === 'superadmin' ? (tenantIdParam || undefined) : (user.tenantId ?? undefined)
     const assetScope = tenantId ? eq(assets.tenantId, tenantId) : undefined

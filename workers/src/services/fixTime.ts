@@ -11,7 +11,7 @@
  */
 import { and, eq, gte, sql, type SQL } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { assets, events } from '../db/schema'
+import { assets, events } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
 import { clockStartExpr, dueAtExpr, effortHoursExpr, effortKeyExpr } from '../lib/priority'
 import { EFFORT_HOURS, EFFORT_LABEL, type EffortKey } from '../lib/alertRank'

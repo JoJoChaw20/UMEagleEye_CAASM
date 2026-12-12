@@ -3,7 +3,7 @@
 
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { agents, discoverySensors, scanResults } from '../db/schema'
+import { agents, discoverySensors, scanResults } from '../db/schema.d1'
 import { discoveryRole } from '../lib/discoverySensor'
 import type { RouteAgent } from '../lib/agentRouting'
 import { policyOf, reportedOf, tenantPolicies } from './agentPolicy'

@@ -5,7 +5,7 @@ import { eq, and, desc, sql, inArray } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { advisories, events, assets, auditLogs, users } from '../db/schema'
+import { advisories, events, assets, auditLogs, users } from '../db/schema.d1'
 import { advisoryScope } from '../lib/advisoryScope'
 import { advisoryView, type AdvisoryContent } from '../lib/advisoryContent'
 import { deviceInfoForAssets } from '../services/advisory'
@@ -36,7 +36,7 @@ async function getAdvisoryTenantId(
 app.get('/', authMiddleware, requireAction('advisory.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const page = Math.max(1, parseInt(c.req.query('page') ?? '1'))
     const limit = Math.min(200, Math.max(1, parseInt(c.req.query('limit') ?? '50')))
@@ -120,7 +120,7 @@ app.get('/', authMiddleware, requireAction('advisory.view'), async (c) => {
 app.get('/:advisoryId', authMiddleware, requireAction('advisory.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { advisoryId } = c.req.param()
 
     const [row] = await db
@@ -190,7 +190,7 @@ app.patch(
   async (c) => {
     try {
       const user = c.get('user')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const { advisoryId } = c.req.param()
       const { status, assigned_to } = c.req.valid('json')
 

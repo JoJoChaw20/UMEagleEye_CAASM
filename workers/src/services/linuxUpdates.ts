@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { events } from '../db/schema'
+import { events } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { linuxUpdateFacts, planLinuxUpdateAlert } from '../lib/linuxUpdates'
 

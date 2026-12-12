@@ -4,7 +4,7 @@
 
 import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { agents, assets, networkLinks } from '../db/schema'
+import { agents, assets, networkLinks } from '../db/schema.d1'
 import { buildNetworkMap, type MapDevice, type MapHost, type MapLink, type MapNode } from '../lib/networkMap'
 import { buildMapNetworks, placeMeasured, type AgentVisit, type AssetAlerts, type GatewaySighting, type NetAddress, type NetAgent } from '../lib/mapNetworks'
 import { policyOf, reportedOf, tenantPolicies } from './agentPolicy'

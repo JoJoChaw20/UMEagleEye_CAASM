@@ -4,7 +4,7 @@ import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { tenantNotices } from '../db/schema'
+import { tenantNotices } from '../db/schema.d1'
 import { noticeVisible } from '../lib/notices'
 
 const router = new Hono<{ Bindings: Env }>()
@@ -16,7 +16,7 @@ router.get('/', authMiddleware, async (c) => {
   try {
     const me = c.get('user')
     if (!me.tenantId) return c.json([])
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const rows = await db.select().from(tenantNotices)
       .where(and(
         eq(tenantNotices.tenantId, me.tenantId), isNull(tenantNotices.dismissedAt),
@@ -42,7 +42,7 @@ router.post('/:id/dismiss', authMiddleware, async (c) => {
     const id = c.req.param('id')
     const NOT_FOUND = { detail: 'Notice not found' }
     if (!me.tenantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return c.json(NOT_FOUND, 404)
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const rows = await db.update(tenantNotices).set({ dismissedAt: new Date() })
       .where(and(
         eq(tenantNotices.noticeId, id), eq(tenantNotices.userId, me.userId), eq(tenantNotices.tenantId, me.tenantId),

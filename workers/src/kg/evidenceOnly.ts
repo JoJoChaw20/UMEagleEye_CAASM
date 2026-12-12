@@ -48,7 +48,7 @@ export async function evidenceOnlyAnswer(
 
   const body = lines.length ? lines.join('\n') : NOTHING
   return {
-    content: [`> ${EVIDENCE_ONLY_BANNER}`, body, `Evidence as of ${stamp(now())} UTC.`].join('\n\n'),
+    content: [`> ${EVIDENCE_ONLY_BANNER}`, body, `Evidence as of ${stamp(now())} UTC.`].join('\n\n'), // d1-lint-ok: JS now() clock, not SQL
     sources,
   }
 }

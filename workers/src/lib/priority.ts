@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { events, assets } from '../db/schema'
+import { events, assets } from '../db/schema.d1'
 import { RISKY_PORTS } from './exposure'
 import { EFFORT_HOURS, SLA_DEFAULTS } from './alertRank'
 

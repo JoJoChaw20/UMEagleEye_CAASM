@@ -14,7 +14,7 @@
  */
 import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { advisories, assets, events } from '../db/schema'
+import { advisories, assets, events } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
 import { dueAtExpr, dueStatusExpr, priorityExpr, tierExpr } from '../lib/priority'
 import { DIRECT_INTEL, KEV_ALERT, isDirectIntel, isKevAlert, kbLabel } from '../lib/alertSignals'

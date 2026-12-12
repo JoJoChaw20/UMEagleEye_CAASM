@@ -19,7 +19,7 @@
  */
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { assetAddresses } from '../db/schema'
+import { assetAddresses } from '../db/schema.d1'
 
 const MIN_PREFIX = 16           // never key a whole /8 as one network
 const MAX_PREFIX = 24

@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import type { Env } from '../types'
-import { integrations } from '../db/schema'
+import { integrations } from '../db/schema.d1'
 import { AWS_AUDIENCE, signAssertion, tenantSubject } from '../lib/oidcIssuer'
 import type { AwsSettings } from '../lib/integrations/aws'
 import { assumeRole, searchRegions } from '../lib/integrations/awsClient'

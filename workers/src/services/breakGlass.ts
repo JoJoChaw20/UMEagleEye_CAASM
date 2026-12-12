@@ -1,7 +1,7 @@
 // Applying a confirmed platform break-glass reset once its 24-hour hold is over.
 import { and, eq, lte, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { platformMfaResets } from '../db/schema'
+import { platformMfaResets } from '../db/schema.d1'
 import { audit } from './audit'
 import { mfaClearStatements } from './mfaStepUp'
 

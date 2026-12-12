@@ -3,7 +3,7 @@
 // rewrites nothing (the database stays quiet).
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { agents, assetSources, integrations } from '../db/schema'
+import { agents, assetSources, integrations } from '../db/schema.d1'
 import { dedupeSightings, SENSOR_KINDS, SOURCE_REFRESH_MS, type SourceSighting } from '../lib/assetSources'
 
 type Db = ReturnType<typeof getDb>

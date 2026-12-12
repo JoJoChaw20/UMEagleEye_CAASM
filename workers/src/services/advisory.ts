@@ -1,6 +1,6 @@
 import type { KVNamespace } from '@cloudflare/workers-types'
 import type { DB } from '../db/client'
-import { advisories, events, assets, assetRelationships, cveFindings, agents, ctiIndicators } from '../db/schema'
+import { advisories, events, assets, assetRelationships, cveFindings, agents, ctiIndicators } from '../db/schema.d1'
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { isPackageAlert } from '../lib/packageAlerts'
 import { buildContent, type DeviceInfo, type AdvisoryContent } from '../lib/advisoryContent'

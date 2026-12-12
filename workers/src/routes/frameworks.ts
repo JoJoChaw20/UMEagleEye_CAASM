@@ -10,7 +10,7 @@ import { inService } from '../lib/assetLifecycle'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { assets, tenants } from '../db/schema'
+import { assets, tenants } from '../db/schema.d1'
 import { evaluateFramework, type Framework } from '../lib/frameworks/measures'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import { PDPA } from '../lib/frameworks/pdpa'
@@ -38,7 +38,7 @@ router.get('/', (c) => c.json({ frameworks: Object.values(FRAMEWORKS).map((f) =>
 // ── PDPA: systems to review for personal data ── unmarked assets lib/personalData.ts finds a reason for, and
 // the marked ones, so a person can confirm or change each (PUT /assets/:id/personal-data)
 router.get('/pdpa/systems', requireAction('asset.view'), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const tenantId = scopeOf(c)
   const rows = await db.select({
     asset_id: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, device_type: assets.deviceType,
@@ -60,7 +60,7 @@ router.get('/pdpa/systems', requireAction('asset.view'), async (c) => {
 router.get('/pdpa/dpo', async (c) => {
   const tenantId = scopeOf(c)
   if (!tenantId) return c.json({ dpo: null })
-  const [t] = await getDb(c.env.DATABASE_URL).select({ dpo: tenants.dpo }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+  const [t] = await getDb(c.env).select({ dpo: tenants.dpo }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
   return c.json({ dpo: readDpo(t?.dpo) })
 })
 
@@ -81,7 +81,7 @@ router.put('/pdpa/dpo', zValidator('json', dpoSchema), async (c) => {
   const record = body.status === 'appointed'
     ? { status: 'appointed', name: body.name, email: body.email, registered_on: body.registered_on ?? null }
     : { status: 'not_required', reason: body.reason }
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [before] = await db.select({ dpo: tenants.dpo }).from(tenants).where(eq(tenants.tenantId, user.tenantId)).limit(1)
   await db.update(tenants).set({ dpo: record }).where(eq(tenants.tenantId, user.tenantId))
   await audit(db, c, { userId: user.userId, tenantId: user.tenantId, actionType: 'pdpa.dpo.update', targetEntity: user.tenantId, previousState: before?.dpo ?? null, newState: record })
@@ -94,7 +94,7 @@ router.get('/:framework', async (c) => {
   if (!f) return c.json({ detail: 'No such framework' }, 404)
   try {
     const now = new Date()
-    const m = await frameworkMeasures(c.env.KV_CACHE, getDb(c.env.DATABASE_URL), scopeOf(c), now)
+    const m = await frameworkMeasures(c.env.KV_CACHE, getDb(c.env), scopeOf(c), now)
     return c.json(evaluateFramework(f, m, now))
   } catch (err) {
     console.error('frameworks GET error:', err)

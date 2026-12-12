@@ -9,7 +9,7 @@
 // sends it again) and alerts closed by retention since. Kept MERGE_UNDO_DAYS (services/retention.ts).
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { assetMerges, auditLogs } from '../db/schema'
+import { assetMerges, auditLogs } from '../db/schema.d1'
 import { survivorRevert } from '../lib/mergeUndo'
 
 type Db = ReturnType<typeof getDb>

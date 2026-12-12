@@ -6,7 +6,7 @@
 // Drizzle renders a column bare, which would bind to a sub-select's own table.
 import { and, eq, gte, notInArray, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { assets, scanResults } from '../db/schema'
+import { assets, scanResults } from '../db/schema.d1'
 import {
   ACTIVE_NETWORK_DAYS, ASSET_FINDINGS, FULL_SCAN_DAYS, NOT_SEEN_DAYS, RECENT_DAYS, WAITING_DAYS,
   confirmedShare, networkGap, type AssetFinding, type NetworkGap,

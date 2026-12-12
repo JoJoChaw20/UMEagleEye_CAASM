@@ -6,7 +6,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requirePlatformSuperadmin, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { ownershipRecoveries, ownershipTransfers, tenantRecoveryPlans, tenants, users } from '../db/schema'
+import { ownershipRecoveries, ownershipTransfers, tenantRecoveryPlans, tenants, users } from '../db/schema.d1'
 import {
   HOURS_72, RECOVERY_DISPUTED_NOTICE, RECOVERY_REASONS, RECOVERY_REASON_LABELS,
   approverSlot, ownerChecklist, ownershipChangedNotice, ownershipNoticeExpiry, recoveryNext, validateRecoveryPlan, validateTransfer,
@@ -49,7 +49,7 @@ router.get(
       const { tenantId } = c.req.param()
       const me = c.get('user')
       if (!me.tenantId || me.tenantId !== tenantId) return c.json({ detail: 'You can only access your own tenant.' }, 403)
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
       const [owner] = await db.select({ userId: users.userId, username: users.username }).from(users)
         .where(and(eq(users.tenantId, tenantId), eq(users.role, 'tenant_superadmin'))).limit(1)
@@ -86,7 +86,7 @@ router.post(
       const { tenantId } = c.req.param()
       const body = c.req.valid('json')
       const caller = c.get('user')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
 
       const [to] = await db.select().from(users)
@@ -143,7 +143,7 @@ router.delete(
     try {
       const { tenantId } = c.req.param()
       const caller = c.get('user')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const [row] = await db.update(ownershipTransfers).set({ status: 'cancelled', decidedAt: sql`now()` })
         .where(and(
           eq(ownershipTransfers.tenantId, tenantId), eq(ownershipTransfers.status, 'pending'),
@@ -174,7 +174,7 @@ router.post(
       const { password, code } = c.req.valid('json')
       const caller = c.get('user')
       if (!caller.tenantId || caller.tenantId !== tenantId) return c.json({ detail: 'You can only access your own tenant.' }, 403)
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
       const t = await pendingTransfer(db, tenantId)
       if (!t || t.toUserId !== caller.userId) return c.json({ detail: NOT_OPEN }, 409)
@@ -227,7 +227,7 @@ router.post(
       const { tenantId } = c.req.param()
       const caller = c.get('user')
       if (!caller.tenantId || caller.tenantId !== tenantId) return c.json({ detail: 'You can only access your own tenant.' }, 403)
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const [row] = await db.update(ownershipTransfers).set({ status: 'declined', decidedAt: sql`now()` })
         .where(and(
           eq(ownershipTransfers.tenantId, tenantId), eq(ownershipTransfers.status, 'pending'),
@@ -276,7 +276,7 @@ router.put(
       const { tenantId } = c.req.param()
       const body = c.req.valid('json')
       const caller = c.get('user')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
       const ids = [body.successor_id, ...body.approver_ids]
       const found = await db.select().from(users).where(and(eq(users.tenantId, tenantId), inArray(users.userId, ids)))
@@ -323,7 +323,7 @@ router.post(
       const body = c.req.valid('json')
       const caller = own(c, tenantId)
       if (!caller) return c.json({ detail: WRONG_TENANT }, 403)
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
 
       const [plan] = await db.select().from(tenantRecoveryPlans).where(eq(tenantRecoveryPlans.tenantId, tenantId)).limit(1)
@@ -388,7 +388,7 @@ router.post(
       const body = c.req.valid('json')
       const caller = own(c, tenantId)
       if (!caller) return c.json({ detail: WRONG_TENANT }, 403)
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
       const r = await openRecovery(db, tenantId)
       if (!r) return c.json({ detail: NOT_OPEN }, 409)
@@ -457,7 +457,7 @@ router.post(
       const body = c.req.valid('json')
       const caller = own(c, tenantId)
       if (!caller) return c.json({ detail: WRONG_TENANT }, 403)
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
       const r = await openRecovery(db, tenantId)
       if (!r || r.formerOwnerId !== caller.userId) return c.json({ detail: NOT_OPEN }, 409)
@@ -511,7 +511,7 @@ router.post(
       const { tenantId } = c.req.param()
       const body = c.req.valid('json')
       const caller = c.get('user')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
 
       const plan = await planOwnerInvite(db, caller, tenantId, body.email, body.username, true)
       if (!plan.ok) return c.json({ detail: plan.error.detail }, plan.error.status)

@@ -9,7 +9,7 @@
  */
 import { inArray, eq, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { advisories, assets, events } from '../db/schema'
+import { advisories, assets, events } from '../db/schema.d1'
 
 /** Statuses an advisory is still being worked in. */
 export const ACTIVE_ADVISORY_STATUSES = ['open', 'acknowledged', 'in_progress'] as const

@@ -6,7 +6,7 @@
  */
 import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { breachRegister, ctiIndicators, integrations, tenants, weeklySnapshots } from '../db/schema'
+import { breachRegister, ctiIndicators, integrations, tenants, weeklySnapshots } from '../db/schema.d1'
 import { decide } from '../lib/actions'
 import { SLA_DEFAULTS, cleanSlaPolicy, type SlaKey } from '../lib/alertRank'
 import { evaluateFramework } from '../lib/frameworks/measures'
@@ -71,7 +71,7 @@ export function integrationSummary(row: IntegrationRow) {
 const count = (rows: { k: string | null; n: number }[]) => Object.fromEntries(rows.map(r => [r.k ?? 'unknown', Number(r.n)]))
 
 function defaultLoaders(env: Env): SectionLoaders {
-  const db = () => getDb(env.DATABASE_URL)
+  const db = () => getDb(env)
   return {
     async alert_rules(tenantId) {
       const [t] = await db().select({ p: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId!)).limit(1)
@@ -167,7 +167,7 @@ export type FrameworksResult = {
  *  Frameworks page shares, so the page never shows "unknown" because of the chat. */
 export function loadFrameworksNoKv(env: Env) {
   return async (tenantId: string | undefined): Promise<FrameworksResult> => {
-    const db = getDb(env.DATABASE_URL)
+    const db = getDb(env)
     const now = new Date()
     const m = await gather(null, db, tenantId, now)
     // Counts only: never a breach's title, people affected, chronology or any other column.

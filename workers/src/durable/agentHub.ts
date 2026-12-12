@@ -42,7 +42,7 @@ export class AgentHub extends DurableObject<Env> {
     const rows = this.hub.takeDirty()
     if (!rows.length) return 0
     try {
-      const db = getDb(this.env.DATABASE_URL)
+      const db = getDb(this.env)
       for (let i = 0; i < rows.length; i += CHUNK) {
         const values = sql.join(rows.slice(i, i + CHUNK).map((r) =>
           sql`(${r.agentId}::uuid, ${new Date(r.lastSeen).toISOString()}::timestamptz)`), sql`, `)

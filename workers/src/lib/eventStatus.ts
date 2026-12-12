@@ -1,5 +1,5 @@
 import { inArray, sql } from 'drizzle-orm'
-import { events } from '../db/schema'
+import { events } from '../db/schema.d1'
 
 export type EventStatus = typeof events.$inferSelect['status']
 

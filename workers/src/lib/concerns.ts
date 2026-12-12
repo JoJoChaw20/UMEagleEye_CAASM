@@ -1,5 +1,5 @@
 import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm'
-import { events, assets } from '../db/schema'
+import { events, assets } from '../db/schema.d1'
 
 // "Concerns" are the handful of alert categories a security engineer should look
 // at before the general backlog. One definition, used by the dashboard cards,

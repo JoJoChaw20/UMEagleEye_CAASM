@@ -22,7 +22,7 @@ export async function refreshRelationships(env: Env, tenantId: string): Promise<
   }
   await env.KV_CACHE.put(lockKey(tenantId), '1', { expirationTtl: LOCK_TTL })
   try {
-    const db = getDb(env.DATABASE_URL)
+    const db = getDb(env)
     let result = { nodes: 0, relationships: 0 }
     for (let round = 0; round < ROUNDS; round++) {
       const nodes = await rebuildTopology(db, tenantId)

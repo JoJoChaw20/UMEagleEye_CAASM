@@ -7,7 +7,7 @@ import {
   authMiddleware, hasAction, requireAction, requireOwnTenant, requirePlatformSuperadmin, requireTenantSuperadmin,
 } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
-import { tenants, users, assets, auditLogs } from '../db/schema'
+import { tenants, users, assets, auditLogs } from '../db/schema.d1'
 import { AGENT_KINDS, DEFAULTS, POLICY_SPECS, ROLE_KEYS, applyChange, kindKeys, tenantDefaultsFor, type PolicyKey, type PolicyValue } from '../lib/agentPolicy'
 import { actionChanges, addRefusal, parseActionList, type Refusal } from '../lib/userAdmin'
 import { defaultsChangeActions, tenantPatchRefusal } from '../lib/policyChange'
@@ -66,7 +66,7 @@ function refusalDetail(r: Refusal, callerIsSuperadmin: boolean, what: string): {
 
 // ── GET / — List all tenants (Platform Superadmin) ────────────────
 router.get('/', authMiddleware, requirePlatformSuperadmin, async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const rows = await db.select().from(tenants)
   return c.json({
     tenants: rows.map((t) => ({
@@ -89,7 +89,7 @@ router.post(
     slug: z.string().min(1).max(50).regex(/^[a-z0-9-]+$/, 'Slug must be lowercase kebab-case'),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { name, slug } = c.req.valid('json')
 
     const [existing] = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1)
@@ -113,7 +113,7 @@ router.post(
 // ── GET /:tenantId — Single tenant with counts ────────────────────
 // "View tenant settings": the Platform Superadmin sees any tenant, everyone else only their own.
 router.get('/:tenantId', authMiddleware, requireAction('settings.view'), requireOwnTenant, async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const { tenantId } = c.req.param()
 
   const [tenant] = await db.select().from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -168,7 +168,7 @@ router.patch(
       .max(MAX_COMMUNITIES).optional(),
   }).strict()),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { tenantId } = c.req.param()
     const user = c.get('user')
     const updates = c.req.valid('json')
@@ -280,7 +280,7 @@ function agentPolicyOut(t: typeof tenants.$inferSelect, canEdit: boolean) {
 }
 
 router.get('/:tenantId/agent-policy', authMiddleware, requireAction('settings.view', 'agent.view'), requireOwnTenant, async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const user = c.get('user')
   const [tenant] = await db.select().from(tenants).where(eq(tenants.tenantId, c.req.param('tenantId'))).limit(1)
   if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
@@ -295,7 +295,7 @@ router.patch(
   requireOwnTenant,
   zValidator('json', z.object({ settings: z.record(z.string(), z.record(z.string(), z.unknown())) })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { tenantId } = c.req.param()
     const [tenant] = await db.select().from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -341,7 +341,7 @@ function slaPolicyOut(stored: unknown, canEdit: boolean) {
 }
 
 router.get('/:tenantId/sla-policy', authMiddleware, requireAction('alert.view', 'settings.view'), requireOwnTenant, async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [tenant] = await db.select({ slaPolicy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, c.req.param('tenantId'))).limit(1)
   if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
   return c.json(slaPolicyOut(tenant.slaPolicy, c.get('user').role === 'tenant_superadmin'))
@@ -355,7 +355,7 @@ router.put(
   requireOwnTenant,
   zValidator('json', z.object({ targets: z.record(z.string(), z.number().int().nullable()) })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { tenantId } = c.req.param()
     const [tenant] = await db.select({ slaPolicy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -386,7 +386,7 @@ const baselineTargetOut = (target: number, canEdit: boolean) =>
 const BASELINE_TARGET_MIN = 50
 
 router.get('/:tenantId/security-baseline', authMiddleware, requireAction('alert.view', 'settings.view'), requireOwnTenant, async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [tenant] = await db.select({ target: tenants.securityBaselineTarget }).from(tenants).where(eq(tenants.tenantId, c.req.param('tenantId'))).limit(1)
   if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
   return c.json(baselineTargetOut(tenant.target, c.get('user').role === 'tenant_superadmin'))
@@ -400,7 +400,7 @@ router.put(
   requireOwnTenant,
   zValidator('json', z.object({ target: z.number().int().min(BASELINE_TARGET_MIN).max(100).nullable() })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { tenantId } = c.req.param()
     const [tenant] = await db.select({ target: tenants.securityBaselineTarget }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -418,7 +418,7 @@ router.put(
 
 // ── The language of the reports made automatically (Weekly on Monday, Monthly on the 1st): lib/language.ts ──
 router.get('/:tenantId/report-language', authMiddleware, requireAction('report.view'), requireOwnTenant, async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [tenant] = await db.select({ language: tenants.reportLanguage }).from(tenants).where(eq(tenants.tenantId, c.req.param('tenantId'))).limit(1)
   if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
   return c.json({ language: langOf(tenant.language), can_edit: c.get('user').role === 'tenant_superadmin' })
@@ -431,7 +431,7 @@ router.put(
   requireOwnTenant,
   zValidator('json', z.object({ language: z.enum(LANGUAGES) })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { tenantId } = c.req.param()
     const [tenant] = await db.select({ language: tenants.reportLanguage }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -455,7 +455,7 @@ router.put(
   requireOwnTenant,
   zValidator('json', z.object({ alerts: z.boolean() })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { tenantId } = c.req.param()
     const { alerts } = c.req.valid('json')
@@ -475,7 +475,7 @@ router.put(
 
 // ── DELETE /:tenantId — Deactivate tenant (Platform Superadmin) ───
 router.delete('/:tenantId', authMiddleware, requirePlatformSuperadmin, async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const { tenantId } = c.req.param()
 
   const [existing] = await db.select().from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -495,7 +495,7 @@ router.get(
   authMiddleware,
   (c, next) => (c.get('user').role === 'superadmin' ? requireAction('settings.view') : requireTenantSuperadmin)(c, next),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { tenantId } = c.req.param()
 
     const [tenant] = await db.select().from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -530,7 +530,7 @@ router.post(
     username: z.string().min(1).optional(),
   }).refine(d => d.user_id || d.username, { message: 'Either user_id or username is required' })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { tenantId } = c.req.param()
     const { user_id, username } = c.req.valid('json')
     const caller = c.get('user')
@@ -581,7 +581,7 @@ router.post(
     as_tenant_superadmin: z.boolean().optional(),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { tenantId } = c.req.param()
     const body = c.req.valid('json')
     const { actions: requested, as_tenant_superadmin } = body
@@ -710,7 +710,7 @@ router.put(
   requireTenantSuperadmin,
   zValidator('json', z.object({ actions: z.array(z.string()) })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { tenantId, userId } = c.req.param()
     const requested = c.req.valid('json').actions
     const caller = c.get('user')
@@ -743,7 +743,7 @@ router.patch(
     is_active: z.boolean(),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { tenantId, userId } = c.req.param()
     const { is_active } = c.req.valid('json')
     if (!z.string().uuid().safeParse(userId).success) return c.json({ detail: 'User not found in this tenant' }, 404)
@@ -785,7 +785,7 @@ router.post(
   zValidator('json', z.object({ password: z.string().optional(), code: z.string().optional() })),
   async (c) => {
     try {
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const { tenantId, userId } = c.req.param()
       const { password, code } = c.req.valid('json')
       if (!z.string().uuid().safeParse(userId).success) return c.json({ detail: 'User not found in this tenant' }, 404)
@@ -834,7 +834,7 @@ router.delete(
   zValidator('json', z.object({ password: z.string().optional(), code: z.string().optional(), confirm_username: z.string() })),
   async (c) => {
     try {
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const { tenantId, userId } = c.req.param()
       const { password, code, confirm_username } = c.req.valid('json')
       if (!z.string().uuid().safeParse(userId).success) return c.json({ detail: 'User not found in this tenant' }, 404)

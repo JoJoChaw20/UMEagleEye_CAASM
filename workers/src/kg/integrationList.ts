@@ -18,7 +18,7 @@
  */
 import { and, asc, eq } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { integrations } from '../db/schema'
+import { integrations } from '../db/schema.d1'
 import { connectorOf } from '../lib/integrations/registry'
 import { LIST_FILTERS, type ListFilter, type SourceRecord } from '../lib/integrations/types'
 import type { ToolUser } from '../mcp/tools'
@@ -48,7 +48,7 @@ export interface ListDeps {
   /** The tenant's enabled integrations, oldest first. */
   integrations(tenantId: string): Promise<IntegrationRow[]>
   list(row: IntegrationRow, filter: ListFilter): Promise<ListResult>
-  now(): number
+  now(): number // d1-lint-ok: JS now() clock, not SQL
 }
 
 const KINDS: readonly LiveIntegrationKind[] = ['azure', 'aws', 'snipeit']
@@ -123,7 +123,7 @@ function defaultDeps(env: Env): ListDeps {
   return {
     async integrations(tenantId) {
       // ONE Neon query. Only the columns listRecords needs; the secret and settings stay inside listRecords.
-      const rows = await getDb(env.DATABASE_URL).select({
+      const rows = await getDb(env).select({
         integrationId: integrations.integrationId, tenantId: integrations.tenantId, kind: integrations.kind, name: integrations.name,
         settings: integrations.settings, secret: integrations.secret, enabled: integrations.enabled,
       }).from(integrations).where(and(eq(integrations.tenantId, tenantId), eq(integrations.enabled, true))).orderBy(asc(integrations.createdAt)).limit(50)

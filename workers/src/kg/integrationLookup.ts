@@ -7,7 +7,7 @@
  */
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { integrations, sourceRecords } from '../db/schema'
+import { integrations, sourceRecords } from '../db/schema.d1'
 import { connectorOf } from '../lib/integrations/registry'
 import { liveQueryOf, type LiveQuery } from '../lib/integrations/liveQuery'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
@@ -68,7 +68,7 @@ function awsInstanceQuery(row: IntegrationRow, hint: { integrationId: string; ex
 const isLive = (r: IntegrationRow) => r.enabled && Boolean(connectorOf(r.kind)) && !connectorOf(r.kind)!.uploaded
 
 function defaultDeps(env: Env): LookupDeps {
-  const db = () => getDb(env.DATABASE_URL)
+  const db = () => getDb(env)
   return {
     async integrations(tenantId) {
       // Only the columns findRecords needs; the secret and settings stay inside findRecords.

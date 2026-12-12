@@ -1,5 +1,5 @@
 import type { DB } from '../db/client'
-import { assets, events, advisories, postureMetrics } from '../db/schema'
+import { assets, events, advisories, postureMetrics } from '../db/schema.d1'
 import { eq, and, inArray, sql } from 'drizzle-orm'
 import { isOpenEvent, postureScore } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'

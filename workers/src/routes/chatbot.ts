@@ -15,7 +15,7 @@ import { integrationListRunnerFor } from '../kg/integrationList'
 import { SUPERADMIN_ADVISORY_REFUSAL } from '../kg/guard'
 import { getDb } from '../db/client'
 import { eq } from 'drizzle-orm'
-import { users } from '../db/schema'
+import { users } from '../db/schema.d1'
 import { langOf } from '../lib/language'
 import { confirmAdvisory } from '../kg/confirm'
 import { signalKgSyncSafe } from '../kg/sync'
@@ -104,11 +104,11 @@ app.post(
       const chatUser = { userId: user.userId, role: user.role, tenantId: user.tenantId, actions: user.actions }
       // A chat opened from an advisory: only its own tenant, and only for whoever may generate advisories.
       // Anything else is "not found", so the answer does not reveal that the advisory exists.
-      const advisoryContext = advisory_id ? await loadAdvisoryContext(getDb(c.env.DATABASE_URL), chatUser, advisory_id) : null
+      const advisoryContext = advisory_id ? await loadAdvisoryContext(getDb(c.env), chatUser, advisory_id) : null
       if (advisory_id && !advisoryContext) return c.json({ detail: 'Advisory not found' }, 404)
       // The company comes from the signed-in user; accessFor honours tenant_id for a superadmin only.
       // the answer comes in the caller's language (users.language, lib/language.ts)
-      const [me] = await getDb(c.env.DATABASE_URL).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
+      const [me] = await getDb(c.env).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
       const ctx = { query: kgQuery(c.env), env: c.env, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), coverage: coverageRunner(c.env, chatUser, tenant_id), sections: sectionsRunner(c.env, chatUser, tenant_id), frameworks: frameworksRunner(c.env, chatUser, tenant_id), integration: integrationRunnerFor(c.env, chatUser, tenant_id), integrationList: integrationListRunnerFor(c.env, chatUser, tenant_id), lang: langOf(me?.language) }
       // The model call goes through the free models (kg/llm/router.ts); none left gives the evidence-only answer.
       const run = { ctx, meter: await Meter.load(c.env.KV_CACHE, c.env), model, waitUntil: (p: Promise<unknown>) => c.executionCtx.waitUntil(p) }

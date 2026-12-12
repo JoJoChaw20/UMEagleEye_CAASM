@@ -8,7 +8,7 @@
  */
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { advisories, assets, cveFindings, events } from '../db/schema'
+import { advisories, assets, cveFindings, events } from '../db/schema.d1'
 import { decide } from '../lib/actions'
 import { sanitizeText } from '../lib/advisoryKit'
 import { advisoryView, type AdvisoryContent, type DeviceInfo } from '../lib/advisoryContent'

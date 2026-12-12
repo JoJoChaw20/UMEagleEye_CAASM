@@ -1,7 +1,7 @@
 // Tenant ownership handover rules. Pure logic: no DB calls, no clock reads (callers pass `now`).
 import { and, eq, inArray, notExists, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
-import { users } from '../db/schema'
+import { users } from '../db/schema.d1'
 import { isDeactivated } from './sessionGate'
 import { parseActionList } from './userAdmin'
 

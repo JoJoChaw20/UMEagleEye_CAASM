@@ -3,7 +3,7 @@
 // whole upload (the Workers free plan counts every query as a subrequest).
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { assets, events } from '../db/schema'
+import { assets, events } from '../db/schema.d1'
 import { exposuresOf, planExposure, type ExposureFinding, type OpenExposure } from '../lib/exposureRules'
 export interface ExposureResult { created: number; refreshed: number; reopened: number; resolved: number }
 

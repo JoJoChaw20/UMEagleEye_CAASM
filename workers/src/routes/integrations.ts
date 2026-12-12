@@ -9,7 +9,7 @@ import type { Env } from '../types'
 import { authMiddleware, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { audit } from '../services/audit'
-import { assets, integrations, sourceRecords } from '../db/schema'
+import { assets, integrations, sourceRecords } from '../db/schema.d1'
 import { AWS_AUDIENCE, AZURE_AUDIENCE, tenantSubject } from '../lib/oidcIssuer'
 import { sealSecret, secretHint } from '../lib/secretBox'
 import { accountOf, type AwsSettings } from '../lib/integrations/aws'
@@ -37,7 +37,7 @@ const out = (r: Row) => ({
 async function ownIntegration(c: { env: Env; get: (k: 'user') => { tenantId?: string } }, id: string): Promise<Row | null> {
   const tenantId = c.get('user').tenantId
   if (!tenantId) return null
-  const [row] = await getDb(c.env.DATABASE_URL).select().from(integrations)
+  const [row] = await getDb(c.env).select().from(integrations)
     .where(and(eq(integrations.integrationId, id), eq(integrations.tenantId, tenantId))).limit(1)
   return row ?? null
 }
@@ -47,7 +47,7 @@ const idParam = z.object({ id: z.string().uuid() })
 // The list, and what a customer pastes into Azure's federated credential form.
 router.get('/', async (c) => {
   const tenantId = c.get('user').tenantId!
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const rows = await db.select().from(integrations).where(eq(integrations.tenantId, tenantId)).orderBy(integrations.createdAt)
   return c.json({
     integrations: rows.map(out),
@@ -82,7 +82,7 @@ router.post('/', zValidator('json', createSchema), async (c) => {
   if ((body.kind === 'azure' || body.kind === 'aws') && !(c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY)) {
     return c.json({ detail: `${body.kind === 'aws' ? 'AWS' : 'Azure'} integrations are not set up on this server` }, 400)
   }
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const secret = body.kind === 'snipeit' && body.secret ? await sealSecret(body.secret, c.env.INTEGRATION_KEY) : null
   const [row] = await db.insert(integrations).values({
     tenantId: user.tenantId!, kind: body.kind, name: body.name, settings: cleaned.settings,
@@ -122,7 +122,7 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
     set.secret = await sealSecret(body.secret, c.env.INTEGRATION_KEY)
     set.secretHint = secretHint(body.secret)
   }
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [updated] = await db.update(integrations).set(set).where(eq(integrations.integrationId, row.integrationId)).returning()
   await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.update', targetEntity: row.integrationId,
     previousState: { name: row.name, settings: row.settings, enabled: row.enabled, create_assets: row.createAssets },
@@ -135,7 +135,7 @@ router.delete('/:id', zValidator('param', idParam), async (c) => {
   const user = c.get('user')
   const row = await ownIntegration(c, c.req.valid('param').id)
   if (!row) return c.json({ detail: 'Integration not found' }, 404)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   await db.delete(integrations).where(eq(integrations.integrationId, row.integrationId))
   await syncRetiredAlerts(db, row.tenantId)        // its records are gone: alerts only they raised resolve
   await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.delete', targetEntity: row.integrationId,
@@ -156,7 +156,7 @@ router.post('/:id/test', zValidator('param', idParam), async (c) => {
     let regions = settings.regions ?? []
     let skipped: string[] = []
     if (!regions.length) {
-      const f = await refreshAwsRegions(c.env, getDb(c.env.DATABASE_URL), row, a.creds)
+      const f = await refreshAwsRegions(c.env, getDb(c.env), row, a.creds)
       if (!f.ok) return c.json({ ok: false, error: f.error })
       regions = f.regions; skipped = f.skipped
     }
@@ -181,7 +181,7 @@ router.post('/:id/sync', zValidator('param', idParam), async (c) => {
   const key = `integration-sync-now:${row.integrationId}`
   if (await c.env.KV_CACHE.get(key)) return c.json({ detail: 'This integration was synced less than a minute ago' }, 429)
   await c.env.KV_CACHE.put(key, '1', { expirationTtl: 60 })
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const summary = await syncIntegration(c.env, db, row.integrationId)
   await audit(db, c, { userId: user.userId, tenantId: row.tenantId, actionType: 'integration.sync', targetEntity: row.integrationId, newState: summary })
   return c.json(summary)
@@ -197,7 +197,7 @@ router.get('/:id/records', zValidator('param', idParam), zValidator('query', lis
   const row = await ownIntegration(c, c.req.valid('param').id)
   if (!row) return c.json({ detail: 'Integration not found' }, 404)
   const { state, page, page_size } = c.req.valid('query')
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const where = and(eq(sourceRecords.integrationId, row.integrationId), state ? recordState[state] : undefined)
   const [rows, [total], states] = await Promise.all([
     db.select({

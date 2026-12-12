@@ -8,8 +8,8 @@ import { getDb } from '../db/client'
 import { agentLiveness } from '../lib/agentLiveness'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
-import { assetDrift, assetMerges, breachRegister, networkLinks, sourceRecords } from '../db/schema'
-import { assets, assetAddresses, assetIdentifiers, assetSoftware, assetSources, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema'
+import { assetDrift, assetMerges, breachRegister, networkLinks, sourceRecords } from '../db/schema.d1'
+import { assets, assetAddresses, assetIdentifiers, assetSoftware, assetSources, scanResults, agents, events, sboms, dependencies, assetRelationships, topologyNodes, auditLogs, duplicateDismissals, users, cveFindings, integrations } from '../db/schema.d1'
 import { closeReviewedNewDevices, closeOutOfServiceAlerts } from '../services/alertHygiene'
 import { refreshCveAlertScores } from '../services/alertScores'
 import { ACTIVE_MODEL, agentRoleOf, rescoreAssets, scoreAsset, scoreDetail, scoreInputOf } from '../lib/rescore'
@@ -189,7 +189,7 @@ async function recordManualAddress(
 app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const page = Math.max(1, parseInt(c.req.query('page') ?? '1'))
     const limit = Math.min(200, Math.max(1, parseInt(c.req.query('limit') ?? '50')))
@@ -459,7 +459,7 @@ async function tenantDismissals(db: ReturnType<typeof getDb>, tenantId: string |
 app.get('/findings', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') || undefined) : (user.tenantId ?? undefined)
     if (user.role !== 'superadmin' && !tenantId) return c.json({ detail: 'No tenant' }, 400)
     return c.json(await coverageFindings(db, tenantId))
@@ -475,7 +475,7 @@ app.get('/findings', authMiddleware, requireAction('asset.view'), async (c) => {
 app.get('/duplicates', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') ?? null) : (user.tenantId ?? null)
     const tCond = tenantId ? eq(assets.tenantId, tenantId) : undefined
 
@@ -519,7 +519,7 @@ const dismissSchema = z.object({ asset_ids: z.array(z.string().uuid()).min(2).ma
 app.post('/duplicates/dismiss', authMiddleware, requireAction('asset.duplicate.dismiss'), zValidator('json', dismissSchema), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const askedIds = [...new Set(c.req.valid('json').asset_ids)]
     if (askedIds.length < 2) return c.json({ detail: 'Choose at least two different assets' }, 400)
 
@@ -580,7 +580,7 @@ app.post('/duplicates/dismiss', authMiddleware, requireAction('asset.duplicate.d
 app.delete('/duplicates/dismissals/:dismissalId', authMiddleware, requireAction('asset.duplicate.dismiss'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { dismissalId } = c.req.param()
     if (!z.string().uuid().safeParse(dismissalId).success) return c.json({ detail: 'Invalid id' }, 400)
     const [row] = await db.select().from(duplicateDismissals).where(eq(duplicateDismissals.dismissalId, dismissalId)).limit(1)
@@ -632,7 +632,7 @@ export async function runMerge(db: ReturnType<typeof getDb>, p: {
 app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('json', mergeSchema), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { survivor_id, loser_ids, dry_run, reason } = c.req.valid('json')
 
     if (loser_ids.includes(survivor_id)) return c.json({ detail: 'survivor_id cannot be in loser_ids' }, 400)
@@ -700,7 +700,7 @@ const mergeSafeSchema = z.object({ group_ids: z.array(z.string()).optional(), dr
 app.post('/duplicates/merge-safe', authMiddleware, requireAction('asset.merge'), zValidator('json', mergeSafeSchema), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { group_ids, dry_run } = c.req.valid('json')
     const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') ?? null) : (user.tenantId ?? null)
     const tCond = tenantId ? eq(assets.tenantId, tenantId) : undefined
@@ -770,7 +770,7 @@ app.post('/duplicates/merge-safe', authMiddleware, requireAction('asset.merge'),
 app.post('/merges/:mergeId/undo', authMiddleware, requireAction('asset.merge'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const mergeId = c.req.param('mergeId')
     if (!z.string().uuid().safeParse(mergeId).success) return c.json({ detail: 'Merge not found' }, 404)
     const [m] = await db.select().from(assetMerges).where(eq(assetMerges.mergeId, mergeId)).limit(1)
@@ -794,7 +794,7 @@ app.post('/merges/:mergeId/undo', authMiddleware, requireAction('asset.merge'), 
 app.get('/:assetId/drift', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const assetId = c.req.param('assetId')
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ items: [] })
     const limit = Math.min(200, Math.max(1, parseInt(c.req.query('limit') ?? '50')))
@@ -815,7 +815,7 @@ app.get('/:assetId/drift', authMiddleware, requireAction('asset.view'), async (c
 app.get('/:assetId/merges', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const assetId = c.req.param('assetId')
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ merges: [] })
     const since = new Date(Date.now() - MERGE_UNDO_DAYS * 86400_000)
@@ -844,7 +844,7 @@ app.get('/:assetId/merges', authMiddleware, requireAction('asset.view'), async (
 app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
 
     const [asset] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
@@ -899,7 +899,7 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
 app.get('/:assetId/software', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ detail: 'Invalid asset id' }, 400)
 
@@ -928,7 +928,7 @@ app.put('/:assetId/personal-data', authMiddleware, requireAction('asset.edit'),
   zValidator('json', z.object({ value: z.enum(PERSONAL_DATA_VALUES).nullable() })), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ detail: 'Invalid asset id' }, 400)
     const { value } = c.req.valid('json')
@@ -957,7 +957,7 @@ app.put('/:assetId/personal-data', authMiddleware, requireAction('asset.edit'),
 app.delete('/:assetId/inventory', authMiddleware, requireAction('asset.inventory.clear'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ detail: 'Invalid asset id' }, 400)
 
@@ -990,7 +990,7 @@ app.delete('/:assetId/inventory', authMiddleware, requireAction('asset.inventory
 app.get('/:assetId/addresses', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ detail: 'Invalid asset id' }, 400)
 
@@ -1077,7 +1077,7 @@ const createAssetSchema = z.object({
 app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', createAssetSchema), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const body = c.req.valid('json')
 
     // Normalize MAC to canonical lowercase colon form; reject non-empty garbage.
@@ -1292,7 +1292,7 @@ app.post('/ai-identify', authMiddleware, requireAction('asset.edit'),
     try {
       if (!c.env.OPENROUTER_API_KEY) return c.json({ detail: 'The AI is not set up on this server' }, 503)
       const user = c.get('user')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const ids = [...new Set(c.req.valid('json').asset_ids)]
       const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress }).from(assets)
         .where(and(inArray(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
@@ -1310,7 +1310,7 @@ app.post('/ai-identify', authMiddleware, requireAction('asset.edit'),
 app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json', bulkSchema), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const body = c.req.valid('json')
     const ids = [...new Set(body.asset_ids)]
     // only the caller's tenant's assets; a superadmin may edit any
@@ -1371,7 +1371,7 @@ app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json'
 app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('json', updateAssetSchema), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     const body = c.req.valid('json')
 
@@ -1602,7 +1602,7 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
 app.delete('/:assetId', authMiddleware, requireAction('asset.delete'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
 
     const [existing] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
@@ -1669,7 +1669,7 @@ app.delete('/:assetId', authMiddleware, requireAction('asset.delete'), async (c)
 app.post('/:assetId/baseline', authMiddleware, requireAction('asset.edit'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
 
     const [existing] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
@@ -1723,7 +1723,7 @@ app.post('/:assetId/baseline', authMiddleware, requireAction('asset.edit'), asyn
 app.post('/rescore', authMiddleware, requireAction('asset.rescore'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     if (!user.tenantId && user.role !== 'superadmin') {
       return c.json({ detail: 'User has no tenant assigned' }, 400)
@@ -1761,7 +1761,7 @@ app.post('/rescore', authMiddleware, requireAction('asset.rescore'), async (c) =
 app.get('/:assetId/score', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
 
     const [asset] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
@@ -1794,7 +1794,7 @@ app.get('/:assetId/score', authMiddleware, requireAction('asset.view'), async (c
 app.post('/:assetId/rescore', authMiddleware, requireAction('asset.rescore'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ detail: 'Invalid asset id' }, 400)
 
@@ -1841,7 +1841,7 @@ const VALID_DEVICE_TYPES = new Set(['server', 'workstation', 'network', 'iot', '
 app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const targetTenantId = user.role === 'superadmin'
       ? (c.req.query('tenant_id') || user.tenantId || null)
@@ -2085,7 +2085,7 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
 app.get('/:assetId/baseline', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
 
     const [asset] = await db
@@ -2122,7 +2122,7 @@ async function assetVisible(db: ReturnType<typeof getDb>, user: { role: string; 
 // ── GET /:assetId/sbom-scan-status ─── frontend polls this after triggering ───
 app.get('/:assetId/sbom-scan-status', authMiddleware, requireAction('sbom.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     if (!await assetVisible(db, c.get('user'), assetId)) return c.json({ detail: 'Asset not found' }, 404)
     const [row] = await db
@@ -2157,7 +2157,7 @@ app.get('/:assetId/sbom-scan-status', authMiddleware, requireAction('sbom.view')
 // ── GET /:assetId/inventory-job-status ─── frontend polls this after "Collect inventory" ───
 app.get('/:assetId/inventory-job-status', authMiddleware, requireAction('asset.view'), async (c) => {
   try {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const { assetId } = c.req.param()
     if (!await assetVisible(db, c.get('user'), assetId)) return c.json({ detail: 'Asset not found' }, 404)
     const [row] = await db
@@ -2183,7 +2183,7 @@ app.get('/:assetId/inventory-job-status', authMiddleware, requireAction('asset.v
 app.post('/:assetId/collect-inventory', authMiddleware, requireAction('asset.inventory.collect'), async (c) => {
   try {
     const user = c.get('user')
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const { assetId } = c.req.param()
 
     const [asset] = await db
@@ -2253,7 +2253,7 @@ app.post('/:assetId/collect-inventory', authMiddleware, requireAction('asset.inv
 app.post('/:assetId/scan-sbom', authMiddleware, requireAction('sbom.scan'), async (c) => {
     try {
       const user = c.get('user')
-      const db   = getDb(c.env.DATABASE_URL)
+      const db   = getDb(c.env)
       const { assetId } = c.req.param()
 
       // Verify asset exists and belongs to user's tenant

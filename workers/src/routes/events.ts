@@ -18,7 +18,7 @@ import { getDb, type DB } from '../db/client'
 import {
   events, assets, advisories, users, auditLogs, tenants,
   assetRelationships, eventCtiIndicators, ctiIndicators, tiEvents, cveFindings, breachRegister, assetDrift,
-} from '../db/schema'
+} from '../db/schema.d1'
 import { agentBaseline, buildBaseline, baselinePackagesKnown, extractPorts, type AssetBaseline } from '../services/drift'
 import { driftField, driftValues } from '../lib/driftFacts'
 import { OPEN_STATUSES, CLOSED_STATUSES, isOpenEvent, type EventStatus } from '../lib/eventStatus'
@@ -191,7 +191,7 @@ export function listConditions(user: User, q: (k: string) => string | undefined)
 app.get('/', authMiddleware, requireAction('alert.view'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const q    = (k: string) => c.req.query(k)
 
     const page     = Math.max(1, parseInt(q('page') ?? '1'))
@@ -328,7 +328,7 @@ function serializeEvent(
 app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
 
     const tenantId   = scopeTenant(user, c.req.query('tenant_id'))
     const tenantCond = tenantId ? eq(assets.tenantId, tenantId) : undefined
@@ -459,7 +459,7 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
 app.get('/assignees', authMiddleware, requireAction('alert.manage', 'advisory.update'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const tenantId = scopeTenant(user, c.req.query('tenant_id'))
     if (!tenantId) return c.json({ items: [] })
 
@@ -500,7 +500,7 @@ async function loadScopedEvent(db: DB, user: User, eventId: string) {
 app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const row  = await loadScopedEvent(db, user, c.req.param('eventId'))
     if (!row) return c.json({ detail: 'Event not found' }, 404)
     const { event, asset } = row
@@ -852,7 +852,7 @@ export async function applyUpdateMany(
 app.get('/:eventId/windows-cves', authMiddleware, requireAction('alert.view'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const row  = await loadScopedEvent(db, user, c.req.param('eventId'))
     if (!row) return c.json({ detail: 'Event not found' }, 404)
     if (row.event.eventType !== 'os_patch_missing') return c.json({ detail: 'Not a Windows patch alert' }, 400)
@@ -887,7 +887,7 @@ app.get('/:eventId/windows-cves', authMiddleware, requireAction('alert.view'), a
 app.get('/:eventId/cves', authMiddleware, requireAction('alert.view'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const row  = await loadScopedEvent(db, user, c.req.param('eventId'))
     if (!row) return c.json({ detail: 'Event not found' }, 404)
     if (row.event.eventType !== 'cve_detected') return c.json({ detail: 'Not an SBOM vulnerability alert' }, 400)
@@ -926,7 +926,7 @@ app.get('/:eventId/cves', authMiddleware, requireAction('alert.view'), async (c)
 app.patch('/:eventId', authMiddleware, requireAction('alert.manage'), zValidator('json', updateSchema), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const row  = await loadScopedEvent(db, user, c.req.param('eventId'))
     if (!row) return c.json({ detail: 'Event not found' }, 404)
 
@@ -950,7 +950,7 @@ const bulkSchema = z.object({
 app.post('/bulk', authMiddleware, requireAction('alert.bulk_update'), zValidator('json', bulkSchema), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const { event_ids, ...rest } = c.req.valid('json')
     const body = updateSchema.safeParse(rest)
     if (!body.success) return c.json({ detail: 'Provide status, assigned_to or note' }, 400)
@@ -979,7 +979,7 @@ app.post('/bulk', authMiddleware, requireAction('alert.bulk_update'), zValidator
 app.post('/:eventId/acknowledge', authMiddleware, requireAction('alert.manage'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const row  = await loadScopedEvent(db, user, c.req.param('eventId'))
     if (!row) return c.json({ detail: 'Event not found' }, 404)
 
@@ -996,7 +996,7 @@ app.post('/:eventId/acknowledge', authMiddleware, requireAction('alert.manage'),
 app.post('/:eventId/advisory', authMiddleware, requireAction('advisory.generate'), async (c) => {
   try {
     const user = c.get('user') as User
-    const db   = getDb(c.env.DATABASE_URL)
+    const db   = getDb(c.env)
     const row  = await loadScopedEvent(db, user, c.req.param('eventId'))
     if (!row) return c.json({ detail: 'Event not found' }, 404)
 

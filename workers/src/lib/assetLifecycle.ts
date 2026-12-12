@@ -5,7 +5,7 @@
  * says so. Detection keeps running on them: a "retired" laptop that is online is exactly the risk.
  */
 import { sql, type SQL } from 'drizzle-orm'
-import { assets } from '../db/schema'
+import { assets } from '../db/schema.d1'
 
 export const LIFECYCLES = ['in_use', 'in_stock', 'in_repair', 'retired', 'lost', 'disposed'] as const
 export type Lifecycle = typeof LIFECYCLES[number]

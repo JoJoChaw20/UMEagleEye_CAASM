@@ -11,7 +11,7 @@ import { mycertSourceOf } from '../services/mycert'
 import { runDriftAudit } from '../services/drift'
 import { runServiceCves, type ServiceCveJob } from '../services/serviceCves'
 import { checkMaliciousPackages } from '../services/maliciousPackages'
-import { postureMetrics, assets, events, advisories, users } from '../db/schema'
+import { postureMetrics, assets, events, advisories, users } from '../db/schema.d1'
 import { langOf, type Lang } from '../lib/language'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { handleKgSyncMessages, signalKgSyncSafe } from '../kg/sync'
@@ -75,7 +75,7 @@ async function buildReportPdf(db: ReturnType<typeof getDb>, reportType: string, 
 }
 
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-  const db = getDb(env.DATABASE_URL)
+  const db = getDb(env)
 
   // Drift checks queued by scan ingest: run them together right away so a new
   // risky port or MAC change becomes an alert minutes after the scan, not at

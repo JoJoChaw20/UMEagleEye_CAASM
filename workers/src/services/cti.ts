@@ -1,6 +1,6 @@
 import type { KVNamespace } from '@cloudflare/workers-types'
 import type { DB } from '../db/client'
-import { ctiIndicators } from '../db/schema'
+import { ctiIndicators } from '../db/schema.d1'
 import { sql } from 'drizzle-orm'
 import { KEV_SOURCE, RETIRED_SOURCES, refreshCveIntel } from './threatIntel'
 import { matchIocs } from './iocMatch'

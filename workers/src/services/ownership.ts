@@ -5,7 +5,7 @@ import type { DB } from '../db/client'
 import type { Env } from '../types'
 import {
   enrolmentTokens, ownershipRecoveries, ownershipTransfers, tenantNotices, tenantRecoveryPlans, users,
-} from '../db/schema'
+} from '../db/schema.d1'
 import {
   completionEffects, eligibleTenantUser, ownerChecklist, ownershipChangedNotice, ownershipNoticeExpiry, recoveryNext, restoredNotice, stillOwner, swapStatements, type AfterChoice,
 } from '../lib/ownership'

@@ -1,6 +1,6 @@
 import { ALWAYS_EXPOSED_PORTS } from '../lib/exposureRules'
 import type { DB } from '../db/client'
-import { assetDrift, assets, assetIdentifiers, events } from '../db/schema'
+import { assetDrift, assets, assetIdentifiers, events } from '../db/schema.d1'
 import { isNotNull, and, eq, inArray, sql } from 'drizzle-orm'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { compareVersions, newPortSeverity } from '../lib/exposure'

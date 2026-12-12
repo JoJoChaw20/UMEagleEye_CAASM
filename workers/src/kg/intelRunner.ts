@@ -32,7 +32,7 @@ export function intelRunner(env: Env, user: ToolUser, pickedTenant: string | nul
     // A user other than the superadmin with no tenant reads nothing (scope.ts fails closed too).
     // The database client is made on first use: the bundled CWE and ATT&CK lookups never need it.
     let db: ToolContext['db'] | null = null
-    ctx ??= { get db() { return (db ??= getDb(env.DATABASE_URL)) }, env, user, tenantId: intelTenant(user, pickedTenant) }
+    ctx ??= { get db() { return (db ??= getDb(env)) }, env, user, tenantId: intelTenant(user, pickedTenant) }
     try {
       return await tool.run(ctx, parsed.data)
     } catch (err) {
@@ -50,7 +50,7 @@ export function overviewRunner(env: Env, user: ToolUser, pickedTenant: string | 
   return async () => {
     if (user.role !== 'superadmin' && !user.tenantId) return { error: 'No organisation.' }
     try {
-      return await loadOverview(getDb(env.DATABASE_URL), { tenantId: intelTenant(user, pickedTenant), detail: user.role !== 'superadmin' && analystAccess(user) })
+      return await loadOverview(getDb(env), { tenantId: intelTenant(user, pickedTenant), detail: user.role !== 'superadmin' && analystAccess(user) })
     } catch (err) {
       console.error('[kg-overview] failed:', err instanceof Error ? err.message : err)
       return { error: 'The overview failed; answer without it.' }
@@ -59,7 +59,7 @@ export function overviewRunner(env: Env, user: ToolUser, pickedTenant: string | 
 }
 
 type CoverageLoad = (env: Env, tenantId: string | undefined) => Promise<CoverageFindings>
-const loadCoverage: CoverageLoad = (env, tenantId) => coverageFindings(getDb(env.DATABASE_URL), tenantId)
+const loadCoverage: CoverageLoad = (env, tenantId) => coverageFindings(getDb(env), tenantId)
 
 /** The chat's get_coverage: the Inventory's coverage findings for the caller's company (a superadmin: the
  *  picked one, or all as counts). The uncovered networks' subnets only for analyst roles, as the overview. */

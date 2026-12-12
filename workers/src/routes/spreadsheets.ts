@@ -11,7 +11,7 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { audit } from '../services/audit'
-import { integrations } from '../db/schema'
+import { integrations } from '../db/schema.d1'
 import { MAX_FILE_BYTES, parseSpreadsheet } from '../lib/spreadsheet'
 import { syncIntegration } from '../services/integrationSync'
 
@@ -24,7 +24,7 @@ const tenantOf = (c: { get: (k: 'user') => { tenantId?: string | null } }) => c.
 router.get('/', async (c) => {
   const tenantId = tenantOf(c)
   if (!tenantId) return c.json({ spreadsheets: [] })
-  const rows = await getDb(c.env.DATABASE_URL).select().from(integrations)
+  const rows = await getDb(c.env).select().from(integrations)
     .where(and(eq(integrations.tenantId, tenantId), eq(integrations.kind, 'spreadsheet'))).orderBy(desc(integrations.updatedAt))
   return c.json({ spreadsheets: rows.map((r) => ({
     spreadsheet_id: r.integrationId, name: r.name, last_upload_at: r.lastSyncAt, last_counts: r.lastCounts,
@@ -38,7 +38,7 @@ router.post('/', zValidator('json', z.object({ name: z.string().trim().min(1).ma
   const user = c.get('user')
   const tenantId = tenantOf(c)
   if (!tenantId) return c.json({ detail: 'Choose a tenant first' }, 400)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const name = c.req.valid('json').name
   const [same] = await db.select({ id: integrations.integrationId, name: integrations.name }).from(integrations)
     .where(and(eq(integrations.tenantId, tenantId), eq(integrations.kind, 'spreadsheet'), sql`lower(${integrations.name}) = ${name.toLowerCase()}`)).limit(1)
@@ -52,7 +52,7 @@ router.post('/', zValidator('json', z.object({ name: z.string().trim().min(1).ma
 // A spreadsheet that was never applied (the person cancelled the first preview) can go again
 router.delete('/:id', zValidator('param', idParam), async (c) => {
   const tenantId = tenantOf(c)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const gone = await db.delete(integrations).where(and(eq(integrations.integrationId, c.req.valid('param').id),
     eq(integrations.tenantId, tenantId ?? ''), eq(integrations.kind, 'spreadsheet'), isNull(integrations.lastSyncAt))).returning({ id: integrations.integrationId })
   return gone.length ? c.json({ detail: 'Removed' }) : c.json({ detail: 'Only a spreadsheet never applied can be removed here; remove it on the Integrations page' }, 409)
@@ -68,7 +68,7 @@ const uploadSchema = z.object({
 router.post('/:id/upload', zValidator('param', idParam), zValidator('json', uploadSchema), async (c) => {
   const user = c.get('user')
   const tenantId = tenantOf(c)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [row] = await db.select().from(integrations).where(and(eq(integrations.integrationId, c.req.valid('param').id),
     eq(integrations.tenantId, tenantId ?? ''), eq(integrations.kind, 'spreadsheet'))).limit(1)
   if (!row) return c.json({ detail: 'Spreadsheet not found' }, 404)

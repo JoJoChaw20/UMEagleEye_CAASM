@@ -4,7 +4,7 @@
  * such accounts; this keeps the tools safe even without it).
  */
 import { eq, sql, type SQL } from 'drizzle-orm'
-import { assets } from '../db/schema'
+import { assets } from '../db/schema.d1'
 import { advisoryInTenant } from '../lib/advisoryScope'
 import type { DB } from '../db/client'
 

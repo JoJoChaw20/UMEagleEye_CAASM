@@ -3,7 +3,7 @@
 
 import { eq, inArray } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { agents, tenants } from '../db/schema'
+import { agents, tenants } from '../db/schema.d1'
 import { resolvePolicy, tenantDefaultsFor, type ResolvedPolicy } from '../lib/agentPolicy'
 import { discoveryRoles } from './discoverySensor'
 

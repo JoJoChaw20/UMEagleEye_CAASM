@@ -6,7 +6,7 @@
 
 import { eq } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { tenants } from '../db/schema'
+import { tenants } from '../db/schema.d1'
 import { openSecret, sealSecret } from '../lib/secretBox'
 
 type Db = ReturnType<typeof getDb>

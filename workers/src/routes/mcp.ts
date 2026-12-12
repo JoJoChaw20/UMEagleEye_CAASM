@@ -22,7 +22,7 @@ app.all('/', authMiddleware, requireAction('chatbot.use'), async (c) => {
   const user = c.get('user')
   const picked = c.req.query('tenant_id')
   const ctx = {
-    db: getDb(c.env.DATABASE_URL),
+    db: getDb(c.env),
     env: c.env,
     user: { userId: user.userId, role: user.role, tenantId: user.tenantId, actions: user.actions },
     tenantId: user.role === 'superadmin' ? (picked || undefined) : (user.tenantId ?? undefined),

@@ -8,7 +8,7 @@
  */
 import { z } from 'zod'
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import { assets, ctiIndicators, events } from '../db/schema'
+import { assets, ctiIndicators, events } from '../db/schema.d1'
 import { enrichCve } from '../lib/advisoryEnrich'
 import { ATTACK, softwareUsing, tacticsOf, techniqueName } from '../lib/attack'
 import { cweList } from '../lib/cwe'

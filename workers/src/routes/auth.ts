@@ -5,7 +5,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
-import { users, tenants, mfaRecoveryCodes, platformMfaResets } from '../db/schema'
+import { users, tenants, mfaRecoveryCodes, platformMfaResets } from '../db/schema.d1'
 import {
   hashPassword,
   verifyPassword,
@@ -62,7 +62,7 @@ const ENTER_SIX_DIGITS = 'Enter the 6-digit code from your authenticator app.'
 async function mfaStep(c: Ctx, row: UserRow) {
   // A break-glass reset whose hold is over is applied first: the account then sets MFA up again.
   // The stage comes from the account as it is after that, never from the row read before it.
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   // Staging only: an exempt account with MFA off signs in with the password alone (lib/mfaFlow.ts isMfaExempt);
   // one that set MFA up signs in with its code like everyone else.
   if (!row.mfaEnabled && isMfaExempt(c.env, row.username, row.role)) {
@@ -160,7 +160,7 @@ const loginSchema = z.object({
 app.post('/login', zValidator('json', loginSchema), async (c) => {
   try {
     const { username, password } = c.req.valid('json')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const kv = c.env.KV_CACHE
     const ip = callerIp(c) ?? 'unknown'
 
@@ -215,7 +215,7 @@ app.post(
     try {
       if (!mailConfigured(c.env)) return c.json({ detail: BREAK_GLASS_NO_EMAIL }, 503)
       const { email, password, reset_secret } = c.req.valid('json')
-      const db = getDb(c.env.DATABASE_URL)
+      const db = getDb(c.env)
       const kv = c.env.KV_CACHE
       const ip = callerIp(c) ?? 'unknown'
       if (await overLimit(kv, 'password_account', email) || await overLimit(kv, 'password_address', ip)) {
@@ -270,7 +270,7 @@ app.post(
 
 /** Moves the reset row that a link token names (its hash must match the confirm or cancel column). */
 async function moveBreakGlass(c: Ctx, token: string, action: 'confirm' | 'cancel') {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const hash = await sha256Hex(token)
   const [row] = await db.select().from(platformMfaResets)
     .where(eq(action === 'confirm' ? platformMfaResets.confirmHash : platformMfaResets.cancelHash, hash)).limit(1)
@@ -349,7 +349,7 @@ app.post('/mfa/verify', zValidator('json', mfaVerifySchema), async (c) => {
     const body = c.req.valid('json')
     const parsed = parseVerifyBody(body)
     if (!parsed.ok) return c.json({ detail: parsed.detail }, 400)
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const account = await mfaAccount(c, db, body.mfa_token, 'verify')
     if (account.refused) return account.refused
@@ -410,7 +410,7 @@ const enrolStartSchema = z.object({
 app.post('/mfa/enrol/start', zValidator('json', enrolStartSchema), async (c) => {
   try {
     const { mfa_token, new_secret } = c.req.valid('json')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const account = await mfaAccount(c, db, mfa_token, 'enrol')
     if (account.refused) return account.refused
@@ -468,7 +468,7 @@ app.post('/mfa/enrol/finish', zValidator('json', enrolFinishSchema), async (c) =
     const body = c.req.valid('json')
     const code = body.code.replace(/\s/g, '')
     if (!/^\d{6}$/.test(code)) return c.json({ detail: ENTER_SIX_DIGITS }, 400)
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const account = await mfaAccount(c, db, body.mfa_token, 'enrol')
     if (account.refused) return account.refused
@@ -541,7 +541,7 @@ async function googleIdentity(c: Ctx, googleToken: string): Promise<{ id: Google
 app.post('/google', zValidator('json', googleSchema), async (c) => {
   try {
     const { access_token: googleToken } = c.req.valid('json')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const google = await googleIdentity(c, googleToken)
     if (google.refused) return google.refused
@@ -602,7 +602,7 @@ app.post('/google/connect', authMiddleware, zValidator('json', googleConnectSche
   try {
     const { access_token: googleToken, password, code } = c.req.valid('json')
     const authUser = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const [user] = await db.select().from(users).where(eq(users.userId, authUser.userId)).limit(1)
     if (!user) return c.json({ detail: 'User not found' }, 404)
@@ -653,7 +653,7 @@ app.post('/change-password', authMiddleware, zValidator('json', changePasswordSc
   try {
     const { current_password, new_password } = c.req.valid('json')
     const authUser = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const [user] = await db.select().from(users).where(eq(users.userId, authUser.userId)).limit(1)
     if (!user) return c.json({ detail: 'User not found' }, 404)
@@ -687,7 +687,7 @@ app.post('/set-password', authMiddleware, zValidator('json', setPasswordSchema),
   try {
     const { new_password } = c.req.valid('json')
     const authUser = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const [user] = await db.select({ passwordHash: users.passwordHash }).from(users)
       .where(eq(users.userId, authUser.userId)).limit(1)
@@ -711,7 +711,7 @@ app.post('/set-password', authMiddleware, zValidator('json', setPasswordSchema),
 app.get('/me', authMiddleware, async (c) => {
   try {
     const authUser = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const [row] = await db
       .select({
@@ -759,7 +759,7 @@ app.get('/me', authMiddleware, async (c) => {
 app.put('/me/language', authMiddleware, zValidator('json', z.object({ language: z.enum(LANGUAGES) })), async (c) => {
   const authUser = c.get('user')
   const { language } = c.req.valid('json')
-  await getDb(c.env.DATABASE_URL).update(users).set({ language }).where(eq(users.userId, authUser.userId))
+  await getDb(c.env).update(users).set({ language }).where(eq(users.userId, authUser.userId))
   return c.json({ language })
 })
 
@@ -779,7 +779,7 @@ app.get('/actions', authMiddleware, (c) => {
 app.get('/mfa/status', authMiddleware, async (c) => {
   try {
     const authUser = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const [row] = await db.select({ mfaEnabled: users.mfaEnabled, username: users.username, role: users.role }).from(users).where(eq(users.userId, authUser.userId)).limit(1)
     return c.json({ mfa_enabled: row?.mfaEnabled === true, mfa_exempt: isMfaExempt(c.env, row?.username ?? '', row?.role),recovery_codes_left: await recoveryCodesLeft(db, authUser.userId) })
   } catch (err) {
@@ -800,7 +800,7 @@ app.post('/mfa/recovery-codes', authMiddleware, zValidator('json', recoveryCodes
   try {
     const authUser = c.get('user')
     const { password, code } = c.req.valid('json')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const [user] = await db.select().from(users).where(eq(users.userId, authUser.userId)).limit(1)
     if (!user) return c.json({ detail: 'User not found' }, 404)

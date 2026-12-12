@@ -3,7 +3,7 @@ import { eq, and, desc, gte, sql, isNull, or, ne, inArray } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { assets, events } from '../db/schema'
+import { assets, events } from '../db/schema.d1'
 import { isOpenEvent, postureScore } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
 import { weeklyView } from '../services/weekly'
@@ -17,7 +17,7 @@ const app = new Hono<{ Bindings: Env }>()
 app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const tenantIdParam = c.req.query('tenant_id')
     const effectiveTenantId = user.role === 'superadmin'
@@ -103,7 +103,7 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
 app.get('/history', authMiddleware, requireAction('dashboard.view'), async (c) => {
   try {
     const user = c.get('user')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     const raw   = c.req.query('limit') ?? c.req.query('days') ?? '14'
     const limit = Math.min(365, Math.max(1, parseInt(raw)))
@@ -182,7 +182,7 @@ app.get('/weekly', authMiddleware, requireAction('alert.view', 'dashboard.view')
     const tenantId = user.role === 'superadmin' ? c.req.query('tenant_id') : user.tenantId
     if (!tenantId) return c.json({ detail: 'Choose a tenant to see its weekly history' }, 400)
     const weeks = Math.min(52, Math.max(1, parseInt(c.req.query('weeks') ?? '12') || 12))
-    const view = await weeklyView(getDb(c.env.DATABASE_URL), tenantId, weeks)
+    const view = await weeklyView(getDb(c.env), tenantId, weeks)
     const last = view.weeks[0]?.metrics ?? null
     const before = view.weeks[1]?.metrics ?? null
     return c.json({

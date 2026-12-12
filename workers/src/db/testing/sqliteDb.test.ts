@@ -72,7 +72,7 @@ test('testDb refuses a Date or other object parameter, as D1 does (final review 
   try {
     await assert.rejects(db.all(sql`SELECT ${new Date()} AS d`), /D1_TYPE_ERROR/)
     await assert.rejects(db.all(sql`SELECT ${{ a: 1 }} AS d`), /D1_TYPE_ERROR/)
-    assert.deepEqual(await db.all(sql`SELECT ${new Uint8Array([1])} IS NOT NULL AS ok`), [[1]])
+    assert.deepEqual(await db.all(sql`SELECT ${new Uint8Array([1])} IS NOT NULL AS ok`), [{ ok: 1 }])
   } finally { close() }
 })
 

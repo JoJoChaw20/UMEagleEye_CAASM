@@ -24,7 +24,7 @@ export function publicIpOf(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   let v = raw.trim().toLowerCase()
   if (!v || v.length > 45) return null
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(v)
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(v) // d1-lint-ok: IPv6 regex, not a cast
   if (mapped) v = mapped[1]!
   if (V4.test(v)) return inSpecialRange(v) ? null : v
   if (!v.includes(':') || !/^[0-9a-f:.]+$/.test(v)) return null

@@ -9,7 +9,7 @@
 import { eq, inArray, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
-import { assets } from '../db/schema'
+import { assets } from '../db/schema.d1'
 import { AI_SYSTEM_PROMPT, aiOsFields, parseAiAnswers, payloadFromAsset, storedEvidenceKey, type AiHostPayload } from '../lib/aiIdentify'
 import { deviceTypeHint } from '../lib/deviceHints'
 
@@ -39,7 +39,7 @@ export async function identifyHosts(env: Env, jobs: AiJob[], opts: IdentifyOptio
   if (!env.OPENROUTER_API_KEY || !jobs.length) return 0
   const asked = !!opts.asked
   const fetchFn = opts.fetchFn ?? fetch
-  const db = getDb(env.DATABASE_URL)
+  const db = getDb(env)
   const gateway = new Set(jobs.filter((j) => j.isGateway).map((j) => j.assetId))
   const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress, mac: assets.macAddress, hostname: assets.hostname,
     vendor: assets.hardwareVendor, osInfo: assets.osInfo, deviceType: assets.deviceType, owner: assets.owner })
@@ -97,7 +97,7 @@ async function identifyBatch(env: Env, batch: Prepared[], fetchFn: typeof fetch,
   console.log(`[ai-identify] ${model}: hosts=${batch.length}, answers=${answers.length}, ${Date.now() - started} ms`)
   if (!answers.length) return 0
 
-  const db = getDb(env.DATABASE_URL)
+  const db = getDb(env)
   const byIp = new Map(batch.map((j) => [j.payload.ip, j]))
   const ids = [...new Set(answers.map((a) => byIp.get(a.ip)!.assetId))]
   const rows = await db.select({ assetId: assets.assetId, hostname: assets.hostname, mac: assets.macAddress,

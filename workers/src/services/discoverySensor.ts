@@ -4,7 +4,7 @@
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import type { Env } from '../types'
-import { agents, assets, discoverySensors, scanResults, tenants } from '../db/schema'
+import { agents, assets, discoverySensors, scanResults, tenants } from '../db/schema.d1'
 import { chooseSensors, discoveryRole, type SensorCandidate, type SensorChoice } from '../lib/discoverySensor'
 import { parseCidr } from '../lib/agentRouting'
 import { routeAgents } from './agentRouting'

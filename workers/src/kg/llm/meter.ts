@@ -44,7 +44,7 @@ export class Meter {
   ) {}
 
   static async load(kv: KVNamespace, env: Env, now: () => number = Date.now): Promise<Meter> {
-    const day = dayOf(now())
+    const day = dayOf(now()) // d1-lint-ok: JS now() clock, not SQL
     const caps = { ...DEFAULT_CAPS }
     for (const p of METERED) {
       const v = Number.parseInt(String(env[CAP_VARS[p]] ?? ''), 10)

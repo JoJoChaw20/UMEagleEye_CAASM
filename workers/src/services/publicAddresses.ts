@@ -4,7 +4,7 @@
 // ThreatFox); an address is still checked against ThreatFox's IPs and URL hosts and the published events.
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { auditLogs, events, publicAddresses } from '../db/schema'
+import { auditLogs, events, publicAddresses } from '../db/schema.d1'
 import { matchableSql } from './threatIntel'
 import {
   listKindOf, planR11, r11Details, r11Severity, isPublicAddressStatus,

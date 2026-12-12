@@ -1,15 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { getDb } from '../db/client'
+import { testDb } from '../db/testing/sqliteDb'
 import { applyStatements } from './breakGlass'
 
-const db = getDb('postgres://u:p@localhost/none')   // builds queries only; nothing connects
+const { db } = testDb()   // builds queries only; nothing is run
 const stmts = applyStatements(db, '11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222')
 const sqls = stmts.map((s) => (s as unknown as { toSQL(): { sql: string } }).toSQL().sql)
 
 test('the status flip is first and checks confirmed and due', () => {
   assert.match(sqls[0]!, /^update "platform_mfa_resets" set "status"/)
-  assert.match(sqls[0]!, /"status" = \$\d+/)
+  assert.match(sqls[0]!, /"status" = \?/)
   assert.match(sqls[0]!, /"effective_at" <= now\(\)/)
 })
 

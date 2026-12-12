@@ -5,7 +5,7 @@
 // and 10.10.99.1 each became a nameless "network" device). Tested in routerInterfaces.test.ts.
 import { and, eq, isNotNull } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { assets } from '../db/schema'
+import { assets } from '../db/schema.d1'
 
 type Db = ReturnType<typeof getDb>
 

@@ -5,7 +5,7 @@ import { eq, and } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { topologyNodes, assets, tenants } from '../db/schema'
+import { topologyNodes, assets, tenants } from '../db/schema.d1'
 
 const router = new Hono<{ Bindings: Env }>()
 
@@ -249,7 +249,7 @@ export async function inferForTenant(
 //             or { tree: [...] } when ?tenant_id= is specified
 // Regular user: { tree: [...] }
 router.get('/', authMiddleware, requireAction('network.view'), async (c) => {
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const user = c.get('user')
   const tenantIdFilter = c.req.query('tenant_id')
 
@@ -312,7 +312,7 @@ router.post(
     })),
   })),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { nodes } = c.req.valid('json')
 
@@ -342,7 +342,7 @@ router.delete(
   authMiddleware,
   requireAction('topology.edit'),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
     const { nodeId } = c.req.param()
 
@@ -363,7 +363,7 @@ router.post(
   authMiddleware,
   requireAction('topology.edit'),
   async (c) => {
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
     const user = c.get('user')
 
     if (!user.tenantId && user.role !== 'superadmin') {
