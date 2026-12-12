@@ -86,7 +86,7 @@ binding = "AI"
 [[d1_databases]]
 binding = "DB"
 database_name = "umeagleeye-prod"
-database_id = "be8aaedc-36e9-4db5-88ee-4ef13a144d79"
+database_id = "8e69a6a3-be8a-42db-94ac-23afc57a3b01"
 migrations_dir = "drizzle-d1"
 
 # Routine agent check-ins answered without the database (src/durable/agentHub.ts). SQLite-backed, so it
@@ -158,7 +158,7 @@ binding = "AI"
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "umeagleeye-staging"
-database_id = "d0e13360-8b23-4692-b866-43305b8e3847"
+database_id = "da13a099-0116-48b3-84f0-66fe05e0ef0d"
 migrations_dir = "drizzle-d1"
 
 [[env.staging.durable_objects.bindings]]
