@@ -2,9 +2,10 @@
 // (POST /tenants/:tenantId/users/invite with as_tenant_superadmin) and the platform restore
 // (POST /tenants/:tenantId/ownership/restore).
 import type { Context } from 'hono'
-import { and, eq, isNull, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
-import { alias } from 'drizzle-orm/pg-core'
+import { and, eq, isNull, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
 import type { DB } from '../db/client'
+import { NOW_ISO, notInJson } from '../db/d1Sql'
 import { tenants, users } from '../db/schema.d1'
 import { NO_PASSWORD_HASH } from '../lib/auth'
 import { roleOf } from '../lib/accountRows'
@@ -56,10 +57,10 @@ export async function planOwnerInvite(
 
 /** SQL: the existing account may still be promoted (in this tenant or in none, not a superadmin of any kind, active, no due scheduled deactivation). */
 export function candidateEligible(userId: string, tenantId: string): SQL {
-  return sql`exists (select 1 from users where user_id = ${userId}::uuid
-    and (tenant_id is null or tenant_id = ${tenantId}::uuid)
+  return sql`exists (select 1 from users where user_id = ${userId}
+    and (tenant_id is null or tenant_id = ${tenantId})
     and role not in ('superadmin', 'tenant_superadmin')
-    and is_active = true and (scheduled_deactivation_at is null or scheduled_deactivation_at > now()))`
+    and is_active = 1 and (scheduled_deactivation_at is null or scheduled_deactivation_at > ${NOW_ISO}))`
 }
 
 /**
@@ -75,22 +76,23 @@ export function ownerInviteStatement(
   if (plan.existing) {
     const o = alias(users, 'o')
     return db.update(users).set({ tenantId, role: 'tenant_superadmin', actions: [] as string[], scheduledDeactivationAt: null }).where(and(
-      eq(users.userId, plan.existing.userId), notInArray(users.role, ['superadmin', 'tenant_superadmin']),
+      eq(users.userId, plan.existing.userId), notInJson(users.role, ['superadmin', 'tenant_superadmin']),
       or(isNull(users.tenantId), eq(users.tenantId, tenantId)),
-      eq(users.isActive, true), or(isNull(users.scheduledDeactivationAt), sql`${users.scheduledDeactivationAt} > now()`),
+      eq(users.isActive, true), or(isNull(users.scheduledDeactivationAt), sql`${users.scheduledDeactivationAt} > ${NOW_ISO}`),
       notExists(db.select({ one: sql`1` }).from(o).where(and(eq(o.tenantId, tenantId), eq(o.role, 'tenant_superadmin')))),
       guard,
     )).returning({ userId: users.userId, username: users.username, email: users.email })
   }
   // Guarded insert: a column's value is a subquery that is NULL unless the guard holds (no Tenant Superadmin left
-  // in the tenant, and `guard`). username is NOT NULL, so a failed guard raises (23502) and rolls the batch back:
-  // nothing is written. (drizzle 0.36 insert().select() needs every table column, so the guard rides on a value.)
+  // in the tenant, and `guard`). username is NOT NULL, so a failed guard raises (SQLite: NOT NULL constraint failed)
+  // and rolls the batch back: nothing is written. (drizzle 0.36 insert().select() needs every table column, so the
+  // guard rides on a value.)
   const holds = and(
-    sql`not exists (select 1 from users where tenant_id = ${tenantId}::uuid and role = 'tenant_superadmin')`, guard,
+    sql`not exists (select 1 from users where tenant_id = ${tenantId} and role = 'tenant_superadmin')`, guard,
   )
   // A starting password (no email): the owner must replace it at first sign-in.
   return db.insert(users).values({
-    username: sql`(select ${plan.username}::varchar where ${holds})`,
+    username: sql`(select ${plan.username} where ${holds})`,
     email, passwordHash: startingPasswordHash ?? NO_PASSWORD_HASH, passwordChangeRequired: !!startingPasswordHash,
     role: 'tenant_superadmin', actions: [] as string[], tenantId,
   }).returning({ userId: users.userId, username: users.username, email: users.email })

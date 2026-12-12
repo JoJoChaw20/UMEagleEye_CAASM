@@ -7,7 +7,8 @@ import type { AuthUser } from '../types'
 import { isDeactivated } from './sessionGate'
 import { decide, normalizeAccount, type ActionKey, type Role } from './actions'
 
-type StoredAccount = { role: string; actions: readonly string[] | null }
+// actions is a JSON column: unknown on D1 (sqlite-core types json as unknown); normalizeAccount reads it as a list or nothing.
+type StoredAccount = { role: string; actions: unknown }
 
 /** The signed-in user for the request (middleware/auth.ts). */
 export function toAuthUser(

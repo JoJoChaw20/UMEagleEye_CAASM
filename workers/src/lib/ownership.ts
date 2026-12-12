@@ -1,7 +1,8 @@
 // Tenant ownership handover rules. Pure logic: no DB calls, no clock reads (callers pass `now`).
-import { and, eq, inArray, notExists, sql, type SQL } from 'drizzle-orm'
-import { alias } from 'drizzle-orm/pg-core'
+import { and, eq, notExists, sql, type SQL } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
 import { users } from '../db/schema.d1'
+import { NOW_ISO } from '../db/d1Sql'
 import { isDeactivated } from './sessionGate'
 import { parseActionList } from './userAdmin'
 
@@ -122,19 +123,19 @@ export function approverSlot(
  * so a flip can never commit while its swap no-ops.
  */
 export function eligibleTenantUser(userId: string, tenantId: string): SQL {
-  return sql`exists (select 1 from users where user_id = ${userId}::uuid and tenant_id = ${tenantId}::uuid
-    and role = 'tenant_user' and is_active = true
-    and (scheduled_deactivation_at is null or scheduled_deactivation_at > now()))`
+  return sql`exists (select 1 from users where user_id = ${userId} and tenant_id = ${tenantId}
+    and role = 'tenant_user' and is_active = 1
+    and (scheduled_deactivation_at is null or scheduled_deactivation_at > ${NOW_ISO}))`
 }
 
 /** SQL: the user is still the tenant's owner. */
 export function stillOwner(userId: string, tenantId: string): SQL {
-  return sql`exists (select 1 from users where user_id = ${userId}::uuid and tenant_id = ${tenantId}::uuid
+  return sql`exists (select 1 from users where user_id = ${userId} and tenant_id = ${tenantId}
     and role = 'tenant_superadmin')`
 }
 
 export type SwapUpdate = {
-  label: 'lock' | 'demote' | 'promote'
+  label: 'demote' | 'promote'
   userId: string
   tenantId: string
   set: Record<string, unknown>
@@ -143,23 +144,22 @@ export type SwapUpdate = {
 }
 
 /**
- * Ordered statements for one db.batch: lock -> demote -> promote.
- * `lock` is a SELECT ... FOR UPDATE on both users: it holds both rows until commit, so a
- * concurrent deactivate or role change of either user waits, and the guards below see a stable
- * recipient. Its result is not an update result; check only demote and promote.
- * All-or-nothing at the SQL level (a 0-row statement does not abort a batch):
+ * Ordered statements for one db.batch: demote -> promote.
+ * D1 has no row lock (Neon's SELECT ... FOR UPDATE is gone): db.batch runs its statements one after
+ * another with nothing else interleaved, and the WHERE clauses below re-check, inside the batch, what
+ * the caller read before it. All-or-nothing at the SQL level (a 0-row statement does not abort a batch):
  *  - demote runs only if the sender is still the owner AND the recipient is still eligible (eligibleTenantUser);
  *  - promote runs only if the recipient is still eligible AND the tenant has no owner
  *    (so it is a no-op when the demote was a no-op).
  * An optional `guard` (SQL) is ANDed into the demote's WHERE, so the caller can make the swap depend on another
- * statement of the same batch (e.g. a transfer flipped by this transaction); promote then no-ops with it.
- * Success = demote and promote each returned 1 row. With the lock held, otherwise nothing changed: the caller answers 409
+ * statement of the same batch (e.g. a transfer flipped by this batch); promote then no-ops with it.
+ * Success = demote and promote each returned 1 row; otherwise nothing changed: the caller answers 409
  * "Ownership changed. Reload and try again." The unique index `uq_users_one_tenant_superadmin`
  * is the final backstop against two owners.
  */
 export function swapStatements(
   tenantId: string, fromId: string, toId: string, after: AfterChoice, guard?: SQL,
-): [SwapUpdate, SwapUpdate, SwapUpdate] {
+): [SwapUpdate, SwapUpdate] {
   const mode = after.mode
   if (!(AFTER_MODES as readonly string[]).includes(mode)) throw new Error(`Unknown after mode: ${mode}`)
   const actions = mode === 'deactivate_now' ? [] : ((after.actions as string[] | undefined) ?? [])
@@ -189,13 +189,7 @@ export function swapStatements(
       ))),
     )).returning({ userId: users.userId }),
   }
-  const lock: SwapUpdate = {
-    label: 'lock', userId: fromId, tenantId, set: {},
-    build: (db) => db.select({ userId: users.userId }).from(users)
-      .where(and(eq(users.tenantId, tenantId), inArray(users.userId, [fromId, toId])))
-      .for('update'),
-  }
-  return [lock, demote, promote]
+  return [demote, promote]
 }
 
 export function ownershipChangedNotice(a: string, b: string, date: string): string {

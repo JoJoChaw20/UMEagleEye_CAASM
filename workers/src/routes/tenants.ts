@@ -557,7 +557,8 @@ router.post(
       newState: { tenant_id: tenantId, role: 'tenant_user', actions: [] },
     })
     // The assign also took away any actions the user had: record that as an actions change too
-    if (user.actions?.length) await auditActions(db, c, caller.userId, tenantId, user.userId, user.actions, [])
+    const had = (user.actions as string[] | null) ?? []
+    if (had.length) await auditActions(db, c, caller.userId, tenantId, user.userId, had, [])
 
     return c.json({ ok: true, user_id: user.userId, username: user.username, tenant_id: tenantId, role: 'tenant_user', actions: [] })
   }
@@ -802,7 +803,7 @@ router.post(
       const refused = await stepUp(c, db, me, { password, code })
       if (refused) return refused
 
-      // One Neon HTTP transaction (db.batch): MFA off and the secret gone together.
+      // One atomic db.batch: MFA off and the secret gone together.
       await db.batch([...mfaClearStatements(db, userId)])
       await audit(db, c, {
         userId: caller.userId, tenantId, actionType: 'user.mfa_reset', targetEntity: userId,
@@ -856,7 +857,7 @@ router.delete(
 
       const previousState = { user_id: target.userId, username: target.username, email: target.email, actions: target.actions }
       try {
-        // One Neon HTTP transaction (db.batch): the audit rows keep the username, then the user goes.
+        // One atomic db.batch: the audit rows keep the username, then the user goes.
         const res = await db.batch([...deleteUserStatements(db, tenantId, userId, target.username, caller.userId)]) as unknown as unknown[][]
         if (res[1]!.length !== 1) return c.json({ detail: ACCOUNT_CHANGED }, 409)
       } catch (err) {

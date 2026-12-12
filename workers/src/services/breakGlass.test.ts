@@ -10,14 +10,15 @@ const sqls = stmts.map((s) => (s as unknown as { toSQL(): { sql: string } }).toS
 test('the status flip is first and checks confirmed and due', () => {
   assert.match(sqls[0]!, /^update "platform_mfa_resets" set "status"/)
   assert.match(sqls[0]!, /"status" = \?/)
-  assert.match(sqls[0]!, /"effective_at" <= now\(\)/)
+  assert.match(sqls[0]!, /"effective_at" <= strftime\('%Y-%m-%dT%H:%M:%fZ','now'\)/)
 })
 
-test('both clearing statements are guarded by this transaction winning the flip', () => {
+test('both clearing statements are guarded by this batch winning the flip (completed_at is the batch time)', () => {
   assert.match(sqls[1]!, /^update "users"/)
   assert.match(sqls[2]!, /^delete from "mfa_recovery_codes"/)
   for (const q of [sqls[1]!, sqls[2]!]) {
     assert.match(q, /exists \(select 1 from platform_mfa_resets/)
-    assert.match(q, /completed_at = now\(\)/)
+    assert.match(q, /completed_at = \?/)
+    assert.doesNotMatch(q, /\bnow\(\)/)
   }
 })

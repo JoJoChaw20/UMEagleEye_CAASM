@@ -1,9 +1,10 @@
 import { Hono } from 'hono'
-import { eq, and, desc, inArray, isNull } from 'drizzle-orm'
+import { eq, and, isNull } from 'drizzle-orm'
 import { sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { NOW_ISO, descPg, inJson, isoShift } from '../db/d1Sql'
 import { advisories, agents, assets, events } from '../db/schema.d1'
 import { dueAtExpr } from '../lib/priority'
 import { advisoryScope } from '../lib/advisoryScope'
@@ -28,10 +29,10 @@ const agentStatus = (lastHeartbeat: Date | null, kind: string | null) => agentLi
 
 /** Open alerts past their fix-time target, in the user's tenant (the platform superadmin: all). */
 function overdueAlerts(db: ReturnType<typeof getDb>, user: { role: string; tenantId?: string | null }) {
-  return db.select({ count: sql<number>`count(*)::int` })
+  return db.select({ count: sql<number>`count(*)` })
     .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
     .where(and(
-      inArray(events.status, ['open', 'in_progress']), sql`now() > ${dueAtExpr}`,
+      inJson(events.status, ['open', 'in_progress']), sql`${NOW_ISO} > ${dueAtExpr}`,
       user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000'),
     ))
 }
@@ -54,7 +55,7 @@ app.get('/', authMiddleware, requireAction('dashboard.view'), async (c) => {
       })
       .from(advisories)
       .where(advisoryScope(db, user))
-      .orderBy(desc(advisories.createdAt))
+      .orderBy(descPg(advisories.createdAt))
       .limit(20)
 
     for (const a of recentAdvisories) {
@@ -147,9 +148,9 @@ app.get('/count', authMiddleware, requireAction('dashboard.view'), async (c) => 
   const scope = advisoryScope(db, c.get('user'))
   try {
     const [recent, breach] = await Promise.all([
-      db.select({ count: sql<number>`count(*)::int` })
+      db.select({ count: sql<number>`count(*)` })
         .from(advisories)
-        .where(and(sql`${advisories.createdAt} > now() - interval '7 days'`, scope)),
+        .where(and(sql`${advisories.createdAt} > ${isoShift('-7 days')}`, scope)),
       overdueAlerts(db, c.get('user')),
     ])
     return c.json({

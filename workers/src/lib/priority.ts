@@ -12,17 +12,20 @@ import { EFFORT_HOURS, SLA_DEFAULTS } from './alertRank'
 // Requires `assets` to be joined on events.asset_id.
 
 const d = (key: string) => sql`${events.details}->>${key}`
-const num = (key: string) => sql`COALESCE((${d(key)})::numeric, 0)`
-const KEV = sql`(${d('kev')} = 'true' OR ${num('kev_count')} > 0)`
-const RISKY = sql.raw(`ARRAY[${Object.keys(RISKY_PORTS).join(',')}]`)
+const num = (key: string) => sql`COALESCE(CAST(${d(key)} AS REAL), 0)`
+// SQLite's ->> turns a JSON true into 1, where Postgres gave the text 'true'; a string "true" stays text.
+const KEV = sql`(${d('kev')} = 'true' OR json_type(${events.details}, '$.kev') = 'true' OR ${num('kev_count')} > 0)`
+const RISKY = sql.raw(Object.keys(RISKY_PORTS).join(','))
 const CRIT10 = sql`GREATEST(COALESCE(${assets.criticalityScore}, 5), 1) * 10`
+// Postgres: (port) ~ '^[0-9]+$' AND (port)::int = ANY(ARRAY[...]). The GLOB pair is the same digits-only test.
+const RISKY_PORT = sql`(CAST(${d('port')} AS TEXT) GLOB '[0-9]*' AND CAST(${d('port')} AS TEXT) NOT GLOB '*[^0-9]*' AND CAST(${d('port')} AS INTEGER) IN (${RISKY}))`
 
 export const tierExpr = sql<number>`(CASE
   WHEN ${events.eventType} = 'cti_match' THEN
     CASE WHEN ${d('match_kind')} = 'watchlist' THEN 4 WHEN ${events.severity} IN ('critical', 'high') THEN 1 ELSE 4 END
   WHEN ${KEV} OR (${events.eventType} = 'os_patch_missing' AND ${num('exploited')} > 0) THEN 2
   WHEN ${events.eventType} IN ('cve_detected', 'vulnerable_service', 'os_patch_missing', 'exposure', 'security_baseline') THEN 3
-  WHEN ${events.eventType} = 'port_opened' AND (${d('port')}) ~ '^[0-9]+$' AND (${d('port')})::int = ANY(${RISKY}) THEN 3
+  WHEN ${events.eventType} = 'port_opened' AND ${RISKY_PORT} THEN 3
   ELSE 4 END)`
 
 const BASE = sql`(CASE ${events.severity} WHEN 'critical' THEN 85 WHEN 'high' THEN 70 WHEN 'medium' THEN 50 ELSE 30 END)`
@@ -49,14 +52,14 @@ export const slaKeyExpr = sql<string>`(CASE ${tierExpr}
   WHEN 1 THEN 'compromise'
   WHEN 2 THEN CASE WHEN ${assets.isInternetFacing} THEN 'kev_exposed' ELSE 'kev' END
   WHEN 4 THEN 'review'
-  ELSE ${events.severity}::text END)`
+  ELSE ${events.severity} END)`
 
 // The defaults as SQL literals (constants from alertRank.ts, never user input)
 const DEFAULT_WHENS = sql.raw(Object.entries(SLA_DEFAULTS).map(([k, h]) => `WHEN '${k}' THEN ${Number(h)}`).join(' '))
 
 /** Hours: the tenant's own target (tenants.sla_policy, kept valid by cleanSlaPolicy) or the default. */
 export const slaHoursExpr = sql<number>`COALESCE(
-  (SELECT (t.sla_policy->>${slaKeyExpr})::int FROM tenants t WHERE t.tenant_id = ${assets.tenantId}),
+  (SELECT CAST(t.sla_policy->>${slaKeyExpr} AS INTEGER) FROM tenants t WHERE t.tenant_id = ${assets.tenantId}),
   (CASE ${slaKeyExpr} ${DEFAULT_WHENS} END))`
 
 /** The work estimate that applies (lib/alertRank.ts effortKeyOf). */
@@ -68,7 +71,7 @@ export const effortKeyExpr = sql<string>`(CASE
   WHEN ${events.eventType} = 'os_patch_missing' THEN 'windows_update'
   WHEN ${events.eventType} = 'exposure' THEN 'exposure'
   WHEN ${events.eventType} = 'security_baseline' THEN 'hardening'
-  WHEN ${events.eventType} = 'port_opened' AND (${d('port')}) ~ '^[0-9]+$' AND (${d('port')})::int = ANY(${RISKY}) THEN 'exposure'
+  WHEN ${events.eventType} = 'port_opened' AND ${RISKY_PORT} THEN 'exposure'
   ELSE 'review' END)`
 const EFFORT_WHENS = sql.raw(Object.entries(EFFORT_HOURS).map(([k, h]) => `WHEN '${k}' THEN ${Number(h)}`).join(' '))
 /** Estimated hours of work (lib/alertRank.ts EFFORT_HOURS). */
@@ -76,7 +79,7 @@ export const effortHoursExpr = sql<number>`(CASE ${effortKeyExpr} ${EFFORT_WHENS
 
 /** When the fix-time clock started: first seen, or the last time the alert reopened. */
 export const clockStartExpr = sql`COALESCE(${events.reopenedAt}, ${events.firstSeen})`
-export const dueAtExpr = sql<string>`(${clockStartExpr} + make_interval(hours => ${slaHoursExpr}))`
+export const dueAtExpr = sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', ${clockStartExpr}, '+' || ${slaHoursExpr} || ' hours')`
 /** overdue / due_soon (last quarter of the window) / on_track */
 export const dueStatusExpr = sql<string>`(CASE
   WHEN now() > ${dueAtExpr} THEN 'overdue'

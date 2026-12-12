@@ -1,6 +1,6 @@
-// Deleting a tenant user (DELETE /tenants/:tenantId/users/:userId). Run with db.batch (one Neon HTTP
-// transaction): the user's audit rows keep their username in actor_username before the delete sets
-// user_id to NULL, so history shows "<username> (deleted)". A refused delete (23503) undoes both.
+// Deleting a tenant user (DELETE /tenants/:tenantId/users/:userId). Run with db.batch (atomic on D1): the
+// user's audit rows keep their username in actor_username before the delete sets user_id to NULL, so history
+// shows "<username> (deleted)". A refused delete (a foreign key, SQLite "FOREIGN KEY constraint failed") undoes both.
 // The delete only matches a tenant_user of this tenant while the caller is still its Tenant Superadmin, so a
 // role change or a transfer between the read and the write cannot delete the new owner. No row back = 409.
 import { and, eq } from 'drizzle-orm'

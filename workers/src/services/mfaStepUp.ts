@@ -4,6 +4,7 @@ import type { Context } from 'hono'
 import { and, eq, isNull, lt, or, sql, type SQL } from 'drizzle-orm'
 import type { Env } from '../types'
 import type { DB } from '../db/client'
+import { NOW_ISO } from '../db/d1Sql'
 import { mfaRecoveryCodes, users } from '../db/schema.d1'
 import { NO_PASSWORD_HASH, verifyPassword } from '../lib/auth'
 import { clearFailures, minutesLeftInWindow, overLimit, recordFailure } from '../lib/loginLimit'
@@ -87,16 +88,16 @@ export async function stepUp(
 }
 
 /**
- * The statements that reset an account's MFA, for db.batch (one transaction): MFA off, the secret
+ * The statements that reset an account's MFA, for db.batch (atomic): MFA off, the secret
  * and any pending one gone, recovery codes deleted, open sessions ended. Used by the Tenant
  * Superadmin's reset and the break-glass reset. `guard`, when given, must also hold for both
- * statements to change anything (break-glass: only if this transaction won the status flip).
+ * statements to change anything (break-glass: only if this batch won the status flip).
  */
 export function mfaClearStatements(db: DB, userId: string, guard?: SQL) {
   return [
     db.update(users).set({
       mfaEnabled: false, totpSecret: null, mfaPendingSecret: null, totpLastStep: null,
-      sessionsValidAfter: sql`now()`,
+      sessionsValidAfter: NOW_ISO,
     }).where(guard ? and(eq(users.userId, userId), guard) : eq(users.userId, userId)),
     db.delete(mfaRecoveryCodes).where(guard ? and(eq(mfaRecoveryCodes.userId, userId), guard) : eq(mfaRecoveryCodes.userId, userId)),
   ] as const

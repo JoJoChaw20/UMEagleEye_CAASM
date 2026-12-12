@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
@@ -27,7 +27,7 @@ import { isDeactivated } from '../lib/sessionGate'
 import { flipIfDue } from '../services/deactivation'
 import { connectRefusal } from '../lib/googleConnect'
 import { passwordSchema } from '../lib/passwordRules'
-import { isUniqueViolation } from '../lib/fkViolation'
+import { isNotNullViolation, isUniqueViolation } from '../lib/fkViolation'
 import { HOLD_HOURS, breakGlassEligible, nextState } from '../lib/breakGlass'
 import { ACTIONS, GROUPS, PRESETS } from '../lib/actions'
 import { enrolsTwoDevices, signIn, withAccount } from '../lib/accountRows'
@@ -104,7 +104,7 @@ async function mfaAccount(
 /** used_at IS NULL in the WHERE: a code is consumed by exactly one request (mfaFlow.test.ts). */
 const recoveryStore = (db: DB): RecoveryCodeStore => ({
   async markUsed(userId, codeHash) {
-    const rows = await db.update(mfaRecoveryCodes).set({ usedAt: sql`now()` })
+    const rows = await db.update(mfaRecoveryCodes).set({ usedAt: new Date() })
       .where(and(eq(mfaRecoveryCodes.userId, userId), eq(mfaRecoveryCodes.codeHash, codeHash), isNull(mfaRecoveryCodes.usedAt)))
       .returning({ codeId: mfaRecoveryCodes.codeId })
     return rows.length > 0
@@ -112,37 +112,39 @@ const recoveryStore = (db: DB): RecoveryCodeStore => ({
 })
 
 async function recoveryCodesLeft(db: DB, userId: string): Promise<number> {
-  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(mfaRecoveryCodes)
+  const [row] = await db.select({ n: sql<number>`count(*)` }).from(mfaRecoveryCodes)
     .where(and(eq(mfaRecoveryCodes.userId, userId), isNull(mfaRecoveryCodes.usedAt)))
   return Number(row?.n ?? 0)
 }
 
 /**
- * The end of MFA set-up, in one statement (atomic on its own; the neon-http driver has no
- * interactive transaction, and a db.batch could not make the code replacement depend on the
- * update): the pending secret becomes totp_secret, MFA is on, the step is recorded, and the
- * recovery codes are replaced. Nothing is written unless the account is still without MFA, still
- * has the pending secret the code was checked against, and the step is later than the last one.
+ * The end of MFA set-up, as one atomic db.batch (D1 has no interactive transaction and no data-modifying
+ * CTE): the pending secret becomes totp_secret, MFA is on, the step is recorded, and the recovery codes are
+ * replaced. Nothing is written unless the account is still without MFA, still has the pending secret the
+ * code was checked against, and the step is later than the last one (`eligible`, one condition for all three
+ * statements, evaluated before the update flips it). The codes' user_id is a subquery that is NULL unless
+ * `eligible` holds; user_id is NOT NULL, so a lost race raises and rolls the whole batch back (the same
+ * guarded insert as services/ownerInvite.ts). Returns false for that lost race.
  */
 async function finishEnrolment(db: DB, userId: string, pending: string, step: number, codeHashes: string[]) {
-  const values = sql.join(codeHashes.map((h) => sql`(${h})`), sql`, `)
-  const res = await db.execute(sql`
-    WITH done AS (
-      UPDATE users
-      SET totp_secret = mfa_pending_secret, mfa_pending_secret = NULL, mfa_enabled = true,
-          totp_last_step = ${step}::bigint, last_login = now()
-      WHERE user_id = ${userId}::uuid AND mfa_enabled = false AND mfa_pending_secret = ${pending}
-        AND (totp_last_step IS NULL OR totp_last_step < ${step}::bigint)
-      RETURNING user_id
-    ), cleared AS (
-      DELETE FROM mfa_recovery_codes WHERE user_id IN (SELECT user_id FROM done)
-    ), added AS (
-      INSERT INTO mfa_recovery_codes (user_id, code_hash)
-      SELECT done.user_id, v.code_hash FROM done CROSS JOIN (VALUES ${values}) AS v(code_hash)
-    )
-    SELECT user_id FROM done
-  `)
-  return res.rows.length > 0
+  const eligible = sql`exists (select 1 from users where user_id = ${userId} and mfa_enabled = 0
+    and mfa_pending_secret = ${pending} and (totp_last_step is null or totp_last_step < ${step}))`
+  try {
+    const results = await db.batch([
+      db.delete(mfaRecoveryCodes).where(and(eq(mfaRecoveryCodes.userId, userId), eligible)),
+      db.insert(mfaRecoveryCodes).values(codeHashes.map((codeHash) => ({ userId: sql`(select ${userId} where ${eligible})`, codeHash }))),
+      db.update(users).set({
+        totpSecret: sql`mfa_pending_secret`, mfaPendingSecret: null, mfaEnabled: true, totpLastStep: step, lastLogin: new Date(),
+      }).where(and(
+        eq(users.userId, userId), eq(users.mfaEnabled, false), eq(users.mfaPendingSecret, pending),
+        or(isNull(users.totpLastStep), lt(users.totpLastStep, step)),
+      )).returning({ userId: users.userId }),
+    ])
+    return results[2].length > 0
+  } catch (err) {
+    if (isNotNullViolation(err)) return false
+    throw err
+  }
 }
 
 /** Ten new recovery codes: the codes to show once, and the hashes to store. */
@@ -807,7 +809,7 @@ app.post('/mfa/recovery-codes', authMiddleware, zValidator('json', recoveryCodes
     const refused = await stepUp(c, db, user, { password, code })
     if (refused) return refused
 
-    // Old codes out, new ones in, in one Neon HTTP transaction (db.batch).
+    // Old codes out, new ones in, in one atomic db.batch.
     const { codes, hashes } = await newRecoveryCodes()
     await db.batch([
       db.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, user.userId)),

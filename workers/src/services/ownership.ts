@@ -1,7 +1,8 @@
 // Tenant ownership handover, DB side (rules are in lib/ownership.ts, response shape in lib/ownershipView.ts).
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, gt, gte, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import type { Context } from 'hono'
 import type { DB } from '../db/client'
+import { NOW_ISO, inJson } from '../db/d1Sql'
 import type { Env } from '../types'
 import {
   enrolmentTokens, ownershipRecoveries, ownershipTransfers, tenantNotices, tenantRecoveryPlans, users,
@@ -26,10 +27,10 @@ export async function settleOwnership(db: DB, tenantId: string, env?: Env): Prom
     console.error('settling recovery failed:', err)   // never blocks transfer settling or the calling route
   }
   try {
-    const expired = await db.update(ownershipTransfers).set({ status: 'expired', decidedAt: sql`now()` })
+    const expired = await db.update(ownershipTransfers).set({ status: 'expired', decidedAt: new Date() })
       .where(and(
         eq(ownershipTransfers.tenantId, tenantId), eq(ownershipTransfers.status, 'pending'),
-        lte(ownershipTransfers.expiresAt, sql`now()`),
+        lte(ownershipTransfers.expiresAt, NOW_ISO),
       )).returning({ toUserId: ownershipTransfers.toUserId, createdAt: ownershipTransfers.createdAt })
     for (const t of expired) await closeRequestNotice(db, tenantId, t.toUserId, t.createdAt)
   } catch (err) {
@@ -43,9 +44,9 @@ const RECOVERY_KINDS = ['recovery_request', 'recovery_hold', 'recovery_started']
 
 /** Ends the tenant's open notices of these kinds, only where `guard` holds (for a db.batch entry). */
 export function closeNoticesStatement(db: DB, tenantId: string, kinds: string[], guard?: SQL) {
-  return db.update(tenantNotices).set({ expiresAt: sql`now()` }).where(and(
-    eq(tenantNotices.tenantId, tenantId), inArray(tenantNotices.kind, kinds),
-    or(isNull(tenantNotices.expiresAt), gt(tenantNotices.expiresAt, sql`now()`)), guard,
+  return db.update(tenantNotices).set({ expiresAt: NOW_ISO }).where(and(
+    eq(tenantNotices.tenantId, tenantId), inJson(tenantNotices.kind, kinds),
+    or(isNull(tenantNotices.expiresAt), gt(tenantNotices.expiresAt, NOW_ISO)), guard,
   ))
 }
 
@@ -61,7 +62,7 @@ export async function closeRecoveryNotices(db: DB, tenantId: string) {
 /** Ends the recipient's open 'transfer_request' notice (created at or after the transfer) once the transfer is no longer pending. */
 export async function closeRequestNotice(db: DB, tenantId: string, toUserId: string, transferCreatedAt: Date) {
   try {
-    await db.update(tenantNotices).set({ expiresAt: sql`now()` })
+    await db.update(tenantNotices).set({ expiresAt: NOW_ISO })
       .where(requestNoticeWhere(tenantId, toUserId, transferCreatedAt))
   } catch (err) {
     console.error('closing transfer_request notice failed:', err)
@@ -71,7 +72,7 @@ export async function closeRequestNotice(db: DB, tenantId: string, toUserId: str
 function requestNoticeWhere(tenantId: string, toUserId: string, transferCreatedAt: Date) {
   return and(
     eq(tenantNotices.tenantId, tenantId), eq(tenantNotices.userId, toUserId), eq(tenantNotices.kind, 'transfer_request'),
-    gte(tenantNotices.createdAt, transferCreatedAt), or(isNull(tenantNotices.expiresAt), gt(tenantNotices.expiresAt, sql`now()`)),
+    gte(tenantNotices.createdAt, transferCreatedAt), or(isNull(tenantNotices.expiresAt), gt(tenantNotices.expiresAt, NOW_ISO)),
   )
 }
 
@@ -87,51 +88,54 @@ export async function postNotice(
 }
 
 /**
- * Accept + swap as ONE batch (one transaction). Order:
- *  1. lock both users (FOR UPDATE);
- *  2. flip the transfer to 'accepted', only if it is still pending, unexpired, for this recipient, AND the
- *     sender is still the owner and the recipient still an active tenant_user (so the flip never
- *     commits without the swap);
- *  3. demote, guarded by "this transaction made the flip" (decided_at = now());
- *  4. promote (no-ops unless the tenant has no owner, i.e. unless the demote happened);
- *  5. clear both users from the recovery plan, same guard;
- *  6. close an open recovery (it would block the new owner's plan edits) and end its notices, same guard.
- * done = the flip, demote and promote each returned 1 row; otherwise nothing changed.
+ * Accept + swap as ONE batch (db.batch is atomic on D1). D1 has no transaction clock, so the batch stamps
+ * everything with `at`, one time taken before it runs. Order:
+ *  1. flip the transfer to 'accepted' (decided_at = at), only if it is still pending, unexpired, for this
+ *     recipient, AND the sender is still the owner and the recipient still an active tenant_user (so the flip
+ *     never commits without the swap);
+ *  2. demote, guarded by "this batch made the flip" (decided_at = at);
+ *  3. promote (no-ops unless the tenant has no owner, i.e. unless the demote happened);
+ *  4. clear both users from the recovery plan, same guard;
+ *  5. close the request notice, an open recovery (it would block the new owner's plan edits) and its notices, same guard.
+ * done = the flip, demote and promote each returned 1 row; otherwise nothing changed. There is no row lock
+ * (spec 7.4): each statement's WHERE re-checks what the caller read, and nothing runs between the statements.
  */
 export async function acceptTransfer(
   db: DB, t: { transferId: string; tenantId: string; fromUserId: string; toUserId: string; createdAt: Date }, after: AfterChoice,
 ): Promise<{ done: boolean }> {
   const { transferId, tenantId, fromUserId, toUserId } = t
+  const at = new Date()
+  const atIso = at.toISOString()
   const flipped = sql`exists (select 1 from ownership_transfers where transfer_id = ${transferId}
-    and status = 'accepted' and decided_at = now())`
-  const [lock, demote, promote] = swapStatements(tenantId, fromUserId, toUserId, after, flipped)
+    and status = 'accepted' and decided_at = ${atIso})`
+  const [demote, promote] = swapStatements(tenantId, fromUserId, toUserId, after, flipped)
   const stateOk = sql`${stillOwner(fromUserId, tenantId)} and ${eligibleTenantUser(toUserId, tenantId)}`
-  const flip = db.update(ownershipTransfers).set({ status: 'accepted', decidedAt: sql`now()` })
+  const flip = db.update(ownershipTransfers).set({ status: 'accepted', decidedAt: at })
     .where(and(
       eq(ownershipTransfers.transferId, transferId), eq(ownershipTransfers.status, 'pending'),
-      eq(ownershipTransfers.toUserId, toUserId), sql`${ownershipTransfers.expiresAt} > now()`, stateOk,
+      eq(ownershipTransfers.toUserId, toUserId), sql`${ownershipTransfers.expiresAt} > ${atIso}`, stateOk,
     )).returning({ transferId: ownershipTransfers.transferId })
   const clearPlan = clearPlanStatement(db, tenantId, fromUserId, toUserId, flipped)
-  const closeNotice = db.update(tenantNotices).set({ expiresAt: sql`now()` })
+  const closeNotice = db.update(tenantNotices).set({ expiresAt: NOW_ISO })
     .where(and(requestNoticeWhere(tenantId, toUserId, t.createdAt), flipped))
   const closeRecovery = db.update(ownershipRecoveries).set({ status: 'cancelled' })
     .where(and(
-      eq(ownershipRecoveries.tenantId, tenantId), inArray(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']), flipped,
+      eq(ownershipRecoveries.tenantId, tenantId), inJson(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']), flipped,
     ))
   const res = await db.batch([
-    lock.build(db), flip, demote.build(db), promote.build(db), clearPlan, closeNotice, closeRecovery,
+    flip, demote.build(db), promote.build(db), clearPlan, closeNotice, closeRecovery,
     closeNoticesStatement(db, tenantId, RECOVERY_KINDS, flipped),
   ] as any) as unknown as unknown[][]
-  const [, f, d, p] = res
+  const [f, d, p] = res
   return { done: f!.length === 1 && d!.length === 1 && p!.length === 1 }
 }
 
 /** Removes both users from the tenant's recovery-plan positions, only where `guard` holds. */
 export function clearPlanStatement(db: DB, tenantId: string, a: string, b: string, guard: SQL) {
-  const nullIfMember = (col: string) => sql`case when ${sql.raw(col)} in (${a}::uuid, ${b}::uuid) then null else ${sql.raw(col)} end`
+  const nullIfMember = (col: string) => sql`case when ${sql.raw(col)} in (${a}, ${b}) then null else ${sql.raw(col)} end`
   return db.update(tenantRecoveryPlans).set({
     successorId: nullIfMember('successor_id'), approver1Id: nullIfMember('approver1_id'),
-    approver2Id: nullIfMember('approver2_id'), updatedAt: sql`now()`,
+    approver2Id: nullIfMember('approver2_id'), updatedAt: new Date(),
   }).where(and(eq(tenantRecoveryPlans.tenantId, tenantId), guard))
 }
 
@@ -140,7 +144,7 @@ export type OpenRecovery = typeof ownershipRecoveries.$inferSelect
 /** The tenant's open recovery (awaiting approval or on hold), if any. */
 export async function openRecovery(db: DB, tenantId: string): Promise<OpenRecovery | undefined> {
   const [r] = await db.select().from(ownershipRecoveries).where(and(
-    eq(ownershipRecoveries.tenantId, tenantId), inArray(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']),
+    eq(ownershipRecoveries.tenantId, tenantId), inJson(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']),
   )).limit(1)
   return r
 }
@@ -151,43 +155,44 @@ function recoveryStateOk(r: OpenRecovery) {
 }
 
 /**
- * Emergency completion as ONE batch (one transaction), so a concurrent change leaves nothing half-done:
- *  1. lock both users (FOR UPDATE);
- *  2. flip the recovery to 'completed' (completed_at = now()) only if it is still open, both approvals are in,
+ * Emergency completion as ONE batch (atomic on D1), so a concurrent change leaves nothing half-done. There is
+ * no row lock (spec 7.4), and no transaction clock: the batch stamps with `at`, taken once before it runs.
+ *  1. flip the recovery to 'completed' (completed_at = at) only if it is still open, both approvals are in,
  *     the approval window / hold allows it, the former owner is still the owner and the successor still an
  *     active Tenant user;
- *  3. every other statement is guarded by "this transaction made the flip" (completed_at = now(); now() is the
- *     transaction start): demote with deactivate_now (former owner suspended), promote, sessions_valid_after = now()
- *     for the former owner, delete unused enrolment tokens (uses = 0), clear both users from the plan, cancel a
- *     transfer still pending in the tenant (it would block the new owner, who cannot cancel it), end the request,
- *     hold and started notices.
+ *  2. every other statement is guarded by "this batch made the flip" (completed_at = at): demote with
+ *     deactivate_now (former owner suspended), promote, sessions_valid_after = at for the former owner, delete
+ *     unused enrolment tokens (uses = 0), clear both users from the plan, cancel a transfer still pending in
+ *     the tenant (it would block the new owner, who cannot cancel it), end the request, hold and started notices.
  * done = flip, demote and promote each returned 1 row; otherwise nothing changed. On success the notices, audit
  * and emails follow outside the batch.
  */
 export async function completeRecovery(db: DB, r: OpenRecovery, env?: Env, c: Context | null = null): Promise<{ done: boolean }> {
   const { recoveryId, tenantId, formerOwnerId, successorId } = r
+  const at = new Date()
+  const atIso = at.toISOString()
   const flipped = sql`exists (select 1 from ownership_recoveries where recovery_id = ${recoveryId}
-    and status = 'completed' and completed_at = now())`
-  const [lock, demote, promote] = swapStatements(tenantId, formerOwnerId, successorId, { mode: 'deactivate_now' }, flipped)
-  const flip = db.update(ownershipRecoveries).set({ status: 'completed', completedAt: sql`now()` })
+    and status = 'completed' and completed_at = ${atIso})`
+  const [demote, promote] = swapStatements(tenantId, formerOwnerId, successorId, { mode: 'deactivate_now' }, flipped)
+  const flip = db.update(ownershipRecoveries).set({ status: 'completed', completedAt: at })
     .where(and(
       eq(ownershipRecoveries.recoveryId, recoveryId),
-      sql`((${ownershipRecoveries.status} = 'awaiting_approval' and ${ownershipRecoveries.expiresAt} > now())
-        or (${ownershipRecoveries.status} = 'on_hold' and ${ownershipRecoveries.holdUntil} <= now()))`,
+      sql`((${ownershipRecoveries.status} = 'awaiting_approval' and ${ownershipRecoveries.expiresAt} > ${atIso})
+        or (${ownershipRecoveries.status} = 'on_hold' and ${ownershipRecoveries.holdUntil} <= ${atIso}))`,
       isNotNull(ownershipRecoveries.approver1At), isNotNull(ownershipRecoveries.approver2At), recoveryStateOk(r),
     )).returning({ recoveryId: ownershipRecoveries.recoveryId })
-  const signOut = db.update(users).set({ sessionsValidAfter: sql`now()` })
+  const signOut = db.update(users).set({ sessionsValidAfter: at })
     .where(and(eq(users.userId, formerOwnerId), flipped))
   const revokeTokens = db.delete(enrolmentTokens)
     .where(and(eq(enrolmentTokens.tenantId, tenantId), eq(enrolmentTokens.uses, 0), flipped))
   const clearPlan = clearPlanStatement(db, tenantId, formerOwnerId, successorId, flipped)
-  const dropTransfer = db.update(ownershipTransfers).set({ status: 'cancelled', decidedAt: sql`now()` })
+  const dropTransfer = db.update(ownershipTransfers).set({ status: 'cancelled', decidedAt: at })
     .where(and(eq(ownershipTransfers.tenantId, tenantId), eq(ownershipTransfers.status, 'pending'), flipped))
   const closeNotices = closeNoticesStatement(db, tenantId, REQUEST_KINDS, flipped)
   const res = await db.batch([
-    lock.build(db), flip, demote.build(db), promote.build(db), signOut, revokeTokens, clearPlan, dropTransfer, closeNotices,
+    flip, demote.build(db), promote.build(db), signOut, revokeTokens, clearPlan, dropTransfer, closeNotices,
   ] as any) as unknown as unknown[][]
-  const [, f, d, p] = res
+  const [f, d, p] = res
   const done = f!.length === 1 && d!.length === 1 && p!.length === 1
   if (done) {
     try {
@@ -203,7 +208,7 @@ const today = () => new Date().toISOString().slice(0, 10)
 
 async function afterRecovery(db: DB, r: OpenRecovery, env: Env | undefined, c: Context | null) {
   const names = await db.select({ userId: users.userId, username: users.username, email: users.email }).from(users)
-    .where(inArray(users.userId, [r.formerOwnerId, r.successorId]))
+    .where(inJson(users.userId, [r.formerOwnerId, r.successorId]))
   const former = names.find((n) => n.userId === r.formerOwnerId)
   const successor = names.find((n) => n.userId === r.successorId)
   const note = ownershipChangedNotice(former?.username ?? '', successor?.username ?? '', today())
@@ -225,7 +230,7 @@ async function afterRecovery(db: DB, r: OpenRecovery, env: Env | undefined, c: C
 export async function closeStaleRecovery(db: DB, r: OpenRecovery) {
   const closed = await db.update(ownershipRecoveries).set({ status: 'cancelled' })
     .where(and(
-      eq(ownershipRecoveries.recoveryId, r.recoveryId), inArray(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']),
+      eq(ownershipRecoveries.recoveryId, r.recoveryId), inJson(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']),
       sql`not (${recoveryStateOk(r)})`,
     )).returning({ recoveryId: ownershipRecoveries.recoveryId })
   if (closed.length) await closeRecoveryNotices(db, r.tenantId)
@@ -238,7 +243,7 @@ async function settleRecovery(db: DB, tenantId: string, env?: Env) {
   if (next?.status === 'expired') {
     const expired = await db.update(ownershipRecoveries).set({ status: 'expired' }).where(and(
       eq(ownershipRecoveries.recoveryId, r.recoveryId), eq(ownershipRecoveries.status, 'awaiting_approval'),
-      lte(ownershipRecoveries.expiresAt, sql`now()`),
+      lte(ownershipRecoveries.expiresAt, NOW_ISO),
     )).returning({ recoveryId: ownershipRecoveries.recoveryId })
     if (expired.length) await closeRecoveryNotices(db, tenantId)
     return
@@ -255,17 +260,18 @@ async function settleRecovery(db: DB, tenantId: string, env?: Env) {
 type Person = { userId: string; username: string; email: string | null }
 
 /**
- * Path C, platform restore, as ONE batch (one transaction), so the tenant never ends without an owner:
- *  1. lock the current owner and the invited account (FOR UPDATE), when they exist;
- *  2. demote + suspend the current owner (role tenant_user, is_active = false, actions cleared, sessions_valid_after = now()),
+ * Path C, platform restore, as ONE batch (atomic on D1), so the tenant never ends without an owner. No row
+ * lock (spec 7.4); the batch stamps with `at`, taken once before it runs:
+ *  1. demote + suspend the current owner (role tenant_user, is_active = 0, actions cleared, sessions_valid_after = at),
  *     only if they are still the owner AND (for an existing invited account) that account is still promotable, so
  *     the demote cannot commit without the promote;
- *  3. guarded by "this transaction demoted the owner" (sessions_valid_after = now() and is_active = false): delete unused
+ *  2. guarded by "this batch demoted the owner" (sessions_valid_after = at and is_active = 0): delete unused
  *     enrolment tokens (uses = 0), clear the owner and the invited account from the recovery plan, cancel an open
  *     transfer and recovery, end their request notices;
- *  4. the owner write from services/ownerInvite.ts: promote the existing account (guarded: no owner left, still
- *     eligible, demote happened) or insert a new Tenant Superadmin (the unique index uq_users_one_tenant_superadmin
- *     makes it raise if an owner is still present, and the raise rolls the whole batch back).
+ *  3. the owner write from services/ownerInvite.ts: promote the existing account (guarded: no owner left, still
+ *     eligible, demote happened) or insert a new Tenant Superadmin (a NOT NULL on a guarded value raises if an owner
+ *     is still present or the demote did not happen, and the raise rolls the whole batch back; the unique index
+ *     uq_users_one_tenant_superadmin is the final backstop).
  * done = demote (when there was an owner) and the owner write each returned 1 row; otherwise nothing changed.
  * Notices, audit and emails follow outside the batch.
  */
@@ -277,43 +283,36 @@ export async function restoreOwnership(
   const { tenantId, plan, email, formerOwner } = i
   const oldId = formerOwner?.userId
   const candidateId = plan.existing?.userId
-  const lockIds = [oldId, candidateId].filter((x): x is string => !!x)
+  const at = new Date()
+  const atIso = at.toISOString()
   const stmts: unknown[] = []
-  if (lockIds.length) {
-    stmts.push(db.select({ userId: users.userId }).from(users)
-      .where(and(eq(users.tenantId, tenantId), inArray(users.userId, lockIds))).for('update'))
-  }
-  // An invited account with no tenant yet is not matched by the tenant filter above: lock it by id.
-  if (candidateId && plan.existing?.tenantId === null) {
-    stmts.push(db.select({ userId: users.userId }).from(users).where(eq(users.userId, candidateId)).for('update'))
-  }
   let demoteAt = -1
   let demoted: SQL | undefined
   if (oldId) {
-    demoted = sql`exists (select 1 from users where user_id = ${oldId}::uuid and tenant_id = ${tenantId}::uuid
-      and role = 'tenant_user' and is_active = false and sessions_valid_after = now())`
+    demoted = sql`exists (select 1 from users where user_id = ${oldId} and tenant_id = ${tenantId}
+      and role = 'tenant_user' and is_active = 0 and sessions_valid_after = ${atIso})`
     demoteAt = stmts.length
     stmts.push(db.update(users).set({
-      role: 'tenant_user', isActive: false, actions: [], scheduledDeactivationAt: null, sessionsValidAfter: sql`now()`,
+      role: 'tenant_user', isActive: false, actions: [], scheduledDeactivationAt: null, sessionsValidAfter: at,
     }).where(and(
       eq(users.userId, oldId), eq(users.tenantId, tenantId), eq(users.role, 'tenant_superadmin'),
       candidateId ? candidateEligible(candidateId, tenantId) : undefined,
     )).returning({ userId: users.userId }))
     stmts.push(db.delete(enrolmentTokens).where(and(eq(enrolmentTokens.tenantId, tenantId), eq(enrolmentTokens.uses, 0), demoted)))
     stmts.push(clearPlanStatement(db, tenantId, oldId, candidateId ?? oldId, demoted))
-    stmts.push(db.update(ownershipTransfers).set({ status: 'cancelled', decidedAt: sql`now()` })
+    stmts.push(db.update(ownershipTransfers).set({ status: 'cancelled', decidedAt: at })
       .where(and(eq(ownershipTransfers.tenantId, tenantId), eq(ownershipTransfers.status, 'pending'), demoted)))
     stmts.push(db.update(ownershipRecoveries).set({ status: 'cancelled' })
-      .where(and(eq(ownershipRecoveries.tenantId, tenantId), inArray(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']), demoted)))
+      .where(and(eq(ownershipRecoveries.tenantId, tenantId), inJson(ownershipRecoveries.status, ['awaiting_approval', 'on_hold']), demoted)))
     stmts.push(closeNoticesStatement(db, tenantId, REQUEST_KINDS, demoted))
   }
   const ownerAt = stmts.length
   stmts.push(ownerInviteStatement(db, plan, tenantId, email, demoted))
   if (!oldId) {
-    // No owner to demote: the unused enrolment tokens still go, once this transaction made the new owner.
+    // No owner to demote: the unused enrolment tokens still go, once this batch made the new owner.
     stmts.push(db.delete(enrolmentTokens).where(and(
       eq(enrolmentTokens.tenantId, tenantId), eq(enrolmentTokens.uses, 0),
-      sql`exists (select 1 from users where email = ${email} and tenant_id = ${tenantId}::uuid and role = 'tenant_superadmin')`,
+      sql`exists (select 1 from users where email = ${email} and tenant_id = ${tenantId} and role = 'tenant_superadmin')`,
     )))
   }
   const res = await db.batch(stmts as any) as unknown as unknown[][]

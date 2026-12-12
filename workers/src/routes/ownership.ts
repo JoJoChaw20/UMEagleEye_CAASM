@@ -2,10 +2,11 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requirePlatformSuperadmin, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { NOW_ISO, inJson } from '../db/d1Sql'
 import { ownershipRecoveries, ownershipTransfers, tenantRecoveryPlans, tenants, users } from '../db/schema.d1'
 import {
   HOURS_72, RECOVERY_DISPUTED_NOTICE, RECOVERY_REASONS, RECOVERY_REASON_LABELS,
@@ -54,12 +55,13 @@ router.get(
       const [owner] = await db.select({ userId: users.userId, username: users.username }).from(users)
         .where(and(eq(users.tenantId, tenantId), eq(users.role, 'tenant_superadmin'))).limit(1)
       if (!owner) return c.json({ detail: 'This tenant has no owner.' }, 404)
-      const transfer = (await pendingTransfer(db, tenantId)) ?? null
+      const pending = await pendingTransfer(db, tenantId)
+      const transfer = pending ? { ...pending, afterActions: pending.afterActions as string[] } : null
       const [plan] = await db.select().from(tenantRecoveryPlans).where(eq(tenantRecoveryPlans.tenantId, tenantId)).limit(1)
       const recovery = (await openRecovery(db, tenantId)) ?? null
       const ids = [owner.userId, transfer?.fromUserId, transfer?.toUserId, plan?.successorId, plan?.approver1Id, plan?.approver2Id, recovery?.successorId]
         .filter((x): x is string => !!x)
-      const rows = await db.select({ userId: users.userId, username: users.username }).from(users).where(inArray(users.userId, ids))
+      const rows = await db.select({ userId: users.userId, username: users.username }).from(users).where(inJson(users.userId, ids))
       const names = Object.fromEntries(rows.map((r) => [r.userId, r.username]))
       const [tenant] = await db.select({ name: tenants.name }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
       return c.json(ownershipView({ owner, transfer, plan: plan ?? null, recovery, names, tenantName: tenant?.name }, me.userId))
@@ -72,7 +74,7 @@ router.get(
 
 // ── POST /:tenantId/ownership/transfer — Owner starts a planned transfer (step-up) ──
 const afterSchema = z.object({
-  mode: z.string(), actions: z.array(z.string()).optional(), deactivate_on: z.string().datetime().optional(),
+  mode: z.string(), actions: z.array(z.string()).optional(), deactivate_on: z.string().datetime().optional(),   // d1-lint-ok: zod datetime(), not SQL
 })
 router.post(
   '/:tenantId/ownership/transfer',
@@ -144,10 +146,10 @@ router.delete(
       const { tenantId } = c.req.param()
       const caller = c.get('user')
       const db = getDb(c.env)
-      const [row] = await db.update(ownershipTransfers).set({ status: 'cancelled', decidedAt: sql`now()` })
+      const [row] = await db.update(ownershipTransfers).set({ status: 'cancelled', decidedAt: new Date() })
         .where(and(
           eq(ownershipTransfers.tenantId, tenantId), eq(ownershipTransfers.status, 'pending'),
-          eq(ownershipTransfers.fromUserId, caller.userId), sql`${ownershipTransfers.expiresAt} > now()`,
+          eq(ownershipTransfers.fromUserId, caller.userId), sql`${ownershipTransfers.expiresAt} > ${NOW_ISO}`,
         )).returning({ transferId: ownershipTransfers.transferId, toUserId: ownershipTransfers.toUserId, createdAt: ownershipTransfers.createdAt })
       if (!row) return c.json({ detail: NOT_OPEN }, 409)
       await closeRequestNotice(db, tenantId, row.toUserId, row.createdAt)
@@ -199,7 +201,7 @@ router.post(
         previousState: { owner: t.fromUserId }, newState: { owner: me.userId, transfer_id: t.transferId, after_mode: t.afterMode },
       })
       // The swap gave the former owner the chosen actions (an owner holds none): audit it like any actions change.
-      const applied = t.afterMode === 'deactivate_now' ? [] : (t.afterActions ?? [])
+      const applied = t.afterMode === 'deactivate_now' ? [] : ((t.afterActions as string[] | null) ?? [])
       if (applied.length) {
         const { added, removed } = actionChanges([], applied)
         await audit(db, c, {
@@ -228,10 +230,10 @@ router.post(
       const caller = c.get('user')
       if (!caller.tenantId || caller.tenantId !== tenantId) return c.json({ detail: 'You can only access your own tenant.' }, 403)
       const db = getDb(c.env)
-      const [row] = await db.update(ownershipTransfers).set({ status: 'declined', decidedAt: sql`now()` })
+      const [row] = await db.update(ownershipTransfers).set({ status: 'declined', decidedAt: new Date() })
         .where(and(
           eq(ownershipTransfers.tenantId, tenantId), eq(ownershipTransfers.status, 'pending'),
-          eq(ownershipTransfers.toUserId, caller.userId), sql`${ownershipTransfers.expiresAt} > now()`,
+          eq(ownershipTransfers.toUserId, caller.userId), sql`${ownershipTransfers.expiresAt} > ${NOW_ISO}`,
         )).returning({ transferId: ownershipTransfers.transferId, fromUserId: ownershipTransfers.fromUserId, createdAt: ownershipTransfers.createdAt })
       if (!row) return c.json({ detail: NOT_OPEN }, 409)
       await closeRequestNotice(db, tenantId, caller.userId, row.createdAt)
@@ -279,7 +281,7 @@ router.put(
       const db = getDb(c.env)
       await settleOwnership(db, tenantId, c.env)
       const ids = [body.successor_id, ...body.approver_ids]
-      const found = await db.select().from(users).where(and(eq(users.tenantId, tenantId), inArray(users.userId, ids)))
+      const found = await db.select().from(users).where(and(eq(users.tenantId, tenantId), inJson(users.userId, ids)))
       const byId = new Map(found.map((u) => [u.userId, u]))
       const [successor, a1, a2] = ids.map((id) => byId.get(id))
       if (!successor || !a1 || !a2) {
@@ -296,7 +298,7 @@ router.put(
       if (refused) return refused
 
       const [prev] = await db.select().from(tenantRecoveryPlans).where(eq(tenantRecoveryPlans.tenantId, tenantId)).limit(1)
-      const set = { successorId: successor.userId, approver1Id: a1.userId, approver2Id: a2.userId, updatedAt: sql`now()` }
+      const set = { successorId: successor.userId, approver1Id: a1.userId, approver2Id: a2.userId, updatedAt: new Date() }
       await db.insert(tenantRecoveryPlans).values({ tenantId, ...set })
         .onConflictDoUpdate({ target: tenantRecoveryPlans.tenantId, set })
       await audit(db, c, {
@@ -331,7 +333,7 @@ router.post(
       const { successorId, approver1Id, approver2Id } = plan
       if (!successorId || !approver1Id || !approver2Id) return c.json({ detail: 'The recovery plan is not complete.' }, 409)
       const people = await db.select().from(users).where(and(eq(users.tenantId, tenantId),
-        inArray(users.userId, [successorId, approver1Id, approver2Id])))
+        inJson(users.userId, [successorId, approver1Id, approver2Id])))
       const [owner] = await db.select().from(users)
         .where(and(eq(users.tenantId, tenantId), eq(users.role, 'tenant_superadmin'))).limit(1)
       const byId = new Map(people.map((u) => [u.userId, u]))
@@ -415,7 +417,7 @@ router.post(
         holdUntil: next.holdUntil,
       }).where(and(
         eq(ownershipRecoveries.recoveryId, r.recoveryId), eq(ownershipRecoveries.status, 'awaiting_approval'), isNull(mine),
-        otherAt ? eq(other, otherAt) : isNull(other), sql`${ownershipRecoveries.expiresAt} > now()`,
+        otherAt ? eq(other, otherAt) : isNull(other), sql`${ownershipRecoveries.expiresAt} > ${NOW_ISO}`,
       )).returning({ recoveryId: ownershipRecoveries.recoveryId })
       if (recorded.length !== 1) return c.json({ detail: CHANGED }, 409)
       await audit(db, c, {
@@ -477,7 +479,7 @@ router.post(
       const text = RECOVERY_DISPUTED_NOTICE
       const [plan] = await db.select().from(tenantRecoveryPlans).where(eq(tenantRecoveryPlans.tenantId, tenantId)).limit(1)
       const targets = [r.successorId, plan?.approver1Id, plan?.approver2Id].filter((x): x is string => !!x)
-      const rows = await db.select({ userId: users.userId, email: users.email }).from(users).where(inArray(users.userId, targets))
+      const rows = await db.select({ userId: users.userId, email: users.email }).from(users).where(inJson(users.userId, targets))
       for (const t of rows) {
         await postNotice(db, tenantId, t.userId, 'recovery_disputed', text)
         await sendMail(c.env, { to: t.email, subject: 'Emergency ownership recovery stopped', text, ms: MAIL_MS.recoveryStopped() })

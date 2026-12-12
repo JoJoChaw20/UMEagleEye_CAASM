@@ -124,18 +124,19 @@ test('approverSlot: successor and strangers get null', () => {
 test('swap runs demote before promote in one transaction (statement order)', () => {
   const d = new Date('2026-12-01T00:00:00Z')
   const s = swapStatements(T, 'o', 'n', { mode: 'deactivate_on', actions: ['a'], deactivateOn: d })
-  assert.deepEqual(s.map((x) => x.label), ['lock', 'demote', 'promote'])
-  assert.deepEqual(s[1].set, { role: 'tenant_user', actions: ['a'], isActive: true, scheduledDeactivationAt: d })
-  assert.equal(s[1].userId, 'o')
-  assert.deepEqual(s[2].set, { role: 'tenant_superadmin', actions: [], scheduledDeactivationAt: null })
-  assert.equal(s[2].userId, 'n')
+  assert.deepEqual(s.map((x) => x.label), ['demote', 'promote'])
+  assert.deepEqual(s[0].set, { role: 'tenant_user', actions: ['a'], isActive: true, scheduledDeactivationAt: d })
+  assert.equal(s[0].userId, 'o')
+  assert.deepEqual(s[1].set, { role: 'tenant_superadmin', actions: [], scheduledDeactivationAt: null })
+  assert.equal(s[1].userId, 'n')
   const gone = swapStatements(T, 'o', 'n', { mode: 'deactivate_now' })
-  assert.equal(gone[1].set.isActive, false)
-  assert.equal(gone[1].set.scheduledDeactivationAt, null)
+  assert.equal(gone[0].set.isActive, false)
+  assert.equal(gone[0].set.scheduledDeactivationAt, null)
   const stay = swapStatements(T, 'o', 'n', { mode: 'stay' })
-  assert.deepEqual(stay[1].set.actions, [])
-  // The 'lock' statement is built with Postgres FOR UPDATE, which SQLite has no counterpart of (the port of lib/ownership.ts removes it).
-  const q = s.slice(1).map((x) => (x.build(db) as unknown as { toSQL(): { sql: string; params: unknown[] } }).toSQL())
+  assert.deepEqual(stay[0].set.actions, [])
+  // D1 has no row lock: no lock statement, only the guarded demote and promote (spec 7.4).
+  assert.equal(s.length, 2)
+  const q = s.map((x) => (x.build(db) as unknown as { toSQL(): { sql: string; params: unknown[] } }).toSQL())
   for (const { sql } of q) {
     assert.match(sql, /^update "users"/)
     assert.match(sql, /"user_id" = \?/)
@@ -146,7 +147,8 @@ test('swap runs demote before promote in one transaction (statement order)', () 
   assert.ok(q[0].params.includes('o') && q[0].params.includes('tenant_superadmin') && q[0].params.includes(T))
   assert.ok(q[1].params.includes('n') && q[1].params.includes(T))
   for (const x of [q[0], q[1]]) {
-    assert.match(x.sql, /exists \(select 1 from users where user_id = \?::uuid and tenant_id = \?::uuid\s+and role = 'tenant_user' and is_active = true\s+and \(scheduled_deactivation_at is null or scheduled_deactivation_at > now\(\)\)\)/)
+    assert.match(x.sql, /exists \(select 1 from users where user_id = \? and tenant_id = \?\s+and role = 'tenant_user' and is_active = 1\s+and \(scheduled_deactivation_at is null or scheduled_deactivation_at > strftime\('%Y-%m-%dT%H:%M:%fZ','now'\)\)\)/)
+    assert.doesNotMatch(x.sql, /::uuid|\bnow\(\)|for update/i)
     assert.ok(x.params.includes('n'))
   }
   assert.match(q[1].sql, /not exists \(select 1 from "users" "o" where/)
@@ -162,11 +164,11 @@ test('notice texts verbatim', () => {
 test('swap guard is ANDed into the demote only', () => {
   const g = sql`exists (select 1 from ownership_transfers where transfer_id = ${'tx'})`
   const s = swapStatements(T, 'o', 'n', { mode: 'stay' }, g)
-  const q = s.slice(1).map((x) => (x.build(db) as unknown as { toSQL(): { sql: string; params: unknown[] } }).toSQL())
+  const q = s.map((x) => (x.build(db) as unknown as { toSQL(): { sql: string; params: unknown[] } }).toSQL())
   assert.match(q[0].sql, /exists \(select 1 from ownership_transfers where transfer_id = \?\)/)
   assert.ok(q[0].params.includes('tx'))
   assert.ok(!q[1].params.includes('tx'))
-  const plain = swapStatements(T, 'o', 'n', { mode: 'stay' })[1].build(db).toSQL()
+  const plain = swapStatements(T, 'o', 'n', { mode: 'stay' })[0].build(db).toSQL()
   assert.ok(!/ownership_transfers/.test(plain.sql))
 })
 
@@ -205,15 +207,16 @@ test('tenant-wide ownership notices expire after 30 days', () => {
 })
 
 test('promote clears a future scheduled deactivation (the new owner is never locked out later)', () => {
-  const q = swapStatements(T, 'o', 'n', { mode: 'stay' })[2].build(db).toSQL()
+  const q = swapStatements(T, 'o', 'n', { mode: 'stay' })[1].build(db).toSQL()
   assert.match(q.sql, /"scheduled_deactivation_at" = \?/)
   assert.ok(q.params.includes(null))
 })
 
 test('eligibleTenantUser / stillOwner are the shared guard fragments', () => {
   const dq = db.select().from(users).where(eligibleTenantUser('n', T)).toSQL()
-  assert.match(dq.sql, /role = 'tenant_user' and is_active = true/)
-  assert.match(dq.sql, /scheduled_deactivation_at is null or scheduled_deactivation_at > now\(\)/)
+  assert.match(dq.sql, /role = 'tenant_user' and is_active = 1/)
+  assert.match(dq.sql, /scheduled_deactivation_at is null or scheduled_deactivation_at > strftime\('%Y-%m-%dT%H:%M:%fZ','now'\)/)
+  assert.doesNotMatch(dq.sql, /::uuid|\bnow\(\)/)
   assert.deepEqual(dq.params, ['n', T])
   const oq = db.select().from(users).where(stillOwner('o', T)).toSQL()
   assert.match(oq.sql, /role = 'tenant_superadmin'/)

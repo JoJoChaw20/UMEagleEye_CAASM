@@ -1,9 +1,10 @@
 // In-app notices of the caller's tenant (ownership changes, transfer requests, checklists).
 import { Hono } from 'hono'
-import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, or } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { NOW_ISO, descPg } from '../db/d1Sql'
 import { tenantNotices } from '../db/schema.d1'
 import { noticeVisible } from '../lib/notices'
 
@@ -20,10 +21,10 @@ router.get('/', authMiddleware, async (c) => {
     const rows = await db.select().from(tenantNotices)
       .where(and(
         eq(tenantNotices.tenantId, me.tenantId), isNull(tenantNotices.dismissedAt),
-        or(isNull(tenantNotices.expiresAt), gt(tenantNotices.expiresAt, sql`now()`)),
+        or(isNull(tenantNotices.expiresAt), gt(tenantNotices.expiresAt, NOW_ISO)),
         or(isNull(tenantNotices.userId), eq(tenantNotices.userId, me.userId)),
       ))
-      .orderBy(desc(tenantNotices.createdAt)).limit(100)
+      .orderBy(descPg(tenantNotices.createdAt)).limit(100)
     const now = new Date()
     return c.json(rows.filter((r) => noticeVisible(r, me, now)).map((r) => ({
       notice_id: r.noticeId, kind: r.kind, body: r.body, created_at: r.createdAt,

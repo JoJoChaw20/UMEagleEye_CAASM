@@ -226,10 +226,10 @@ export type Role = 'superadmin' | 'tenant_superadmin' | 'tenant_user'
  */
 export function normalizeAccount(
   role: string,
-  actions: readonly string[] | null | undefined,
+  actions: unknown,
 ): { role: Role; actions: ActionKey[] } {
   if (role === 'superadmin' || role === 'tenant_superadmin' || role === 'tenant_user') {
-    return { role, actions: actions ? actions.filter(isActionKey) : [] }
+    return { role, actions: Array.isArray(actions) ? actions.filter(isActionKey) : [] }
   }
   return { role: 'tenant_user', actions: [] }
 }
