@@ -20,7 +20,9 @@ if (!existsSync(path.join(WORKERS, 'wrangler.toml'))) {
   process.exit(2)
 }
 export const D1_DIR = path.join(WORKERS, 'scripts', 'd1')
+/** The staging catalog: the D1 schema is generated from it, for both D1 databases. */
 export const CATALOG_FILE = path.join(D1_DIR, 'catalog.staging.json')
+export const catalogFile = (target: CopyTarget) => path.join(D1_DIR, `catalog.${target}.json`)
 export const D1_CONFIG = path.join(D1_DIR, 'wrangler.d1.toml')
 
 export const D1_NAMES = { staging: 'umeagleeye-staging', production: 'umeagleeye-prod' } as const

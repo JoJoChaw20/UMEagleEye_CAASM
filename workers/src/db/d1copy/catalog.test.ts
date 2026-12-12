@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { catalogDiff, copiedColumns, kindOf, loadOrder, sqlitePredicate } from './catalog'
+import { catalogDiff, copiedColumns, kindOf, loadOrder, sqlitePredicate, subsetDiff } from './catalog'
 import { fixture, fx, withCycle } from './fixtures/fx'
 
 test('kindOf maps every type found on staging', () => {
@@ -68,4 +68,18 @@ test('catalogDiff names tables added, dropped or with changed columns or keys', 
     ],
   }
   assert.deepEqual(catalogDiff(fixture, changed), ['added', 'nopk', 'pair'])
+})
+
+test('subsetDiff accepts a source with fewer tables of the same shape', () =>
+  assert.deepEqual(subsetDiff(fixture, { ...fixture, tables: fixture.tables.filter((t) => t.name !== 'nodes') }), []))
+
+test('subsetDiff names source tables missing from the schema or shaped differently', () => {
+  const source = {
+    ...fixture,
+    tables: [
+      ...fixture.tables.map((t) => t.name !== 'pair' ? t : { ...t, primaryKey: ['a'] }),
+      { ...fx('nopk'), name: 'extra' },
+    ],
+  }
+  assert.deepEqual(subsetDiff(fixture, source), ['extra', 'pair'])
 })

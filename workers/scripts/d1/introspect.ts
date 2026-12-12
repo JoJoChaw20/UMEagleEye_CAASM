@@ -1,11 +1,12 @@
-// Reads the structure (never the rows) of the staging Neon database into scripts/d1/catalog.staging.json.
-//   npm run d1:introspect                    read the catalog (one READ ONLY transaction)
+// Reads the structure (never the rows) of a Neon database into scripts/d1/catalog.<target>.json.
+//   npm run d1:introspect                    staging catalog (one READ ONLY transaction)
+//   npm run d1:introspect -- production --confirm-production   production catalog, read-only
 //   npm run d1:introspect -- --write-schema  catalog.staging.json -> src/db/schema.d1.ts (no DB access)
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { Catalog } from '../../src/db/d1copy/catalog'
 import { generateSchema } from '../../src/db/d1copy/schemaGen'
-import { CATALOG_FILE, WORKERS, assertStagingMarker, openSnapshot, resolveTarget } from './common'
+import { CATALOG_FILE, WORKERS, assertStagingMarker, catalogFile, openSnapshot, resolveTarget } from './common'
 import { readCatalog } from './pgCatalog'
 
 async function main() {
@@ -16,12 +17,14 @@ async function main() {
     console.log(`schema: ${catalog.tables.length} tables -> ${path.relative(WORKERS, out)}`)
     return
   }
-  const client = await openSnapshot(resolveTarget(['staging']).databaseUrl)
+  const args = process.argv.slice(2)
+  const { target, databaseUrl } = resolveTarget(args.length ? args : ['staging'])
+  const client = await openSnapshot(databaseUrl)
   try {
-    await assertStagingMarker(client)
+    if (target === 'staging') await assertStagingMarker(client)
     const catalog = await readCatalog(client)
     await client.query('COMMIT')
-    writeFileSync(CATALOG_FILE, JSON.stringify(catalog, null, 2) + '\n')
+    writeFileSync(catalogFile(target), JSON.stringify(catalog, null, 2) + '\n')
     const fks = catalog.tables.reduce((n, t) => n + t.foreignKeys.length, 0)
     const ixs = catalog.tables.flatMap((t) => t.indexes)
     console.log(`catalog: ${catalog.tables.length} tables, ${fks} foreign keys, ${ixs.length} indexes (${ixs.filter((i) => !i.supported).length} skipped)`)

@@ -131,11 +131,22 @@ function balanced(s: string): boolean {
  * with different columns (name, type, kind, NOT NULL, generated) or primary key. Indexes and FKs
  * do not change what is copied, so they are not compared.
  */
+const shape = (t: CatalogTable) => JSON.stringify([
+  t.columns.map((c) => [c.name, c.udt, c.kind, c.notNull, c.generated]), t.primaryKey,
+])
+
 export function catalogDiff(a: Catalog, b: Catalog): string[] {
-  const shape = (t: CatalogTable) => JSON.stringify([
-    t.columns.map((c) => [c.name, c.udt, c.kind, c.notNull, c.generated]), t.primaryKey,
-  ])
   const as = new Map(a.tables.map((t) => [t.name, shape(t)]))
   const bs = new Map(b.tables.map((t) => [t.name, shape(t)]))
   return [...new Set([...as.keys(), ...bs.keys()])].filter((n) => as.get(n) !== bs.get(n)).sort()
+}
+
+/**
+ * Names (sorted) of the source's tables that the schema catalog lacks or shapes differently. Empty
+ * means every source row fits the D1 schema generated from `schema` (it may have extra tables,
+ * which then stay empty).
+ */
+export function subsetDiff(schema: Catalog, source: Catalog): string[] {
+  const ss = new Map(schema.tables.map((t) => [t.name, shape(t)]))
+  return source.tables.filter((t) => ss.get(t.name) !== shape(t)).map((t) => t.name).sort()
 }

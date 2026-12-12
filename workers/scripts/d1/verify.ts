@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import type { Catalog, CatalogTable } from '../../src/db/d1copy/catalog'
 import { TableDigest, d1QuoteSelect } from '../../src/db/d1copy/rows'
 import { parseD1Json } from '../../src/db/d1copy/wrangler'
-import { CATALOG_FILE, latestExportDir, readManifest, refuse, resolveTarget, runWrangler, writeManifest } from './common'
+import { catalogFile, latestExportDir, readManifest, refuse, resolveTarget, runWrangler, writeManifest } from './common'
 
 const PAGE = 1000
 const MIN_PAGE = 25
@@ -48,7 +48,7 @@ function main() {
   const m = readManifest(dir)
   const files = m.tables.flatMap((t) => t.files)
   if (files.some((f) => !m.loaded.includes(f))) refuse(`the newest ${target} export is not fully loaded; run d1:load first.`)
-  const catalog = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as Catalog
+  const catalog = JSON.parse(readFileSync(catalogFile(target), 'utf8')) as Catalog
   const byName = new Map(catalog.tables.map((t) => [t.name, t]))
   let failed = 0
   for (const mt of m.tables) {

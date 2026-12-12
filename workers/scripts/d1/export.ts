@@ -6,11 +6,11 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type pg from 'pg'
-import { catalogDiff, loadOrder, type Catalog, type CatalogTable } from '../../src/db/d1copy/catalog'
+import { catalogDiff, loadOrder, subsetDiff, type Catalog, type CatalogTable } from '../../src/db/d1copy/catalog'
 import { TableDigest, exportSelect, pkLiteral, rowLiteral } from '../../src/db/d1copy/rows'
 import { ROWS_PER_FILE, fileHeader, fitsOneStatement, insertStatements, splitRowStatements } from '../../src/db/d1copy/sqlFile'
 import {
-  CATALOG_FILE, assertStagingMarker, newExportDir, openSnapshot, resolveTarget, writeManifest,
+  CATALOG_FILE, assertStagingMarker, catalogFile, newExportDir, openSnapshot, resolveTarget, writeManifest,
   type Manifest, type ManifestTable,
 } from './common'
 import { readCatalog } from './pgCatalog'
@@ -64,7 +64,11 @@ async function exportTable(client: pg.Client, t: CatalogTable, ord: number, dir:
 
 async function main() {
   const { target, databaseUrl } = resolveTarget(process.argv.slice(2))
-  const expected = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as Catalog
+  // The target's own catalog (from d1:introspect) must still hold, and every table must fit the
+  // D1 schema, which is generated from the staging catalog. Production may lack staging's newer
+  // tables; those stay empty in its D1.
+  const expected = JSON.parse(readFileSync(catalogFile(target), 'utf8')) as Catalog
+  const d1Schema = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as Catalog
   const client = await openSnapshot(databaseUrl)
   let dir: string | undefined
   try {
@@ -72,6 +76,8 @@ async function main() {
     const catalog = await readCatalog(client)
     const diff = catalogDiff(expected, catalog)
     if (diff.length) throw new Error(`catalog changed since introspection: ${diff.join(', ')}`)
+    const misfit = subsetDiff(d1Schema, catalog)
+    if (misfit.length) throw new Error(`tables that do not fit the D1 schema: ${misfit.join(', ')}`)
     const { rows: [{ at }] } = await client.query(`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`)
     dir = newExportDir(target)
     const byName = new Map(catalog.tables.map((t) => [t.name, t]))

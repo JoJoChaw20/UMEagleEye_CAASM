@@ -1,0 +1,6212 @@
+{
+  "capturedAt": "2026-12-12T04:31:03.624Z",
+  "tables": [
+    {
+      "name": "advisories",
+      "columns": [
+        {
+          "name": "advisory_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "summary",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "recommended_action",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "status",
+          "udt": "advisory_status",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "open",
+            "acknowledged",
+            "in_progress",
+            "resolved"
+          ]
+        },
+        {
+          "name": "assigned_to",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "resolved_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "content",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        }
+      ],
+      "primaryKey": [
+        "advisory_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "assigned_to"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "event_id"
+          ],
+          "refTable": "events",
+          "refColumns": [
+            "event_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "agents",
+      "columns": [
+        {
+          "name": "agent_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "api_key_hash",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "status",
+          "udt": "agent_status",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "online",
+            "offline",
+            "degraded"
+          ]
+        },
+        {
+          "name": "last_heartbeat",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "gateway_ip",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "version",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "config",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "host_asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "retired_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "kind",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "policy",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "reported",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "public_ip",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "public_ip_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "agent_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "host_asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_agents_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_agents_tenant ON public.agents USING btree (tenant_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "asset_addresses",
+      "columns": [
+        {
+          "name": "address_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "network_key",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "ip_address",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "mac_address",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "ended_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "address_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_addr_asset",
+          "unique": false,
+          "columns": [
+            "asset_id"
+          ],
+          "def": "CREATE INDEX idx_addr_asset ON public.asset_addresses USING btree (asset_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_addr_current",
+          "unique": true,
+          "columns": [
+            "tenant_id",
+            "network_key",
+            "ip_address"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_addr_current ON public.asset_addresses USING btree (tenant_id, network_key, ip_address) WHERE ((ended_at IS NULL) AND (network_key IS NOT NULL))",
+          "supported": true,
+          "where": "(ended_at IS NULL) AND (network_key IS NOT NULL)"
+        },
+        {
+          "name": "idx_addr_tenant_mac",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "mac_address"
+          ],
+          "def": "CREATE INDEX idx_addr_tenant_mac ON public.asset_addresses USING btree (tenant_id, mac_address)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "asset_drift",
+      "columns": [
+        {
+          "name": "drift_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "field",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "from_value",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "to_value",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "outcome",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "drift_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "event_id"
+          ],
+          "refTable": "events",
+          "refColumns": [
+            "event_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_drift_asset_at",
+          "unique": false,
+          "columns": [
+            "asset_id",
+            "at"
+          ],
+          "def": "CREATE INDEX idx_drift_asset_at ON public.asset_drift USING btree (asset_id, at)",
+          "supported": true
+        },
+        {
+          "name": "idx_drift_tenant_at",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "at"
+          ],
+          "def": "CREATE INDEX idx_drift_tenant_at ON public.asset_drift USING btree (tenant_id, at)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "asset_identifiers",
+      "columns": [
+        {
+          "name": "identifier_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "kind",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "value",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "identifier_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_identifier_asset_kind_value",
+          "unique": true,
+          "columns": [
+            "asset_id",
+            "kind",
+            "value"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_identifier_asset_kind_value ON public.asset_identifiers USING btree (asset_id, kind, value)",
+          "supported": true
+        },
+        {
+          "name": "idx_identifier_lookup",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "kind",
+            "value"
+          ],
+          "def": "CREATE INDEX idx_identifier_lookup ON public.asset_identifiers USING btree (tenant_id, kind, value)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "asset_merges",
+      "columns": [
+        {
+          "name": "merge_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "survivor_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "loser_ids",
+          "udt": "_uuid",
+          "dataType": "ARRAY",
+          "notNull": true,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "loser_names",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": true,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "evidence",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "reason",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "journal",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "survivor_after",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "merged_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "merged_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "undone_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "undone_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "merge_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "merged_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "survivor_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "undone_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_merges_survivor",
+          "unique": false,
+          "columns": [
+            "survivor_id"
+          ],
+          "def": "CREATE INDEX idx_merges_survivor ON public.asset_merges USING btree (survivor_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_merges_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "merged_at"
+          ],
+          "def": "CREATE INDEX idx_merges_tenant ON public.asset_merges USING btree (tenant_id, merged_at)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "asset_relationships",
+      "columns": [
+        {
+          "name": "relationship_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source_asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "target_asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "relationship_type",
+          "udt": "relationship_type",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "connects_to",
+            "depends_on",
+            "same_subnet",
+            "authenticates_to",
+            "exposes_service"
+          ]
+        },
+        {
+          "name": "metadata_json",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "confidence",
+          "udt": "numeric",
+          "dataType": "numeric",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "relationship_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "source_asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "target_asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_rel_source",
+          "unique": false,
+          "columns": [
+            "source_asset_id"
+          ],
+          "def": "CREATE INDEX idx_rel_source ON public.asset_relationships USING btree (source_asset_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_rel_target",
+          "unique": false,
+          "columns": [
+            "target_asset_id"
+          ],
+          "def": "CREATE INDEX idx_rel_target ON public.asset_relationships USING btree (target_asset_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_rel_unique",
+          "unique": true,
+          "columns": [
+            "source_asset_id",
+            "target_asset_id",
+            "relationship_type"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_rel_unique ON public.asset_relationships USING btree (source_asset_id, target_asset_id, relationship_type)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "asset_software",
+      "columns": [
+        {
+          "name": "software_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "version",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "publisher",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "install_date",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "scope",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "arch",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "software_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_software_asset",
+          "unique": false,
+          "columns": [
+            "asset_id"
+          ],
+          "def": "CREATE INDEX idx_software_asset ON public.asset_software USING btree (asset_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_software_name",
+          "unique": false,
+          "columns": [
+            "name"
+          ],
+          "def": "CREATE INDEX idx_software_name ON public.asset_software USING btree (name)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "asset_sources",
+      "columns": [
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source_kind",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source_ref",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "asset_id",
+        "source_kind",
+        "source_ref"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_asset_sources_tenant_kind",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "source_kind"
+          ],
+          "def": "CREATE INDEX idx_asset_sources_tenant_kind ON public.asset_sources USING btree (tenant_id, source_kind)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "assets",
+      "columns": [
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "hostname",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "ip_address",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "mac_address",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "owner",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "device_type",
+          "udt": "device_type",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "server",
+            "workstation",
+            "network",
+            "iot",
+            "unknown",
+            "mobile"
+          ]
+        },
+        {
+          "name": "hardware_vendor",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "os_info",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "criticality_score",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "baseline_state",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "is_internet_facing",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "last_scanned",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "source",
+          "udt": "asset_source",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "manual",
+            "scan_active",
+            "scan_passive",
+            "agent",
+            "scan_network"
+          ]
+        },
+        {
+          "name": "host_key",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "internet_facing_override",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": false,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "in_my_assets",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "device_type_source",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "endpoint_inventory",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "inventory_collected_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "criticality_model",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "posture_score",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": false,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "posture_model",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": false,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "posture_assessed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "posture_checks",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "device_type_hint",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "network_device",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "network_location",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "ports_seen_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "security_baseline_percent",
+          "udt": "numeric",
+          "dataType": "numeric",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "security_baseline",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "security_baseline_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "personal_data",
+          "udt": "personal_data",
+          "dataType": "USER-DEFINED",
+          "notNull": false,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "none",
+            "personal",
+            "sensitive"
+          ]
+        },
+        {
+          "name": "personal_data_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "serial_number",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "model",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_tag",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "location",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "department",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tags",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": true,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "lifecycle",
+          "udt": "asset_lifecycle",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "in_use",
+            "in_stock",
+            "in_repair",
+            "retired",
+            "lost",
+            "disposed"
+          ]
+        },
+        {
+          "name": "lifecycle_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "field_origin",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "archived_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "criticality_override",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": false,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "criticality_override_reason",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "criticality_override_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "criticality_override_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "asset_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_assets_host_key",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "host_key"
+          ],
+          "def": "CREATE INDEX idx_assets_host_key ON public.assets USING btree (tenant_id, host_key)",
+          "supported": true
+        },
+        {
+          "name": "idx_assets_in_my_assets",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_assets_in_my_assets ON public.assets USING btree (tenant_id) WHERE in_my_assets",
+          "supported": true,
+          "where": "in_my_assets"
+        },
+        {
+          "name": "idx_assets_ip_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "ip_address"
+          ],
+          "def": "CREATE INDEX idx_assets_ip_tenant ON public.assets USING btree (tenant_id, ip_address)",
+          "supported": true
+        },
+        {
+          "name": "idx_assets_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_assets_tenant ON public.assets USING btree (tenant_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "audit_logs",
+      "columns": [
+        {
+          "name": "log_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "action_type",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "target_entity",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "previous_state",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "new_state",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "timestamp",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "actor_username",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "log_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "no action"
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_audit_timestamp",
+          "unique": false,
+          "columns": [
+            "timestamp"
+          ],
+          "def": "CREATE INDEX idx_audit_timestamp ON public.audit_logs USING btree (\"timestamp\")",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "breach_register",
+      "columns": [
+        {
+          "name": "breach_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "title",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "aware_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "occurred_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "root_cause",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "data_types",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "sensitive",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "people_affected",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": false,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "records_affected",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": false,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "system_involved",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "consequences",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "chronology",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "containment",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "harm_criteria",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "commissioner_notified_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "commissioner_ref",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "subjects_notified_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "no_notice_reason",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "breach_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "created_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "event_id"
+          ],
+          "refTable": "events",
+          "refColumns": [
+            "event_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_breach_register_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "aware_at"
+          ],
+          "def": "CREATE INDEX idx_breach_register_tenant ON public.breach_register USING btree (tenant_id, aware_at)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "cti_indicators",
+      "columns": [
+        {
+          "name": "indicator_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "indicator_type",
+          "udt": "indicator_type",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "ip",
+            "domain",
+            "hash",
+            "url",
+            "email",
+            "cve",
+            "software"
+          ]
+        },
+        {
+          "name": "value",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "confidence_score",
+          "udt": "numeric",
+          "dataType": "numeric",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "ti_event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "to_ids",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "comment",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "warning",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "malware_family",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "attack_software",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "attack_techniques",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": false,
+          "generated": false,
+          "kind": "array"
+        }
+      ],
+      "primaryKey": [
+        "indicator_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "ti_event_id"
+          ],
+          "refTable": "ti_events",
+          "refColumns": [
+            "ti_event_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_cti_event_value",
+          "unique": true,
+          "columns": [
+            "ti_event_id",
+            "value"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_cti_event_value ON public.cti_indicators USING btree (ti_event_id, value) WHERE (ti_event_id IS NOT NULL)",
+          "supported": true,
+          "where": "ti_event_id IS NOT NULL"
+        },
+        {
+          "name": "idx_cti_feed_seen",
+          "unique": false,
+          "columns": [
+            "last_seen",
+            "indicator_id"
+          ],
+          "def": "CREATE INDEX idx_cti_feed_seen ON public.cti_indicators USING btree (last_seen, indicator_id) WHERE (ti_event_id IS NULL)",
+          "supported": true,
+          "where": "ti_event_id IS NULL"
+        },
+        {
+          "name": "idx_cti_feed_value",
+          "unique": true,
+          "columns": [
+            "value"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_cti_feed_value ON public.cti_indicators USING btree (value) WHERE (ti_event_id IS NULL)",
+          "supported": true,
+          "where": "ti_event_id IS NULL"
+        },
+        {
+          "name": "idx_cti_type_value",
+          "unique": false,
+          "columns": [
+            "indicator_type",
+            "value"
+          ],
+          "def": "CREATE INDEX idx_cti_type_value ON public.cti_indicators USING btree (indicator_type, value)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "cve_findings",
+      "columns": [
+        {
+          "name": "finding_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "cve_id",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "advisory_id",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "package_type",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "package_name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "package_version",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "severity",
+          "udt": "severity",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        },
+        {
+          "name": "cvss",
+          "udt": "numeric",
+          "dataType": "numeric",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "epss",
+          "udt": "numeric",
+          "dataType": "numeric",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "fix_versions",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": true,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "cwe_ids",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": true,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "description",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "kev",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "has_cti_match",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "ti_event_titles",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "dismissed",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "fixed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "epss_checked_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "finding_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "event_id"
+          ],
+          "refTable": "events",
+          "refColumns": [
+            "event_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_cve_findings_cve",
+          "unique": false,
+          "columns": [
+            "cve_id"
+          ],
+          "def": "CREATE INDEX idx_cve_findings_cve ON public.cve_findings USING btree (cve_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_cve_findings_event",
+          "unique": false,
+          "columns": [
+            "event_id"
+          ],
+          "def": "CREATE INDEX idx_cve_findings_event ON public.cve_findings USING btree (event_id)",
+          "supported": true
+        },
+        {
+          "name": "uq_cve_findings_key",
+          "unique": true,
+          "columns": [
+            "asset_id",
+            "cve_id",
+            "package_name",
+            "package_version"
+          ],
+          "def": "CREATE UNIQUE INDEX uq_cve_findings_key ON public.cve_findings USING btree (asset_id, cve_id, package_name, package_version)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "dependencies",
+      "columns": [
+        {
+          "name": "dependency_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "sbom_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "version",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "package_manager",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "purl",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "licenses",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "dependency_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "sbom_id"
+          ],
+          "refTable": "sboms",
+          "refColumns": [
+            "sbom_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_deps_name",
+          "unique": false,
+          "columns": [
+            "name"
+          ],
+          "def": "CREATE INDEX idx_deps_name ON public.dependencies USING btree (name)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "discovery_sensors",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "network",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "agent_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "manual_agent_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "chosen_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "tenant_id",
+        "network"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "agent_id"
+          ],
+          "refTable": "agents",
+          "refColumns": [
+            "agent_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "chosen_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "manual_agent_id"
+          ],
+          "refTable": "agents",
+          "refColumns": [
+            "agent_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_discovery_sensors_agent",
+          "unique": false,
+          "columns": [
+            "agent_id"
+          ],
+          "def": "CREATE INDEX idx_discovery_sensors_agent ON public.discovery_sensors USING btree (agent_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "duplicate_dismissals",
+      "columns": [
+        {
+          "name": "dismissal_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_a",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_b",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "reasons",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "dismissed_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "dismissed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "dismissal_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_a"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "asset_b"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "dismissed_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_dismissal_pair",
+          "unique": true,
+          "columns": [
+            "asset_a",
+            "asset_b"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_dismissal_pair ON public.duplicate_dismissals USING btree (asset_a, asset_b)",
+          "supported": true
+        },
+        {
+          "name": "idx_dismissal_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_dismissal_tenant ON public.duplicate_dismissals USING btree (tenant_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "enrolment_tokens",
+      "columns": [
+        {
+          "name": "token_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "token_hash",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "kind",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "max_uses",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": false,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "uses",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "expires_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "revoked_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_used_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "created_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "token_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "created_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_enrol_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_enrol_tenant ON public.enrolment_tokens USING btree (tenant_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_enrol_token_hash",
+          "unique": true,
+          "columns": [
+            "token_hash"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_enrol_token_hash ON public.enrolment_tokens USING btree (token_hash)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "event_cti_indicators",
+      "columns": [
+        {
+          "name": "event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "indicator_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "event_id",
+        "indicator_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "event_id"
+          ],
+          "refTable": "events",
+          "refColumns": [
+            "event_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "indicator_id"
+          ],
+          "refTable": "cti_indicators",
+          "refColumns": [
+            "indicator_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "events",
+      "columns": [
+        {
+          "name": "event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "event_type",
+          "udt": "event_type",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "port_opened",
+            "port_closed",
+            "version_downgrade",
+            "version_upgrade",
+            "cve_detected",
+            "new_device",
+            "config_change",
+            "new_package",
+            "removed_package",
+            "cti_match",
+            "os_patch_missing",
+            "exposure",
+            "vulnerable_service",
+            "security_baseline",
+            "retired_active"
+          ]
+        },
+        {
+          "name": "severity",
+          "udt": "severity",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        },
+        {
+          "name": "details",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "composite_risk_score",
+          "udt": "numeric",
+          "dataType": "numeric",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "timestamp",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "status",
+          "udt": "event_status",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "open",
+            "in_progress",
+            "resolved",
+            "false_positive",
+            "accepted_risk"
+          ]
+        },
+        {
+          "name": "assigned_to",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "occurrences",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "resolved_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "resolved_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "resolution_note",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "reopened_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "reopen_count",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        }
+      ],
+      "primaryKey": [
+        "event_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "assigned_to"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "resolved_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_events_asset_status",
+          "unique": false,
+          "columns": [
+            "asset_id",
+            "status"
+          ],
+          "def": "CREATE INDEX idx_events_asset_status ON public.events USING btree (asset_id, status)",
+          "supported": true
+        },
+        {
+          "name": "idx_events_status",
+          "unique": false,
+          "columns": [
+            "status"
+          ],
+          "def": "CREATE INDEX idx_events_status ON public.events USING btree (status)",
+          "supported": true
+        },
+        {
+          "name": "idx_events_timestamp",
+          "unique": false,
+          "columns": [
+            "timestamp"
+          ],
+          "def": "CREATE INDEX idx_events_timestamp ON public.events USING btree (\"timestamp\")",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "integrations",
+      "columns": [
+        {
+          "name": "integration_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "kind",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "settings",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "secret",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "secret_hint",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "enabled",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "last_sync_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_sync_ok",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": false,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "last_error",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "last_counts",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "created_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "create_assets",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        }
+      ],
+      "primaryKey": [
+        "integration_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "created_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_integrations_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_integrations_tenant ON public.integrations USING btree (tenant_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "kg_edges",
+      "columns": [
+        {
+          "name": "from_key",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "to_key",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "relation",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "from_key",
+        "to_key",
+        "relation"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_kg_edges_to",
+          "unique": false,
+          "columns": [
+            "to_key"
+          ],
+          "def": "CREATE INDEX idx_kg_edges_to ON public.kg_edges USING btree (to_key)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "kg_nodes",
+      "columns": [
+        {
+          "name": "key",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "visibility",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "role_group",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "type",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "title",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "body",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "props",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "source_ref",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "embedding",
+          "udt": "vector",
+          "dataType": "USER-DEFINED",
+          "notNull": false,
+          "generated": false,
+          "kind": "vector"
+        },
+        {
+          "name": "tsv",
+          "udt": "tsvector",
+          "dataType": "tsvector",
+          "notNull": false,
+          "generated": true,
+          "kind": "skip"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "key"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_kg_nodes_props",
+          "unique": false,
+          "columns": [
+            "props"
+          ],
+          "def": "CREATE INDEX idx_kg_nodes_props ON public.kg_nodes USING gin (props jsonb_path_ops)",
+          "supported": false
+        },
+        {
+          "name": "idx_kg_nodes_scope",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "type"
+          ],
+          "def": "CREATE INDEX idx_kg_nodes_scope ON public.kg_nodes USING btree (tenant_id, type)",
+          "supported": true
+        },
+        {
+          "name": "idx_kg_nodes_tsv",
+          "unique": false,
+          "columns": [
+            "tsv"
+          ],
+          "def": "CREATE INDEX idx_kg_nodes_tsv ON public.kg_nodes USING gin (tsv)",
+          "supported": false
+        },
+        {
+          "name": "idx_kg_nodes_unembedded",
+          "unique": false,
+          "columns": [
+            "updated_at"
+          ],
+          "def": "CREATE INDEX idx_kg_nodes_unembedded ON public.kg_nodes USING btree (updated_at) WHERE (embedding IS NULL)",
+          "supported": true,
+          "where": "embedding IS NULL"
+        }
+      ]
+    },
+    {
+      "name": "kg_outbox",
+      "columns": [
+        {
+          "name": "table_name",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "row_pk",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "changed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "claimed_until",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "attempts",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "table_name",
+        "row_pk"
+      ],
+      "foreignKeys": [],
+      "indexes": [
+        {
+          "name": "idx_kg_outbox_changed",
+          "unique": false,
+          "columns": [
+            "changed_at"
+          ],
+          "def": "CREATE INDEX idx_kg_outbox_changed ON public.kg_outbox USING btree (changed_at)",
+          "supported": true
+        },
+        {
+          "name": "idx_kg_outbox_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "changed_at"
+          ],
+          "def": "CREATE INDEX idx_kg_outbox_tenant ON public.kg_outbox USING btree (tenant_id, changed_at)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "mfa_recovery_codes",
+      "columns": [
+        {
+          "name": "code_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "code_hash",
+          "udt": "bpchar",
+          "dataType": "character",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "used_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "code_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "user_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_mfa_recovery_user_hash",
+          "unique": true,
+          "columns": [
+            "user_id",
+            "code_hash"
+          ],
+          "def": "CREATE UNIQUE INDEX uq_mfa_recovery_user_hash ON public.mfa_recovery_codes USING btree (user_id, code_hash)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "network_links",
+      "columns": [
+        {
+          "name": "link_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "agent_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "a_name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "a_port",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "a_asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "b_name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "b_port",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "b_asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "protocols",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "link_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "a_asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "agent_id"
+          ],
+          "refTable": "agents",
+          "refColumns": [
+            "agent_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "b_asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_links_a_asset",
+          "unique": false,
+          "columns": [
+            "a_asset_id"
+          ],
+          "def": "CREATE INDEX idx_links_a_asset ON public.network_links USING btree (a_asset_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_links_b_asset",
+          "unique": false,
+          "columns": [
+            "b_asset_id"
+          ],
+          "def": "CREATE INDEX idx_links_b_asset ON public.network_links USING btree (b_asset_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_links_ends",
+          "unique": true,
+          "columns": [
+            "tenant_id",
+            "a_name",
+            "a_port",
+            "b_name",
+            "b_port"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_links_ends ON public.network_links USING btree (tenant_id, a_name, a_port, b_name, b_port)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "ownership_recoveries",
+      "columns": [
+        {
+          "name": "recovery_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "successor_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "former_owner_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "reason",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "status",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "approver1_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "approver2_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "expires_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "hold_until",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "completed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "recovery_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "former_owner_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "restrict"
+        },
+        {
+          "columns": [
+            "successor_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "restrict"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_ownership_recoveries_one_open",
+          "unique": true,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE UNIQUE INDEX uq_ownership_recoveries_one_open ON public.ownership_recoveries USING btree (tenant_id) WHERE ((status)::text = ANY ((ARRAY['awaiting_approval'::character varying, 'on_hold'::character varying])::text[]))",
+          "supported": true,
+          "where": "status IN ('awaiting_approval', 'on_hold')"
+        }
+      ]
+    },
+    {
+      "name": "ownership_transfers",
+      "columns": [
+        {
+          "name": "transfer_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "from_user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "to_user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "after_mode",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "after_actions",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": true,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "deactivate_on",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "status",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "expires_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "decided_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "transfer_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "from_user_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "restrict"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "to_user_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "restrict"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_ownership_transfers_one_pending",
+          "unique": true,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE UNIQUE INDEX uq_ownership_transfers_one_pending ON public.ownership_transfers USING btree (tenant_id) WHERE ((status)::text = 'pending'::text)",
+          "supported": true,
+          "where": "status = 'pending'"
+        }
+      ]
+    },
+    {
+      "name": "platform_mfa_resets",
+      "columns": [
+        {
+          "name": "reset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "secret_hash",
+          "udt": "bpchar",
+          "dataType": "character",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "confirm_hash",
+          "udt": "bpchar",
+          "dataType": "character",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "cancel_hash",
+          "udt": "bpchar",
+          "dataType": "character",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "status",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "requested_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "confirmed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "effective_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "completed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "reset_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "user_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_platform_mfa_resets_secret",
+          "unique": true,
+          "columns": [
+            "secret_hash"
+          ],
+          "def": "CREATE UNIQUE INDEX uq_platform_mfa_resets_secret ON public.platform_mfa_resets USING btree (secret_hash)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "posture_metrics",
+      "columns": [
+        {
+          "name": "snapshot_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "overall_score",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "total_assets",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "total_critical_assets",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "open_critical_events",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "top_risks",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "timestamp",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "snapshot_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_posture_timestamp",
+          "unique": false,
+          "columns": [
+            "timestamp"
+          ],
+          "def": "CREATE INDEX idx_posture_timestamp ON public.posture_metrics USING btree (\"timestamp\")",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "public_addresses",
+      "columns": [
+        {
+          "name": "public_address_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "ip",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "source",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "status",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "note",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_agent_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "blocklists",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "checked_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "public_address_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "last_agent_id"
+          ],
+          "refTable": "agents",
+          "refColumns": [
+            "agent_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_public_addr_ip",
+          "unique": false,
+          "columns": [
+            "ip"
+          ],
+          "def": "CREATE INDEX idx_public_addr_ip ON public.public_addresses USING btree (ip)",
+          "supported": true
+        },
+        {
+          "name": "idx_public_addr_tenant_ip",
+          "unique": true,
+          "columns": [
+            "tenant_id",
+            "ip"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_public_addr_tenant_ip ON public.public_addresses USING btree (tenant_id, ip)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "sboms",
+      "columns": [
+        {
+          "name": "sbom_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "format",
+          "udt": "sbom_format",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "cyclonedx",
+            "spdx"
+          ]
+        },
+        {
+          "name": "format_version",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "raw_data",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "generated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "tool_used",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "r2_path",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "sbom_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "scan_results",
+      "columns": [
+        {
+          "name": "scan_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "agent_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "scan_type",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "subnet",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "status",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "hosts_discovered",
+          "udt": "int4",
+          "dataType": "integer",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "raw_results",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "started_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "completed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "failure_reason",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "network_info",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        }
+      ],
+      "primaryKey": [
+        "scan_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "agent_id"
+          ],
+          "refTable": "agents",
+          "refColumns": [
+            "agent_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_scans_agent_jobs",
+          "unique": false,
+          "columns": [
+            "agent_id",
+            "scan_type",
+            "status"
+          ],
+          "def": "CREATE INDEX idx_scans_agent_jobs ON public.scan_results USING btree (agent_id, scan_type, status)",
+          "supported": true
+        },
+        {
+          "name": "idx_scans_started",
+          "unique": false,
+          "columns": [
+            "started_at"
+          ],
+          "def": "CREATE INDEX idx_scans_started ON public.scan_results USING btree (started_at)",
+          "supported": true
+        },
+        {
+          "name": "idx_scans_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_scans_tenant ON public.scan_results USING btree (tenant_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "source_records",
+      "columns": [
+        {
+          "name": "record_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "integration_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "external_id",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "data",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "hash",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "matched_by",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "first_seen",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "changed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "removed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "record_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "integration_id"
+          ],
+          "refTable": "integrations",
+          "refColumns": [
+            "integration_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_source_records_asset",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "asset_id"
+          ],
+          "def": "CREATE INDEX idx_source_records_asset ON public.source_records USING btree (tenant_id, asset_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_source_records_external",
+          "unique": true,
+          "columns": [
+            "integration_id",
+            "external_id"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_source_records_external ON public.source_records USING btree (integration_id, external_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "tenant_notices",
+      "columns": [
+        {
+          "name": "notice_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "kind",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "body",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "expires_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "dismissed_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "notice_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "tenant_recovery_plans",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "successor_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "approver1_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "approver2_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "tenant_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "approver1_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "approver2_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "successor_id"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "tenants",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "name",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "slug",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "is_active",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "criticality_model",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "auto_investigate_new_devices",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "allow_local_scans",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "agent_policy",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "sla_policy",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "shared_event_alerts",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "security_baseline_target",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "dpo",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "report_language",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "discovery_sensor",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "weekly_network_scan",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "snmp_communities",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "tenant_id"
+      ],
+      "foreignKeys": [],
+      "indexes": [
+        {
+          "name": "idx_tenants_slug",
+          "unique": true,
+          "columns": [
+            "slug"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_tenants_slug ON public.tenants USING btree (slug)",
+          "supported": true
+        },
+        {
+          "name": "tenants_slug_unique",
+          "unique": true,
+          "columns": [
+            "slug"
+          ],
+          "def": "CREATE UNIQUE INDEX tenants_slug_unique ON public.tenants USING btree (slug)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "ti_event_alert_choices",
+      "columns": [
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "ti_event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "alerts",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "set_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "set_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "tenant_id",
+        "ti_event_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "set_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "ti_event_id"
+          ],
+          "refTable": "ti_events",
+          "refColumns": [
+            "ti_event_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "ti_events",
+      "columns": [
+        {
+          "name": "ti_event_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "title",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "description",
+          "udt": "text",
+          "dataType": "text",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "threat_level",
+          "udt": "ti_threat_level",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "name": "status",
+          "udt": "ti_event_status",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "draft",
+            "published"
+          ]
+        },
+        {
+          "name": "distribution",
+          "udt": "ti_distribution",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "organisation",
+            "all_tenants",
+            "platform"
+          ]
+        },
+        {
+          "name": "tags",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "created_by",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "published_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "malware_family",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "attack_software",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "attack_techniques",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": false,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "origin",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "external_id",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "exploited_cves",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": false,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "source_meta",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": false,
+          "generated": false,
+          "kind": "json"
+        }
+      ],
+      "primaryKey": [
+        "ti_event_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "created_by"
+          ],
+          "refTable": "users",
+          "refColumns": [
+            "user_id"
+          ],
+          "onDelete": "set null"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_ti_events_origin",
+          "unique": true,
+          "columns": [
+            "origin",
+            "external_id"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_ti_events_origin ON public.ti_events USING btree (origin, external_id) WHERE (origin IS NOT NULL)",
+          "supported": true,
+          "where": "origin IS NOT NULL"
+        },
+        {
+          "name": "idx_ti_events_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id",
+            "status"
+          ],
+          "def": "CREATE INDEX idx_ti_events_tenant ON public.ti_events USING btree (tenant_id, status)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "topology_nodes",
+      "columns": [
+        {
+          "name": "node_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "asset_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "parent_node_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "node_type",
+          "udt": "topology_node_type",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "gateway",
+            "router",
+            "switch",
+            "access_point",
+            "host"
+          ]
+        },
+        {
+          "name": "layer",
+          "udt": "int2",
+          "dataType": "smallint",
+          "notNull": true,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "label",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "metadata",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "updated_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "node_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "asset_id"
+          ],
+          "refTable": "assets",
+          "refColumns": [
+            "asset_id"
+          ],
+          "onDelete": "cascade"
+        },
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_topology_nodes_asset_unique",
+          "unique": true,
+          "columns": [
+            "asset_id"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_topology_nodes_asset_unique ON public.topology_nodes USING btree (asset_id) WHERE (asset_id IS NOT NULL)",
+          "supported": true,
+          "where": "asset_id IS NOT NULL"
+        },
+        {
+          "name": "idx_topology_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_topology_tenant ON public.topology_nodes USING btree (tenant_id)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "users",
+      "columns": [
+        {
+          "name": "user_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "username",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "email",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "password_hash",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "role",
+          "udt": "user_role",
+          "dataType": "USER-DEFINED",
+          "notNull": true,
+          "generated": false,
+          "kind": "text",
+          "enumValues": [
+            "superadmin",
+            "tenant_superadmin",
+            "tenant_user"
+          ]
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "google_id",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "totp_secret",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "mfa_enabled",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "is_active",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "last_login",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "telegram_chat_id",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "totp_pending_secret",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "actions",
+          "udt": "_text",
+          "dataType": "ARRAY",
+          "notNull": true,
+          "generated": false,
+          "kind": "array"
+        },
+        {
+          "name": "mfa_pending_secret",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": false,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "totp_last_step",
+          "udt": "int8",
+          "dataType": "bigint",
+          "notNull": false,
+          "generated": false,
+          "kind": "int"
+        },
+        {
+          "name": "sessions_valid_after",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "scheduled_deactivation_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": false,
+          "generated": false,
+          "kind": "timestamptz"
+        },
+        {
+          "name": "password_change_required",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "language",
+          "udt": "varchar",
+          "dataType": "character varying",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        }
+      ],
+      "primaryKey": [
+        "user_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "set null"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_users_tenant",
+          "unique": false,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE INDEX idx_users_tenant ON public.users USING btree (tenant_id)",
+          "supported": true
+        },
+        {
+          "name": "idx_users_username",
+          "unique": false,
+          "columns": [
+            "username"
+          ],
+          "def": "CREATE INDEX idx_users_username ON public.users USING btree (username)",
+          "supported": true
+        },
+        {
+          "name": "uq_users_one_tenant_superadmin",
+          "unique": true,
+          "columns": [
+            "tenant_id"
+          ],
+          "def": "CREATE UNIQUE INDEX uq_users_one_tenant_superadmin ON public.users USING btree (tenant_id) WHERE (role = 'tenant_superadmin'::user_role)",
+          "supported": true,
+          "where": "role = 'tenant_superadmin'"
+        },
+        {
+          "name": "users_email_unique",
+          "unique": true,
+          "columns": [
+            "email"
+          ],
+          "def": "CREATE UNIQUE INDEX users_email_unique ON public.users USING btree (email)",
+          "supported": true
+        },
+        {
+          "name": "users_google_id_unique",
+          "unique": true,
+          "columns": [
+            "google_id"
+          ],
+          "def": "CREATE UNIQUE INDEX users_google_id_unique ON public.users USING btree (google_id)",
+          "supported": true
+        },
+        {
+          "name": "users_username_unique",
+          "unique": true,
+          "columns": [
+            "username"
+          ],
+          "def": "CREATE UNIQUE INDEX users_username_unique ON public.users USING btree (username)",
+          "supported": true
+        }
+      ]
+    },
+    {
+      "name": "weekly_snapshots",
+      "columns": [
+        {
+          "name": "snapshot_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "tenant_id",
+          "udt": "uuid",
+          "dataType": "uuid",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "week_start",
+          "udt": "date",
+          "dataType": "date",
+          "notNull": true,
+          "generated": false,
+          "kind": "text"
+        },
+        {
+          "name": "metrics",
+          "udt": "jsonb",
+          "dataType": "jsonb",
+          "notNull": true,
+          "generated": false,
+          "kind": "json"
+        },
+        {
+          "name": "backfilled",
+          "udt": "bool",
+          "dataType": "boolean",
+          "notNull": true,
+          "generated": false,
+          "kind": "bool"
+        },
+        {
+          "name": "created_at",
+          "udt": "timestamptz",
+          "dataType": "timestamp with time zone",
+          "notNull": true,
+          "generated": false,
+          "kind": "timestamptz"
+        }
+      ],
+      "primaryKey": [
+        "snapshot_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "tenant_id"
+          ],
+          "refTable": "tenants",
+          "refColumns": [
+            "tenant_id"
+          ],
+          "onDelete": "cascade"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_weekly_tenant_week",
+          "unique": true,
+          "columns": [
+            "tenant_id",
+            "week_start"
+          ],
+          "def": "CREATE UNIQUE INDEX idx_weekly_tenant_week ON public.weekly_snapshots USING btree (tenant_id, week_start)",
+          "supported": true
+        }
+      ]
+    }
+  ]
+}
