@@ -16,7 +16,8 @@ export const inServiceValue = (v: string | null | undefined): boolean => !OUT_OF
 
 /** The single "Last seen" of an asset: its newest sensor sighting (scan, passive, network agent, or its
  *  own agent's inventory). A register or spreadsheet listing it is not a sighting. */
-export const lastSeenExpr = (): SQL<Date | null> => sql<Date | null>`GREATEST(${assets.lastScanned}, ${assets.inventoryCollectedAt})`
+// Postgres GREATEST skips a NULL; SQLite's scalar max() returns NULL when any argument is NULL, so each side falls back to the other.
+export const lastSeenExpr = (): SQL<Date | null> => sql<Date | null>`max(coalesce(${assets.lastScanned}, ${assets.inventoryCollectedAt}), coalesce(${assets.inventoryCollectedAt}, ${assets.lastScanned}))`
 
 /**
  * Archive (plan Part 1.7, D9): a Discovered device no sensor saw for ARCHIVE_DAYS is archived by the nightly
@@ -28,7 +29,7 @@ export const ARCHIVE_DAYS = 30
 export const ARCHIVE_KEEP_DAYS = 90
 
 /** SQL condition: archived and not seen since. */
-export const archivedSql = (): SQL => sql`(${assets.archivedAt} IS NOT NULL AND COALESCE(${lastSeenExpr()}, '-infinity'::timestamptz) <= ${assets.archivedAt})`
+export const archivedSql = (): SQL => sql`(${assets.archivedAt} IS NOT NULL AND (${lastSeenExpr()} IS NULL OR ${lastSeenExpr()} <= ${assets.archivedAt}))`
 
 /** Archived, from a row's values (the lists and the asset page say so). */
 export function isArchived(a: { archivedAt?: Date | string | null; lastScanned?: Date | string | null; inventoryCollectedAt?: Date | string | null }): boolean {

@@ -1,10 +1,12 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, or, isNull, inArray, desc, asc, ilike, sql, getTableColumns, type SQL, type SQLWrapper } from 'drizzle-orm'
+import { eq, and, or, isNull, inArray, sql, getTableColumns, type SQL, type SQLWrapper } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { ascPg, chunkFor, ciLike, descPg, inJson, isoShift, jsonList } from '../db/d1Sql'
+import { isUniqueViolation } from '../lib/fkViolation'
 import { agentLiveness } from '../lib/agentLiveness'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
@@ -63,16 +65,16 @@ async function rematch(db: ReturnType<typeof getDb>, assetId: string): Promise<v
 
 // Map a pure MergeOp to the Drizzle statement(s) for one db.batch. userId/tenantId are
 // supplied here (the pure planner has no request context).
-function mergeOpToStmts(db: ReturnType<typeof getDb>, op: MergeOp, ctx: { userId: string; tenantId: string | null }): unknown[] {
+export function mergeOpToStmts(db: ReturnType<typeof getDb>, op: MergeOp, ctx: { userId: string; tenantId: string | null }): unknown[] {
   switch (op.k) {
     case 'keepSoftware': return [
-      db.delete(assetSoftware).where(inArray(assetSoftware.assetId, op.dropAssetIds)),
+      db.delete(assetSoftware).where(inJson(assetSoftware.assetId, op.dropAssetIds)),
       ...(op.keepAssetId !== op.survivorId
         ? [db.update(assetSoftware).set({ assetId: op.survivorId }).where(eq(assetSoftware.assetId, op.keepAssetId))]
         : []),
     ]
     case 'moveSourceRecords': return [
-      db.update(sourceRecords).set({ assetId: op.survivorId }).where(inArray(sourceRecords.assetId, op.loserIds)),
+      db.update(sourceRecords).set({ assetId: op.survivorId }).where(inJson(sourceRecords.assetId, op.loserIds)),
     ]
     // "Seen by": the survivor keeps every source of the copies. A source both have takes the earliest
     // first and latest last sighting; the copies' duplicate rows go, the rest move over.
@@ -80,38 +82,38 @@ function mergeOpToStmts(db: ReturnType<typeof getDb>, op: MergeOp, ctx: { userId
       const sameSource = (alias: string) => sql.raw(`${alias}.source_kind = "asset_sources"."source_kind" AND ${alias}.source_ref = "asset_sources"."source_ref"`)
       return [
         db.update(assetSources).set({
-          firstSeen: sql`LEAST("asset_sources"."first_seen", (SELECT min(l.first_seen) FROM asset_sources l WHERE l.asset_id IN ${op.loserIds} AND ${sameSource('l')}))`,
-          lastSeen: sql`GREATEST("asset_sources"."last_seen", (SELECT max(l.last_seen) FROM asset_sources l WHERE l.asset_id IN ${op.loserIds} AND ${sameSource('l')}))`,
+          firstSeen: sql`min("asset_sources"."first_seen", (SELECT min(l.first_seen) FROM asset_sources l WHERE l.asset_id IN ${jsonList(op.loserIds)} AND ${sameSource('l')}))`,
+          lastSeen: sql`max("asset_sources"."last_seen", (SELECT max(l.last_seen) FROM asset_sources l WHERE l.asset_id IN ${jsonList(op.loserIds)} AND ${sameSource('l')}))`,
         }).where(and(eq(assetSources.assetId, op.survivorId),
-          sql`EXISTS (SELECT 1 FROM asset_sources l WHERE l.asset_id IN ${op.loserIds} AND ${sameSource('l')})`)),
-        db.delete(assetSources).where(and(inArray(assetSources.assetId, op.loserIds), sql`EXISTS (SELECT 1 FROM asset_sources b
-          WHERE ${sameSource('b')} AND (b.asset_id = ${op.survivorId}::uuid OR (b.asset_id IN ${op.loserIds} AND b.asset_id < "asset_sources"."asset_id")))`)),
-        db.update(assetSources).set({ assetId: op.survivorId }).where(inArray(assetSources.assetId, op.loserIds)),
+          sql`EXISTS (SELECT 1 FROM asset_sources l WHERE l.asset_id IN ${jsonList(op.loserIds)} AND ${sameSource('l')})`)),
+        db.delete(assetSources).where(and(inJson(assetSources.assetId, op.loserIds), sql`EXISTS (SELECT 1 FROM asset_sources b
+          WHERE ${sameSource('b')} AND (b.asset_id = ${op.survivorId} OR (b.asset_id IN ${jsonList(op.loserIds)} AND b.asset_id < "asset_sources"."asset_id")))`)),
+        db.update(assetSources).set({ assetId: op.survivorId }).where(inJson(assetSources.assetId, op.loserIds)),
       ]
     }
     // Drop loser rows whose (kind, value) the survivor (or an earlier loser row) already
     // has, so the move cannot hit the (asset, kind, value) unique index.
     case 'moveIdentifiers': return [
       db.delete(assetIdentifiers).where(and(
-        inArray(assetIdentifiers.assetId, op.loserIds),
+        inJson(assetIdentifiers.assetId, op.loserIds),
         sql`EXISTS (SELECT 1 FROM ${assetIdentifiers} b WHERE b.kind = ${assetIdentifiers.kind} AND b.value = ${assetIdentifiers.value}
           AND b.identifier_id <> ${assetIdentifiers.identifierId}
-          AND (b.asset_id = ${op.survivorId}::uuid OR (b.asset_id IN ${op.loserIds} AND b.identifier_id < ${assetIdentifiers.identifierId})))`,
+          AND (b.asset_id = ${op.survivorId} OR (b.asset_id IN ${jsonList(op.loserIds)} AND b.identifier_id < ${assetIdentifiers.identifierId})))`,
       )),
-      db.update(assetIdentifiers).set({ assetId: op.survivorId }).where(inArray(assetIdentifiers.assetId, op.loserIds)),
+      db.update(assetIdentifiers).set({ assetId: op.survivorId }).where(inJson(assetIdentifiers.assetId, op.loserIds)),
     ]
     case 'moveAgentBinding': return [
-      db.update(agents).set({ hostAssetId: op.survivorId }).where(inArray(agents.hostAssetId, op.loserIds)),
+      db.update(agents).set({ hostAssetId: op.survivorId }).where(inJson(agents.hostAssetId, op.loserIds)),
     ]
     case 'moveNetworkLinks': return [
-      db.update(networkLinks).set({ aAssetId: op.survivorId }).where(inArray(networkLinks.aAssetId, op.loserIds)),
-      db.update(networkLinks).set({ bAssetId: op.survivorId }).where(inArray(networkLinks.bAssetId, op.loserIds)),
+      db.update(networkLinks).set({ aAssetId: op.survivorId }).where(inJson(networkLinks.aAssetId, op.loserIds)),
+      db.update(networkLinks).set({ bAssetId: op.survivorId }).where(inJson(networkLinks.bAssetId, op.loserIds)),
     ]
     case 'moveBreaches': return [
-      db.update(breachRegister).set({ assetId: op.survivorId }).where(inArray(breachRegister.assetId, op.loserIds)),
+      db.update(breachRegister).set({ assetId: op.survivorId }).where(inJson(breachRegister.assetId, op.loserIds)),
     ]
     case 'moveDrift': return [
-      db.update(assetDrift).set({ assetId: op.survivorId }).where(inArray(assetDrift.assetId, op.loserIds)),
+      db.update(assetDrift).set({ assetId: op.survivorId }).where(inJson(assetDrift.assetId, op.loserIds)),
     ]
     default: return [mergeOpToStmt(db, op, ctx)]
   }
@@ -121,37 +123,37 @@ function mergeOpToStmt(db: ReturnType<typeof getDb>, op: Exclude<MergeOp, { k: '
   switch (op.k) {
     case 'endAddress':        return db.update(assetAddresses).set({ endedAt: new Date() }).where(eq(assetAddresses.addressId, op.addressId))
     case 'endAddressAt':      return db.update(assetAddresses).set({ endedAt: new Date(op.endedAt) }).where(eq(assetAddresses.addressId, op.addressId))
-    case 'moveAddresses':     return db.update(assetAddresses).set({ assetId: op.survivorId }).where(inArray(assetAddresses.assetId, op.loserIds))
-    case 'moveEvents':        return db.update(events).set({ assetId: op.survivorId }).where(inArray(events.assetId, op.loserIds))
+    case 'moveAddresses':     return db.update(assetAddresses).set({ assetId: op.survivorId }).where(inJson(assetAddresses.assetId, op.loserIds))
+    case 'moveEvents':        return db.update(events).set({ assetId: op.survivorId }).where(inJson(events.assetId, op.loserIds))
     case 'closeDuplicateNewDevice': return db.update(events).set({
       status: 'resolved', resolvedAt: new Date(), updatedAt: new Date(),
       resolutionNote: 'Merged: this device already has an earlier new-device alert',
     }).where(and(
-      eq(events.assetId, op.survivorId), eq(events.eventType, 'new_device'), inArray(events.status, ['open', 'in_progress']),
+      eq(events.assetId, op.survivorId), eq(events.eventType, 'new_device'), inJson(events.status, ['open', 'in_progress']),
       sql`${events.eventId} <> (SELECT e2.event_id FROM events e2 WHERE e2.asset_id = ${op.survivorId}
             AND e2.event_type = 'new_device' ORDER BY e2.timestamp ASC, e2.event_id ASC LIMIT 1)`,
     ))
-    case 'moveSboms':         return db.update(sboms).set({ assetId: op.survivorId }).where(inArray(sboms.assetId, op.loserIds))
-    case 'moveDependencies':  return db.update(dependencies).set({ assetId: op.survivorId }).where(inArray(dependencies.assetId, op.loserIds))
+    case 'moveSboms':         return db.update(sboms).set({ assetId: op.survivorId }).where(inJson(sboms.assetId, op.loserIds))
+    case 'moveDependencies':  return db.update(dependencies).set({ assetId: op.survivorId }).where(inJson(dependencies.assetId, op.loserIds))
     case 'moveFindings':      return db.update(cveFindings).set({ assetId: op.survivorId }).where(and(
-      inArray(cveFindings.assetId, op.loserIds),
+      inJson(cveFindings.assetId, op.loserIds),
       sql`NOT EXISTS (SELECT 1 FROM cve_findings s WHERE s.asset_id = ${op.survivorId} AND s.cve_id = ${cveFindings.cveId}
         AND s.package_name = ${cveFindings.packageName} AND s.package_version = ${cveFindings.packageVersion})`,
     ))
-    case 'deleteRelationships': return db.delete(assetRelationships).where(inArray(assetRelationships.relationshipId, op.ids))
+    case 'deleteRelationships': return db.delete(assetRelationships).where(inJson(assetRelationships.relationshipId, op.ids))
     case 'updateRelationship': return db.update(assetRelationships).set({ sourceAssetId: op.sourceAssetId, targetAssetId: op.targetAssetId }).where(eq(assetRelationships.relationshipId, op.id))
-    case 'deleteTopologyNodes': return db.delete(topologyNodes).where(inArray(topologyNodes.nodeId, op.ids))
+    case 'deleteTopologyNodes': return db.delete(topologyNodes).where(inJson(topologyNodes.nodeId, op.ids))
     case 'moveTopologyNode':  return db.update(topologyNodes).set({ assetId: op.survivorId }).where(eq(topologyNodes.nodeId, op.nodeId))
     // Reparent children of deleted nodes onto the surviving node. CASE prevents making
     // the surviving node its own parent; null when there is no surviving node.
     case 'reparentTopology':  return db.update(topologyNodes).set({
       parentNodeId: op.survivorNodeId
-        ? sql`CASE WHEN ${topologyNodes.nodeId} = ${op.survivorNodeId}::uuid THEN NULL ELSE ${op.survivorNodeId}::uuid END`
+        ? sql`CASE WHEN ${topologyNodes.nodeId} = ${op.survivorNodeId} THEN NULL ELSE ${op.survivorNodeId} END`
         : sql`NULL`,
-    }).where(inArray(topologyNodes.parentNodeId, op.deletedNodeIds))
+    }).where(inJson(topologyNodes.parentNodeId, op.deletedNodeIds))
     case 'updateAsset':       return db.update(assets).set(op.set as Partial<typeof assets.$inferInsert>).where(eq(assets.assetId, op.assetId))
     case 'insertAudit':       return db.insert(auditLogs).values({ userId: ctx.userId, tenantId: ctx.tenantId, actionType: 'asset.merge', targetEntity: op.loserId, previousState: op.snapshot, newState: { survivor_id: op.survivorId } })
-    case 'deleteAssets':      return db.delete(assets).where(inArray(assets.assetId, op.loserIds))
+    case 'deleteAssets':      return db.delete(assets).where(inJson(assets.assetId, op.loserIds))
   }
 }
 
@@ -169,7 +171,8 @@ async function recordManualAddress(
     .select({ addressId: assetAddresses.addressId, networkKey: assetAddresses.networkKey, ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress })
     .from(assetAddresses)
     .where(and(eq(assetAddresses.assetId, p.assetId), isNull(assetAddresses.endedAt)))
-    .orderBy(desc(assetAddresses.lastSeen))
+    
+    .orderBy(descPg(assetAddresses.lastSeen))
   const target = manualAddressTarget(rows, p.ip)
   const current = target.addressId ? rows.find(r => r.addressId === target.addressId) : undefined
   if (current) {
@@ -220,7 +223,7 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
       : undefined
 
     if (hostname) {
-      conditions.push(ilike(assets.hostname, `%${hostname}%`))
+      conditions.push(ciLike(assets.hostname, `%${hostname}%`))
     }
 
     // Tenant scope applied to the address-history EXISTS (keeps tenant isolation on
@@ -234,7 +237,7 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     const macColMatch = (col: SQLWrapper): SQL | null => {
       if (normMac) return sql`${col} = ${normMac}`
       if (macFrag && /^[0-9a-f]+$/.test(macFrag) && macFrag.length >= 2)
-        return sql`replace(replace(replace(lower(${col}), ':', ''), '-', ''), '.', '') LIKE ${'%' + macFrag + '%'}`
+        return ciLike(sql`replace(replace(replace(lower(${col}), ':', ''), '-', ''), '.', '')`, '%' + macFrag + '%')
       return null
     }
 
@@ -246,22 +249,22 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     if (search) {
       const likeT = `%${search}%`
       const rowConds: SQL[] = [
-        ilike(assets.hostname, likeT) as SQL,
-        ilike(assets.hardwareVendor, likeT) as SQL,
-        ilike(assets.ipAddress, likeT) as SQL,
+        ciLike(assets.hostname, likeT),
+        ciLike(assets.hardwareVendor, likeT),
+        ciLike(assets.ipAddress, likeT),
         // what the organisation knows: serial, asset tag, model, location, department, owner
-        ilike(assets.serialNumber, likeT) as SQL,
-        ilike(assets.assetTag, likeT) as SQL,
-        ilike(assets.model, likeT) as SQL,
-        ilike(assets.location, likeT) as SQL,
-        ilike(assets.department, likeT) as SQL,
-        ilike(assets.owner, likeT) as SQL,
+        ciLike(assets.serialNumber, likeT),
+        ciLike(assets.assetTag, likeT),
+        ciLike(assets.model, likeT),
+        ciLike(assets.location, likeT),
+        ciLike(assets.department, likeT),
+        ciLike(assets.owner, likeT),
       ]
       const assetMac = macColMatch(assets.macAddress); if (assetMac) rowConds.push(assetMac)
       rowFieldMatch = or(...rowConds)!
 
       const aaMac = macColMatch(sql`aa.mac_address`)
-      const addrMatch = aaMac ? sql`(aa.ip_address ILIKE ${likeT} OR ${aaMac})` : sql`aa.ip_address ILIKE ${likeT}`
+      const addrMatch = aaMac ? sql`(${ciLike(sql`aa.ip_address`, likeT)} OR ${aaMac})` : ciLike(sql`aa.ip_address`, likeT)
       const tenantScope = tenantScopeId ? sql` AND aa.tenant_id = ${tenantScopeId}` : sql``
       const addrExists = sql`EXISTS (SELECT 1 FROM ${assetAddresses} aa WHERE aa.asset_id = ${assets.assetId}${tenantScope} AND ${addrMatch})`
 
@@ -277,13 +280,14 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
 
     // Hosts with this port open in their latest scan (ports stored as 22 or "22/tcp")
     if (portParam && /^\d{1,5}$/.test(portParam)) {
-      conditions.push(sql`jsonb_typeof(${assets.osInfo}->'ports') = 'array' AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements_text(${assets.osInfo}->'ports') p WHERE split_part(p, '/', 1) = ${portParam})`)
+      conditions.push(sql`json_type(${assets.osInfo}->'ports') = 'array' AND EXISTS (
+        SELECT 1 FROM json_each(${assets.osInfo}->'ports') p
+        WHERE CASE WHEN instr(p.value, '/') > 0 THEN substr(p.value, 1, instr(p.value, '/') - 1) ELSE CAST(p.value AS TEXT) END = ${portParam})`)
     }
 
     // Coverage gaps — same rules as the dashboard's hygiene cards, so the
     // card count equals the list it opens.
-    const weekAgo = new Date(Date.now() - 7 * 86400000)
+    const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString()
     if (gap === 'new_7d') {
       conditions.push(sql`${assets.source} <> 'manual' AND ${assets.createdAt} >= ${weekAgo}`)
     } else if (gap === 'unidentified') {
@@ -291,7 +295,7 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
         OR (COALESCE(${assets.hardwareVendor}, '') = '' AND COALESCE(${assets.hostname}, '') = ''))`)
     } else if (gap === 'stale') {
       // "Not seen for 30 days": the one Last seen (newest sensor sighting, lib/assetLifecycle.ts)
-      const staleSince = new Date(Date.now() - STALE_DAYS * 86400000)
+      const staleSince = new Date(Date.now() - STALE_DAYS * 86400000).toISOString()
       conditions.push(sql`${assets.source} <> 'manual' AND (${lastSeenExpr()} IS NULL OR ${lastSeenExpr()} < ${staleSince})`)
     } else if (gap === 'no_sbom') {
       conditions.push(sql`${assets.deviceType} IN ('server', 'workstation')
@@ -300,18 +304,18 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
       // Servers and PCs no agent reports for: their posture is unassessed.
       conditions.push(sql`${assets.deviceType} IN ('server', 'workstation') AND ${assets.endpointInventory} IS NULL`)
     } else if (gap === 'owner') {
-      conditions.push(sql`NULLIF(btrim(${assets.owner}), '') IS NULL`)
+      conditions.push(sql`NULLIF(trim(${assets.owner}), '') IS NULL`)
     } else if (gap === 'posture_issues' || gap === 'settings_issues') {
       // Security settings below standard (lib/coverage.ts settingsIssue): a computer below its tenant's
       // security-baseline target; without a baseline (a phone, an older agent), a failed posture check.
       conditions.push(sql`CASE WHEN ${assets.securityBaselinePercent} IS NOT NULL
         THEN ${assets.securityBaselinePercent} < (SELECT t.security_baseline_target FROM tenants t WHERE t.tenant_id = "assets"."tenant_id")
-        ELSE ${assets.postureChecks} @> '[{"state":"bad"}]'::jsonb END`)
+        ELSE EXISTS (SELECT 1 FROM json_each(${assets.postureChecks}) pc WHERE json_extract(pc.value, '$.state') = 'bad') END`)
     }
 
     // PDPA: assets a person marked as holding personal data (the Frameworks page's PDPA rows link here)
     const personalDataParam = c.req.query('personal_data')
-    if (personalDataParam === 'marked') conditions.push(inArray(assets.personalData, ['personal', 'sensitive']))
+    if (personalDataParam === 'marked') conditions.push(inJson(assets.personalData, ['personal', 'sensitive']))
     else if (personalDataParam === 'sensitive') conditions.push(eq(assets.personalData, 'sensitive'))
 
     // Cross-checks with connected tools (services/sourceChecks.ts): the same SQL as the dashboard counts.
@@ -359,16 +363,16 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
           sql`CASE WHEN ${rowFieldMatch} THEN 0 ELSE 1 END`,
           sql`CASE WHEN ${assets.ipAddress} = ${search} OR lower(${assets.hostname}) = ${search.toLowerCase()}${normMac ? sql` OR ${assets.macAddress} = ${normMac}` : sql``} THEN 0 ELSE 1 END`,
           sql`${lastSeenExpr()} DESC NULLS LAST`,
-          desc(assets.createdAt) as SQL,
+          descPg(assets.createdAt),
         ]
-      : [sql`${lastSeenExpr()} DESC NULLS LAST`, desc(assets.createdAt) as SQL]
+      : [sql`${lastSeenExpr()} DESC NULLS LAST`, descPg(assets.createdAt)]
 
     // The endpoint inventory blob is only needed on the detail page; keep list rows light.
     const { endpointInventory: _inventory, ...listColumns } = getTableColumns(assets)
     const [rows, countRows] = await Promise.all([
       // mapWith: read back as a Date like the timestamp columns (JSON gives ISO), not Postgres' text form
       db.select({ ...listColumns, lastSeen: lastSeenExpr().mapWith(assets.lastScanned) }).from(assets).where(whereClause).orderBy(...orderByClause).limit(limit).offset(offset),
-      db.select({ count: sql<number>`count(*)::int` }).from(assets).where(whereClause),
+      db.select({ count: sql<number>`count(*)` }).from(assets).where(whereClause),
     ])
 
     // One extra query for the page's address rows (all rows → addressCount; the
@@ -378,8 +382,8 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     const addrByAsset = new Map<string, AddrRow[]>()
     if (pageIds.length > 0) {
       const addrScope = tenantScopeId
-        ? and(inArray(assetAddresses.assetId, pageIds), eq(assetAddresses.tenantId, tenantScopeId))
-        : inArray(assetAddresses.assetId, pageIds)
+        ? and(inJson(assetAddresses.assetId, pageIds), eq(assetAddresses.tenantId, tenantScopeId))
+        : inJson(assetAddresses.assetId, pageIds)
       const addrRows = await db.select({
         addressId: assetAddresses.addressId, assetId: assetAddresses.assetId, networkKey: assetAddresses.networkKey,
         ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress,
@@ -415,7 +419,7 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     // findings have their own counts, GET /findings.)
     let counts: { types: Record<string, number> } | undefined
     if (c.req.query('counts') === '1') {
-      const typeRows = await db.select({ type: assets.deviceType, n: sql<number>`count(*)::int` })
+      const typeRows = await db.select({ type: assets.deviceType, n: sql<number>`count(*)` })
         .from(assets).where(and(...conditions, checkCond)).groupBy(assets.deviceType)
       counts = { types: Object.fromEntries(typeRows.map((r) => [r.type, r.n])) }
     }
@@ -433,9 +437,9 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
 async function tenantIdentifiers(db: ReturnType<typeof getDb>, assetIds: string[]): Promise<DupIdentifier[]> {
   const [reported, typed] = await Promise.all([
     db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value, source: assetIdentifiers.source })
-      .from(assetIdentifiers).where(inArray(assetIdentifiers.assetId, assetIds)),
+      .from(assetIdentifiers).where(inJson(assetIdentifiers.assetId, assetIds)),
     db.select({ assetId: assets.assetId, serial: assets.serialNumber, tag: assets.assetTag })
-      .from(assets).where(and(inArray(assets.assetId, assetIds), sql`(${assets.serialNumber} IS NOT NULL OR ${assets.assetTag} IS NOT NULL)`)),
+      .from(assets).where(and(inJson(assets.assetId, assetIds), sql`(${assets.serialNumber} IS NOT NULL OR ${assets.assetTag} IS NOT NULL)`)),
   ])
   return [...reported,
     ...typed.filter((t) => t.serial).map((t) => ({ assetId: t.assetId, kind: 'serial', value: t.serial! })),
@@ -490,7 +494,7 @@ app.get('/duplicates', authMiddleware, requireAction('asset.view'), async (c) =>
           addressId: assetAddresses.addressId, assetId: assetAddresses.assetId, networkKey: assetAddresses.networkKey,
           ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress, endedAt: assetAddresses.endedAt,
           firstSeen: assetAddresses.firstSeen, lastSeen: assetAddresses.lastSeen,
-        }).from(assetAddresses).where(inArray(assetAddresses.assetId, ids))
+        }).from(assetAddresses).where(inJson(assetAddresses.assetId, ids))
       : []
 
     const idRows = ids.length ? await tenantIdentifiers(db, ids) : []
@@ -537,7 +541,7 @@ app.post('/duplicates/dismiss', authMiddleware, requireAction('asset.duplicate.d
       addressId: assetAddresses.addressId, assetId: assetAddresses.assetId, networkKey: assetAddresses.networkKey,
       ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress, endedAt: assetAddresses.endedAt,
       firstSeen: assetAddresses.firstSeen, lastSeen: assetAddresses.lastSeen,
-    }).from(assetAddresses).where(inArray(assetAddresses.assetId, ids))
+    }).from(assetAddresses).where(inJson(assetAddresses.assetId, ids))
     const idRows = await tenantIdentifiers(db, ids)
     const dismissals = await tenantDismissals(db, tenantId)
 
@@ -639,7 +643,7 @@ app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('jso
     const uniqueLosers = [...new Set(loser_ids)]
     const allIds = [survivor_id, ...uniqueLosers]
 
-    const assetRows = await db.select().from(assets).where(inArray(assets.assetId, allIds))
+    const assetRows = await db.select().from(assets).where(inJson(assets.assetId, allIds))
     const survivor = assetRows.find(a => a.assetId === survivor_id)
     if (!survivor) return c.json({ detail: 'Survivor not found' }, 404)
     const tenantId = survivor.tenantId
@@ -652,7 +656,7 @@ app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('jso
     const addrRows = await db.select({
       addressId: assetAddresses.addressId, assetId: assetAddresses.assetId, networkKey: assetAddresses.networkKey,
       ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress, endedAt: assetAddresses.endedAt, lastSeen: assetAddresses.lastSeen, firstSeen: assetAddresses.firstSeen,
-    }).from(assetAddresses).where(inArray(assetAddresses.assetId, allIds))
+    }).from(assetAddresses).where(inJson(assetAddresses.assetId, allIds))
 
     // Shared evidence (the duplicate review's rules on these assets alone; a "Not a duplicate" is
     // overruled by the person merging): without it, a typed reason, kept with the merge and audited
@@ -665,17 +669,17 @@ app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('jso
     const relRows = await db.select({
       relationshipId: assetRelationships.relationshipId, sourceAssetId: assetRelationships.sourceAssetId,
       targetAssetId: assetRelationships.targetAssetId, relationshipType: assetRelationships.relationshipType,
-    }).from(assetRelationships).where(or(inArray(assetRelationships.sourceAssetId, allIds), inArray(assetRelationships.targetAssetId, allIds)))
+    }).from(assetRelationships).where(or(inJson(assetRelationships.sourceAssetId, allIds), inJson(assetRelationships.targetAssetId, allIds)))
     const topoRows = await db.select({ nodeId: topologyNodes.nodeId, assetId: topologyNodes.assetId })
-      .from(topologyNodes).where(inArray(topologyNodes.assetId, allIds))
+      .from(topologyNodes).where(inJson(topologyNodes.assetId, allIds))
 
     const related: MergeRelated = { addresses: addrRows, relationships: relRows, topologyNodes: topoRows.filter((n): n is { nodeId: string; assetId: string } => n.assetId != null) }
     const plan = planMerge(survivor as MergeAsset, losers as MergeAsset[], related)
 
     if (dry_run) {
-      const [ev] = await db.select({ n: sql<number>`count(*)::int` }).from(events).where(inArray(events.assetId, uniqueLosers))
-      const [sb] = await db.select({ n: sql<number>`count(*)::int` }).from(sboms).where(inArray(sboms.assetId, uniqueLosers))
-      const [dp] = await db.select({ n: sql<number>`count(*)::int` }).from(dependencies).where(inArray(dependencies.assetId, uniqueLosers))
+      const [ev] = await db.select({ n: sql<number>`count(*)` }).from(events).where(inJson(events.assetId, uniqueLosers))
+      const [sb] = await db.select({ n: sql<number>`count(*)` }).from(sboms).where(inJson(sboms.assetId, uniqueLosers))
+      const [dp] = await db.select({ n: sql<number>`count(*)` }).from(dependencies).where(inJson(dependencies.assetId, uniqueLosers))
       return c.json({
         dry_run: true, survivor_id, loser_ids: uniqueLosers,
         counts: { ...plan.counts, eventsMoved: ev?.n ?? 0, sbomsMoved: sb?.n ?? 0, dependenciesMoved: dp?.n ?? 0 },
@@ -712,7 +716,7 @@ app.post('/duplicates/merge-safe', authMiddleware, requireAction('asset.merge'),
       ? await db.select({
           addressId: assetAddresses.addressId, assetId: assetAddresses.assetId, networkKey: assetAddresses.networkKey,
           ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress, endedAt: assetAddresses.endedAt, lastSeen: assetAddresses.lastSeen, firstSeen: assetAddresses.firstSeen,
-        }).from(assetAddresses).where(inArray(assetAddresses.assetId, allAssetIds))
+        }).from(assetAddresses).where(inJson(assetAddresses.assetId, allAssetIds))
       : []
 
     const idRows = allAssetIds.length ? await tenantIdentifiers(db, allAssetIds) : []
@@ -729,10 +733,10 @@ app.post('/duplicates/merge-safe', authMiddleware, requireAction('asset.merge'),
     const groupAssetIds = [...new Set(toProcess.flatMap(g => g.assets.map(a => a.assetId)))]
     const relRows = groupAssetIds.length
       ? await db.select({ relationshipId: assetRelationships.relationshipId, sourceAssetId: assetRelationships.sourceAssetId, targetAssetId: assetRelationships.targetAssetId, relationshipType: assetRelationships.relationshipType })
-          .from(assetRelationships).where(or(inArray(assetRelationships.sourceAssetId, groupAssetIds), inArray(assetRelationships.targetAssetId, groupAssetIds)))
+          .from(assetRelationships).where(or(inJson(assetRelationships.sourceAssetId, groupAssetIds), inJson(assetRelationships.targetAssetId, groupAssetIds)))
       : []
     const topoRows = groupAssetIds.length
-      ? await db.select({ nodeId: topologyNodes.nodeId, assetId: topologyNodes.assetId }).from(topologyNodes).where(inArray(topologyNodes.assetId, groupAssetIds))
+      ? await db.select({ nodeId: topologyNodes.nodeId, assetId: topologyNodes.assetId }).from(topologyNodes).where(inJson(topologyNodes.assetId, groupAssetIds))
       : []
 
     const merged: { group_id: string; survivor_id: string; removed: string[] }[] = []
@@ -778,7 +782,7 @@ app.post('/merges/:mergeId/undo', authMiddleware, requireAction('asset.merge'), 
     const refusal = undoRefusal({ mergedAt: m.mergedAt, undoneAt: m.undoneAt, hasAfter: m.survivorAfter != null })
     if (refusal) return c.json({ detail: refusal }, 409)
     // a copy's id in use again means it is back already (an earlier undo of a later merge cannot do that)
-    const [back] = await db.select({ n: sql<number>`count(*)::int` }).from(assets).where(inArray(assets.assetId, m.loserIds))
+    const [back] = await db.select({ n: sql<number>`count(*)` }).from(assets).where(inJson(assets.assetId, m.loserIds as string[]))
     if (back?.n) return c.json({ detail: 'These assets are already in the inventory' }, 409)
     const r = await undoMerge(db, m, user.userId)
     if (m.tenantId) clearFrameworkCache(m.tenantId)
@@ -803,7 +807,7 @@ app.get('/:assetId/drift', authMiddleware, requireAction('asset.view'), async (c
       source: assetDrift.source, outcome: assetDrift.outcome, event_id: assetDrift.eventId, at: assetDrift.at, by: users.username,
     }).from(assetDrift).leftJoin(users, eq(users.userId, assetDrift.userId))
       .where(and(eq(assetDrift.assetId, assetId), user.role === 'superadmin' ? undefined : eq(assetDrift.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
-      .orderBy(desc(assetDrift.at)).limit(limit)
+      .orderBy(descPg(assetDrift.at)).limit(limit)
     return c.json({ items: rows })
   } catch (err) {
     console.error('assets GET /:assetId/drift error:', err)
@@ -818,15 +822,15 @@ app.get('/:assetId/merges', authMiddleware, requireAction('asset.view'), async (
     const db = getDb(c.env)
     const assetId = c.req.param('assetId')
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ merges: [] })
-    const since = new Date(Date.now() - MERGE_UNDO_DAYS * 86400_000)
+    const since = new Date(Date.now() - MERGE_UNDO_DAYS * 86400_000).toISOString()
     const rows = await db.select({
       mergeId: assetMerges.mergeId, tenantId: assetMerges.tenantId, mergedAt: assetMerges.mergedAt, loserNames: assetMerges.loserNames,
-      loserCount: sql<number>`cardinality(${assetMerges.loserIds})`, evidence: assetMerges.evidence, reason: assetMerges.reason,
+      loserCount: sql<number>`json_array_length(${assetMerges.loserIds})`, evidence: assetMerges.evidence, reason: assetMerges.reason,
       mergedBy: users.username,
     }).from(assetMerges).leftJoin(users, eq(users.userId, assetMerges.mergedBy))
       .where(and(eq(assetMerges.survivorId, assetId), isNull(assetMerges.undoneAt), sql`${assetMerges.mergedAt} >= ${since}`,
         sql`${assetMerges.survivorAfter} IS NOT NULL`, user.role === 'superadmin' ? undefined : eq(assetMerges.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
-      .orderBy(desc(assetMerges.mergedAt))
+      .orderBy(descPg(assetMerges.mergedAt))
     return c.json({
       undo_days: MERGE_UNDO_DAYS,
       merges: rows.map((r) => ({
@@ -912,7 +916,7 @@ app.get('/:assetId/software', authMiddleware, requireAction('asset.view'), async
       softwareId: assetSoftware.softwareId, name: assetSoftware.name, version: assetSoftware.version,
       publisher: assetSoftware.publisher, installDate: assetSoftware.installDate, scope: assetSoftware.scope,
       arch: assetSoftware.arch, source: assetSoftware.source, firstSeen: assetSoftware.firstSeen, lastSeen: assetSoftware.lastSeen,
-    }).from(assetSoftware).where(eq(assetSoftware.assetId, assetId)).orderBy(asc(sql`lower(${assetSoftware.name})`), asc(assetSoftware.version))
+    }).from(assetSoftware).where(eq(assetSoftware.assetId, assetId)).orderBy(ascPg(sql`lower(${assetSoftware.name})`), ascPg(assetSoftware.version))
 
     return c.json({ asset_id: assetId, total: rows.length, items: rows })
   } catch (err) {
@@ -967,7 +971,7 @@ app.delete('/:assetId/inventory', authMiddleware, requireAction('asset.inventory
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
-    const [counted] = await db.select({ n: sql<number>`count(*)::int` }).from(assetSoftware).where(eq(assetSoftware.assetId, assetId))
+    const [counted] = await db.select({ n: sql<number>`count(*)` }).from(assetSoftware).where(eq(assetSoftware.assetId, assetId))
     const softwareRemoved = counted?.n ?? 0
     await db.batch([
       db.delete(assetSoftware).where(eq(assetSoftware.assetId, assetId)),
@@ -1003,7 +1007,7 @@ app.get('/:assetId/addresses', authMiddleware, requireAction('asset.view'), asyn
       addressId: assetAddresses.addressId, networkKey: assetAddresses.networkKey,
       ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress,
       firstSeen: assetAddresses.firstSeen, lastSeen: assetAddresses.lastSeen, endedAt: assetAddresses.endedAt,
-    }).from(assetAddresses).where(where).orderBy(desc(assetAddresses.lastSeen))
+    }).from(assetAddresses).where(where).orderBy(descPg(assetAddresses.lastSeen))
 
     return c.json({
       asset_id: assetId,
@@ -1037,6 +1041,16 @@ const FIELD_COLUMN = {
   department: 'department', asset_tag: 'assetTag', lifecycle: 'lifecycle', tags: 'tags',
 } as const satisfies Record<TrackedField, keyof typeof assets.$inferInsert>
 const isFilled = (v: unknown) => v != null && !(Array.isArray(v) && v.length === 0)
+
+/**
+ * field_origin with the `cleared` keys removed and `patch` laid over it (Postgres: (col - ARRAY[..]::text[]) || patch::jsonb).
+ * Every patch entry has the same two keys, so json_patch's recursive merge replaces an entry as jsonb's `||` did.
+ * cleared holds only names from TRACKED_FIELDS, so it is safe to inline.
+ */
+function fieldOriginUpdate(cleared: readonly TrackedField[], patch: object): SQL {
+  const base = cleared.length ? sql`json_remove(${assets.fieldOrigin}, ${sql.raw(cleared.map((f) => `'$.${f}'`).join(', '))})` : sql`${assets.fieldOrigin}`
+  return sql`json_patch(${base}, ${JSON.stringify(patch)})`
+}
 
 /** The columns and field_origin entries a person's values set (POST and PATCH). */
 function organisationUpdate(body: OrganisationBody, now: Date): { set: Partial<typeof assets.$inferInsert>; fields: TrackedField[] } {
@@ -1107,7 +1121,7 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
     const tenantAssetCond = targetTenantId ? eq(assets.tenantId, targetTenantId) : isNull(assets.tenantId)
     const strongHits = serial || tag
       ? await db.select({ assetId: assets.assetId }).from(assets).where(and(tenantAssetCond, or(
-          ...(serial ? [eq(assets.serialNumber, serial), inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
+          ...(serial ? [eq(assets.serialNumber, serial), inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers) // d1-lint-ok: a subquery, not a bound list
             .where(and(eq(assetIdentifiers.kind, 'serial'), eq(assetIdentifiers.value, serial))))] : []),
           ...(tag ? [sql`lower(${assets.assetTag}) = ${tag.toLowerCase()}`] : []),
         ))).limit(2)
@@ -1172,7 +1186,7 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
         for (const f of filled) updateData[FIELD_COLUMN[f]] = org.set[FIELD_COLUMN[f]]
         if (filled.includes('lifecycle')) updateData.lifecycleAt = org.set.lifecycleAt
         const named = [...filled, ...(body.hostname != null ? ['hostname' as const] : []), ...(body.owner != null ? ['owner' as const] : [])]
-        if (named.length) updateData.fieldOrigin = sql`${assets.fieldOrigin} || ${JSON.stringify(originPatch(named, 'manual', updateData.updatedAt as Date))}::jsonb`
+        if (named.length) updateData.fieldOrigin = fieldOriginUpdate([], originPatch(named, 'manual', updateData.updatedAt as Date))
       }
       // Seed a baseline only if the adopted asset has none — never overwrite one.
       if (!existing.baselineState || Object.keys(existing.baselineState as Record<string, unknown>).length === 0) {
@@ -1184,7 +1198,9 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
           osVersion: extractOsVersion((updateData.osInfo as Record<string, unknown> | undefined) ?? osInfo),
         })
       }
-      const [updated] = await db.update(assets).set(updateData).where(eq(assets.assetId, existing.assetId)).returning()
+      await db.update(assets).set(updateData).where(eq(assets.assetId, existing.assetId))
+      // read back after the write: the AFTER trigger of criticality_override may have rewritten criticality_score
+      const [updated] = await db.select().from(assets).where(eq(assets.assetId, existing.assetId)).limit(1)
       if (ip) await recordManualAddress(db, { assetId: existing.assetId, tenantId: targetTenantId, ip, mac: normalizedMac ?? null })
       await recordSources(db, [{ assetId: existing.assetId, tenantId: targetTenantId, kind: 'manual', at: new Date() }])
       await rematch(db, existing.assetId)
@@ -1198,7 +1214,7 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
     if (resolution.endAddressId) {
       await db.update(assetAddresses).set({ endedAt: new Date() }).where(eq(assetAddresses.addressId, resolution.endAddressId))
     }
-    const [asset] = await db
+    const [inserted] = await db
       .insert(assets)
       .values({
         ipAddress: ip,
@@ -1219,7 +1235,8 @@ app.post('/', authMiddleware, requireAction('asset.create'), zValidator('json', 
         ...newOrg.set,
         fieldOrigin: originPatch(newNamed, 'manual', new Date()),
       })
-      .returning()
+      .returning({ assetId: assets.assetId })
+    const [asset] = inserted ? await db.select().from(assets).where(eq(assets.assetId, inserted.assetId)).limit(1) : []
 
     if (asset) {
       if (ip) await recordManualAddress(db, { assetId: asset.assetId, tenantId: targetTenantId, ip, mac: normalizedMac ?? null })
@@ -1295,7 +1312,7 @@ app.post('/ai-identify', authMiddleware, requireAction('asset.edit'),
       const db = getDb(c.env)
       const ids = [...new Set(c.req.valid('json').asset_ids)]
       const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress }).from(assets)
-        .where(and(inArray(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
+        .where(and(inJson(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
       if (rows.length !== ids.length) return c.json({ detail: 'Some of these assets were not found' }, 404)
       // a device with no address yet (listed by a register only) has nothing for the AI to go on
       const jobs = rows.filter((r) => r.ip).map((r) => ({ assetId: r.assetId }))
@@ -1315,7 +1332,7 @@ app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json'
     const ids = [...new Set(body.asset_ids)]
     // only the caller's tenant's assets; a superadmin may edit any
     const rows = await db.select({ assetId: assets.assetId, tenantId: assets.tenantId, lifecycle: assets.lifecycle }).from(assets)
-      .where(and(inArray(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
+      .where(and(inJson(assets.assetId, ids), user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000')))
     if (rows.length !== ids.length) return c.json({ detail: 'Some of these assets were not found' }, 404)
 
     const now = new Date()
@@ -1330,25 +1347,24 @@ app.post('/bulk', authMiddleware, requireAction('asset.edit'), zValidator('json'
         criticalityOverrideBy: user.userId, criticalityOverrideAt: now })
     }
     // the status's date: only where the status changes (Retired but active counts sightings after it)
-    if (body.lifecycle !== undefined) set.lifecycleAt = sql`CASE WHEN ${assets.lifecycle} IS DISTINCT FROM ${body.lifecycle} THEN ${now} ELSE ${assets.lifecycleAt} END`
+    if (body.lifecycle !== undefined) set.lifecycleAt = sql`CASE WHEN ${assets.lifecycle} IS NOT ${body.lifecycle} THEN ${now.toISOString()} ELSE ${assets.lifecycleAt} END`
     const kept = touched.filter((f) => isFilled(f === 'owner' ? set.owner : set[FIELD_COLUMN[f]]))
     const cleared = touched.filter((f) => !kept.includes(f))
-    // cleared holds only names from TRACKED_FIELDS, so it is safe to inline
-    const base = cleared.length ? sql`(${assets.fieldOrigin} - ARRAY[${sql.raw(cleared.map((f) => `'${f}'`).join(','))}]::text[])` : sql`${assets.fieldOrigin}`
-    set.fieldOrigin = sql`${base} || ${JSON.stringify(originPatch(kept, 'manual', now))}::jsonb`
+    set.fieldOrigin = fieldOriginUpdate(cleared, originPatch(kept, 'manual', now))
 
     const changed = body.lifecycle !== undefined ? rows.filter((r) => r.lifecycle !== body.lifecycle) : []
     await db.batch([
-      db.update(assets).set(set as Partial<typeof assets.$inferInsert>).where(inArray(assets.assetId, ids)),
+      db.update(assets).set(set as Partial<typeof assets.$inferInsert>).where(inJson(assets.assetId, ids)),
       db.insert(auditLogs).values({
         userId: user.userId, tenantId: rows[0]!.tenantId, actionType: 'asset.bulk_edit', targetEntity: `${ids.length} assets`,
         newState: { asset_ids: ids, ...Object.fromEntries(Object.entries({ owner: body.owner, location: body.location, department: body.department, lifecycle: body.lifecycle,
           importance: body.importance, importance_reason: body.importance && body.importance !== 'auto' ? body.importance_reason : undefined }).filter(([, v]) => v !== undefined)) },
       }),
-      ...(changed.length ? [db.insert(auditLogs).values(changed.map((r) => ({
+      // one statement per 16 rows: each row binds 6 values, D1 allows 100 per statement
+      ...chunkFor(changed, 6).map((part) => db.insert(auditLogs).values(part.map((r) => ({
         userId: user.userId, tenantId: r.tenantId, actionType: 'asset.lifecycle', targetEntity: r.assetId,
         previousState: { lifecycle: r.lifecycle }, newState: { lifecycle: body.lifecycle },
-      })))] : []),
+      })))),
     ] as unknown as Parameters<typeof db.batch>[0])
 
     try {
@@ -1445,9 +1461,7 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
       const kept = touched.filter((f) => isFilled(updateData[FIELD_COLUMN[f]]))
       const cleared = touched.filter((f) => !isFilled(updateData[FIELD_COLUMN[f]]))
       if (touched.length) {
-        // cleared holds only names from TRACKED_FIELDS, so it is safe to inline
-        const base = cleared.length ? sql`(${assets.fieldOrigin} - ARRAY[${sql.raw(cleared.map((f) => `'${f}'`).join(','))}]::text[])` : sql`${assets.fieldOrigin}`
-        updateData.fieldOrigin = sql`${base} || ${JSON.stringify(originPatch(kept, 'manual', updateData.updatedAt as Date))}::jsonb`
+        updateData.fieldOrigin = fieldOriginUpdate(cleared, originPatch(kept, 'manual', updateData.updatedAt as Date))
       }
     }
 
@@ -1498,12 +1512,16 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
       }
     }
 
-    const [updated] = await db
+    const [written] = await db
       .update(assets)
       .set(updateData)
       .where(eq(assets.assetId, assetId))
-      .returning()
-
+      .returning({ assetId: assets.assetId })
+    if (!written) {
+      return c.json({ detail: 'Asset not found after update' }, 404)
+    }
+    // The AFTER trigger of criticality_override rewrites criticality_score after the UPDATE; RETURNING does not see it.
+    const [updated] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
     if (!updated) {
       return c.json({ detail: 'Asset not found after update' }, 404)
     }
@@ -1626,7 +1644,8 @@ app.delete('/:assetId', authMiddleware, requireAction('asset.delete'), async (c)
           .where(and(
             existing.tenantId ? eq(scanResults.tenantId, existing.tenantId) : isNull(scanResults.tenantId),
             sql`${scanResults.scanType} NOT IN ('sbom', 'inventory')`,
-            or(...ips.map(ip => sql`${scanResults.rawResults} @> ${JSON.stringify([{ ip }])}::jsonb`)),
+            // a host entry of the record carries one of the IPs (jsonb @> [{ip}])
+            sql`EXISTS (SELECT 1 FROM json_each(${scanResults.rawResults}) h WHERE json_type(h.value) = 'object' AND json_extract(h.value, '$.ip') IN ${jsonList(ips)})`,
           ))
       : []
     const purge = planScanLogPurge(logRows, { ips, macs })
@@ -1637,7 +1656,7 @@ app.delete('/:assetId', authMiddleware, requireAction('asset.delete'), async (c)
     // and its log entries go together: 1 (lookup) + 2 (addresses, log) + 1 (batch).
     await db.batch([
       db.update(topologyNodes).set({ parentNodeId: null }).where(
-        inArray(
+        inArray( // d1-lint-ok: a subquery, not a bound list
           topologyNodes.parentNodeId,
           db.select({ nodeId: topologyNodes.nodeId }).from(topologyNodes).where(eq(topologyNodes.assetId, assetId)),
         ),
@@ -1646,7 +1665,7 @@ app.delete('/:assetId', authMiddleware, requireAction('asset.delete'), async (c)
       ...purge.updates.map(u => db.update(scanResults)
         .set({ rawResults: u.rawResults, hostsDiscovered: u.hostsDiscovered })
         .where(eq(scanResults.scanId, u.scanId))),
-      ...(purge.deletes.length ? [db.delete(scanResults).where(inArray(scanResults.scanId, purge.deletes))] : []),
+      ...(purge.deletes.length ? [db.delete(scanResults).where(inJson(scanResults.scanId, purge.deletes))] : []),
     ] as unknown as Parameters<typeof db.batch>[0])
     // The cascade removed its SBOM rows; the SBOM file in R2 goes too (best effort).
     await c.env.REPORTS_BUCKET.delete(sbomObjectKey(assetId)).catch(() => {})
@@ -1976,10 +1995,6 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
       addressId: a.addressId, assetId: a.assetId, networkKey: a.networkKey,
       ipAddress: a.ipAddress, macAddress: a.macAddress, assetDeviceType: a.deviceType, ended: false,
     }))
-    const isUniqueViolation = (e: unknown): boolean => {
-      const err = e as { code?: string; cause?: { code?: string }; message?: string }
-      return (err?.code ?? err?.cause?.code) === '23505' || /duplicate key value|unique constraint|23505/i.test(String(err?.message ?? ''))
-    }
 
     // Build per-row statement groups against the in-memory working store.
     const perRow: { row: typeof parsed[number]; kind: 'insert' | 'update'; assetId: string; stmts: unknown[] }[] = []
@@ -2136,7 +2151,7 @@ app.get('/:assetId/sbom-scan-status', authMiddleware, requireAction('sbom.view')
       })
       .from(scanResults)
       .where(and(eq(scanResults.subnet, assetId), eq(scanResults.scanType, 'sbom')))
-      .orderBy(desc(scanResults.startedAt))
+      .orderBy(descPg(scanResults.startedAt))
       .limit(1)
     if (!row) return c.json({ status: 'none' })
     return c.json({
@@ -2165,7 +2180,7 @@ app.get('/:assetId/inventory-job-status', authMiddleware, requireAction('asset.v
         startedAt: scanResults.startedAt, completedAt: scanResults.completedAt })
       .from(scanResults)
       .where(and(eq(scanResults.subnet, assetId), eq(scanResults.scanType, 'inventory')))
-      .orderBy(desc(scanResults.startedAt))
+      .orderBy(descPg(scanResults.startedAt))
       .limit(1)
     if (!row) return c.json({ status: 'none' })
     return c.json({ scan_id: row.scanId, status: row.status, started_at: row.startedAt,
@@ -2198,7 +2213,7 @@ app.post('/:assetId/collect-inventory', authMiddleware, requireAction('asset.inv
       .select({ agentId: agents.agentId, kind: agents.kind, lastHeartbeat: agents.lastHeartbeat })
       .from(agents)
       .where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt)))
-      .orderBy(desc(agents.lastHeartbeat))
+      .orderBy(descPg(agents.lastHeartbeat))
       .limit(1)
     if (!agent) {
       return c.json({ detail: 'No EagleEye agent is installed on this device, so it cannot collect an inventory. '
@@ -2211,7 +2226,7 @@ app.post('/:assetId/collect-inventory', authMiddleware, requireAction('asset.inv
     // One job at a time: a queued or running one already brings a fresh inventory.
     const [open] = await db.select({ scanId: scanResults.scanId, status: scanResults.status }).from(scanResults)
       .where(and(eq(scanResults.subnet, assetId), eq(scanResults.scanType, 'inventory'),
-        inArray(scanResults.status, ['pending', 'running'])))
+        inJson(scanResults.status, ['pending', 'running'])))
       .limit(1)
     if (open) {
       return c.json({ scan_id: open.scanId, status: open.status,
@@ -2271,11 +2286,11 @@ app.post('/:assetId/scan-sbom', authMiddleware, requireAction('sbom.scan'), asyn
         .select({
           agentId: agents.agentId,
           kind: agents.kind,
-          online: sql<boolean>`(${agents.lastHeartbeat} > now() - interval '2 minutes')`,
+          online: sql<boolean>`(${agents.lastHeartbeat} > ${isoShift('-2 minutes')})`.mapWith(Boolean),
         })
         .from(agents)
         .where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt)))
-        .orderBy(desc(agents.lastHeartbeat))
+        .orderBy(descPg(agents.lastHeartbeat))
         .limit(1)
       if (!agent) {
         return c.json({ detail: 'No EagleEye agent is installed on this device, so it cannot build an SBOM. '

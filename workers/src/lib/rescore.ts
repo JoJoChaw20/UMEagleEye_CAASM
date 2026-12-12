@@ -16,8 +16,9 @@
  * (which blew the Free-plan 50/request limit). Posture is refreshed from the stored
  * inventory at the same time, so a posture rule change applies without new agent runs.
  */
-import { eq, inArray, and } from 'drizzle-orm'
+import { eq, and } from 'drizzle-orm'
 import { getDb } from '../db/client'
+import { inJson } from '../db/d1Sql'
 import { assets } from '../db/schema.d1'
 import { computeCriticalityV2, type ScoringResultV2 } from './criticalityV2'
 import { computeCriticalityV3, type ScoringResultV3 } from './criticalityV3'
@@ -212,7 +213,7 @@ export async function rescoreAssets(
   // tenant prefetch; scope=discovered adds in_my_assets=false.
   let rows: (typeof assets.$inferSelect)[]
   if (assetIds && assetIds.length > 0) {
-    rows = await db.select().from(assets).where(inArray(assets.assetId, assetIds))
+    rows = await db.select().from(assets).where(inJson(assets.assetId, assetIds))
   } else if (tenantId) {
     const membership = opts?.myAssetsOnly ? eq(assets.inMyAssets, true)
       : opts?.discoveredOnly ? eq(assets.inMyAssets, false)

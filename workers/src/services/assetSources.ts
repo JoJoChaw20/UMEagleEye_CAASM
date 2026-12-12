@@ -3,6 +3,7 @@
 // rewrites nothing (the database stays quiet).
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
+import { inJson } from '../db/d1Sql'
 import { agents, assetSources, integrations } from '../db/schema.d1'
 import { dedupeSightings, SENSOR_KINDS, SOURCE_REFRESH_MS, type SourceSighting } from '../lib/assetSources'
 
@@ -33,9 +34,9 @@ export async function seenByOf(db: Db, assetIds: readonly string[]): Promise<Map
     firstSeen: assetSources.firstSeen, lastSeen: assetSources.lastSeen,
     name: sql<string | null>`COALESCE(${agents.name}, ${integrations.name})`,
   }).from(assetSources)
-    .leftJoin(agents, and(eq(assetSources.sourceKind, 'agent'), sql`${agents.agentId}::text = ${assetSources.sourceRef}`))
-    .leftJoin(integrations, and(inArray(assetSources.sourceKind, ['integration', 'spreadsheet']), sql`${integrations.integrationId}::text = ${assetSources.sourceRef}`))
-    .where(inArray(assetSources.assetId, [...assetIds]))
+    .leftJoin(agents, and(eq(assetSources.sourceKind, 'agent'), sql`${agents.agentId} = ${assetSources.sourceRef}`))
+    .leftJoin(integrations, and(inArray(assetSources.sourceKind, ['integration', 'spreadsheet']), sql`${integrations.integrationId} = ${assetSources.sourceRef}`))
+    .where(inJson(assetSources.assetId, [...assetIds]))
   const sensor = (k: string) => ((SENSOR_KINDS as readonly string[]).includes(k) ? 0 : 1)
   for (const r of rows) {
     const list = out.get(r.assetId) ?? []

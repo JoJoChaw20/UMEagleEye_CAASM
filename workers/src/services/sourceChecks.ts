@@ -5,6 +5,7 @@
 // renders ${assets.assetId} bare, which would bind to the sub-select's own table.
 import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson } from '../db/d1Sql'
 import { assets, events, integrations, sourceRecords } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
@@ -121,7 +122,7 @@ export async function linkedRecords(db: DB, assetIds: string[]): Promise<Map<str
     matchedBy: sourceRecords.matchedBy, changedAt: sourceRecords.changedAt,
     integrationId: integrations.integrationId, integrationName: integrations.name, kind: integrations.kind,
   }).from(sourceRecords).innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
-    .where(and(inArray(sourceRecords.assetId, assetIds), isNull(sourceRecords.removedAt)))
+    .where(and(inJson(sourceRecords.assetId, assetIds), isNull(sourceRecords.removedAt)))
   for (const r of rows) {
     const d = (r.data ?? {}) as Record<string, unknown>
     const s = (k: string) => (typeof d[k] === 'string' ? d[k] as string : null)
