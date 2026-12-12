@@ -12,7 +12,7 @@ function exportExpr(c: CatalogColumn): string {
   switch (c.kind) {
     case 'int': return `${col}::text`
     case 'bool': return `CASE WHEN ${col} IS NULL THEN NULL WHEN ${col} THEN '1' ELSE '0' END`
-    case 'timestamptz': return `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+    case 'timestamptz': return `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
     case 'array': return `to_jsonb(${col})::text`
     case 'json':
     case 'vector': return `${col}::text`

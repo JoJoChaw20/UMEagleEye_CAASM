@@ -30,3 +30,8 @@ export function checkTarget(c: TargetCheck): void {
   if (!c.confirmProduction) refuse('a production run needs --confirm-production and the owner\'s OK.')
   if (!c.host.includes(PRODUCTION_HOST)) refuse(`.env.production is not the production database (${PRODUCTION_HOST}).`)
 }
+
+/** A load must run with no triggers on the target, or the copied rows would fire them (kg_outbox, overrides). */
+export function assertNoTriggers(n: number, db: string): void {
+  if (n > 0) throw new Error(`REFUSED: ${db} has ${n} triggers; run predrop.sql first (a load must not fire them)`)
+}

@@ -30,7 +30,7 @@ test('int and bool are bare and validated', () => {
 
 test('exportSelect casts by kind and skips the generated column', () => {
   const s = exportSelect(fx('parent'))
-  assert.match(s, /to_char\("seen" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\) AS "seen"/)
+  assert.match(s, /to_char\("seen" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.MS"Z"'\) AS "seen"/)
   assert.match(s, /to_jsonb\("tags"\)::text AS "tags"/)
   assert.match(s, /CASE WHEN "active" IS NULL THEN NULL WHEN "active" THEN '1' ELSE '0' END AS "active"/)
   assert.match(s, /"amount"::text AS "amount"/)
