@@ -11,7 +11,10 @@ import path from 'node:path'
 const SRC = path.join(process.cwd(), 'src')
 
 // kg/perf.ts: its SQL is Analytics Engine's, not D1's.
-const EXCLUDED = new Set(['kg/sync.ts', 'kg/store.ts', 'kg/retrieve.ts', 'kg/extract.ts', 'kg/perf.ts'])
+// The graph core and the graph chatbot run on kgQuery/ctx.query (Neon); sub-plan 2c ports them.
+const KG_2C = ['kg/sync.ts', 'kg/store.ts', 'kg/retrieve.ts', 'kg/extract.ts',
+  'kg/access.ts', 'kg/agent.ts', 'kg/confirm.ts', 'kg/detection.ts', 'kg/problems.ts']
+const EXCLUDED = new Set([...KG_2C, 'kg/perf.ts'])
 
 const PATTERNS: RegExp[] = [
   /::[a-z_]+/i,
@@ -112,15 +115,10 @@ const SCOPE = walk(SRC)
 // Files still on Postgres SQL, to be ported by the area tasks of sub-plan 2b (each removes its files).
 const PENDING: string[] = [
   'durable/agentHub.ts',
-  'kg/access.ts',
   'kg/advisoryContext.ts',
-  'kg/agent.ts',
-  'kg/confirm.ts',
-  'kg/detection.ts',
   'kg/integrationList.ts',
   'kg/integrationLookup.ts',
   'kg/overview.ts',
-  'kg/problems.ts',
   'kg/sections.ts',
   'lib/advisoryScope.ts',
   'lib/alertSignals.ts',
