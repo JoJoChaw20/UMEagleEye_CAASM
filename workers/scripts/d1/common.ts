@@ -5,9 +5,11 @@
 // production only with --confirm-production). Staging is also checked by its staging_marker table
 // inside the snapshot. Every Neon session is REPEATABLE READ, READ ONLY.
 import pg from 'pg'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { redactSql } from '../../src/db/d1copy/redact'
 import { checkTarget, type CopyTarget } from '../../src/db/d1copy/target'
 import { loadEnvFile, productionHost } from '../db/lib.mjs'
 
@@ -118,4 +120,26 @@ export function readManifest(dir: string): Manifest {
 
 export function writeManifest(dir: string, m: Manifest): void {
   writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(m, null, 1) + '\n')
+}
+
+// ── wrangler ──────────────────────────────────────────────────────
+
+/**
+ * Runs `wrangler <args> --config scripts/d1/wrangler.d1.toml` without a shell. `out` is stdout and
+ * stderr after redactSql; `raw` is the unredacted stdout, for parsing --json results only — it is
+ * never printed or written anywhere.
+ */
+export function runWrangler(args: string[]): { ok: boolean; out: string; raw: string } {
+  const bin = path.join(WORKERS, 'node_modules', 'wrangler', 'bin', 'wrangler.js')
+  const r = spawnSync(process.execPath, [bin, ...args, '--config', D1_CONFIG], {
+    cwd: WORKERS, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, env: { ...process.env, CI: '1' },
+  })
+  const raw = r.stdout ?? ''
+  return { ok: r.status === 0, out: redactSql(`${raw}\n${r.stderr ?? ''}${r.error ? `\n${r.error.message}` : ''}`), raw }
+}
+
+/** The error lines of redacted wrangler output, short enough to print. */
+export function errorLines(out: string): string {
+  const lines = out.split(/\r?\n/).filter((l) => /error|fail|✘/i.test(l)).slice(0, 10)
+  return (lines.length ? lines : out.split(/\r?\n/).filter(Boolean).slice(-5)).map((l) => l.slice(0, 300)).join('\n')
 }
