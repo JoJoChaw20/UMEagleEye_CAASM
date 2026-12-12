@@ -41,7 +41,7 @@ function main() {
   const c = readCatalog(target)
   const file = drop ? predropFile(target) : postloadFile(target)
   const expected = drop ? preloadDropSql(c) : postloadSql(c)
-  if (readFileSync(file, 'utf8') !== expected) refuse(`${path.basename(file)} is stale; run npm run d1:postload -- --write-sql`)
+  if (readFileSync(file, 'utf8').replace(/\r\n/g, '\n') !== expected) refuse(`${path.basename(file)} is stale; run npm run d1:postload -- --write-sql`)
 
   const r = runWrangler(['d1', 'execute', d1Name, '--remote', '--file', file, '--yes'])
   if (!r.ok) refuse(`${path.basename(file)} failed on ${d1Name}:\n${errorLines(r.out)}`)
