@@ -125,3 +125,17 @@ function balanced(s: string): boolean {
   for (const ch of s) { if (ch === '(') d++; else if (ch === ')' && --d < 0) return false }
   return d === 0
 }
+
+/**
+ * Names (sorted) of tables whose copied structure differs between two catalogs: added, dropped, or
+ * with different columns (name, type, kind, NOT NULL, generated) or primary key. Indexes and FKs
+ * do not change what is copied, so they are not compared.
+ */
+export function catalogDiff(a: Catalog, b: Catalog): string[] {
+  const shape = (t: CatalogTable) => JSON.stringify([
+    t.columns.map((c) => [c.name, c.udt, c.kind, c.notNull, c.generated]), t.primaryKey,
+  ])
+  const as = new Map(a.tables.map((t) => [t.name, shape(t)]))
+  const bs = new Map(b.tables.map((t) => [t.name, shape(t)]))
+  return [...new Set([...as.keys(), ...bs.keys()])].filter((n) => as.get(n) !== bs.get(n)).sort()
+}

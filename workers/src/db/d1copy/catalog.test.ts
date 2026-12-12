@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { copiedColumns, kindOf, loadOrder, sqlitePredicate } from './catalog'
+import { catalogDiff, copiedColumns, kindOf, loadOrder, sqlitePredicate } from './catalog'
 import { fixture, fx, withCycle } from './fixtures/fx'
 
 test('kindOf maps every type found on staging', () => {
@@ -52,4 +52,20 @@ test('sqlitePredicate turns = ANY (ARRAY[...]) into IN (...)', () =>
 test('sqlitePredicate refuses other Postgres-only syntax', () => {
   assert.equal(sqlitePredicate("(props @> '{}'::jsonb)"), null)
   assert.equal(sqlitePredicate('(name ~~ ANY (patterns))'), null)
+})
+
+test('catalogDiff is empty for the same structure, whatever capturedAt says', () =>
+  assert.deepEqual(catalogDiff(fixture, { ...fixture, capturedAt: 'later' }), []))
+
+test('catalogDiff names tables added, dropped or with changed columns or keys', () => {
+  const changed = {
+    ...fixture,
+    tables: [
+      ...fixture.tables.filter((t) => t.name !== 'nopk').map((t) => t.name !== 'pair' ? t : {
+        ...t, columns: t.columns.map((c) => c.name === 'b' ? { ...c, notNull: false } : c),
+      }),
+      { ...fx('nopk'), name: 'added' },
+    ],
+  }
+  assert.deepEqual(catalogDiff(fixture, changed), ['added', 'nopk', 'pair'])
 })

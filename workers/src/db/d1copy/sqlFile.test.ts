@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_STMT_BYTES, OversizeRowError, ROWS_PER_FILE, insertStatements } from './sqlFile'
+import { MAX_STMT_BYTES, OversizeRowError, ROWS_PER_FILE, fitsOneStatement, insertStatements, splitRowStatements } from './sqlFile'
 import { fx, fxNamed } from './fixtures/fx'
 
 test('limits are 90,000 bytes per statement and 5,000 rows per file', () => {
@@ -34,4 +34,43 @@ test('an oversize row stops with table and pk, never the value', () => {
 test('an oversize row in a sensitive table hides the pk', () => {
   assert.throws(() => insertStatements(fxNamed('integrations'), [{ lit: `'${'s'.repeat(95_000)}'`, pk: "'id'" }]),
     (e: any) => e instanceof OversizeRowError && e.pk === null && /pk hidden/.test(e.message) && !e.message.includes("'id'"))
+})
+
+// Rebuilds a column's final value from split statements the way SQLite applies them, in order.
+function applySplit(st: string[], col: string): string {
+  let v = ''
+  const unq = (s: string) => s.slice(1, -1).replaceAll("''", "'")
+  for (const s of st) {
+    const set = s.match(new RegExp(`^UPDATE "parent" SET "${col}" = ("${col}" \\|\\| )?('(?:[^']|'')*') WHERE `))
+    if (set) v = (set[1] ? v : '') + unq(set[2]!)
+  }
+  return v
+}
+
+test('splitRowStatements carries an oversize row in statements under 90,000 bytes', () => {
+  const p = fx('parent')
+  const big = ("it's 😀 \n" + 'x'.repeat(50)).repeat(4000)
+  const row = { id: 'k1', name: big, status: 'open', tags: null, active: '1', seen: null, amount: '1', meta: '{}', n: '1', big: '2' }
+  const st = splitRowStatements(p, row)
+  assert.ok(st.length > 3)
+  assert.ok(st.every((s) => new TextEncoder().encode(s).length <= 90_000))
+  assert.match(st[0]!, /^INSERT INTO "parent" \(.*\) VALUES \('k1','','open',NULL,1,NULL,'1','\{\}',1,2\) ON CONFLICT DO NOTHING;$/)
+  assert.match(st[1]!, /^UPDATE "parent" SET "name" = '/)
+  assert.ok(st.slice(2).every((s) => s.startsWith(`UPDATE "parent" SET "name" = "name" || '`) && s.endsWith(` WHERE "id" = 'k1';`)))
+  assert.equal(applySplit(st, 'name'), big)
+})
+
+test('splitRowStatements gives the same final value when the file is applied twice', () => {
+  const p = fx('parent')
+  const row = { id: 'k1', name: 'y'.repeat(200_000), status: null, tags: null, active: null, seen: null, amount: null, meta: null, n: null, big: null }
+  const st = splitRowStatements(p, row)
+  assert.equal(applySplit([...st, ...st], 'name'), 'y'.repeat(200_000))
+})
+
+test('splitRowStatements refuses a table without a primary key', () =>
+  assert.throws(() => splitRowStatements(fx('nopk'), { x: 'z'.repeat(200_000) }), OversizeRowError))
+
+test('fitsOneStatement tells whether a row literal fits a single INSERT', () => {
+  assert.equal(fitsOneStatement(fx('pair'), "'a',1"), true)
+  assert.equal(fitsOneStatement(fx('pair'), `'${'s'.repeat(95_000)}',1`), false)
 })
