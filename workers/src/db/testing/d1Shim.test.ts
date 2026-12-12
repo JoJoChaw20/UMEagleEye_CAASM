@@ -40,3 +40,25 @@ test('raw() keeps duplicate column names', async () => {
     assert.deepEqual(out, [['x', 'x'], [1, 2]])
   } finally { t.close() }
 })
+
+test('concurrent batches both succeed, and a failed batch does not roll back a concurrent statement', async () => {
+  const t = testDb()
+  try {
+    await t.db.insert(tenants).values({ tenantId: T1, name: 'One', slug: 'one' })
+    await Promise.all([
+      t.db.batch([t.db.insert(assets).values({ assetId: 'b1', tenantId: T1 })]),
+      t.db.batch([t.db.insert(assets).values({ assetId: 'b2', tenantId: T1 })]),
+    ])
+    const [bad, solo] = await Promise.allSettled([
+      t.db.batch([
+        t.db.insert(assets).values({ assetId: 'c1', tenantId: T1 }),
+        t.db.insert(assets).values({ assetId: 'c1', tenantId: T1 }),
+      ]),
+      t.db.insert(assets).values({ assetId: 'solo', tenantId: T1 }),
+    ])
+    assert.equal(bad.status, 'rejected')
+    assert.equal(solo.status, 'fulfilled')
+    const ids = (await t.db.select({ id: assets.assetId }).from(assets)).map((r) => r.id).sort()
+    assert.deepEqual(ids, ['b1', 'b2', 'solo'])
+  } finally { t.close() }
+})

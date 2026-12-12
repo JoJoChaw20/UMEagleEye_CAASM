@@ -56,7 +56,10 @@ class Stmt {
     return { success: true, results: [] as unknown[], meta: meta(r.changes, r.lastRowId) }
   }
 
-  async all() {
+  async all() { return this.allSync() }
+
+  /** The synchronous body of all(): batch() runs its statements with no await between BEGIN and COMMIT. */
+  allSync() {
     const r = this.exec()
     return { success: true, results: this.objects(r), meta: meta(r.changes, r.lastRowId) }
   }
@@ -77,12 +80,12 @@ class Stmt {
 export function d1Shim(raw: DatabaseSync, stats: Stats = { statements: 0 }): D1Database {
   const shim = {
     prepare: (sql: string) => new Stmt(raw, sql, stats),
-    // D1 runs a batch as one implicit transaction: all statements or none.
+    // D1 runs a batch as one implicit transaction: all statements or none. It runs synchronously, with
+    // no await between BEGIN and COMMIT, so other queries never run inside it (as on D1).
     async batch(statements: Stmt[]) {
       raw.exec('BEGIN')
       try {
-        const out = []
-        for (const s of statements) out.push(await s.all())
+        const out = statements.map((s) => s.allSync())
         raw.exec('COMMIT')
         return out
       } catch (e) {
