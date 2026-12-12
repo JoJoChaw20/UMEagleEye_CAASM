@@ -1,0 +1,183 @@
+// SQL run on a D1 database after its rows are loaded: the SQLite form of the Postgres triggers
+// (kg_capture in drizzle/0030_kg_outbox_claim.sql, keep_criticality_override in 0059, events_mark_reopen
+// in 0042) and the FTS5 keyword index over kg_nodes. Only the triggers the source catalog has are made,
+// so each D1 copy behaves like the Neon database it was copied from.
+import type { Catalog, CatalogTable } from './catalog'
+
+type Op = 'INSERT' | 'UPDATE' | 'DELETE'
+
+export interface KgTrigger {
+  name: string
+  table: string
+  /** kg_capture's first argument: the column whose value is the outbox row_pk. */
+  pk: string
+  /** kg_capture's second argument: the outbox table_name, when not the table itself. */
+  alias?: string
+  events: Op[]
+  /** Columns whose change fires an UPDATE trigger (Postgres WHEN ... IS DISTINCT FROM ...). */
+  when?: string[]
+}
+
+const IUD: Op[] = ['INSERT', 'UPDATE', 'DELETE']
+const ID: Op[] = ['INSERT', 'DELETE']
+const U: Op[] = ['UPDATE']
+
+/** One entry per Postgres kg_* trigger (staging has 30); the test checks this against the catalog. */
+export const KG_TRIGGERS: KgTrigger[] = [
+  { name: 'kg_advisories', table: 'advisories', pk: 'advisory_id', events: IUD },
+  { name: 'kg_agents_change', table: 'agents', pk: 'agent_id', events: U,
+    when: ['status', 'name', 'version', 'retired_at', 'host_asset_id', 'gateway_ip'] },
+  { name: 'kg_agents_write', table: 'agents', pk: 'agent_id', events: ID },
+  { name: 'kg_addresses_change', table: 'asset_addresses', pk: 'address_id', events: U,
+    when: ['ended_at', 'ip_address', 'mac_address', 'asset_id'] },
+  { name: 'kg_addresses_write', table: 'asset_addresses', pk: 'address_id', events: ID },
+  { name: 'kg_asset_drift', table: 'asset_drift', pk: 'drift_id', events: ID },
+  { name: 'kg_identifiers', table: 'asset_identifiers', pk: 'identifier_id', events: ID },
+  { name: 'kg_identifiers_move', table: 'asset_identifiers', pk: 'identifier_id', events: U, when: ['asset_id'] },
+  { name: 'kg_relationships', table: 'asset_relationships', pk: 'relationship_id', events: IUD },
+  { name: 'kg_software', table: 'asset_software', pk: 'software_id', events: ID },
+  { name: 'kg_software_move', table: 'asset_software', pk: 'software_id', events: U, when: ['asset_id'] },
+  { name: 'kg_asset_sources', table: 'asset_sources', pk: 'asset_id', alias: 'assets', events: ID },
+  { name: 'kg_asset_identification_change', table: 'assets', pk: 'asset_id', alias: 'asset_identification', events: U,
+    when: ['device_type', 'device_type_source', 'device_type_hint', 'hardware_vendor', 'os_info',
+      'endpoint_inventory', 'hostname', 'mac_address', 'tenant_id', 'ip_address'] },
+  { name: 'kg_asset_identification_write', table: 'assets', pk: 'asset_id', alias: 'asset_identification', events: ID },
+  { name: 'kg_assets', table: 'assets', pk: 'asset_id', events: IUD },
+  { name: 'kg_breach_register', table: 'breach_register', pk: 'breach_id', events: IUD },
+  { name: 'kg_dependencies', table: 'dependencies', pk: 'dependency_id', events: ID },
+  { name: 'kg_dependencies_move', table: 'dependencies', pk: 'dependency_id', events: U, when: ['asset_id'] },
+  { name: 'kg_discovery_sensors', table: 'discovery_sensors', pk: 'tenant_id', alias: 'discovery_sensors', events: IUD },
+  { name: 'kg_event_cti', table: 'event_cti_indicators', pk: 'event_id', alias: 'events', events: ID },
+  { name: 'kg_events_change', table: 'events', pk: 'event_id', events: U,
+    when: ['status', 'severity', 'details', 'composite_risk_score', 'occurrences', 'asset_id'] },
+  // kg_capture_event_advisories(): queues every advisory of an event that moved to another asset.
+  { name: 'kg_events_move_advisories', table: 'events', pk: 'advisory_id', alias: 'advisories', events: U, when: ['asset_id'] },
+  { name: 'kg_events_write', table: 'events', pk: 'event_id', events: ID },
+  { name: 'kg_links', table: 'network_links', pk: 'link_id', events: IUD },
+  { name: 'kg_posture', table: 'posture_metrics', pk: 'snapshot_id', events: ['INSERT'] },
+  { name: 'kg_sboms', table: 'sboms', pk: 'sbom_id', events: IUD },
+  { name: 'kg_scans_change', table: 'scan_results', pk: 'scan_id', events: U,
+    when: ['status', 'failure_reason', 'hosts_discovered'] },
+  { name: 'kg_scans_write', table: 'scan_results', pk: 'scan_id', events: ID },
+  { name: 'kg_ti_events', table: 'ti_events', pk: 'ti_event_id', events: IUD },
+  { name: 'kg_topology', table: 'topology_nodes', pk: 'node_id', events: IUD },
+]
+
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+const UPSERT = 'ON CONFLICT(table_name,row_pk) DO UPDATE SET changed_at=excluded.changed_at, ' +
+  'tenant_id=COALESCE(excluded.tenant_id,kg_outbox.tenant_id), attempts=0, claimed_until=NULL'
+const CRITICALITY = 'assets_keep_criticality_override'
+const REOPEN = 'events_reopen'
+const MOVE_ADVISORIES = 'kg_events_move_advisories'
+const FTS_TRIGGERS = ['kg_nodes_fts_ai', 'kg_nodes_fts_ad', 'kg_nodes_fts_au']
+
+const SUFFIX: Record<Op, string> = { INSERT: 'ins', UPDATE: 'upd', DELETE: 'del' }
+
+/** kg_capture's tenant: own tenant_id, else through asset_id, source_asset_id, then event_id. */
+function tenantExpr(t: CatalogTable, row: 'NEW' | 'OLD'): string {
+  const has = (c: string) => t.columns.some((x) => x.name === c && x.kind !== 'skip')
+  const parts: string[] = []
+  if (has('tenant_id')) parts.push(`${row}.tenant_id`)
+  if (has('asset_id')) parts.push(`(SELECT tenant_id FROM assets WHERE asset_id = ${row}.asset_id)`)
+  if (has('source_asset_id')) parts.push(`(SELECT tenant_id FROM assets WHERE asset_id = ${row}.source_asset_id)`)
+  if (has('event_id')) {
+    parts.push(`(SELECT a.tenant_id FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE e.event_id = ${row}.event_id)`)
+  }
+  if (parts.length === 0) return 'NULL'
+  return parts.length === 1 ? parts[0]! : `COALESCE(${parts.join(', ')})`
+}
+
+function kgTriggerSql(k: KgTrigger, t: CatalogTable): { name: string; sql: string }[] {
+  if (k.name === MOVE_ADVISORIES) {
+    return [{
+      name: k.name,
+      sql: `CREATE TRIGGER IF NOT EXISTS ${k.name} AFTER UPDATE OF asset_id ON events FOR EACH ROW ` +
+        `WHEN OLD.asset_id IS NOT NEW.asset_id BEGIN\n` +
+        `  INSERT INTO kg_outbox (table_name,row_pk,changed_at,tenant_id) SELECT 'advisories', v.advisory_id, ${NOW}, ` +
+        `(SELECT tenant_id FROM assets WHERE asset_id = NEW.asset_id) FROM advisories v WHERE v.event_id = NEW.event_id ` +
+        `${UPSERT};\nEND;`,
+    }]
+  }
+  return k.events.map((op) => {
+    const name = k.events.length > 1 ? `${k.name}_${SUFFIX[op]}` : k.name
+    const row = op === 'DELETE' ? 'OLD' : 'NEW'
+    const when = op === 'UPDATE' && k.when?.length
+      ? ` WHEN ${k.when.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(' OR ')}`
+      : ''
+    return {
+      name,
+      sql: `CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${op} ON ${k.table} FOR EACH ROW${when} BEGIN\n` +
+        `  INSERT INTO kg_outbox (table_name,row_pk,changed_at,tenant_id) VALUES ('${k.alias ?? k.table}', ` +
+        `${row}.${k.pk}, ${NOW}, ${tenantExpr(t, row)}) ${UPSERT};\nEND;`,
+    }
+  })
+}
+
+function criticalitySql(): { name: string; sql: string }[] {
+  return (['INSERT', 'UPDATE'] as const).map((op) => {
+    const name = `${CRITICALITY}_${SUFFIX[op]}`
+    return {
+      name,
+      sql: `CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${op} ON assets FOR EACH ROW ` +
+        `WHEN NEW.criticality_override IS NOT NULL BEGIN\n` +
+        `  UPDATE assets SET criticality_score = criticality_override WHERE asset_id = NEW.asset_id ` +
+        `AND criticality_override IS NOT NULL AND criticality_score IS NOT criticality_override;\nEND;`,
+    }
+  })
+}
+
+function reopenSql(): { name: string; sql: string } {
+  return {
+    name: REOPEN,
+    sql: `CREATE TRIGGER IF NOT EXISTS ${REOPEN} AFTER UPDATE OF status ON events FOR EACH ROW ` +
+      `WHEN OLD.status IN ('resolved','false_positive','accepted_risk') AND NEW.status IN ('open','in_progress') BEGIN\n` +
+      `  UPDATE events SET reopened_at = ${NOW}, reopen_count = reopen_count + 1 WHERE event_id = NEW.event_id;\nEND;`,
+  }
+}
+
+const FTS_SQL = [
+  `CREATE VIRTUAL TABLE IF NOT EXISTS kg_nodes_fts USING fts5(title, body, content='kg_nodes', ` +
+    `content_rowid='rowid', tokenize='unicode61 remove_diacritics 0');`,
+  `CREATE TRIGGER IF NOT EXISTS kg_nodes_fts_ai AFTER INSERT ON kg_nodes BEGIN\n` +
+    `  INSERT INTO kg_nodes_fts(rowid, title, body) VALUES (NEW.rowid, NEW.title, NEW.body);\nEND;`,
+  `CREATE TRIGGER IF NOT EXISTS kg_nodes_fts_ad AFTER DELETE ON kg_nodes BEGIN\n` +
+    `  INSERT INTO kg_nodes_fts(kg_nodes_fts, rowid, title, body) VALUES ('delete', OLD.rowid, OLD.title, OLD.body);\nEND;`,
+  `CREATE TRIGGER IF NOT EXISTS kg_nodes_fts_au AFTER UPDATE ON kg_nodes BEGIN\n` +
+    `  INSERT INTO kg_nodes_fts(kg_nodes_fts, rowid, title, body) VALUES ('delete', OLD.rowid, OLD.title, OLD.body);\n` +
+    `  INSERT INTO kg_nodes_fts(rowid, title, body) VALUES (NEW.rowid, NEW.title, NEW.body);\nEND;`,
+  `INSERT INTO kg_nodes_fts(kg_nodes_fts) VALUES ('rebuild');`,
+]
+
+function triggers(c: Catalog): { name: string; sql: string }[] {
+  const have = new Set((c.triggers ?? []).map((t) => t.name))
+  const unknown = [...have].filter((n) => !KG_TRIGGERS.some((k) => k.name === n) && n !== CRITICALITY && n !== REOPEN)
+  if (unknown.length) throw new Error(`no SQLite form for trigger(s): ${unknown.join(', ')}`)
+  const table = (name: string) => {
+    const t = c.tables.find((x) => x.name === name)
+    if (!t) throw new Error(`trigger table ${name} is not in the catalog`)
+    return t
+  }
+  const out = KG_TRIGGERS.filter((k) => have.has(k.name)).flatMap((k) => kgTriggerSql(k, table(k.table)))
+  if (have.has(CRITICALITY)) out.push(...criticalitySql())
+  if (have.has(REOPEN)) out.push(reopenSql())
+  return out
+}
+
+/** The names of every trigger postloadSql(c) creates, FTS sync triggers included. */
+export function postloadTriggerNames(c: Catalog): string[] {
+  return [...triggers(c).map((t) => t.name), ...FTS_TRIGGERS]
+}
+
+/** Idempotent SQL that creates the triggers and the FTS5 index, then fills the index. */
+export function postloadSql(c: Catalog): string {
+  return [
+    `-- GENERATED by npm run d1:postload from the catalog captured ${c.capturedAt}. Do not edit by hand.`,
+    ...triggers(c).map((t) => t.sql),
+    ...FTS_SQL,
+  ].join('\n') + '\n'
+}
+
+/** SQL that drops every trigger postloadSql(c) creates, so rows can be loaded without firing them. */
+export function preloadDropSql(c: Catalog): string {
+  return postloadTriggerNames(c).map((n) => `DROP TRIGGER IF EXISTS ${n};`).join('\n') + '\n'
+}

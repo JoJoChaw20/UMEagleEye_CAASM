@@ -26,6 +26,7 @@
     "d1:load": "esbuild scripts/d1/load.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-load.mjs --log-level=warning && node node_modules/.cache/d1-load.mjs",
     "d1:verify": "esbuild scripts/d1/verify.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-verify.mjs --log-level=warning && node node_modules/.cache/d1-verify.mjs",
     "d1:cleanup": "esbuild scripts/d1/cleanup.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-cleanup.mjs --log-level=warning && node node_modules/.cache/d1-cleanup.mjs",
+    "d1:postload": "esbuild scripts/d1/postload.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-postload.mjs --log-level=warning && node node_modules/.cache/d1-postload.mjs",
     "msrc:build": "node scripts/msrc/build-msrc.mjs --out .msrc-out",
     "msrc:upload:staging": "node scripts/msrc/upload-msrc.mjs .msrc-out staging",
     "msrc:upload:prod": "node scripts/msrc/upload-msrc.mjs .msrc-out production"
