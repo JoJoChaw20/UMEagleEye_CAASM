@@ -1,0 +1,55 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { copiedColumns, kindOf, loadOrder, sqlitePredicate } from './catalog'
+import { fixture, fx, withCycle } from './fixtures/fx'
+
+test('kindOf maps every type found on staging', () => {
+  assert.equal(kindOf('uuid', 'uuid', false), 'text')
+  assert.equal(kindOf('varchar', 'character varying', false), 'text')
+  assert.equal(kindOf('text', 'text', false), 'text')
+  assert.equal(kindOf('bpchar', 'character', false), 'text')
+  assert.equal(kindOf('numeric', 'numeric', false), 'text')
+  assert.equal(kindOf('date', 'date', false), 'text')
+  assert.equal(kindOf('severity', 'USER-DEFINED', false), 'text')
+  assert.equal(kindOf('timestamptz', 'timestamp with time zone', false), 'timestamptz')
+  assert.equal(kindOf('jsonb', 'jsonb', false), 'json')
+  assert.equal(kindOf('_text', 'ARRAY', false), 'array')
+  assert.equal(kindOf('_uuid', 'ARRAY', false), 'array')
+  assert.equal(kindOf('bool', 'boolean', false), 'bool')
+  for (const t of ['int2', 'int4', 'int8']) assert.equal(kindOf(t, 'x', false), 'int')
+  assert.equal(kindOf('vector', 'USER-DEFINED', false), 'vector')
+  assert.equal(kindOf('tsvector', 'tsvector', true), 'skip')
+})
+
+test('kindOf refuses an unknown type', () => assert.throws(() => kindOf('point', 'point', false), /unmapped type point/))
+
+test('kindOf refuses a generated column of a type it would copy', () =>
+  assert.throws(() => kindOf('text', 'text', true), /generated column of type text/))
+
+test('copiedColumns drops only the generated tsvector', () =>
+  assert.deepEqual(copiedColumns(fx('nodes')).map((c) => c.name), ['key', 'embedding']))
+
+test('loadOrder puts parent before child', () => {
+  const o = loadOrder(fixture)
+  assert.ok(o.indexOf('parent') < o.indexOf('child'))
+  assert.equal(o.length, 5)
+})
+
+test('loadOrder throws on a cycle', () => assert.throws(() => loadOrder(withCycle), /FK cycle/))
+
+test('sqlitePredicate keeps plain predicates and drops Postgres casts', () => {
+  assert.equal(sqlitePredicate('(ended_at IS NULL) AND (network_key IS NOT NULL)'), '(ended_at IS NULL) AND (network_key IS NOT NULL)')
+  assert.equal(sqlitePredicate('(ti_event_id IS NOT NULL)'), 'ti_event_id IS NOT NULL')
+  assert.equal(sqlitePredicate("((status)::text = 'pending'::text)"), "status = 'pending'")
+  assert.equal(sqlitePredicate("(role = 'tenant_superadmin'::user_role)"), "role = 'tenant_superadmin'")
+})
+
+test('sqlitePredicate turns = ANY (ARRAY[...]) into IN (...)', () =>
+  assert.equal(
+    sqlitePredicate("((status)::text = ANY ((ARRAY['running'::character varying, 'waiting_approval'::character varying])::text[]))"),
+    "status IN ('running', 'waiting_approval')"))
+
+test('sqlitePredicate refuses other Postgres-only syntax', () => {
+  assert.equal(sqlitePredicate("(props @> '{}'::jsonb)"), null)
+  assert.equal(sqlitePredicate('(name ~~ ANY (patterns))'), null)
+})

@@ -21,6 +21,7 @@
     "test": "node scripts/test/run.mjs",
     "eval:free-llm": "esbuild scripts/kg/free-llm-eval.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/free-llm-eval.mjs --log-level=warning && node node_modules/.cache/free-llm-eval.mjs",
     "eval:identification": "esbuild scripts/evaluate-identification.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/eval-identification.mjs --log-level=warning && node node_modules/.cache/eval-identification.mjs",
+    "d1:introspect": "esbuild scripts/d1/introspect.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-introspect.mjs --log-level=warning && node node_modules/.cache/d1-introspect.mjs",
     "msrc:build": "node scripts/msrc/build-msrc.mjs --out .msrc-out",
     "msrc:upload:staging": "node scripts/msrc/upload-msrc.mjs .msrc-out staging",
     "msrc:upload:prod": "node scripts/msrc/upload-msrc.mjs .msrc-out production"

@@ -1,0 +1,18 @@
+# Tools-only wrangler config for the Neon -> D1 copy (scripts/d1/*). NEVER deployed: it has no
+# `main`, and the running app's config stays wrangler.toml. Used as
+#   npx wrangler d1 ... --config scripts/d1/wrangler.d1.toml
+name = "umeagleeye-d1-tools"
+account_id = "6952d86b33a173095e02adcf78bc6fe1"
+compatibility_date = "2024-12-01"
+
+[[d1_databases]]
+binding = "STAGING"
+database_name = "umeagleeye-staging"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../../drizzle-d1"
+
+[[d1_databases]]
+binding = "PROD"
+database_name = "umeagleeye-prod"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../../drizzle-d1"

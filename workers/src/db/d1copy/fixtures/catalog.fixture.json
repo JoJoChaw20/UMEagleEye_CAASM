@@ -1,0 +1,79 @@
+{
+  "capturedAt": "2026-12-12T00:00:00.000Z",
+  "tables": [
+    {
+      "name": "child",
+      "columns": [
+        { "name": "id", "udt": "uuid", "dataType": "uuid", "notNull": true, "generated": false, "kind": "text" },
+        { "name": "parent_id", "udt": "uuid", "dataType": "uuid", "notNull": true, "generated": false, "kind": "text" },
+        { "name": "n", "udt": "int4", "dataType": "integer", "notNull": false, "generated": false, "kind": "int" }
+      ],
+      "primaryKey": ["id"],
+      "foreignKeys": [
+        { "columns": ["parent_id"], "refTable": "parent", "refColumns": ["id"], "onDelete": "cascade" }
+      ],
+      "indexes": [
+        { "name": "child_parent_n_uq", "unique": true, "columns": ["parent_id", "n"], "def": "CREATE UNIQUE INDEX child_parent_n_uq ON public.child USING btree (parent_id, n)", "supported": true },
+        { "name": "child_n_partial_idx", "unique": false, "columns": ["n"], "where": "n IS NOT NULL", "def": "CREATE INDEX child_n_partial_idx ON public.child USING btree (n) WHERE (n IS NOT NULL)", "supported": true },
+        { "name": "child_gin_idx", "unique": false, "columns": ["n"], "def": "CREATE INDEX child_gin_idx ON public.child USING gin (n)", "supported": false }
+      ]
+    },
+    {
+      "name": "parent",
+      "columns": [
+        { "name": "id", "udt": "uuid", "dataType": "uuid", "notNull": true, "generated": false, "kind": "text" },
+        { "name": "name", "udt": "varchar", "dataType": "character varying", "notNull": true, "generated": false, "kind": "text" },
+        { "name": "status", "udt": "parent_status", "dataType": "USER-DEFINED", "notNull": false, "generated": false, "kind": "text", "enumValues": ["open", "closed"] },
+        { "name": "tags", "udt": "_text", "dataType": "ARRAY", "notNull": false, "generated": false, "kind": "array" },
+        { "name": "active", "udt": "bool", "dataType": "boolean", "notNull": false, "generated": false, "kind": "bool" },
+        { "name": "seen", "udt": "timestamptz", "dataType": "timestamp with time zone", "notNull": false, "generated": false, "kind": "timestamptz" },
+        { "name": "amount", "udt": "numeric", "dataType": "numeric", "notNull": false, "generated": false, "kind": "text" },
+        { "name": "meta", "udt": "jsonb", "dataType": "jsonb", "notNull": false, "generated": false, "kind": "json" },
+        { "name": "n", "udt": "int4", "dataType": "integer", "notNull": false, "generated": false, "kind": "int" },
+        { "name": "big", "udt": "int8", "dataType": "bigint", "notNull": false, "generated": false, "kind": "int" }
+      ],
+      "primaryKey": ["id"],
+      "foreignKeys": [],
+      "indexes": []
+    },
+    {
+      "name": "pair",
+      "columns": [
+        { "name": "a", "udt": "text", "dataType": "text", "notNull": true, "generated": false, "kind": "text" },
+        { "name": "b", "udt": "int4", "dataType": "integer", "notNull": true, "generated": false, "kind": "int" }
+      ],
+      "primaryKey": ["a", "b"],
+      "foreignKeys": [],
+      "indexes": []
+    },
+    {
+      "name": "nodes",
+      "columns": [
+        { "name": "key", "udt": "text", "dataType": "text", "notNull": true, "generated": false, "kind": "text" },
+        { "name": "embedding", "udt": "vector", "dataType": "USER-DEFINED", "notNull": false, "generated": false, "kind": "vector" },
+        { "name": "tsv", "udt": "tsvector", "dataType": "tsvector", "notNull": false, "generated": true, "kind": "skip" }
+      ],
+      "primaryKey": ["key"],
+      "foreignKeys": [],
+      "indexes": []
+    },
+    {
+      "name": "nopk",
+      "columns": [
+        { "name": "x", "udt": "text", "dataType": "text", "notNull": false, "generated": false, "kind": "text" }
+      ],
+      "primaryKey": [],
+      "foreignKeys": [],
+      "indexes": []
+    },
+    {
+      "name": "integrations",
+      "columns": [
+        { "name": "id", "udt": "uuid", "dataType": "uuid", "notNull": true, "generated": false, "kind": "text" }
+      ],
+      "primaryKey": ["id"],
+      "foreignKeys": [],
+      "indexes": []
+    }
+  ]
+}
