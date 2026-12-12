@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-12T05:16:36.069Z",
+  "capturedAt": "2026-12-12T06:20:29.910Z",
   "tables": [
     {
       "name": "advisories",
@@ -960,7 +960,8 @@
           "dataType": "numeric",
           "notNull": false,
           "generated": false,
-          "kind": "text"
+          "kind": "decimal",
+          "numericScale": 2
         },
         {
           "name": "created_at",
@@ -1548,7 +1549,8 @@
           "dataType": "numeric",
           "notNull": false,
           "generated": false,
-          "kind": "text"
+          "kind": "decimal",
+          "numericScale": 1
         },
         {
           "name": "security_baseline",
@@ -2234,7 +2236,8 @@
           "dataType": "numeric",
           "notNull": false,
           "generated": false,
-          "kind": "text"
+          "kind": "decimal",
+          "numericScale": 2
         },
         {
           "name": "first_seen",
@@ -2479,8 +2482,9 @@
           "dataType": "numeric",
           "notNull": true,
           "generated": false,
-          "kind": "text",
-          "default": "'0'::numeric"
+          "kind": "decimal",
+          "default": "'0'::numeric",
+          "numericScale": 1
         },
         {
           "name": "epss",
@@ -2488,7 +2492,8 @@
           "dataType": "numeric",
           "notNull": false,
           "generated": false,
-          "kind": "text"
+          "kind": "decimal",
+          "numericScale": 5
         },
         {
           "name": "fix_versions",
@@ -3274,7 +3279,8 @@
           "dataType": "numeric",
           "notNull": false,
           "generated": false,
-          "kind": "text"
+          "kind": "decimal",
+          "numericScale": 2
         },
         {
           "name": "timestamp",

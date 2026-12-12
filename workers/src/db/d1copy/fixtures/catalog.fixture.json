@@ -142,7 +142,8 @@
           "dataType": "numeric",
           "notNull": false,
           "generated": false,
-          "kind": "text"
+          "kind": "decimal",
+          "numericScale": 2
         },
         {
           "name": "meta",

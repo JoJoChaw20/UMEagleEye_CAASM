@@ -2,7 +2,7 @@
 // (scripts/d1/introspect.ts), and the pure helpers the copy tools build on.
 
 /** How a Postgres column is carried into D1. `skip` columns are not copied (they are derived). */
-export type ColKind = 'text' | 'int' | 'bool' | 'json' | 'timestamptz' | 'array' | 'vector' | 'skip'
+export type ColKind = 'text' | 'int' | 'bool' | 'decimal' | 'json' | 'timestamptz' | 'array' | 'vector' | 'skip'
 
 export interface CatalogColumn {
   name: string
@@ -12,6 +12,8 @@ export interface CatalogColumn {
   generated: boolean
   kind: ColKind
   enumValues?: string[]
+  /** numeric(p,s) columns: the scale s, used to read the stored REAL back as Postgres prints it. */
+  numericScale?: number
   /** The Postgres default expression (pg_get_expr text), if any. */
   default?: string
 }
@@ -56,7 +58,7 @@ export interface Catalog {
   triggers?: CatalogTrigger[]
 }
 
-const TEXT_UDTS = new Set(['uuid', 'varchar', 'text', 'bpchar', 'numeric', 'date'])
+const TEXT_UDTS = new Set(['uuid', 'varchar', 'text', 'bpchar', 'date'])
 const INT_UDTS = new Set(['int2', 'int4', 'int8'])
 
 /**
@@ -71,6 +73,7 @@ export function kindOf(udt: string, dataType: string, generated: boolean): ColKi
   if (TEXT_UDTS.has(udt)) return 'text'
   if (INT_UDTS.has(udt)) return 'int'
   if (udt === 'bool') return 'bool'
+  if (udt === 'numeric') return 'decimal'
   if (udt === 'timestamptz') return 'timestamptz'
   if (udt === 'jsonb') return 'json'
   if (udt === '_text' || udt === '_uuid') return 'array'
@@ -183,5 +186,6 @@ export function sqliteDefault(pg: string, kind: ColKind): string {
   const [, value, , isArray] = lit
   if (isArray || kind === 'array') return value === '{}' ? "'[]'" : fail()
   if ((kind === 'int' || kind === 'bool') && /^-?\d+$/.test(value!)) return value!
+  if (kind === 'decimal' && /^-?\d+(\.\d+)?$/.test(value!)) return value!
   return `'${value}'`
 }

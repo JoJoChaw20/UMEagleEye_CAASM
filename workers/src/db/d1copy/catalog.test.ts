@@ -8,7 +8,7 @@ test('kindOf maps every type found on staging', () => {
   assert.equal(kindOf('varchar', 'character varying', false), 'text')
   assert.equal(kindOf('text', 'text', false), 'text')
   assert.equal(kindOf('bpchar', 'character', false), 'text')
-  assert.equal(kindOf('numeric', 'numeric', false), 'text')
+  assert.equal(kindOf('numeric', 'numeric', false), 'decimal')
   assert.equal(kindOf('date', 'date', false), 'text')
   assert.equal(kindOf('severity', 'USER-DEFINED', false), 'text')
   assert.equal(kindOf('timestamptz', 'timestamp with time zone', false), 'timestamptz')
@@ -104,3 +104,8 @@ test('sqliteDefault refuses an unknown default', () =>
 
 test('sqlitePredicate also turns = ANY (ARRAY[...]) without an outer cast into IN (...)', () =>
   assert.equal(sqlitePredicate("(role_group = ANY (ARRAY['all'::text, 'analyst'::text]))"), "role_group IN ('all', 'analyst')"))
+
+test('sqliteDefault gives a decimal column a bare number (final review I3)', () => {
+  assert.equal(sqliteDefault("'0'::numeric", 'decimal'), '0')
+  assert.equal(sqliteDefault('2.5', 'decimal'), '2.5')
+})

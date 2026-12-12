@@ -74,9 +74,17 @@ export class TableDigest {
 }
 
 /** Reads D1 back a page at a time, as the literals the export wrote. ?1 = last rowid, ?2 = page size. */
+/** How D1 reads a column back for the digest: as quote() of the value the export wrote. */
+function d1Expr(c: CatalogColumn): string {
+  if (c.kind !== 'decimal') return qi(c.name)
+  // Stored as REAL; Postgres prints numeric(p,s) with exactly s decimals ('10.0', '0.97530').
+  if (c.numericScale === undefined) throw new Error(`decimal column ${c.name} has no numericScale`)
+  return `CASE WHEN ${qi(c.name)} IS NULL THEN NULL ELSE printf('%.${c.numericScale}f', ${qi(c.name)}) END`
+}
+
 export function d1QuoteSelect(t: CatalogTable): string {
   const quoted = (names: string[]) => names.map((n) => `quote(${qi(n)})`).join(`||','||`)
-  const lit = quoted(copiedColumns(t).map((c) => c.name))
+  const lit = copiedColumns(t).map((c) => `quote(${d1Expr(c)})`).join(`||','||`)
   const pk = t.primaryKey.length ? quoted(t.primaryKey) : lit
   return `SELECT rowid AS _r, ${pk} AS pk, ${lit} AS lit FROM ${qi(t.name)} WHERE rowid > ?1 ORDER BY rowid LIMIT ?2`
 }

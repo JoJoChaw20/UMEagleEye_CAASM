@@ -75,3 +75,8 @@ test('d1QuoteSelect reads by rowid with quote()', () =>
 
 test('d1QuoteSelect leaves out the generated column', () =>
   assert.doesNotMatch(d1QuoteSelect(fx('nodes')), /tsv/))
+
+test('d1QuoteSelect reads a decimal column back at its scale, as Postgres prints it (final review I3)', () => {
+  assert.match(d1QuoteSelect(fx('parent')),
+    /quote\(CASE WHEN "amount" IS NULL THEN NULL ELSE printf\('%\.2f', "amount"\) END\)/)
+})

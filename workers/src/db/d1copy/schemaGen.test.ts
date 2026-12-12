@@ -19,9 +19,10 @@ test('generateSchema emits sqlite-core tables, keys, FKs and supported indexes o
   assert.doesNotMatch(src, /gin|tsv/)
 })
 
-test('generateSchema stores numeric, timestamps and vectors as TEXT, never as numbers', () => {
+test('generateSchema stores numeric as REAL read back as text, timestamps and vectors as TEXT', () => {
   const src = generateSchema(fixture)
-  assert.match(src, /amount: text\('amount'\)/)
+  assert.match(src, /amount: decimalText\('amount', 2\)/)
+  assert.match(src, /import \{ decimalText, isoTimestamp \} from '\.\/d1Types'/)
   assert.match(src, /seen: isoTimestamp\('seen'\)/)
   assert.match(src, /embedding: text\('embedding'\)/)
   assert.match(src, /big: integer\('big'\)/)

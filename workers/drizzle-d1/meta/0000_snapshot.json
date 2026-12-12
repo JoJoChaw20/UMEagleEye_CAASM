@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5d659059-c80e-46eb-b3b0-3c545da8745f",
+  "id": "54152309-62e5-40c5-988b-43364feec8c6",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "advisories": {
@@ -907,7 +907,7 @@
         },
         "confidence": {
           "name": "confidence",
-          "type": "text",
+          "type": "real",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -1444,7 +1444,7 @@
         },
         "security_baseline_percent": {
           "name": "security_baseline_percent",
-          "type": "text",
+          "type": "real",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -2076,7 +2076,7 @@
         },
         "confidence_score": {
           "name": "confidence_score",
-          "type": "text",
+          "type": "real",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -2298,15 +2298,15 @@
         },
         "cvss": {
           "name": "cvss",
-          "type": "text",
+          "type": "real",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
-          "default": "'0'"
+          "default": "0"
         },
         "epss": {
           "name": "epss",
-          "type": "text",
+          "type": "real",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -3065,7 +3065,7 @@
         },
         "composite_risk_score": {
           "name": "composite_risk_score",
-          "type": "text",
+          "type": "real",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

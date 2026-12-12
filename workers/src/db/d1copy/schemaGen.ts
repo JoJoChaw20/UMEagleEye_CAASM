@@ -36,6 +36,9 @@ function columnBuilder(c: CatalogColumn): string {
     case 'json':
     case 'array': return `text(${q(c.name)}, { mode: 'json' })`
     case 'timestamptz': return `isoTimestamp(${q(c.name)})`
+    case 'decimal':
+      if (c.numericScale === undefined) throw new Error(`decimal column ${c.name} has no numericScale`)
+      return `decimalText(${q(c.name)}, ${c.numericScale})`
     default:
       return c.enumValues?.length
         ? `text(${q(c.name)}, { enum: [${c.enumValues.map(q).join(', ')}] })`
@@ -100,7 +103,7 @@ export function generateSchema(c: Catalog, names?: SchemaNames): string {
     `// no SQLite equivalent and are not carried; the catalog JSON lists them (supported: false).`,
     `import { sql } from 'drizzle-orm'`,
     `import { check, foreignKey, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'`,
-    `import { isoTimestamp } from './d1Types'`,
+    `import { decimalText, isoTimestamp } from './d1Types'`,
     '',
     ...[...enums].map(([udt, vals]) => `export const ${n.enum(udt)} = { enumValues: [${vals.map(q).join(', ')}] as const }`),
     '',

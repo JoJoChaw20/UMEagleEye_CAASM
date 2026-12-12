@@ -13,3 +13,15 @@ const isoTimestampType = customType<{ data: Date; driverData: string }>({
 })
 
 export const isoTimestamp = (name: string) => isoTimestampType(name)
+
+/**
+ * A Postgres numeric(p,s) carried as REAL, so it sorts and compares as a number (TEXT would put 10.0
+ * after 9.8), and read back as the string Postgres gives (s decimals: '10.0', '0.97530'), so code
+ * written for pg-core numeric() keeps working. Every such column has p <= 8, well inside a double.
+ */
+export const decimalText = (name: string, scale: number) =>
+  customType<{ data: string; driverData: number | string }>({
+    dataType: () => 'real',
+    toDriver: (s) => s,
+    fromDriver: (v) => (typeof v === 'number' ? v.toFixed(scale) : v),
+  })(name)

@@ -6,7 +6,7 @@ const ON_DELETE: Record<string, CatalogFk['onDelete']> = { a: 'no action', r: 'r
 
 export async function readCatalog(client: pg.Client): Promise<Catalog> {
   const cols = await client.query(`
-    SELECT c.table_name, c.column_name, c.udt_name, c.data_type, c.is_nullable, c.is_generated, c.column_default
+    SELECT c.table_name, c.column_name, c.udt_name, c.data_type, c.is_nullable, c.is_generated, c.column_default, c.numeric_scale
     FROM information_schema.columns c
     JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
     WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
@@ -69,6 +69,7 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
       name: r.column_name, udt: r.udt_name, dataType: r.data_type, notNull: r.is_nullable === 'NO', generated,
       kind: kindOf(r.udt_name, r.data_type, generated), ...(ev ? { enumValues: ev } : {}),
       ...(r.column_default != null && !generated ? { default: r.column_default } : {}),
+      ...(r.udt_name === 'numeric' && r.numeric_scale != null ? { numericScale: Number(r.numeric_scale) } : {}),
     })
   }
   for (const r of cons.rows) {

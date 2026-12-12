@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { eq, inArray, sql } from 'drizzle-orm'
-import { assets, kgNodesD1, tenants } from '../schema.d1'
+import { desc, eq, gte, inArray, sql } from 'drizzle-orm'
+import { assets, cveFindings, kgNodesD1, tenants } from '../schema.d1'
 import { guardD1, testDb } from './sqliteDb'
 
 const T1 = '11111111-1111-4111-8111-111111111111'
@@ -83,5 +83,23 @@ test('testDb refuses BEGIN/COMMIT/SAVEPOINT, so db.transaction fails as on D1 (f
       /D1 limit: transaction statements/)
     assert.throws(() => guardD1('  savepoint a', []), /D1 limit: transaction statements/)
     assert.doesNotThrow(() => guardD1('SELECT 1 AS begin_at', []))
+  } finally { close() }
+})
+
+test('decimal columns sort and compare as numbers and read back as Postgres strings (final review I3)', async () => {
+  const { db, raw, close } = testDb()
+  try {
+    raw.exec(`INSERT INTO tenants (tenant_id, name, slug) VALUES ('${T1}', 'One', 'one')`)
+    raw.exec(`INSERT INTO assets (asset_id, tenant_id) VALUES ('a1', '${T1}')`)
+    raw.exec(`INSERT INTO events (event_id, asset_id, event_type, severity) VALUES ('e1', 'a1', 'cve_detected', 'high')`)
+    for (const [i, cvss] of ['9.8', '10.0', '7.5', '0.0'].entries()) {
+      await db.insert(cveFindings).values({ eventId: 'e1', assetId: 'a1', cveId: `CVE-${i}`, packageName: 'p', severity: 'high', cvss, epss: '0.97530' })
+    }
+    const sorted = await db.select({ cvss: cveFindings.cvss }).from(cveFindings).orderBy(desc(cveFindings.cvss))
+    assert.deepEqual(sorted.map((r) => r.cvss), ['10.0', '9.8', '7.5', '0.0'])
+    const high = await db.select({ cvss: cveFindings.cvss }).from(cveFindings).where(gte(cveFindings.cvss, '7'))
+    assert.equal(high.length, 3)
+    const [one] = await db.select({ epss: cveFindings.epss }).from(cveFindings).limit(1)
+    assert.equal(one!.epss, '0.97530')
   } finally { close() }
 })

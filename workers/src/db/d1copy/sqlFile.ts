@@ -93,7 +93,7 @@ export function splitRowStatements(t: CatalogTable, row: Record<string, string |
 
   const candidates = cols
     .map((c, i) => ({ c, i, n: bytes(lits[i]!) }))
-    .filter(({ c }) => !t.primaryKey.includes(c.name) && c.kind !== 'int' && c.kind !== 'bool' && row[c.name] != null)
+    .filter(({ c }) => !t.primaryKey.includes(c.name) && c.kind !== 'int' && c.kind !== 'bool' && c.kind !== 'decimal' && row[c.name] != null)
     .sort((a, b) => b.n - a.n)
   const insertLits = [...lits]
   const moved: typeof candidates = []
