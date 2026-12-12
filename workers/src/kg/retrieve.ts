@@ -28,8 +28,62 @@ const view = (r: Row): NodeView => ({ key: r.key, type: r.type, title: r.title, 
 
 const RRF = 60
 
-export async function searchGraph(q: Q, env: Env, a: Access, text: string, opts: { types?: string[]; limit?: number } = {}): Promise<NodeView[]> {
-  const limit = Math.min(opts.limit ?? 12, 25)
+export type SearchBranchStatus = 'ok' | 'empty' | 'unavailable' | 'timeout' | 'skipped'
+export interface SearchGraphOptions {
+  types?: string[]
+  limit?: number
+  /** The strict evidence-only path needs no AI service, including embeddings. */
+  mode?: 'hybrid' | 'keyword'
+  timeoutMs?: number
+  semanticTimeoutMs?: number
+  signal?: AbortSignal
+}
+export interface SearchGraphResult {
+  results: NodeView[]
+  status: 'ok' | 'no_match' | 'degraded' | 'unavailable'
+  branches: { keyword: SearchBranchStatus; semantic: SearchBranchStatus }
+}
+
+interface SearchBranch { rows: Row[]; status: SearchBranchStatus }
+const QUERY_TIMEOUT_MS = 2500
+const SEMANTIC_TIMEOUT_MS = 1500
+const boundedMs = (value: number | undefined, fallback: number) =>
+  value != null && Number.isFinite(value) ? Math.max(1, Math.min(Math.floor(value), 10_000)) : fallback
+const resultLimit = (value: number | undefined, fallback = 12) =>
+  value != null && Number.isFinite(value) ? Math.max(1, Math.min(Math.floor(value), 25)) : fallback
+
+/**
+ * Bounds the wait, not the underlying binding/driver operation. Both promise handlers stay attached
+ * after a timeout, so a late failure is consumed and a late result cannot change the returned answer.
+ * The signal also prevents a slow embedding from starting a vector query after its branch expires.
+ */
+function searchBranch(run: (signal: AbortSignal) => Promise<Row[]>, timeoutMs: number, parent?: AbortSignal): Promise<SearchBranch> {
+  if (parent?.aborted) return Promise.resolve({ rows: [], status: 'unavailable' })
+  return new Promise(resolve => {
+    const ctl = new AbortController()
+    let settled = false
+    let timer: ReturnType<typeof setTimeout>
+    const finish = (status: SearchBranchStatus, rows: Row[] = []) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      parent?.removeEventListener('abort', abort)
+      resolve({ rows, status })
+    }
+    const abort = () => { ctl.abort(); finish('unavailable') }
+    parent?.addEventListener('abort', abort, { once: true })
+    timer = setTimeout(() => { ctl.abort(); finish('timeout') }, timeoutMs)
+    // Scheduling through a promise also captures a synchronous driver/binding failure.
+    void Promise.resolve().then(() => ctl.signal.aborted ? [] : run(ctl.signal)).then(
+      rows => finish(rows.length ? 'ok' : 'empty', rows),
+      () => finish('unavailable'),
+    )
+  })
+}
+
+/** Independent searches: an unavailable vector index must not discard healthy keyword evidence. */
+export async function searchGraphDetailed(q: Q, env: Env, a: Access, text: string, opts: SearchGraphOptions = {}): Promise<SearchGraphResult> {
+  const limit = resultLimit(opts.limit)
   const typeFilter = (params: unknown[]) => {
     if (!opts.types?.length) return ''
     params.push(opts.types)
@@ -45,9 +99,10 @@ export async function searchGraph(q: Q, env: Env, a: Access, text: string, opts:
       WHERE ${where}${types} AND n.tsv @@ to_tsquery('simple', $1)
       ORDER BY ts_rank(n.tsv, to_tsquery('simple', $1)) DESC LIMIT 40`, params)
   }
-  const semantic = async (): Promise<Row[]> => {
+  const semantic = async (signal: AbortSignal): Promise<Row[]> => {
     const vec = (await embed(env, [text]))?.[0]
-    if (!vec) return []
+    if (signal.aborted) return []
+    if (!vec) throw new Error('Embedding unavailable')
     const params: unknown[] = [`[${vec.join(',')}]`]
     const where = accessSql(a, 'n', params)
     const types = typeFilter(params)
@@ -55,16 +110,88 @@ export async function searchGraph(q: Q, env: Env, a: Access, text: string, opts:
       WHERE ${where}${types} AND n.embedding IS NOT NULL
       ORDER BY n.embedding <=> $1::vector LIMIT 40`, params)
   }
-  const [kw, sem] = await Promise.all([keyword(), semantic()])
+  const skipped: SearchBranch = { rows: [], status: 'skipped' }
+  const [kw, sem] = await Promise.all([
+    a.none || !tsq ? Promise.resolve(skipped) : searchBranch(keyword, boundedMs(opts.timeoutMs, QUERY_TIMEOUT_MS), opts.signal),
+    a.none || opts.mode === 'keyword' || !env.AI ? Promise.resolve(skipped)
+      : searchBranch(semantic, boundedMs(opts.semanticTimeoutMs, SEMANTIC_TIMEOUT_MS), opts.signal),
+  ])
   const scores = new Map<string, { row: Row; score: number }>()
-  for (const list of [kw, sem]) {
-    list.forEach((row, i) => {
+  for (const branch of [kw, sem]) {
+    branch.rows.forEach((row, i) => {
       const cur = scores.get(row.key) ?? { row, score: 0 }
       cur.score += 1 / (RRF + i)
       scores.set(row.key, cur)
     })
   }
-  return [...scores.values()].sort((x, y) => y.score - x.score).slice(0, limit).map(x => view(x.row))
+  const results = [...scores.values()].sort((x, y) => y.score - x.score).slice(0, limit).map(x => view(x.row))
+  const failed = [kw, sem].some(b => b.status === 'unavailable' || b.status === 'timeout')
+  const succeeded = [kw, sem].some(b => b.status === 'ok' || b.status === 'empty')
+  return {
+    results,
+    status: failed ? (succeeded ? 'degraded' : 'unavailable') : results.length ? 'ok' : 'no_match',
+    branches: { keyword: kw.status, semantic: sem.status },
+  }
+}
+
+/** Compatibility API for callers that only need records. Infrastructure failure is never a zero count. */
+export async function searchGraph(q: Q, env: Env, a: Access, text: string, opts: SearchGraphOptions = {}): Promise<NodeView[]> {
+  const result = await searchGraphDetailed(q, env, a, text, opts)
+  if (result.status === 'unavailable') throw new Error('Graph search is temporarily unavailable')
+  return result.results
+}
+
+export interface GraphIdentityResult {
+  results: NodeView[]
+  status: 'ok' | 'no_match' | 'ambiguous' | 'unsupported' | 'unavailable' | 'timeout'
+  kind: 'record' | 'cve' | 'hostname' | 'ip' | null
+}
+const RECORD_UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const UUID_IDENTITY = new RegExp(`^${RECORD_UUID}$`, 'i')
+const RECORD_IDENTITY = new RegExp(`^(asset|event|advisory):(${RECORD_UUID})$`, 'i')
+const HOSTNAME_IDENTITY = /^(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?$/i
+
+function isIpIdentity(text: string): boolean {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(text)) return text.split('.').every(part => Number(part) <= 255)
+  if (!text.includes(':') || !/^[0-9a-f:]+$/i.test(text)) return false
+  try { return new URL(`http://[${text}]/`).hostname.startsWith('[') } catch { return false }
+}
+
+/**
+ * One bounded, read-only exact lookup. Callers supply an explicit identity, never an entire question
+ * as a fuzzy match. Multiple matches are returned as candidates, with no arbitrary winner selected.
+ */
+export async function lookupGraphIdentity(q: Q, a: Access, identity: string, opts: Pick<SearchGraphOptions, 'types' | 'limit' | 'timeoutMs' | 'signal'> = {}): Promise<GraphIdentityResult> {
+  const value = identity.trim()
+  let kind: GraphIdentityResult['kind'] = null
+  let predicate: string
+  let param: unknown
+  const record = RECORD_IDENTITY.exec(value)
+  if (record) {
+    kind = 'record'; predicate = 'n.key = $1'; param = value.toLowerCase()
+  } else if (UUID_IDENTITY.test(value)) {
+    kind = 'record'; predicate = 'n.key = ANY($1::text[])'
+    param = ['asset', 'event', 'advisory'].map(type => `${type}:${value.toLowerCase()}`)
+  } else if (/^CVE-\d{4}-\d{4,}$/i.test(value)) {
+    kind = 'cve'; predicate = "n.type = 'cve' AND upper(n.props ->> 'cve') = $1"; param = value.toUpperCase()
+  } else if (isIpIdentity(value)) {
+    kind = 'ip'; predicate = "n.type = 'asset' AND lower(n.props ->> 'ip') = $1"; param = value.toLowerCase()
+  } else if (HOSTNAME_IDENTITY.test(value) && !/^[\d.]+$/.test(value)) {
+    kind = 'hostname'; predicate = "n.type = 'asset' AND lower(n.props ->> 'hostname') = $1"; param = value.toLowerCase()
+  } else return { results: [], status: 'unsupported', kind }
+  if (a.none) return { results: [], status: 'no_match', kind }
+  const params: unknown[] = [param]
+  const scope = accessSql(a, 'n', params)
+  let typeFilter = ''
+  if (opts.types?.length) { params.push(opts.types); typeFilter = ` AND n.type = ANY($${params.length}::text[])` }
+  const limit = resultLimit(opts.limit)
+  params.push(limit + 1)
+  const result = await searchBranch(async () => q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n
+    WHERE (${predicate}) AND ${scope}${typeFilter} ORDER BY n.key LIMIT $${params.length}`, params), boundedMs(opts.timeoutMs, QUERY_TIMEOUT_MS), opts.signal)
+  const results = result.rows.slice(0, limit).map(view)
+  const status = result.status === 'timeout' || result.status === 'unavailable' ? result.status
+    : result.rows.length > 1 ? 'ambiguous' : results.length ? 'ok' : 'no_match'
+  return { results, status, kind }
 }
 
 export async function getNode(q: Q, a: Access, key: string): Promise<NodeView | null> {

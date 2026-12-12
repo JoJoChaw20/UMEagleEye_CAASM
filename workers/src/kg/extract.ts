@@ -132,6 +132,8 @@ export function extractAsset(r: Row): GraphDelta {
       os: os || null, criticality: r.criticality_score, postureScore: r.posture_score ?? null,
       internetFacing: Boolean(internetFacing), inMyAssets: Boolean(r.in_my_assets),
       ports: services.map(s => s.port), lastScanned: iso(r.last_scanned), inService,
+      inventoryCollectedAt: iso(r.inventory_collected_at),
+      observedAt: Number.isFinite(seen) ? new Date(seen).toISOString() : null, source: r.source ?? null,
     })],
     edges: [],
   }
@@ -190,7 +192,7 @@ export function extractSbom(r: Row): GraphDelta {
   const key = `sbom:${r.sbom_id}`
   return {
     nodes: [node(r.tenant_id, key, 'sbom', `SBOM of ${label(r)}`, `Software bill of materials of ${label(r)}, format ${r.format}, made by ${r.tool_used} on ${iso(r.generated_at)}. This device is checked for CVEs.`, {
-      assetKey: `asset:${r.asset_id}`, generatedAt: iso(r.generated_at),
+      assetKey: `asset:${r.asset_id}`, generatedAt: iso(r.generated_at), observedAt: iso(r.generated_at), source: 'sboms',
     })],
     edges: [{ from: key, to: `asset:${r.asset_id}`, relation: 'SBOM_OF', tenantId: r.tenant_id }],
   }
@@ -199,12 +201,21 @@ export function extractSbom(r: Row): GraphDelta {
 export function extractDependency(r: Row): GraphDelta {
   if (!r.tenant_id) return EMPTY
   const key = `dependency:${r.dependency_id}`
+  // The source query supplies only a same-asset SBOM. Keep the check here too, for callers
+  // using the pure extractor directly: an unrelated SBOM must never become membership proof.
+  const sbom = r.sbom_id && (r.sbom_asset_id === undefined || r.sbom_asset_id === r.asset_id) ? `sbom:${r.sbom_id}` : null
+  const licenses = Array.isArray(r.licenses) ? r.licenses.filter((v: unknown) => typeof v === 'string').slice(0, 10).map((v: string) => clip(v, 100)) : []
   return {
     nodes: [node(r.tenant_id, key, 'dependency', `${clip(r.name, 120)} ${clip(r.version, 40)}`,
       `Package ${clip(r.name, 120)} version ${clip(r.version, 40)}${r.package_manager ? ` (${clip(r.package_manager, 30)})` : ''} on ${label(r)}.`, {
-        name: r.name, version: r.version, assetKey: `asset:${r.asset_id}`,
+        name: r.name, version: r.version, assetKey: `asset:${r.asset_id}`, sbomKey: sbom,
+        packageManager: r.package_manager ?? null, purl: r.purl ? clip(r.purl, 500) : null, licenses,
+        createdAt: iso(r.created_at), observedAt: sbom ? iso(r.sbom_generated_at) : null, source: 'dependencies',
       })],
-    edges: [{ from: key, to: `asset:${r.asset_id}`, relation: 'PACKAGE_ON', tenantId: r.tenant_id }],
+    edges: [
+      { from: key, to: `asset:${r.asset_id}`, relation: 'PACKAGE_ON', tenantId: r.tenant_id },
+      ...(sbom ? [{ from: key, to: sbom, relation: 'PACKAGE_IN_SBOM', tenantId: r.tenant_id }] : []),
+    ],
   }
 }
 
@@ -262,14 +273,15 @@ export function extractEvent(r: Row): GraphDelta {
   // a vulnerable-service alert (lib/serviceIdentity.ts) lists them in cves (at most 25); an OS patch alert's cves is a count
   const listed = (Array.isArray(d.top_cves) ? d.top_cves : Array.isArray(d.cves) ? d.cves : []) as Row[]
   const cves = isCveId(d.cve_id) ? [d.cve_id.toUpperCase()]
-    : listed.map((c) => c?.id).filter(isCveId).map((id) => id.toUpperCase()).slice(0, 10)
+    : [...new Set(listed.map((c) => c?.id).filter(isCveId).map((id) => id.toUpperCase()))].slice(0, 25)
   const cve = cves[0] ?? null
   const facts = eventFacts(d)
   const nodes: KgNode[] = [node(r.tenant_id, key, 'event',
     `${r.severity} ${r.event_type}${cve ? ` ${cve}` : ''} on ${label(r)}`,
     `Alert ${r.event_type}, severity ${r.severity}, status ${r.status}, on ${label(r)}${r.ip_address ? ` (${r.ip_address})` : ''}. Raised ${iso(r.timestamp)}, seen ${r.occurrences ?? 1} time(s).${r.composite_risk_score != null ? ` Risk score ${r.composite_risk_score}.` : ''}${facts ? ` ${facts}.` : ''}`, {
       eventId: r.event_id, eventType: r.event_type, severity: r.severity, status: r.status, open,
-      cve, assetKey: `asset:${r.asset_id}`, timestamp: iso(r.timestamp),
+      cve, cves, assetKey: `asset:${r.asset_id}`, timestamp: iso(r.timestamp),
+      observedAt: iso(r.last_seen ?? r.timestamp), updatedAt: iso(r.updated_at), source: 'events',
     })]
   const edges: KgEdge[] = [{ from: key, to: `asset:${r.asset_id}`, relation: 'ALERT_ON', tenantId: r.tenant_id }]
   const entryOf = (id: string) => listed.find((c) => String(c?.id).toUpperCase() === id)
@@ -290,6 +302,54 @@ export function extractEvent(r: Row): GraphDelta {
     edges.push({ from: key, to: iKey, relation: 'MATCHED_INDICATOR', tenantId: r.tenant_id })
   }
   return { nodes, edges }
+}
+
+/**
+ * The canonical package finding, rather than the alert's abbreviated top-CVE list. A CVE
+ * reference alone never establishes that an asset is affected: the finding binds the exact
+ * asset, event, package identity and version, and carries fixed/dismissed/current state.
+ */
+export function extractCveFinding(r: Row): GraphDelta {
+  if (!r.tenant_id || !r.finding_id || !r.asset_id || !r.event_id || !r.package_name) return EMPTY
+  if (r.event_asset_id !== undefined && r.event_asset_id !== r.asset_id) return EMPTY
+  if (r.event_tenant_id !== undefined && r.event_tenant_id !== r.tenant_id) return EMPTY
+  const cve = typeof r.cve_id === 'string' ? r.cve_id.toUpperCase() : ''
+  if (!/^CVE-\d{4}-\d{4,}$/.test(cve)) return EMPTY
+  const key = `finding:${r.finding_id}`, assetKey = `asset:${r.asset_id}`, eventKey = `event:${r.event_id}`
+  const cveKey = `cve:${r.tenant_id}:${cve}`
+  const fixed = r.fixed_at != null, dismissed = r.dismissed === true
+  const active = !fixed && !dismissed && OPEN_EVENT.includes(r.event_status)
+  const status = fixed ? 'fixed' : dismissed ? 'dismissed' : active ? 'active' : 'historical'
+  const fixVersions = Array.isArray(r.fix_versions) ? r.fix_versions.filter((v: unknown) => typeof v === 'string').slice(0, 20).map((v: string) => clip(v, 100)) : []
+  const cwes = Array.isArray(r.cwe_ids) ? r.cwe_ids.filter((v: unknown) => typeof v === 'string' && /^CWE-\d+$/.test(v)).slice(0, 20) : []
+  const first = node(r.tenant_id, key, 'finding', `${cve} in ${clip(r.package_name, 120)} ${clip(r.package_version, 60)} on ${label(r)}`,
+    [
+      `Package vulnerability finding ${cve} for ${clip(r.package_name, 255)} version ${clip(r.package_version, 100) || 'unknown'}${r.package_type ? ` (${clip(r.package_type, 40)})` : ''} on ${label(r)}.`,
+      `Finding state: ${status}; linked alert status ${clip(r.event_status, 30) || 'unknown'}.`,
+      `Severity ${clip(r.severity, 20)}${r.cvss != null ? `, CVSS ${clip(r.cvss, 10)}` : ''}.`,
+      r.last_seen ? `Last observed ${iso(r.last_seen)}.` : 'Observation time unknown.',
+      fixed ? `No longer reported at ${iso(r.fixed_at)}.` : '',
+      dismissed ? 'Dismissed as not applicable; do not treat this finding as an active affected-package claim.' : '',
+      fixVersions.length ? `Recorded fix versions: ${fixVersions.join(', ')}.` : '',
+      r.description ? clip(r.description, 500) : '',
+    ].filter(Boolean).join(' '), {
+      findingId: r.finding_id, assetKey, eventKey, cve, packageName: r.package_name,
+      packageVersion: r.package_version ?? '', packageType: r.package_type ?? null,
+      active, present: !fixed, dismissed, status, severity: r.severity, cvss: r.cvss ?? null,
+      epss: r.epss ?? null, epssCheckedAt: iso(r.epss_checked_at), kev: r.kev === true,
+      fixVersions, cweIds: cwes, firstSeen: iso(r.first_seen), lastSeen: iso(r.last_seen),
+      fixedAt: iso(r.fixed_at), observedAt: iso(r.last_seen), source: 'cve_findings',
+    })
+  first.sourceRef = `cve_findings:${r.finding_id}`
+  return {
+    nodes: [first, node(r.tenant_id, cveKey, 'cve', cve,
+      `Vulnerability reference ${cve}. Use the linked finding's asset, package, version and state to assess applicability.`, { cve })],
+    edges: [
+      { from: key, to: assetKey, relation: 'FINDING_ON', tenantId: r.tenant_id },
+      { from: key, to: eventKey, relation: 'FINDING_FOR', tenantId: r.tenant_id },
+      { from: key, to: cveKey, relation: 'ABOUT_CVE', tenantId: r.tenant_id },
+    ],
+  }
 }
 
 const ACTIVE_ADVISORY = ['open', 'acknowledged', 'in_progress']
