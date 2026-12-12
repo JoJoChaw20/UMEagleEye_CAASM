@@ -8,11 +8,11 @@ compatibility_date = "2024-12-01"
 [[d1_databases]]
 binding = "STAGING"
 database_name = "umeagleeye-staging"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "d0e13360-8b23-4692-b866-43305b8e3847"
 migrations_dir = "../../drizzle-d1"
 
 [[d1_databases]]
 binding = "PROD"
 database_name = "umeagleeye-prod"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "be8aaedc-36e9-4db5-88ee-4ef13a144d79"
 migrations_dir = "../../drizzle-d1"
