@@ -10,7 +10,7 @@ import { assets, ctiIndicators, dependencies, events, sboms, tiEvents } from '..
 import { identifyServices } from '../lib/serviceIdentity'
 import { runServiceCves } from './serviceCves'
 
-const PENDING_AREAS = [/threat-intel matching failed/, /NVD does not know/, /NVD lookup failed/]
+const PENDING_AREAS = [/NVD does not know/, /NVD lookup failed/]
 const SSH = { port: 22, protocol: 'tcp', service: 'ssh', banner: 'SSH-2.0-OpenSSH_7.4' }
 const NGINX = { port: 80, protocol: 'tcp', service: 'http', facts: { http: { server: 'nginx/1.20.0' } } }
 

@@ -159,7 +159,7 @@ const render = (q: ReturnType<typeof freshSql>) => new PgDialect().sqlToQuery(q)
 test('matching: MyCERT\'s exploited CVEs rank as KEV; its addresses age from the advisory date; analysts\' do not', () => {
   const ex = render(EXPLOITED_SQL)
   assert.match(ex, /c\.ti_event_id IS NULL AND c\.source = \$1/)
-  assert.match(ex, /te\.status = 'published' AND te\.distribution = 'platform' AND c\.value = ANY\(te\.exploited_cves\)/)
+  assert.match(ex, /te\.status = 'published' AND te\.distribution = 'platform'\s+AND EXISTS \(SELECT 1 FROM json_each\(te\.exploited_cves\) xc WHERE xc\.value = c\.value\)/)
   const fresh = render(freshSql('c'))
   assert.match(fresh, /\(c\.ti_event_id IS NOT NULL AND c\.source <> 'MyCERT'\) OR \(c\.source NOT IN \('AlienVault OTX', 'URLhaus', 'Feodo Tracker'\)/)
 })

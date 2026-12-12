@@ -34,8 +34,9 @@ const IPV4 = new RegExp(`^${OCTET}(\\.${OCTET}){3}$`)
 const IPV6 = /^[0-9a-f:.]+$/
 const DOMAIN = /^(?=.{3,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-// timestamptz as Postgres prints it: 2026-11-16 21:04:05.123456+00
-const PG_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2})?$/
+// a time as the cursor holds it: ISO 2026-11-16T21:04:05.123Z (D1), or as Postgres printed it, 2026-11-16 21:04:05.123456+00
+// (cursors the agents got before the move to D1)
+const CURSOR_TIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}(?::?\d{2})?)$/
 
 export const MAX_HITS = 200
 export const LIST_PAGE = 2000
@@ -95,7 +96,21 @@ export function listItems(rows: { type: string; value: string }[]): ListItem[] {
   return out
 }
 
-/** The paging cursor: the last row's last_seen exactly as Postgres printed it, and its id. */
+/** A cursor's time as the ISO text with milliseconds the stored last_seen values hold (a Postgres-printed one is converted). */
+export function cursorIso(seen: string): string | null {
+  const m = CURSOR_TIME.exec(seen)
+  if (!m) return null
+  const [, day, clock, frac = '', zone] = m
+  let offset = 0
+  if (zone !== 'Z') {
+    const digits = zone!.slice(1).replace(':', '')
+    offset = (zone![0] === '-' ? -1 : 1) * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2) || '0'))
+  }
+  const t = Date.parse(`${day}T${clock}.${frac.padEnd(3, '0').slice(0, 3)}Z`) - offset * 60_000
+  return Number.isNaN(t) ? null : new Date(t).toISOString()
+}
+
+/** The paging cursor: the last row's last_seen as ISO text, and its id. */
 export function encodeCursor(seenText: string, id: string): string {
   return btoa(`${seenText}|${id}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
@@ -105,7 +120,7 @@ export function decodeCursor(raw: string | null | undefined): { seen: string; id
   let text: string
   try { text = atob(raw.replace(/-/g, '+').replace(/_/g, '/')) } catch { return null }
   const [seen, id, extra] = text.split('|')
-  if (extra !== undefined || !seen || !id || !UUID.test(id) || !PG_TIME.test(seen)) return null
+  if (extra !== undefined || !seen || !id || !UUID.test(id) || !CURSOR_TIME.test(seen)) return null
   return { seen, id }
 }
 

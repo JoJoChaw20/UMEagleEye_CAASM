@@ -14,7 +14,6 @@ const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - DAY * days)
 const json = async (r: Response) => (await r.json()) as any
 // what other areas still log until they are ported
-const PENDING_AREAS = [/threat-intel matching failed/]
 const NET = '10.0.0.0/24'
 
 test('resolveAssetIdentity follows the rules in order, with the most recent sighting first', async () => {
@@ -199,7 +198,7 @@ test('POST /assets with an address or a MAC adopts the device it already is, and
     assert.equal(all.filter((a) => a.endedAt === null).length, 1)
     assert.equal(all.find((a) => a.assetId === body.assetId)!.endedAt instanceof Date, true)
     assert.equal((await d.select().from(assets).where(eq(assets.tenantId, w.tenantId))).length, 2)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -236,6 +235,6 @@ test('spreadsheet import of 300 rows stays under 100 parameters per statement an
     assert.deepEqual([again.imported, again.updated, again.errors], [0, 300, []])
     assert.ok(w.t.stats.statements < 1000, `${w.t.stats.statements} statements on the second import`)
     assert.equal((await w.t.db.select().from(assets).where(eq(assets.tenantId, w.tenantId))).length, 300)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })

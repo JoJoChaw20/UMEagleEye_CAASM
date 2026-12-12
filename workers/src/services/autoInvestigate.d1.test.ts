@@ -8,7 +8,6 @@ import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { agents, events, scanResults, tenants } from '../db/schema.d1'
 import { INVESTIGATE_MAX_PER_HOUR, queueInvestigations, recordInvestigationFailure, recordInvestigationResult, type InvestigationInfo } from './autoInvestigate'
 
-const PENDING_AREAS = [/threat-intel matching failed/]
 const HOUR = 3_600_000
 const quiet = () => { const log = console.log; console.log = () => {}; return () => { console.log = log } }
 
@@ -50,7 +49,7 @@ test('queueInvestigations queues one active scan per new passive device and reco
 
     // already investigated: not queued again
     assert.equal(await queueInvestigations(w.t.db, { tenantId: w.tenantId, agentId: w.agentId, assetIds: [a.assetId, b.assetId] }), 0)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { unquiet(); errors.restore(); w.t.close() }
 })
 
@@ -93,7 +92,7 @@ test('queueInvestigations guards: setting off, no tenant, active-scanned IP, age
     const room = INVESTIGATE_MAX_PER_HOUR - 2
     assert.equal(await queueInvestigations(d, { tenantId: w.tenantId, agentId: w.agentId, assetIds: ids }), room)
     assert.equal(await queueInvestigations(d, { tenantId: w.tenantId, agentId: w.agentId, assetIds: ids }), 0, 'cap reached')
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { unquiet(); errors.restore(); w.t.close() }
 })
 
@@ -105,7 +104,7 @@ test('queueInvestigations with 150 asset ids stays inside the parameter limit', 
     const a = await w.newDevice(1)
     const ids = [a.assetId, ...Array.from({ length: 149 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)]
     assert.equal(await queueInvestigations(w.t.db, { tenantId: w.tenantId, agentId: w.agentId, assetIds: ids }), 1)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { unquiet(); errors.restore(); w.t.close() }
 })
 
@@ -140,6 +139,6 @@ test('recordInvestigationResult and recordInvestigationFailure replace details.i
     assert.equal(inv.reason.length, 500)
     assert.ok(!Number.isNaN(Date.parse(inv.completed_at)))
     assert.equal((await detailsOf(w.t, a.eventId)).source, 'passive_scan')
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { unquiet(); errors.restore(); w.t.close() }
 })

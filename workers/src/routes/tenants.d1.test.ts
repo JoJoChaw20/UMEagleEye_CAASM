@@ -7,7 +7,7 @@ import { testDb } from '../db/testing/sqliteDb'
 import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { TEST_PASSWORD, freshCode, seedAsset, seedEvent, seedLogin, seedTenant, seedUser } from '../db/testing/seed'
 import {
-  advisories, auditLogs, enrolmentTokens, mfaRecoveryCodes, ownershipTransfers, tenantNotices, tenantRecoveryPlans, tenants, users,
+  advisories, auditLogs, ctiIndicators, enrolmentTokens, events, mfaRecoveryCodes, ownershipTransfers, tenantNotices, tenantRecoveryPlans, tenants, tiEvents, users,
 } from '../db/schema.d1'
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
@@ -98,14 +98,23 @@ test('tenant settings routes: agent policy, fix-time targets, baseline, report l
     assert.equal((await callApi(w.env, 'GET', w.url('/report-language'), { headers: w.ownerH })).status, 200)
     const lang = await callApi(w.env, 'PUT', w.url('/report-language'), { headers: w.ownerH, body: { language: 'ms' } })
     assert.equal(lang.status, 200)
+    // another tenant shares an event listing an address this tenant's computer has: opting in opens one alert, opting out resolves it
+    const rival = await seedTenant(w.t.db, { name: 'Rival', slug: 'rival' })
+    await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'pc-01', ipAddress: '45.6.7.8' })
+    const [shared] = await w.t.db.insert(tiEvents).values({ tenantId: rival, title: 'Shared wave', status: 'published', distribution: 'all_tenants', publishedAt: new Date() }).returning()
+    await w.t.db.insert(ctiIndicators).values({ source: 'Event: Shared wave', indicatorType: 'ip', value: '45.6.7.8', tiEventId: shared!.tiEventId, tenantId: rival })
     const changed = await callApi(w.env, 'PUT', w.url('/shared-event-alerts'), { headers: w.ownerH, body: { alerts: true } })
     assert.equal(changed.status, 200)
     const c1 = await json(changed)
     assert.equal(c1.shared_event_alerts, true)
-    assert.equal(c1.alerts_updated, 0)
-    assert.equal(typeof c1.alerts_change.total, 'number')
+    assert.equal(c1.alerts_updated, 1)
+    assert.deepEqual([c1.alerts_change.total, c1.alerts_change.opened, c1.alerts_change.resolved], [1, 1, 0])
+    assert.equal((await w.t.db.select().from(events).where(eq(events.status, 'open'))).length, 1)
     const same = await callApi(w.env, 'PUT', w.url('/shared-event-alerts'), { headers: w.ownerH, body: { alerts: true } })
     assert.deepEqual(await json(same), { shared_event_alerts: true, alerts_updated: 0, alerts_change: null })
+    const off = await json(await callApi(w.env, 'PUT', w.url('/shared-event-alerts'), { headers: w.ownerH, body: { alerts: false } }))
+    assert.deepEqual([off.shared_event_alerts, off.alerts_updated, off.alerts_change.resolved], [false, 1, 1])
+    assert.equal((await w.t.db.select().from(events).where(eq(events.status, 'open'))).length, 0)
   } finally { w.t.close() }
 })
 

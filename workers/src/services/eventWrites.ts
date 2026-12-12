@@ -40,8 +40,8 @@ export interface EventRefresh {
 }
 
 /** Alerts seen again: severity and details always, last_seen and occurrences when asked, status back to open when reopened.
- *  One UPDATE ... FROM per chunk. */
-export function refreshEvents(db: DB, list: EventRefresh[], updatedAt: Date): Statement[] {
+ *  One UPDATE ... FROM per chunk. `onlyStatuses`: an alert in another status by the time the statement runs is left as it is. */
+export function refreshEvents(db: DB, list: EventRefresh[], updatedAt: Date, onlyStatuses?: readonly string[]): Statement[] {
   const stamp = updatedAt.toISOString()
   const rows = list.map((r) => ({
     eventId: r.eventId, severity: r.severity, details: JSON.stringify(r.details), lastSeen: r.lastSeen ? r.lastSeen.toISOString() : null,
@@ -56,16 +56,17 @@ export function refreshEvents(db: DB, list: EventRefresh[], updatedAt: Date): St
       resolution_note = CASE WHEN j.reopen = 1 THEN j.note ELSE events.resolution_note END
     FROM (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('details')} AS details, ${jx('lastSeen')} AS last_seen,
                  ${jx('bump')} AS bump, ${jx('reopen')} AS reopen, ${jx('note')} AS note FROM json_each(${chunk}) j) AS j
-    WHERE events.event_id = j.id`))
+    WHERE events.event_id = j.id${onlyStatuses ? sql` AND ${inJson(events.status, onlyStatuses)}` : sql``}`))
 }
 
-/** Alerts closed as resolved with one note. The ids travel as one parameter each chunk of 2,000. */
-export function resolveEvents(db: DB, ids: string[], note: string, now: Date): Statement[] {
+/** Alerts closed as resolved with one note. The ids travel as one parameter each chunk of 2,000. `onlyStatuses`: an alert that
+ *  is in another status by the time the statement runs (a person closed it meanwhile) is left as it is. */
+export function resolveEvents(db: DB, ids: string[], note: string, now: Date, onlyStatuses?: readonly string[]): Statement[] {
   const out: Statement[] = []
   for (let i = 0; i < ids.length; i += 2000) {
     out.push(rawStatement(db, sql`
       UPDATE events SET status = 'resolved', resolved_at = ${now.toISOString()}, updated_at = ${now.toISOString()}, resolution_note = ${note}
-      WHERE ${inJson(events.eventId, ids.slice(i, i + 2000))}`))
+      WHERE ${inJson(events.eventId, ids.slice(i, i + 2000))}${onlyStatuses ? sql` AND ${inJson(events.status, onlyStatuses)}` : sql``}`))
   }
   return out
 }

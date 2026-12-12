@@ -9,7 +9,6 @@ import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { assets, events } from '../db/schema.d1'
 import { applyExposures } from './exposure'
 
-const PENDING_AREAS = [/threat-intel matching failed/]
 const TELNET = [{ port: 23, protocol: 'tcp', service: 'telnet' }]
 const none: unknown[] = []
 
@@ -61,7 +60,7 @@ test('applyExposures raises, refreshes, closes and reopens an exposure alert', a
     assert.equal(all[0]!.resolutionNote, null)
     assert.equal(all[0]!.reopenCount, 1)
     assert.ok(all[0]!.reopenedAt)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })
 
@@ -81,7 +80,7 @@ test('applyExposures with 150 assets stays inside D1 limits and only touches the
     assert.equal((await exposures(t, untouched)).length, 0)
     assert.equal((await exposures(t, ids[0]!)).length, 2)
     assert.ok((await exposures(t, ids[0]!)).some((e) => e.eventId === stray))
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })
 
@@ -122,6 +121,6 @@ test('a 4,096-host upload stays far under D1\'s 1000 queries per invocation and 
     assert.ok(t.stats.statements <= 200, `${t.stats.statements} statements executed on the reopen pass`)
     const re = t.raw.prepare("SELECT count(*) n, min(reopen_count) c, count(reopened_at) r FROM events WHERE event_type = 'exposure' AND status = 'open' AND reopen_count = 1").get() as any
     assert.deepEqual([re.n, re.c, re.r], [683, 1, 683], 'the reopen trigger fired for every reopened alert')
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })

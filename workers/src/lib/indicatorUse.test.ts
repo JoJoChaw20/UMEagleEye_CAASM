@@ -20,7 +20,7 @@ test('what an indicator is used for: reference reasons first, in the order match
 test('the agents get the types their list takes (lib/sightings.ts listItem): IP, domain, hash, URL on an IPv4 host', () => {
   const s = render(indicatorUseSql('c'))
   assert.match(s, /c\.indicator_type IN \('ip', 'domain', 'hash'\) THEN 'agents'/)
-  assert.match(s, /c\.indicator_type = 'url' AND .*\[0-9\]\{1,3\}.*THEN 'agents'/)
+  assert.match(s, /c\.indicator_type = 'url' AND \(SELECT h\.host <> ''[\s\S]*THEN 'agents'/)       // an address host (services/ctiSql.ts urlOnIpv4Sql)
   assert.ok(listItem('ip', '203.0.113.9') && listItem('domain', 'evil.com') && listItem('hash', 'a'.repeat(64)) && listItem('url', 'http://198.51.100.7/x'))
   assert.equal(listItem('url', 'https://evil.com/x'), null)      // a named host: checked against assets, not by agents
   assert.equal(listItem('email', 'a@evil.com'), null)

@@ -22,7 +22,6 @@ const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - DAY * days)
 const json = async (r: Response) => (await r.json()) as any
 // what other areas still log until they are ported
-const PENDING_AREAS = [/threat-intel matching failed/]
 
 const TABLES = ['assets', 'asset_addresses', 'events', 'sboms', 'dependencies', 'cve_findings', 'asset_software', 'asset_identifiers',
   'asset_sources', 'source_records', 'network_links', 'breach_register', 'asset_drift', 'agents', 'asset_relationships',
@@ -310,7 +309,7 @@ test('POST /assets/merge, then POST /assets/merges/:id/undo, over the routes', a
     // undo twice: refused
     assert.equal((await w.send('POST', `/merges/${body.merge_id}/undo`)).status, 409)
     assert.equal((await w.send('POST', `/merges/${crypto.randomUUID()}/undo`)).status, 404)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -340,6 +339,6 @@ test('POST /assets/duplicates/merge-safe merges a safe group and the merge is un
     const undo = await w.send('POST', `/merges/${m!.mergeId}/undo`)
     assert.equal(undo.status, 200)
     assert.equal((await d.select().from(assets).where(eq(assets.tenantId, w.tenantId))).length, 2)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })

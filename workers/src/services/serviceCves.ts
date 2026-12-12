@@ -11,7 +11,7 @@ import { inJson, rows } from '../db/d1Sql'
 import { assets, dependencies, events, sboms } from '../db/schema.d1'
 import { identifyServices, inSbom, isBuildStamp, planServices, productKey, sbomNames, serviceFinding, type CveRef, type OpenServiceAlert,
   type SbomPackage, type ServiceFinding } from '../lib/serviceIdentity'
-import { KEV_SOURCE } from './threatIntel'
+import { cveExploitedSql } from './threatIntel'
 import { insertEvents, refreshEvents, resolveEvents, runStatements, type EventRefresh, type NewEvent } from './eventWrites'
 
 const NVD_PER_JOB = 10
@@ -119,14 +119,9 @@ export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | u
   // exploited in the wild: on CISA KEV, or named exploited by a published MyCERT advisory
   const kev = new Set<string>()
   if (kevNeeded.size) {
-    // threatIntel.cveExploitedSql is still Postgres SQL until the CTI area is ported: the same rule here (CISA KEV entry, or
-    // a published platform event naming it in exploited_cves)
     const res = await rows<{ id: string }>(db, sql`
       SELECT v.value AS id FROM json_each(${JSON.stringify([...kevNeeded])}) v
-      WHERE EXISTS (SELECT 1 FROM cti_indicators c WHERE c.indicator_type = 'cve' AND c.value = v.value
-                      AND c.ti_event_id IS NULL AND c.source = ${KEV_SOURCE})
-         OR EXISTS (SELECT 1 FROM ti_events te WHERE te.status = 'published' AND te.distribution = 'platform'
-                      AND EXISTS (SELECT 1 FROM json_each(te.exploited_cves) x WHERE x.value = v.value))`)
+      WHERE ${cveExploitedSql(sql`v.value`)}`)
     for (const r of res) kev.add(r.id)
   }
 

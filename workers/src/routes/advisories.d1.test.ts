@@ -17,7 +17,6 @@ import { row } from '../db/d1Sql'
 const HOUR = 3_600_000
 const iso = (ms: number) => new Date(Date.now() - ms)
 const json = async (r: Response) => (await r.json()) as any
-const PENDING_AREAS = [/threat-intel matching failed/]
 
 const CONTENT: AdvisoryContent = {
   summary: 'Close the port', why_now: null, verify: null, rollback: null, confidence: 'high', sources: [], basis: 'Rule-based (no AI)', version: 1,
@@ -82,7 +81,7 @@ test("advisory scope hides other tenants' advisories", async () => {
     // prefix search by id is case sensitive hex
     const pre = a!.advisoryId.slice(0, 8)
     assert.deepEqual((await d.select({ id: advisories.advisoryId }).from(advisories).where(advisoryIdStartsWith(pre))).map(r => r.id), [a!.advisoryId])
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -122,7 +121,7 @@ test('advisories list: status and assignee filters, paging, assignee name, autom
     assert.equal(detail.advisoryId, a2!.advisoryId)
     assert.ok(detail.content && Array.isArray(detail.content.steps))
     assert.equal(detail.automation?.label ?? null, want(await deviceInfoFor(d, netAsset)))
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -155,7 +154,7 @@ test('PATCH /:id/status changes status, resolved_at, assignee and writes an audi
     const logs = (await d.select().from(auditLogs).where(eq(auditLogs.targetEntity, id))).filter(l => l.actionType === 'advisory_status_update')
     assert.equal(logs.length, 2)
     assert.deepEqual(logs.map(l => l.newState).sort((x: any, y: any) => x.status.localeCompare(y.status)), [{ status: 'acknowledged' }, { status: 'resolved' }])
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -198,7 +197,7 @@ test('resolveAdvisoriesOfClosedEvents and insertAdvisoryIfNoneSql: scope, count 
     await d.update(advisories).set({ status: 'resolved' }).where(eq(advisories.eventId, target))
     assert.ok((await row<{ advisory_id: string }>(d, insertAdvisoryIfNoneSql(target, 'again', 'act', null)))?.advisory_id)
     assert.equal((await d.select().from(advisories).where(eq(advisories.eventId, target))).filter(x => x.content === null).length, 1)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -220,7 +219,7 @@ test('deviceInfoForAssets: live host agent and network type; retired agents do n
     const ids = [w.assetId, ...Array.from({ length: 149 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)]
     assert.equal((await deviceInfoForAssets(d, ids)).size, 150)
     assert.deepEqual(await deviceInfoFor(d, '00000000-0000-4000-8000-ffffffffffff'), { hasAgent: false, isNetworkDevice: false, remediationEnabled: false, capabilities: [] })
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -255,6 +254,6 @@ test('generateAdvisory writes one rule-based advisory when the AI is unavailable
     assert.equal(await generateAdvisory(d, closed, 'key', undefined), null)
     assert.equal(await generateAdvisory(d, '00000000-0000-4000-8000-000000000000', 'key', undefined), null)
     assert.equal((await d.select().from(events).where(eq(events.eventId, closed))).length, 1)
-    assert.deepEqual(errors.unexpected([...PENDING_AREAS, /AI unavailable/]), [])
+    assert.deepEqual(errors.unexpected([/AI unavailable/]), [])
   } finally { globalThis.fetch = realFetch; errors.restore(); w.t.close() }
 })

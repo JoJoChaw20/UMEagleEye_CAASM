@@ -23,10 +23,11 @@
 import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { ascPg, descPg, inJson, jsonChunks, jx, rawStatement, rows as sqlRows } from '../db/d1Sql'
 import { auditLogs, ctiIndicators, tenants, tiEventAlertChoices, tiEvents, users } from '../db/schema.d1'
 import { IOC_TYPES, parseIocs, type IocType } from '../lib/iocParse'
 import { WARNINGLIST_LABELS, warninglistOf } from '../lib/warninglist'
@@ -62,7 +63,7 @@ function visibleWhere(user: User) {
   if (user.role === 'superadmin') return undefined
   return or(
     eq(tiEvents.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000'),
-    and(eq(tiEvents.status, 'published'), inArray(tiEvents.distribution, ['all_tenants', 'platform'])),
+    and(eq(tiEvents.status, 'published'), inJson(tiEvents.distribution, ['all_tenants', 'platform'])),
   )
 }
 
@@ -85,7 +86,7 @@ function eventOut(ev: EventRow, user: User, extra: Record<string, unknown> = {})
     malware_family: ev.malwareFamily,
     attack_software: ev.attackSoftware,
     attack_software_name: softwareName(ev.attackSoftware),
-    attack_techniques: (ev.attackTechniques ?? []).map((id) => ({ id, name: techniqueName(id) })),
+    attack_techniques: ((ev.attackTechniques as string[] | null) ?? []).map((id) => ({ id, name: techniqueName(id) })),
     created_by: ev.createdBy,
     created_at: ev.createdAt,
     updated_at: ev.updatedAt,
@@ -197,14 +198,14 @@ app.get('/', authMiddleware, requireAction('ti_event.view'), async (c) => {
         ev: tiEvents,
         tenantName: tenants.name,
         author: users.username,
-        attributes: sql<number>`(SELECT count(*)::int FROM cti_indicators c WHERE c.ti_event_id = ${tiEvents.tiEventId})`,
-        cves: sql<number>`(SELECT count(*)::int FROM cti_indicators c WHERE c.ti_event_id = ${tiEvents.tiEventId} AND c.indicator_type = 'cve')`,
+        attributes: sql<number>`(SELECT count(*) FROM cti_indicators c WHERE c.ti_event_id = ${tiEvents.tiEventId})`,
+        cves: sql<number>`(SELECT count(*) FROM cti_indicators c WHERE c.ti_event_id = ${tiEvents.tiEventId} AND c.indicator_type = 'cve')`,
       })
       .from(tiEvents)
       .leftJoin(tenants, eq(tenants.tenantId, tiEvents.tenantId))
       .leftJoin(users, eq(users.userId, tiEvents.createdBy))
       .where(and(...conditions))
-      .orderBy(desc(tiEvents.updatedAt))
+      .orderBy(descPg(tiEvents.updatedAt))
       .limit(200), alertSetting(db, user)])
 
     return c.json({
@@ -265,9 +266,9 @@ app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
     const [attrs, matches, setting] = await Promise.all([
       db.select().from(ctiIndicators)
         .where(eq(ctiIndicators.tiEventId, ev.tiEventId))
-        .orderBy(asc(ctiIndicators.indicatorType), asc(ctiIndicators.value))
+        .orderBy(ascPg(ctiIndicators.indicatorType), ascPg(ctiIndicators.value))
         .limit(MAX_ATTRIBUTES_PER_EVENT),
-      db.execute(sql`
+      sqlRows<Record<string, unknown>>(db, sql`
         SELECT DISTINCT e.event_id, e.event_type, e.severity, e.details->>'indicator_value' AS indicator_value,
                -- an SBOM package alert: the CVE of this event it holds, and the package
                CASE WHEN c.indicator_type = 'cve' THEN c.value ELSE e.details->>'cve_id' END AS cve_id,
@@ -293,7 +294,7 @@ app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
       own: !!ev.tenantId && ev.tenantId === user.tenantId,
       attribute_count: attrs.length,
       attributes: attrs.map(attributeOut),
-      matching_alerts: matches.rows,
+      matching_alerts: matches,
     }))
   } catch (err) {
     console.error('ti event get error:', err)
@@ -454,8 +455,9 @@ app.post('/:id/attributes', authMiddleware, requireAction('ti_event.edit'), zVal
     if (parsed.length > MAX_ATTRIBUTES_PER_ADD) {
       return c.json({ detail: `At most ${MAX_ATTRIBUTES_PER_ADD} values at a time (got ${parsed.length})` }, 400)
     }
-    const [{ n: existing } = { n: 0 }] = await db.select({ n: sql<number>`count(*)::int` })
-      .from(ctiIndicators).where(eq(ctiIndicators.tiEventId, ev.tiEventId))
+    const attributeCount = async () => (await db.select({ n: sql<number>`count(*)` })
+      .from(ctiIndicators).where(eq(ctiIndicators.tiEventId, ev.tiEventId)))[0]?.n ?? 0
+    const existing = await attributeCount()
     if (existing + parsed.length > MAX_ATTRIBUTES_PER_EVENT) {
       return c.json({ detail: `An event holds at most ${MAX_ATTRIBUTES_PER_EVENT} attributes` }, 400)
     }
@@ -479,15 +481,20 @@ app.post('/:id/attributes', authMiddleware, requireAction('ti_event.edit'), zVal
     })
     let added = 0
     if (rows.length) {
-      // One db.batch (one subrequest); values already in the event are skipped.
-      const stmts = []
-      for (let i = 0; i < rows.length; i += 500) {
-        stmts.push(db.insert(ctiIndicators).values(rows.slice(i, i + 500))
-          .onConflictDoNothing({ target: [ctiIndicators.tiEventId, ctiIndicators.value], where: sql`ti_event_id IS NOT NULL` })
-          .returning({ id: ctiIndicators.indicatorId }))
-      }
-      const results = await db.batch(stmts as [typeof stmts[number], ...typeof stmts])
-      added = (results as Array<unknown[]>).reduce((n, r) => n + r.length, 0)
+      // One db.batch. The values travel as JSON, 500 to a statement (a multi-row VALUES would be 7 rows to one); values already
+      // in the event are skipped, so how many were added is the event's count before and after.
+      const attack = attackOfEvent(ev)
+      const source = eventSource(ev.title)
+      const stmts: unknown[] = jsonChunks(rows.map(r => ({ type: r.indicatorType, value: r.value, warning: r.warning }))).map(chunk => rawStatement(db, sql`
+        INSERT INTO cti_indicators (source, indicator_type, value, tenant_id, ti_event_id, to_ids, comment, warning,
+                                    malware_family, attack_software, attack_techniques, first_seen, last_seen)
+        SELECT ${source}, ${jx('type')}, ${jx('value')}, ${ev.tenantId}, ${ev.tiEventId}, ${body.to_ids ?? true}, ${body.comment ?? null}, ${jx('warning')},
+               ${attack.malwareFamily}, ${attack.attackSoftware}, ${attack.attackTechniques ? JSON.stringify(attack.attackTechniques) : null},
+               ${now.toISOString()}, ${now.toISOString()}
+        FROM json_each(${chunk}) j WHERE true
+        ON CONFLICT (ti_event_id, value) WHERE ti_event_id IS NOT NULL DO NOTHING`))
+      await db.batch(stmts as unknown as Parameters<typeof db.batch>[0])
+      added = (await attributeCount()) - existing
       await db.batch([
         db.update(tiEvents).set({ updatedAt: now }).where(eq(tiEvents.tiEventId, ev.tiEventId)),
         audit(db, user, ev, 'ti_event.attributes_add', { added, rejected: rejected.length }),

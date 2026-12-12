@@ -2,24 +2,24 @@ import type { KVNamespace } from '@cloudflare/workers-types'
 import type { DB } from '../db/client'
 import { ctiIndicators } from '../db/schema.d1'
 import { sql } from 'drizzle-orm'
+import { jsonChunks, jsonList, jx, rows as sqlRows } from '../db/d1Sql'
 import { KEV_SOURCE, RETIRED_SOURCES, refreshCveIntel } from './threatIntel'
 import { matchIocs } from './iocMatch'
 import { refreshEpss } from './epss'
 import { checkMaliciousPackages } from './maliciousPackages'
 import { checkPublicAddresses } from './publicAddresses'
 import { drain, purgeStaleCti } from './retention'
-import { CDN_CIDRS, TOP_DOMAINS_LIST, warninglistOf } from '../lib/warninglist'
+import { TOP_DOMAINS_LIST, inCdnRange, warninglistOf } from '../lib/warninglist'
 import { resolveSoftware, techniqueIds, techniqueName } from '../lib/attack'
 import { inferredTechniques } from '../lib/malwareKind'
 import { MYCERT_SOURCE } from '../lib/mycert'
 import { ingestMycert, rememberKnownMycert } from './mycert'
 import { kevTechniques } from '../lib/kevAttack'
 
-// Rows per INSERT statement. Every statement is one HTTP request to Neon, and a Worker
-// on the free plan may make only 50 per run (cron or queue job): with 100 rows per
-// statement a 7-day ThreatFox pull (about 17k rows) ran out after 43 and OTX, the CVE
-// alert refresh and the asset matching all failed. 9 parameters per row: 4,000 rows is
-// 36k, under Postgres' 65,535 limit, so a nightly run needs about a dozen requests.
+// Rows per planUpsertChunks chunk (kept for scripts/pages-redesign-demo.ts). batchUpsert and ingestKev write with
+// jsonChunks (d1Sql): the rows of a statement travel as ONE JSON parameter, at most 500 rows and 400 KB, so a 17k-row
+// ThreatFox pull is about 35 statements, each with 7 or fewer bound parameters. D1 counts every statement toward its 1000
+// queries per Worker invocation, and a multi-row VALUES binds a parameter per cell (100 at most).
 export const BATCH_SIZE = 4000
 
 type CtiRow = typeof ctiIndicators.$inferInsert
@@ -27,6 +27,7 @@ type CtiRow = typeof ctiIndicators.$inferInsert
 // Feed entries (not event attributes). Must match idx_cti_feed_value's WHERE.
 const FEED_ROW = sql`ti_event_id IS NULL`
 const RETIRED = sql.join(RETIRED_SOURCES.map((s) => sql`${s}`), sql`, `)
+const TIGHT = Number.MAX_SAFE_INTEGER   // planUpsertChunks size: all rows in one chunk (jsonChunks cuts them)
 
 interface OtxPulse {
   indicators: Array<{ type: string; indicator: string }>
@@ -130,23 +131,22 @@ export function feedRecord(r: CtiRow) {
 }
 
 /**
- * Upsert rows in chunks — each chunk is one INSERT … ON CONFLICT statement whose rows go
- * as ONE JSON parameter that Postgres unpacks (jsonb_to_recordset). Building the same
- * statement with drizzle's query builder cost about 0.6 s of CPU for ThreatFox's 17k
- * rows, which with the rest of the run went over the free plan's CPU limit.
+ * Upsert rows in chunks: each chunk is one INSERT ... SELECT ... ON CONFLICT statement whose rows go as ONE JSON
+ * parameter that SQLite unpacks (json_each), at most 500 rows and 400 KB (d1Sql jsonChunks). Building the same
+ * statement with drizzle's query builder cost about 0.6 s of CPU for ThreatFox's 17k rows, and a multi-row VALUES
+ * would be a statement per 11 rows.
  */
 export async function batchUpsert(db: DB, rows: CtiRow[]): Promise<void> {
   const tooLong = rows.filter((r) => r.value.length > MAX_VALUE_LENGTH).length
   if (tooLong) console.log(`[CTI] Skipped ${tooLong} indicator(s) longer than ${MAX_VALUE_LENGTH} characters`)
-  for (const chunk of planUpsertChunks(rows)) {
-    await db.execute(sql`
+  const records = (planUpsertChunks(rows, TIGHT)[0] ?? []).map(feedRecord)
+  for (const chunk of jsonChunks(records)) {
+    await db.run(sql`
       INSERT INTO cti_indicators AS c (source, indicator_type, value, warning, confidence_score,
                                        malware_family, attack_software, attack_techniques, last_seen)
-      SELECT r.source, r.indicator_type::indicator_type, r.value, r.warning, r.confidence_score,
-             r.malware_family, r.attack_software, r.attack_techniques, r.last_seen
-      FROM jsonb_to_recordset(${JSON.stringify(chunk.map(feedRecord))}::jsonb) AS r(
-        source varchar, indicator_type text, value varchar, warning varchar, confidence_score numeric,
-        malware_family varchar, attack_software varchar, attack_techniques text[], last_seen timestamptz)
+      SELECT ${jx('source')}, ${jx('indicator_type')}, ${jx('value')}, ${jx('warning')}, CAST(${jx('confidence_score')} AS REAL),
+             ${jx('malware_family')}, ${jx('attack_software')}, ${jx('attack_techniques')}, ${jx('last_seen')}
+      FROM json_each(${chunk}) j WHERE true
       ON CONFLICT (value) WHERE ti_event_id IS NULL     -- the feed rows' partial unique index (idx_cti_feed_value)
       DO UPDATE SET
         -- a row a retired feed stored first (RETIRED_SOURCES) becomes this feed's: kept under the old
@@ -158,9 +158,11 @@ export async function batchUpsert(db: DB, rows: CtiRow[]): Promise<void> {
         attack_software   = CASE WHEN excluded.malware_family IS NULL THEN c.attack_software ELSE excluded.attack_software END,
         attack_techniques = coalesce(excluded.attack_techniques, c.attack_techniques),
         -- the feed that first listed it keeps its own confidence: another feed listing the same
-        -- value only raises it (OTX's flat 70% used to overwrite ThreatFox's real level)
+        -- value only raises it (OTX's flat 70% used to overwrite ThreatFox's real level); a missing one gives way
         confidence_score  = CASE WHEN c.source = excluded.source OR c.source IN (${RETIRED}) THEN excluded.confidence_score
-                                 ELSE GREATEST(c.confidence_score, excluded.confidence_score) END,
+                                 WHEN c.confidence_score IS NULL THEN excluded.confidence_score
+                                 WHEN excluded.confidence_score IS NULL THEN c.confidence_score
+                                 ELSE max(c.confidence_score, excluded.confidence_score) END,
         warning           = excluded.warning`)
   }
 }
@@ -358,7 +360,6 @@ export async function ingestThreatFox(db: DB, apiKey: string): Promise<number> {
 // entries). Stored as 'cve' indicators, so /sboms/ingest-cve flags matching CVE
 // alerts, and refreshCveIntel() updates the open alerts that already exist.
 const KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
-const KEV_BATCH = 500   // 7 params per row; well under Postgres' 65k parameter limit
 
 interface KevEntry { cveID?: string; dateAdded?: string }
 
@@ -387,12 +388,17 @@ export async function ingestKev(db: DB): Promise<number> {
     })
   }
   console.log(`[KEV] catalog ${data.catalogVersion ?? '?'}: ${rows.length} CVEs`)
-  for (let i = 0; i < rows.length; i += KEV_BATCH) {
-    await db.insert(ctiIndicators).values(rows.slice(i, i + KEV_BATCH)).onConflictDoUpdate({
-      target: ctiIndicators.value,
-      targetWhere: FEED_ROW,
-      set: { lastSeen: sql`excluded.last_seen`, attackTechniques: sql`excluded.attack_techniques` },
-    })
+  const records = rows.map((r) => ({
+    value: r.value, attack_techniques: r.attackTechniques ?? null,
+    first_seen: (r.firstSeen as Date).toISOString(), last_seen: (r.lastSeen as Date).toISOString(),
+  }))
+  for (const chunk of jsonChunks(records)) {
+    await db.run(sql`
+      INSERT INTO cti_indicators (source, indicator_type, value, confidence_score, attack_techniques, first_seen, last_seen)
+      SELECT ${KEV_SOURCE}, 'cve', ${jx('value')}, 1, ${jx('attack_techniques')}, ${jx('first_seen')}, ${jx('last_seen')}
+      FROM json_each(${chunk}) j WHERE true
+      ON CONFLICT (value) WHERE ${FEED_ROW}
+      DO UPDATE SET last_seen = excluded.last_seen, attack_techniques = excluded.attack_techniques`)
   }
   return rows.length
 }
@@ -450,26 +456,37 @@ export function feedRefresh(appEnv: string | undefined): { scheduled: boolean; m
  * warning yet; returns how many were marked.
  */
 export async function reflagWarninglists(db: DB): Promise<number> {
-  const cidrs = JSON.stringify(CDN_CIDRS)
-  const domains = JSON.stringify(TOP_DOMAINS_LIST)
-  const ipHost = `substring(c.value from '^[A-Za-z][A-Za-z0-9+.-]*://((?:[0-9]{1,3}\\.){3}[0-9]{1,3})(?:[:/?#]|$)')`
-  // the same rule as MY_OFFICIAL_DOMAIN, on a domain or an email's host
-  const myOfficial = `(c.indicator_type IN ('domain', 'email') AND lower(trim(trailing '.' from c.value)) ~ '(^|[.@])(gov|edu|mil)\\.my$')`
-  const res = await db.execute(sql`
-    WITH cdn AS (SELECT array_agg(x::inet) AS r FROM jsonb_array_elements_text(${cidrs}::jsonb) x),
-         top AS (SELECT array_agg(x) AS d FROM jsonb_array_elements_text(${domains}::jsonb) x)
-    UPDATE cti_indicators c SET warning = CASE WHEN ${sql.raw(myOfficial)} THEN 'my-official-domain'
-                                              WHEN c.indicator_type = 'domain' THEN 'top-domain' ELSE 'cdn' END
-    FROM cdn, top
-    WHERE c.warning IS NULL AND (
-      (c.indicator_type = 'ip' AND c.value ~ '^([0-9]{1,3}\\.){3}[0-9]{1,3}$' AND c.value::inet <<= ANY(cdn.r))
-      OR (c.indicator_type = 'url' AND ${sql.raw(ipHost)} IS NOT NULL AND ${sql.raw(ipHost)}::inet <<= ANY(cdn.r))
-      OR (c.indicator_type = 'domain'
-          AND regexp_replace(lower(trim(trailing '.' from c.value)), '^www\\.', '') = ANY(top.d))
-      OR ${sql.raw(myOfficial)}
-    )
-    RETURNING c.indicator_id`)
-  return res.rows.length
+  // Domains and email addresses are marked in SQL: the lower-cased name without its trailing dots under gov.my, edu.my or mil.my,
+  // or (domains) exactly a top-1,000 site, a leading "www." left off. my-official wins over top-domain.
+  const name = sql`rtrim(lower(c.value), '.')`
+  const myOfficial = sql`(c.indicator_type IN ('domain', 'email') AND (${name} IN ('gov.my', 'edu.my', 'mil.my')
+    OR ${name} GLOB '*[.@]gov.my' OR ${name} GLOB '*[.@]edu.my' OR ${name} GLOB '*[.@]mil.my'))`
+  const bare = sql`(CASE WHEN ${name} GLOB 'www.*' THEN substr(${name}, 5) ELSE ${name} END)`
+  const named = await sqlRows<{ indicator_id: string }>(db, sql`
+    UPDATE cti_indicators AS c SET warning = CASE WHEN ${myOfficial} THEN 'my-official-domain' ELSE 'top-domain' END
+    WHERE c.warning IS NULL AND (${myOfficial}
+      OR (c.indicator_type = 'domain' AND ${bare} IN ${jsonList(TOP_DOMAINS_LIST)}))
+    RETURNING indicator_id`)
+  // Addresses, and URLs on one, in the shared CDN ranges: a range test needs the address as a number, so the candidates
+  // (well-formed dotted addresses; URLs with a digit after "://") are read and the ids to mark go back in one list.
+  const candidates = await sqlRows<{ indicator_id: string; indicator_type: string; value: string }>(db, sql`
+    SELECT indicator_id, indicator_type, value FROM cti_indicators
+    WHERE warning IS NULL AND ((indicator_type = 'ip' AND value GLOB '*.*.*.*' AND value NOT GLOB '*[^0-9.]*')
+                            OR (indicator_type = 'url' AND value GLOB '*://[0-9]*'))`)
+  // the same host rule as before: the dotted address right after the scheme, followed by : / ? # or the end
+  const URL_IP = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?:[:/?#]|$)/
+  const cdn = candidates.filter((r) => {
+    const ip = r.indicator_type === 'ip' ? r.value : URL_IP.exec(r.value)?.[1]
+    return ip !== undefined && inCdnRange(ip)
+  }).map((r) => r.indicator_id)
+  let marked = named.length
+  for (let i = 0; i < cdn.length; i += 2000) {
+    marked += (await sqlRows<{ indicator_id: string }>(db, sql`
+      UPDATE cti_indicators SET warning = 'cdn'
+      WHERE indicator_id IN ${jsonList(cdn.slice(i, i + 2000))} AND warning IS NULL
+      RETURNING indicator_id`)).length
+  }
+  return marked
 }
 
 /** The step after this one; null after 'finish' (exported for tests). */

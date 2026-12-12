@@ -17,8 +17,10 @@
  * (maybeHarvestMycert, from index.ts) and the nightly step reads them from KV (mycertSourceOf).
  * Older advisories come from MyCERT's archive: scripts/mycert-backfill.ts (run on a PC in Malaysia).
  */
-import { sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson, jsonChunks, jsonList, jx, rawStatement } from '../db/d1Sql'
+import { tiEvents } from '../db/schema.d1'
 import type { KVNamespace } from '@cloudflare/workers-types'
 import {
   MYCERT_ORIGIN, MYCERT_RSS_URL, MYCERT_SOURCE, HARVEST_STALE_MS, harvestProblem, harvestUrls, mycertAdvisoryUrl, mycertRecords,
@@ -120,42 +122,43 @@ export async function rememberKnownMycert(kv: KVNamespace, ids: string[]): Promi
   await kv.put(KNOWN_KEY, JSON.stringify(ids))
 }
 
-/** Save one advisory (insert, or update when it is stored already) in one statement. Returns its event id. */
+/**
+ * Save one advisory (insert, or update when it is stored already). Returns its event id.
+ * One db.batch (D1 has no data-modifying CTEs): the event's upsert (RETURNING its id), the delete of the attributes MyCERT
+ * no longer lists, and the attributes' upsert, the rows carried as one JSON parameter each chunk of 500.
+ */
 export async function saveMycertAdvisory(db: DB, a: MycertAdvisory, listedAt: Date | null): Promise<string | null> {
   const { event: e, attributes } = mycertRecords(a, listedAt)
-  // arrays go as JSON (a URL may hold commas, quotes or braces a text[] literal would need escaped)
-  const textArray = (v: string[]) => sql`ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(v)}::jsonb))`
-  const techniques = e.attackTechniques ? textArray(e.attackTechniques) : sql`NULL::text[]`
-  const res = await db.execute(sql`
-    WITH ev AS (
-      INSERT INTO ti_events (tenant_id, title, description, threat_level, status, distribution, tags,
-                             attack_techniques, published_at, origin, external_id, exploited_cves, source_meta)
-      VALUES (NULL, ${e.title}, ${e.description}, ${e.threatLevel}::ti_threat_level, 'published', 'platform',
-              ${JSON.stringify(e.tags)}::jsonb, ${techniques}, ${e.publishedAt.toISOString()}::timestamptz,
-              ${MYCERT_ORIGIN}, ${e.externalId}, ${textArray(e.exploitedCves)}, ${JSON.stringify(e.sourceMeta)}::jsonb)
-      ON CONFLICT (origin, external_id) WHERE origin IS NOT NULL DO UPDATE SET
-        title = excluded.title, description = excluded.description, threat_level = excluded.threat_level,
-        tags = excluded.tags, attack_techniques = excluded.attack_techniques, published_at = excluded.published_at,
-        exploited_cves = excluded.exploited_cves, source_meta = excluded.source_meta, updated_at = now()
-      RETURNING ti_event_id
-    ), gone AS (
-      -- an advisory MyCERT changed: values it no longer lists leave the event
-      DELETE FROM cti_indicators c USING ev
-      WHERE c.ti_event_id = ev.ti_event_id AND NOT (c.value = ANY(${textArray(attributes.map((r) => r.value))}))
-    ), attrs AS (
-      INSERT INTO cti_indicators AS c (source, indicator_type, value, tenant_id, ti_event_id, to_ids, comment, warning,
-                                       attack_techniques, first_seen, last_seen)
-      SELECT ${MYCERT_SOURCE}, r.indicator_type::indicator_type, r.value, NULL, ev.ti_event_id, r.to_ids, r.comment, r.warning,
-             ${techniques}, ${e.publishedAt.toISOString()}::timestamptz, ${e.publishedAt.toISOString()}::timestamptz
-      FROM ev, jsonb_to_recordset(${JSON.stringify(attributes)}::jsonb)
-        AS r(indicator_type text, value varchar, to_ids boolean, comment text, warning varchar)
+  const published = e.publishedAt.toISOString()
+  const techniques = e.attackTechniques ? JSON.stringify(e.attackTechniques) : null
+  const eventId = sql`(SELECT ti_event_id FROM ti_events WHERE origin = ${MYCERT_ORIGIN} AND external_id = ${e.externalId})`
+  const upsert = db.insert(tiEvents).values({
+    tenantId: null, title: e.title, description: e.description, threatLevel: e.threatLevel, status: 'published', distribution: 'platform',
+    tags: e.tags, attackTechniques: e.attackTechniques, publishedAt: e.publishedAt, origin: MYCERT_ORIGIN, externalId: e.externalId,
+    exploitedCves: e.exploitedCves, sourceMeta: e.sourceMeta,
+  }).onConflictDoUpdate({
+    target: [tiEvents.origin, tiEvents.externalId], targetWhere: sql`origin IS NOT NULL`,
+    set: {
+      title: e.title, description: e.description, threatLevel: e.threatLevel, tags: e.tags, attackTechniques: e.attackTechniques,
+      publishedAt: e.publishedAt, exploitedCves: e.exploitedCves, sourceMeta: e.sourceMeta, updatedAt: new Date(),
+    },
+  }).returning({ id: tiEvents.tiEventId })
+  const stmts: unknown[] = [
+    upsert,
+    // an advisory MyCERT changed: values it no longer lists leave the event
+    rawStatement(db, sql`
+      DELETE FROM cti_indicators WHERE ti_event_id = ${eventId} AND value NOT IN ${jsonList(attributes.map((r) => r.value))}`),
+    ...jsonChunks(attributes).map((chunk) => rawStatement(db, sql`
+      INSERT INTO cti_indicators (source, indicator_type, value, tenant_id, ti_event_id, to_ids, comment, warning, attack_techniques, first_seen, last_seen)
+      SELECT ${MYCERT_SOURCE}, ${jx('indicator_type')}, ${jx('value')}, NULL, ${eventId}, ${jx('to_ids')}, ${jx('comment')}, ${jx('warning')},
+             ${techniques}, ${published}, ${published}
+      FROM json_each(${chunk}) j WHERE true
       ON CONFLICT (ti_event_id, value) WHERE ti_event_id IS NOT NULL DO UPDATE SET
         indicator_type = excluded.indicator_type, to_ids = excluded.to_ids, comment = excluded.comment,
-        warning = excluded.warning, attack_techniques = excluded.attack_techniques
-    )
-    SELECT ti_event_id::text AS id FROM ev
-  `)
-  return (res.rows[0] as { id?: string } | undefined)?.id ?? null
+        warning = excluded.warning, attack_techniques = excluded.attack_techniques`)),
+  ]
+  const results = await db.batch(stmts as unknown as Parameters<typeof db.batch>[0])
+  return (results[0] as unknown as Array<{ id: string }>)[0]?.id ?? null
 }
 
 export interface MycertRun { listed: number; added: number; failed: number; stored: number; knownIds: string[] }
@@ -171,10 +174,9 @@ export async function ingestMycert(db: DB, opts: { max?: number; fetchText?: (ur
   if (!items.length) throw new Error('MyCERT RSS feed held no advisories (has its format changed?)')
 
   const ids = items.map((i) => i.id)
-  const known = await db.execute(sql`
-    SELECT external_id FROM ti_events WHERE origin = ${MYCERT_ORIGIN}
-      AND external_id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`)
-  const have = new Set((known.rows as { external_id: string }[]).map((r) => r.external_id))
+  const known = await db.select({ externalId: tiEvents.externalId }).from(tiEvents)
+    .where(and(eq(tiEvents.origin, MYCERT_ORIGIN), inJson(tiEvents.externalId, ids)))
+  const have = new Set(known.map((r) => r.externalId))
   const todo = items.filter((i) => !have.has(i.id)).reverse().slice(0, opts.max ?? MYCERT_PER_RUN)
 
   let added = 0
@@ -194,6 +196,6 @@ export async function ingestMycert(db: DB, opts: { max?: number; fetchText?: (ur
   }
   if (todo.length && !added) throw new Error(`MyCERT: none of ${todo.length} new advisories could be loaded`)
 
-  const [{ n } = { n: 0 }] = (await db.execute(sql`SELECT count(*)::int AS n FROM ti_events WHERE origin = ${MYCERT_ORIGIN}`)).rows as { n: number }[]
+  const [{ n } = { n: 0 }] = await db.select({ n: sql<number>`count(*)` }).from(tiEvents).where(eq(tiEvents.origin, MYCERT_ORIGIN))
   return { listed: items.length, added, failed, stored: n, knownIds: ids.filter((id) => have.has(id)) }
 }

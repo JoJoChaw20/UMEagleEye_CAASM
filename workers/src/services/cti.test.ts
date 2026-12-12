@@ -6,6 +6,8 @@ import { ACTIVE_FEEDS, CTI_STEPS, FEED_UNITS, batchUpsert, feedRefresh, nextCtiS
 import { RETIRED_SOURCES } from './threatIntel'
 import { purgeStaleCti } from './retention'
 import { kevTechniques } from '../lib/kevAttack'
+import { testDb } from '../db/testing/sqliteDb'
+import { ctiIndicators } from '../db/schema.d1'
 
 test('feeds: on schedule in production, by hand only on staging (no crons there)', () => {
   assert.deepEqual(feedRefresh('production'), { scheduled: true, manual: false })
@@ -65,12 +67,13 @@ function recordingDb() {
 }
 
 test('a value a retired feed stored first becomes the listing feed\'s (source and confidence), instead of never matching', async () => {
-  const { db, seen } = recordingDb()
-  await batchUpsert(db, [{ source: 'ThreatFox', indicatorType: 'ip', value: '203.0.113.9', confidenceScore: '0.75' }])
-  const q = seen[0]!
-  assert.match(q.sql, /source\s+= CASE WHEN c\.source IN \(\$\d+, \$\d+, \$\d+\) THEN excluded\.source ELSE c\.source END/)
-  assert.match(q.sql, /CASE WHEN c\.source = excluded\.source OR c\.source IN \(\$\d+, \$\d+, \$\d+\) THEN excluded\.confidence_score/)
-  for (const s of RETIRED_SOURCES) assert.ok(q.params.includes(s))
+  const t = testDb()
+  try {
+    await t.db.insert(ctiIndicators).values({ source: 'AlienVault OTX', indicatorType: 'ip', value: '203.0.113.9', confidenceScore: '0.70' })
+    await batchUpsert(t.db, [{ source: 'ThreatFox', indicatorType: 'ip', value: '203.0.113.9', confidenceScore: '0.75' }])
+    const [row] = await t.db.select().from(ctiIndicators)
+    assert.deepEqual([row!.source, row!.confidenceScore], ['ThreatFox', '0.75'])
+  } finally { t.close() }
 })
 
 test('retention deletes feed rows that can no longer alert (retired, safe-listed, expired), unless an alert references them', async () => {

@@ -9,13 +9,13 @@
  * is no longer on the device; false positives and accepted risks stay closed.
  */
 import { sql } from 'drizzle-orm'
-import type { getDb } from '../db/client'
+import type { DB } from '../db/client'
+import { NOW_ISO, jsonList, rows as sqlRows, type Decode } from '../db/d1Sql'
+import { insertEvents, refreshEvents, runStatements } from './eventWrites'
 import {
   MALWARE_CWES, MAL_SOURCE_ADVISORY, MAL_SOURCE_OSV, OSV_BATCH, OSV_ECOSYSTEM, malDetails, malIdsOf, malSeverity, osvQuery,
   recordScope, type MalScope as MalScopeKind, type PackageRow,
 } from '../lib/maliciousPackages'
-
-type DB = ReturnType<typeof getDb>
 
 const OSV_BATCH_URL = 'https://api.osv.dev/v1/querybatch'
 const NIGHTLY_MAX = 10 * OSV_BATCH        // 10 OSV calls per night
@@ -30,17 +30,16 @@ const PMS = sql.raw(Object.keys(OSV_ECOSYSTEM).map((p) => `'${p}'`).join(', '))
 
 async function packagesToCheck(db: DB, kv: KVNamespace, scope: MalScope): Promise<PackageRow[]> {
   if ('assetId' in scope) {
-    const res = await db.execute(sql`
+    return sqlRows<PackageRow>(db, sql`
       SELECT DISTINCT package_manager AS pm, name, version, purl FROM dependencies
-      WHERE asset_id = ${scope.assetId}::uuid AND package_manager IN (${PMS})`)
-    return res.rows as unknown as PackageRow[]
+      WHERE asset_id = ${scope.assetId} AND package_manager IN (${PMS})`)
   }
   const offset = Number(await kv.get(NIGHTLY_CURSOR)) || 0
-  const res = await db.execute(sql`
+  // NULLS LAST: Postgres sorts a missing purl after the others, and the cursor pages by this order
+  const rows = await sqlRows<PackageRow>(db, sql`
     SELECT DISTINCT package_manager AS pm, name, version, purl FROM dependencies
     WHERE package_manager IN (${PMS})
-    ORDER BY 1, 2, 3, 4 OFFSET ${offset} LIMIT ${NIGHTLY_MAX}`)
-  const rows = res.rows as unknown as PackageRow[]
+    ORDER BY 1 ASC NULLS LAST, 2 ASC NULLS LAST, 3 ASC NULLS LAST, 4 ASC NULLS LAST LIMIT ${NIGHTLY_MAX} OFFSET ${offset}`)
   await kv.put(NIGHTLY_CURSOR, String(rows.length < NIGHTLY_MAX ? 0 : offset + rows.length))
   return rows
 }
@@ -95,7 +94,7 @@ async function recordOf(kv: KVNamespace, id: string, budget: { left: number }): 
 }
 
 export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: MalScope): Promise<MalResult> {
-  const assetScope = 'assetId' in scope ? sql`a.asset_id = ${scope.assetId}::uuid` : sql`true`
+  const assetScope = 'assetId' in scope ? sql`a.asset_id = ${scope.assetId}` : sql`true`
   const rows = 'assetId' in scope && scope.osv === false ? [] : await packagesToCheck(db, kv, scope)
   const hits = await askOsv(rows)
   const budget = { left: MAX_RECORDS }
@@ -109,20 +108,25 @@ export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: Mal
     osvPkgs.push({ pm: h.p.pm, name: h.p.name, version: h.p.version, severity: malSeverity(scope),
       details: malDetails(h.p, h.ids, MAL_SOURCE_OSV, records.find((r) => r.summary)?.summary ?? null, scope) })
   }
-  const fromOsv = osvPkgs.length ? (await db.execute(sql`
-    SELECT DISTINCT ON (d.asset_id, x.details->>'indicator_value') d.asset_id::text AS asset_id, x.severity, x.details
-    FROM jsonb_to_recordset(${JSON.stringify(osvPkgs)}::jsonb) AS x(pm text, name text, version text, severity text, details jsonb)
-    JOIN dependencies d ON d.package_manager = x.pm AND d.name = x.name AND d.version = x.version
+  // One row per device that has the package version; a device named twice is kept once below (OSV first), as DISTINCT ON did.
+  const fromOsv = osvPkgs.length ? await sqlRows<{ asset_id: string; severity: string; details: Record<string, unknown> }>(db, sql`
+    SELECT d.asset_id AS asset_id, json_extract(x.value, '$.severity') AS severity, json_extract(x.value, '$.details') AS details
+    FROM json_each(${JSON.stringify(osvPkgs)}) x
+    JOIN dependencies d ON d.package_manager = json_extract(x.value, '$.pm') AND d.name = json_extract(x.value, '$.name')
+                       AND d.version = json_extract(x.value, '$.version')
     JOIN assets a ON a.asset_id = d.asset_id
-    WHERE ${assetScope}`)).rows as Array<{ asset_id: string; severity: string; details: Record<string, unknown> }> : []
+    WHERE ${assetScope}`, { details: 'json' } satisfies Decode<{ details: unknown }>) : []
 
   // The agent's own findings (Grype) for packages with embedded malicious code
-  const advisories = (await db.execute(sql`
-    SELECT f.asset_id::text AS asset_id, f.package_type AS pm, f.package_name AS name, f.package_version AS version,
-           array_agg(DISTINCT COALESCE(f.advisory_id, f.cve_id)) AS ids, min(f.description) AS summary
+  const malwareCwes = sql`EXISTS (SELECT 1 FROM json_each(f.cwe_ids) w WHERE w.value IN ${jsonList(MALWARE_CWES)})`
+  const advisories = (await sqlRows<{ asset_id: string; pm: string | null; name: string; version: string; ids: string[]; summary: string | null }>(db, sql`
+    SELECT f.asset_id AS asset_id, f.package_type AS pm, f.package_name AS name, f.package_version AS version,
+           json_group_array(DISTINCT COALESCE(f.advisory_id, f.cve_id)) AS ids, min(f.description) AS summary
     FROM cve_findings f JOIN assets a ON a.asset_id = f.asset_id
-    WHERE f.fixed_at IS NULL AND f.cwe_ids && ${sql.raw(`ARRAY[${MALWARE_CWES.map((c) => `'${c}'`).join(',')}]::text[]`)} AND ${assetScope}
-    GROUP BY 1, 2, 3, 4`)).rows as Array<{ asset_id: string; pm: string | null; name: string; version: string; ids: string[]; summary: string | null }>
+    WHERE f.fixed_at IS NULL AND ${malwareCwes} AND ${assetScope}
+    GROUP BY 1, 2, 3, 4`, { ids: 'json' } satisfies Decode<{ ids: unknown }>))
+    // array_agg(DISTINCT ...) came sorted
+    .map((r) => ({ ...r, ids: [...r.ids].sort() }))
   // Grype matched the installed version against the advisory's affected versions: a release
   const fromAdvisories = advisories.map((r) => ({
     asset_id: r.asset_id,
@@ -139,53 +143,59 @@ export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: Mal
     return true
   })
 
+  // One alert per (asset, package version): new ones are opened, existing ones refreshed (a resolved one reopens).
+  // Read first, then one db.batch: D1 has no data-modifying CTEs, and each write re-checks the status the read saw.
   let created = 0
   let reopened = 0
   if (found.length) {
-    const res = await db.execute(sql`
-      WITH x AS (
-        SELECT (r->>'asset_id')::uuid AS asset_id, (r->>'severity')::severity AS severity, r->'details' AS details
-        FROM jsonb_array_elements(${JSON.stringify(found)}::jsonb) r
-      ),
-      ex AS (
-        SELECT e.event_id, e.asset_id, e.status, e.details->>'indicator_value' AS iv FROM events e
-        WHERE e.event_type = 'cti_match' AND e.details->>'match_kind' = 'malicious_package' AND e.asset_id IN (SELECT asset_id FROM x)
-      ),
-      ins AS (
-        INSERT INTO events (asset_id, event_type, severity, details)
-        SELECT x.asset_id, 'cti_match', x.severity, x.details FROM x
-        WHERE NOT EXISTS (SELECT 1 FROM ex WHERE ex.asset_id = x.asset_id AND ex.iv = x.details->>'indicator_value')
-        RETURNING 1
-      ),
-      upd AS (
-        UPDATE events e SET details = e.details || x.details, severity = x.severity, last_seen = now(), updated_at = now(),
-          status = CASE WHEN e.status = 'resolved' THEN 'open'::event_status ELSE e.status END,
-          resolved_at = CASE WHEN e.status = 'resolved' THEN NULL ELSE e.resolved_at END,
-          resolved_by = CASE WHEN e.status = 'resolved' THEN NULL ELSE e.resolved_by END,
-          resolution_note = CASE WHEN e.status = 'resolved' THEN 'Reopened: the malicious package is on the device again' ELSE e.resolution_note END
-        FROM ex, x
-        WHERE e.event_id = ex.event_id AND ex.asset_id = x.asset_id AND ex.iv = x.details->>'indicator_value'
-          AND ex.status IN ('open', 'in_progress', 'resolved')
-        RETURNING (ex.status = 'resolved') AS reopened
-      )
-      SELECT (SELECT count(*) FROM ins)::int AS created, (SELECT count(*) FROM upd WHERE reopened)::int AS reopened`)
-    const row = (res.rows[0] ?? {}) as { created?: number; reopened?: number }
-    created = Number(row.created ?? 0)
-    reopened = Number(row.reopened ?? 0)
+    const exists = await sqlRows<{ event_id: string; asset_id: string; status: string; iv: string | null; details: Record<string, unknown> }>(db, sql`
+      SELECT e.event_id AS event_id, e.asset_id AS asset_id, e.status AS status, e.details->>'indicator_value' AS iv, e.details AS details
+      FROM events e
+      WHERE e.event_type = 'cti_match' AND e.details->>'match_kind' = 'malicious_package'
+        AND e.asset_id IN ${jsonList([...new Set(found.map((r) => r.asset_id))])}`, { details: 'json' } satisfies Decode<{ details: unknown }>)
+    const byKey = new Map<string, typeof exists>()
+    for (const e of exists) {
+      if (e.iv === null) continue
+      const key = `${e.asset_id}|${e.iv}`
+      byKey.set(key, [...(byKey.get(key) ?? []), e])
+    }
+    const now = new Date()
+    const fresh: typeof found = []
+    const again: Array<{ eventId: string; severity: string; details: Record<string, unknown>; resolved: boolean }> = []
+    for (const r of found) {
+      const have = byKey.get(`${r.asset_id}|${r.details.indicator_value}`)
+      if (!have) { fresh.push(r); continue }
+      for (const e of have) {
+        if (!['open', 'in_progress', 'resolved'].includes(e.status)) continue      // false positives and accepted risks stay closed
+        // the stored details gain the new keys (jsonb ||)
+        again.push({ eventId: e.event_id, severity: r.severity, details: { ...e.details, ...r.details }, resolved: e.status === 'resolved' })
+      }
+    }
+    await runStatements(db, [
+      ...insertEvents(db, fresh.map((r) => ({
+        assetId: r.asset_id, eventType: 'cti_match' as const, severity: r.severity, details: r.details, firstSeen: now, lastSeen: now,
+      }))),
+      ...refreshEvents(db, again.map((a) => ({
+        eventId: a.eventId, severity: a.severity, details: a.details, lastSeen: now, bump: a.resolved,
+        ...(a.resolved ? { reopen: { note: 'Reopened: the malicious package is on the device again' } } : {}),
+      })), now, ['open', 'in_progress', 'resolved']),
+    ])
+    created = fresh.length
+    reopened = again.filter((a) => a.resolved).length
   }
 
   // Gone from the device (neither in its SBOM nor in its open findings): resolved
-  const gone = await db.execute(sql`
-    UPDATE events e SET status = 'resolved', resolved_at = now(), updated_at = now(),
+  const gone = await sqlRows<{ event_id: string }>(db, sql`
+    UPDATE events SET status = 'resolved', resolved_at = ${NOW_ISO}, updated_at = ${NOW_ISO},
       resolution_note = 'Auto-resolved: the malicious package is no longer on the device'
     FROM assets a
-    WHERE a.asset_id = e.asset_id AND ${assetScope}
-      AND e.event_type = 'cti_match' AND e.details->>'match_kind' = 'malicious_package' AND e.status IN ('open', 'in_progress')
-      AND NOT EXISTS (SELECT 1 FROM dependencies d WHERE d.asset_id = e.asset_id
-                      AND d.name = e.details->>'package_name' AND d.version = e.details->>'package_version')
-      AND NOT EXISTS (SELECT 1 FROM cve_findings f WHERE f.asset_id = e.asset_id AND f.fixed_at IS NULL
-                      AND f.package_name = e.details->>'package_name' AND f.package_version = e.details->>'package_version')
-    RETURNING e.event_id`)
+    WHERE a.asset_id = events.asset_id AND ${assetScope}
+      AND events.event_type = 'cti_match' AND events.details->>'match_kind' = 'malicious_package' AND events.status IN ('open', 'in_progress')
+      AND NOT EXISTS (SELECT 1 FROM dependencies d WHERE d.asset_id = events.asset_id
+                      AND d.name = events.details->>'package_name' AND d.version = events.details->>'package_version')
+      AND NOT EXISTS (SELECT 1 FROM cve_findings f WHERE f.asset_id = events.asset_id AND f.fixed_at IS NULL
+                      AND f.package_name = events.details->>'package_name' AND f.package_version = events.details->>'package_version')
+    RETURNING events.event_id AS event_id`)
 
-  return { checked: rows.length, malicious: found.length, created, reopened, resolved: gone.rows.length }
+  return { checked: rows.length, malicious: found.length, created, reopened, resolved: gone.length }
 }

@@ -15,16 +15,19 @@
  * the tenants concerned. A match that no longer holds is resolved; one that comes back
  * reopens its resolved alert; false positives and accepted risks stay closed.
  *
- * The whole reconciliation is ONE SQL statement (one subrequest), plus two for the
- * alert↔indicator links shown on the alert.
+ * D1 has no data-modifying CTEs, so the reconciliation is read, then written: ONE query reads what matches now (grouped per asset
+ * and indicator), one reads the alerts that exist, and the difference goes out as set-based statements (rows carried as one JSON
+ * parameter each chunk of 500: services/eventWrites.ts) in one db.batch, plus two statements for the alert↔indicator links shown
+ * on the alert. Every write re-checks the status the read saw, so an alert a person closed meanwhile is left alone.
  */
 import { sql, type SQL } from 'drizzle-orm'
-import type { getDb } from '../db/client'
+import type { DB } from '../db/client'
+import { jsonChunks, jsonList, jx, rawStatement, rows, type Decode } from '../db/d1Sql'
 import { matchableSql, refreshCveIntel, sharedBySql, type IntelScope } from './threatIntel'
 import { CONFIDENCE_LEVEL_SQL } from '../lib/confidence'
 import { checkPublicAddresses } from './publicAddresses'
-
-type DB = ReturnType<typeof getDb>
+import { urlHostSql } from './ctiSql'
+import { insertEvents, refreshEvents, resolveEvents, runStatements } from './eventWrites'
 
 export type MatchScope = IntelScope | { assetIds: string[] }
 
@@ -34,32 +37,76 @@ export interface MatchResult { created: number; reopened: number; resolved: numb
 const SPECIAL_V4 = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
   '192.0.2.0/24', '192.168.0.0/16', '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4']
 const OCTET = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
-const IPV4_RE = `^${OCTET}(\\.${OCTET}){3}$`
+const IPV4_RE = new RegExp(`^${OCTET}(\\.${OCTET}){3}$`)
 // A feed entry's confidence as 3 sure / 2 likely / 1 weak: the severity of its match (lib/confidence.ts)
 const CONF = sql.raw(CONFIDENCE_LEVEL_SQL)
 
+const SPECIAL_RANGES: Array<[number, number]> = SPECIAL_V4.map((cidr) => {
+  const [net, bits] = cidr.split('/')
+  const base = net!.split('.').reduce((n, o) => n * 256 + Number(o), 0)
+  return [base, base + 2 ** (32 - Number(bits)) - 1]
+})
+
+/** A dotted IPv4 address outside the private and special-use ranges (the ips CTE of the Postgres query: regex and inet). */
+export function isPublicIpv4(ip: string): boolean {
+  if (!IPV4_RE.test(ip)) return false
+  const n = ip.split('.').reduce((acc, o) => acc * 256 + Number(o), 0)
+  return !SPECIAL_RANGES.some(([lo, hi]) => n >= lo && n <= hi)
+}
+
 function assetScope(scope: MatchScope): SQL {
   if ('assetIds' in scope) {
-    return scope.assetIds.length
-      ? sql`a.asset_id IN (${sql.join(scope.assetIds.map(id => sql`${id}::uuid`), sql`, `)})`
-      : sql`false`
+    return scope.assetIds.length ? sql`a.asset_id IN ${jsonList(scope.assetIds)}` : sql`false`
   }
-  if ('assetId' in scope) return sql`a.asset_id = ${scope.assetId}::uuid`
-  if ('tenantId' in scope) return sql`a.tenant_id = ${scope.tenantId}::uuid`
+  if ('assetId' in scope) return sql`a.asset_id = ${scope.assetId}`
+  if ('tenantId' in scope) return sql`a.tenant_id = ${scope.tenantId}`
   return sql`true`
 }
 
+/** One asset's match with one indicator, over every feed entry and event that names it (SQL aggregates, arrays finished here). */
+interface Matched {
+  asset_id: string; itype: string; ivalue: string; matched_on: string; observed: string; kind: string; sev: number
+  sources: string[]; titles: string[]; event_ids: string[]; shared_by: string[]
+}
+const MATCHED_DECODE = { sev: 'int', sources: 'json', titles: 'json', event_ids: 'json', shared_by: 'json' } satisfies Decode<Matched>
+
+interface Existing {
+  event_id: string; asset_id: string; tenant_id: string; status: string; severity: string
+  details: Record<string, unknown>; itype: string | null; ivalue: string | null
+}
+
+const SEVERITIES = ['low', 'medium', 'high', 'critical']
+const REOPEN_NOTE = 'Reopened: the indicator matches this asset again'
+const RESOLVE_NOTE = 'Auto-resolved: the indicator no longer matches (removed, unpublished, or the asset changed)'
+const sortedUnique = (list: string[]) => [...new Set(list)].sort()
+
+/** jsonb equality: same keys and values whatever the key order; arrays by position. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => sameJson(v, b[i]))
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  const keys = Object.keys(x)
+  return keys.length === Object.keys(y).length && keys.every((k) => k in y && sameJson(x[k], y[k]))
+}
+
+const keyOf = (assetId: string, itype: string, ivalue: string) => JSON.stringify([assetId, itype, ivalue])
+
 export async function matchIocs(db: DB, scope: MatchScope): Promise<MatchResult> {
   const inScope = assetScope(scope)
-  const special = sql.raw(`ARRAY[${SPECIAL_V4.map(n => `'${n}'`).join(',')}]::inet[]`)
   const visibleTo = (alias: string) => matchableSql(sql.raw(`${alias}.tenant_id`))
   const sharedBy = (alias: string) => sharedBySql(sql.raw(`${alias}.tenant_id`))
 
-  const res = await db.execute(sql`
-    WITH s AS (
+  // the name followed by a space and more ("MOVEit Transfer 2023"): a pattern made of the indicator's own value, with the escape Postgres read it with
+  const nameThenMore = sql`lower(so.name) LIKE lower(c.sw_name) || ' %' ESCAPE '\\'` // d1-lint-ok: the pattern is the indicator's value, not a column
+  // What matches now. Public IPv4 is checked on the result (isPublicIpv4): an `ip` match's value is the address itself.
+  const found = await rows<Matched>(db, sql`
+    WITH RECURSIVE s AS (
       SELECT a.asset_id, a.tenant_id, a.ip_address, a.hostname FROM assets a WHERE ${inScope}
     ),
-    -- What each asset shows: public IPs, full hostnames (and their parent domains), software.
+    -- What each asset shows: IPs, full hostnames (and their parent domains), software.
     ips AS (
       SELECT DISTINCT asset_id, tenant_id, ip FROM (
         SELECT s.asset_id, s.tenant_id, s.ip_address AS ip FROM s
@@ -67,136 +114,167 @@ export async function matchIocs(db: DB, scope: MatchScope): Promise<MatchResult>
         SELECT s.asset_id, s.tenant_id, ad.ip_address FROM s
         JOIN asset_addresses ad ON ad.asset_id = s.asset_id AND ad.ended_at IS NULL
       ) x
-      WHERE ip ~ ${IPV4_RE} AND NOT (ip::inet <<= ANY(${special}))
+      WHERE ip IS NOT NULL
     ),
+    -- a name of letters, digits and hyphens in two or more dot-separated labels, with one dot at the end at most
     hosts AS (
-      SELECT s.asset_id, s.tenant_id, lower(trim(trailing '.' from s.hostname)) AS host,
-             string_to_array(lower(trim(trailing '.' from s.hostname)), '.') AS labels
-      FROM s WHERE s.hostname ~ '^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+\\.?$'
+      SELECT h.asset_id, h.tenant_id, lower(h.name) AS host FROM (
+        SELECT s.asset_id, s.tenant_id, s.hostname,
+               CASE WHEN s.hostname GLOB '*.' THEN substr(s.hostname, 1, length(s.hostname) - 1) ELSE s.hostname END AS name
+        FROM s
+      ) h
+      WHERE h.hostname NOT GLOB '*[^A-Za-z0-9.-]*' AND h.hostname NOT GLOB '.*' AND h.hostname NOT GLOB '*..*' AND h.name GLOB '*.*'
     ),
-    suffixes AS (            -- mail.company.my → mail.company.my, company.my
-      SELECT h.asset_id, h.tenant_id, h.host, array_to_string(h.labels[i:], '.') AS name
-      FROM hosts h, generate_series(1, array_length(h.labels, 1) - 1) AS i
+    suffixes(asset_id, tenant_id, host, name) AS (            -- mail.company.my -> mail.company.my, company.my
+      SELECT asset_id, tenant_id, host, host FROM hosts
+      UNION ALL
+      SELECT asset_id, tenant_id, host, substr(name, instr(name, '.') + 1) FROM suffixes
+      WHERE instr(substr(name, instr(name, '.') + 1), '.') > 0
     ),
     soft AS (
-      SELECT s.asset_id, s.tenant_id, 'software'::text AS matched_on, sw.name, sw.version FROM s
+      SELECT s.asset_id, s.tenant_id, 'software' AS matched_on, sw.name AS name, sw.version AS version FROM s
       JOIN asset_software sw ON sw.asset_id = s.asset_id
       UNION ALL
       SELECT s.asset_id, s.tenant_id, 'package', d.name, d.version FROM s
       JOIN dependencies d ON d.asset_id = s.asset_id
     ),
     url_iocs AS (
-      SELECT c.*, lower(substring(c.value from '^[A-Za-z][A-Za-z0-9+.-]*://([^/:?#@]+)')) AS url_host
+      SELECT c.*, ${urlHostSql(sql`c.value`)} AS url_host
       FROM cti_indicators c WHERE c.indicator_type = 'url'
     ),
+    -- "name" or "@scope/name", then an optional "@version" (the rest of the value)
+    sw_parts AS (
+      SELECT c.*, CASE WHEN substr(c.value, 1, 1) = '@' THEN '@' ELSE '' END AS pre,
+             CASE WHEN substr(c.value, 1, 1) = '@' THEN substr(c.value, 2) ELSE c.value END AS body
+      FROM cti_indicators c WHERE c.indicator_type = 'software'
+    ),
+    sw_iocs AS (
+      SELECT p.*,
+             CASE WHEN instr(p.body, '@') = 0 THEN (CASE WHEN p.body <> '' THEN p.pre || p.body END)
+                  WHEN instr(p.body, '@') > 1 THEN p.pre || substr(p.body, 1, instr(p.body, '@') - 1) END AS sw_name,
+             CASE WHEN instr(p.body, '@') > 1 THEN NULLIF(substr(p.body, instr(p.body, '@') + 1), '') END AS sw_version
+      FROM sw_parts p
+    ),
     hit AS (
-      SELECT ips.asset_id, ips.tenant_id, c.indicator_type::text AS itype, c.value AS ivalue,
-             'ip' AS matched_on, ips.ip AS observed, 'ioc' AS kind, c.source, c.ti_event_id, te.title, te.threat_level::text AS level,
+      SELECT ips.asset_id, ips.tenant_id, c.indicator_type AS itype, c.value AS ivalue,
+             'ip' AS matched_on, ips.ip AS observed, 'ioc' AS kind, c.source, c.ti_event_id, te.title, te.threat_level AS level,
              ${CONF} AS conf_level, ${sharedBy('ips')} AS shared_by
       FROM ips JOIN cti_indicators c ON c.indicator_type = 'ip' AND c.value = ips.ip
       LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
       WHERE ${visibleTo('ips')}
       UNION ALL
-      SELECT sx.asset_id, sx.tenant_id, 'domain', c.value, 'hostname', sx.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level::text, ${CONF}, ${sharedBy('sx')}
+      SELECT sx.asset_id, sx.tenant_id, 'domain', c.value, 'hostname', sx.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('sx')}
       FROM suffixes sx JOIN cti_indicators c ON c.indicator_type = 'domain' AND c.value = sx.name
       LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
       WHERE ${visibleTo('sx')}
       UNION ALL
-      SELECT h.asset_id, h.tenant_id, 'url', c.value, 'hostname', h.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level::text, ${CONF}, ${sharedBy('h')}
+      SELECT h.asset_id, h.tenant_id, 'url', c.value, 'hostname', h.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('h')}
       FROM hosts h JOIN url_iocs c ON c.url_host = h.host
       LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
       WHERE ${visibleTo('h')}
       UNION ALL
       SELECT so.asset_id, so.tenant_id, 'software', c.value, so.matched_on,
-             so.name || COALESCE(' ' || so.version, ''), 'watchlist', c.source, c.ti_event_id, te.title, te.threat_level::text, ${CONF}, ${sharedBy('so')}
+             so.name || COALESCE(' ' || so.version, ''), 'watchlist', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('so')}
       FROM soft so
-      JOIN cti_indicators c ON c.indicator_type = 'software'
-        AND (lower(so.name) = lower(substring(c.value from '^(@?[^@]+)'))
-             OR lower(so.name) LIKE lower(substring(c.value from '^(@?[^@]+)')) || ' %')
-        AND (substring(c.value from '^@?[^@]+@(.+)$') IS NULL
-             OR so.version = substring(c.value from '^@?[^@]+@(.+)$')
-             OR so.version LIKE substring(c.value from '^@?[^@]+@(.+)$') || '.%')
+      JOIN sw_iocs c ON c.indicator_type = 'software'
+        AND (lower(so.name) = lower(c.sw_name) OR ${nameThenMore})
+        -- a version is the value's version or a release under it (2.14 covers 2.14.1); compared case-sensitively
+        AND (c.sw_version IS NULL
+             OR so.version = c.sw_version
+             OR substr(so.version, 1, length(c.sw_version) + 1) = c.sw_version || '.')
       LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
       WHERE ${visibleTo('so')}
-    ),
+    )
     -- One alert per (asset, indicator): its severity is the highest any source gives it
     -- (feed entries by their confidence, lib/confidence.ts: high, medium or low; events: their
     -- threat level, one step up for IOCs).
-    d AS (
-      SELECT asset_id, itype, ivalue,
-             min(matched_on) AS matched_on, min(observed) AS observed, min(kind) AS kind,
-             (ARRAY['low', 'medium', 'high', 'critical'])[max(
-               CASE WHEN ti_event_id IS NULL THEN conf_level
+    SELECT asset_id, itype, ivalue,
+           min(matched_on) AS matched_on, min(observed) AS observed, min(kind) AS kind,
+           max(CASE WHEN ti_event_id IS NULL THEN conf_level
                     ELSE (CASE level WHEN 'high' THEN 4 WHEN 'medium' THEN 3 ELSE 2 END) END
-               - CASE WHEN kind = 'watchlist' AND ti_event_id IS NOT NULL AND level = 'high' THEN 1 ELSE 0 END)]::severity AS severity,
-             jsonb_build_object(
-               'indicator_type', itype, 'indicator_value', ivalue,
-               'matched_on', min(matched_on), 'observed', min(observed), 'match_kind', min(kind),
-               'rule', CASE WHEN min(kind) = 'watchlist' THEN 'R6' ELSE 'R5' END,
-               'sources', to_jsonb(array_agg(DISTINCT COALESCE(title, source))),
-               'ti_event_titles', COALESCE(to_jsonb(array_agg(DISTINCT title) FILTER (WHERE title IS NOT NULL)), '[]'::jsonb),
-               'ti_event_ids', COALESCE(to_jsonb(array_agg(DISTINCT ti_event_id) FILTER (WHERE ti_event_id IS NOT NULL)), '[]'::jsonb),
-               -- the other tenants whose shared events name it ("Shared by", services/threatIntel.ts)
-               'shared_by', COALESCE(to_jsonb(array_agg(DISTINCT shared_by) FILTER (WHERE shared_by IS NOT NULL)), '[]'::jsonb)
-             ) AS details
-      FROM hit GROUP BY asset_id, itype, ivalue
-    ),
-    ex AS (
-      SELECT e.event_id, e.asset_id, a.tenant_id, e.status, e.details->>'indicator_type' AS itype, e.details->>'indicator_value' AS ivalue
-      FROM events e JOIN assets a ON a.asset_id = e.asset_id
-      WHERE e.event_type = 'cti_match' AND ${inScope}
-        -- Sightings (R7, routes/sightings.ts) come from the agent and are closed by people; malicious
-        -- packages (R8) are kept by services/maliciousPackages.ts, public addresses (R11) by
-        -- services/publicAddresses.ts.
-        AND COALESCE(e.details->>'match_kind', '') NOT IN ('sighting', 'malicious_package', 'public_address')
-    ),
-    ins AS (
-      INSERT INTO events (asset_id, event_type, severity, details)
-      SELECT d.asset_id, 'cti_match', d.severity, d.details FROM d
-      WHERE NOT EXISTS (SELECT 1 FROM ex WHERE ex.asset_id = d.asset_id AND ex.itype = d.itype AND ex.ivalue = d.ivalue)
-      RETURNING 1
-    ),
-    upd AS (
-      UPDATE events e SET
-        details = e.details || d.details, severity = d.severity, last_seen = now(), updated_at = now(),
-        status = CASE WHEN e.status = 'resolved' THEN 'open'::event_status ELSE e.status END,
-        resolved_at = CASE WHEN e.status = 'resolved' THEN NULL ELSE e.resolved_at END,
-        resolved_by = CASE WHEN e.status = 'resolved' THEN NULL ELSE e.resolved_by END,
-        resolution_note = CASE WHEN e.status = 'resolved' THEN 'Reopened: the indicator matches this asset again' ELSE e.resolution_note END,
-        occurrences = e.occurrences + CASE WHEN e.status = 'resolved' THEN 1 ELSE 0 END
-      FROM ex, d
-      WHERE e.event_id = ex.event_id AND ex.asset_id = d.asset_id AND ex.itype = d.itype AND ex.ivalue = d.ivalue
-        AND ex.status IN ('open', 'in_progress', 'resolved')
-        AND (ex.status = 'resolved' OR e.details IS DISTINCT FROM e.details || d.details OR e.severity <> d.severity)
-      RETURNING e.event_id, ex.tenant_id, ex.status AS prev, (ex.status = 'resolved') AS reopened
-    ),
-    res AS (
-      UPDATE events e SET status = 'resolved', resolved_at = now(), updated_at = now(),
-        resolution_note = 'Auto-resolved: the indicator no longer matches (removed, unpublished, or the asset changed)'
-      FROM ex
-      WHERE e.event_id = ex.event_id AND ex.status IN ('open', 'in_progress')
-        AND NOT EXISTS (SELECT 1 FROM d WHERE d.asset_id = ex.asset_id AND d.itype = ex.itype AND d.ivalue = ex.ivalue)
-      RETURNING e.event_id, ex.tenant_id, ex.status AS prev
-    ),
-    -- What matching did on its own goes in the alert's activity (user_id NULL = system).
-    log AS (
-      INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
-      SELECT NULL, x.tenant_id, 'alert_auto', x.event_id::text, jsonb_build_object('status', x.prev),
-             jsonb_build_object('status', x.next, 'note', x.note)
-      FROM (
-        SELECT event_id, tenant_id, prev::text, 'open' AS next, 'the indicator matches this asset again' AS note FROM upd WHERE reopened
-        UNION ALL
-        SELECT event_id, tenant_id, prev::text, 'resolved', 'the indicator no longer matches (removed, unpublished, or the asset changed)' FROM res
-      ) x
-      RETURNING 1
-    )
-    SELECT (SELECT count(*) FROM ins)::int AS created,
-           (SELECT count(*) FROM upd WHERE reopened)::int AS reopened,
-           (SELECT count(*) FROM res)::int AS resolved
-  `)
-  const row = (res.rows[0] ?? {}) as Partial<MatchResult>
+               - CASE WHEN kind = 'watchlist' AND ti_event_id IS NOT NULL AND level = 'high' THEN 1 ELSE 0 END) AS sev,
+           json_group_array(DISTINCT COALESCE(title, source)) AS sources,
+           json_group_array(DISTINCT title) FILTER (WHERE title IS NOT NULL) AS titles,
+           json_group_array(DISTINCT ti_event_id) FILTER (WHERE ti_event_id IS NOT NULL) AS event_ids,
+           -- the other tenants whose shared events name it ("Shared by", services/threatIntel.ts)
+           json_group_array(DISTINCT shared_by) FILTER (WHERE shared_by IS NOT NULL) AS shared_by
+    FROM hit GROUP BY asset_id, itype, ivalue
+  `, MATCHED_DECODE)
+
+  const wanted = new Map<string, { m: Matched; severity: string; details: Record<string, unknown> }>()
+  for (const m of found) {
+    if (m.itype === 'ip' && !isPublicIpv4(m.ivalue)) continue
+    wanted.set(keyOf(m.asset_id, m.itype, m.ivalue), {
+      m, severity: SEVERITIES[m.sev - 1]!,
+      details: {
+        indicator_type: m.itype, indicator_value: m.ivalue,
+        matched_on: m.matched_on, observed: m.observed, match_kind: m.kind,
+        rule: m.kind === 'watchlist' ? 'R6' : 'R5',
+        sources: sortedUnique(m.sources), ti_event_titles: sortedUnique(m.titles),
+        ti_event_ids: sortedUnique(m.event_ids), shared_by: sortedUnique(m.shared_by),
+      },
+    })
+  }
+
+  // The alerts that exist. Sightings (R7, routes/sightings.ts) come from the agent and are closed by people; malicious
+  // packages (R8) are kept by services/maliciousPackages.ts, public addresses (R11) by services/publicAddresses.ts.
+  const existing = await rows<Existing>(db, sql`
+    SELECT e.event_id AS event_id, e.asset_id AS asset_id, a.tenant_id AS tenant_id, e.status AS status, e.severity AS severity,
+           e.details AS details, e.details->>'indicator_type' AS itype, e.details->>'indicator_value' AS ivalue
+    FROM events e JOIN assets a ON a.asset_id = e.asset_id
+    WHERE e.event_type = 'cti_match' AND ${inScope}
+      AND COALESCE(e.details->>'match_kind', '') NOT IN ('sighting', 'malicious_package', 'public_address')
+  `, { details: 'json' } satisfies Decode<Existing>)
+
+  const have = new Set<string>()
+  const refresh: Array<{ ex: Existing; want: { severity: string; details: Record<string, unknown> } }> = []
+  const close: Existing[] = []
+  for (const ex of existing) {
+    const want = ex.itype !== null && ex.ivalue !== null ? wanted.get(keyOf(ex.asset_id, ex.itype, ex.ivalue)) : undefined
+    if (want) {
+      have.add(keyOf(ex.asset_id, ex.itype!, ex.ivalue!))
+      const merged = { ...ex.details, ...want.details }
+      if (['open', 'in_progress', 'resolved'].includes(ex.status)
+        && (ex.status === 'resolved' || !sameJson(ex.details, merged) || ex.severity !== want.severity)) {
+        refresh.push({ ex, want: { severity: want.severity, details: merged } })
+      }
+    } else if (ex.status === 'open' || ex.status === 'in_progress') {
+      close.push(ex)
+    }
+  }
+  const now = new Date()
+  const create = [...wanted].filter(([key]) => !have.has(key)).map(([, w]) => w)
+  const reopened = refresh.filter((r) => r.ex.status === 'resolved')
+
+  const stmts: unknown[] = [
+    ...insertEvents(db, create.map((w) => ({
+      assetId: w.m.asset_id, eventType: 'cti_match' as const, severity: w.severity, details: w.details, firstSeen: now, lastSeen: now,
+    }))),
+    // an alert already resolved comes back open (status back, occurrences + 1, resolution note), others only refresh
+    ...refreshEvents(db, refresh.map((r) => ({
+      eventId: r.ex.event_id, severity: r.want.severity, details: r.want.details, lastSeen: now,
+      bump: r.ex.status === 'resolved', ...(r.ex.status === 'resolved' ? { reopen: { note: REOPEN_NOTE } } : {}),
+    })), now, ['open', 'in_progress', 'resolved']),
+    ...resolveEvents(db, close.map((c) => c.event_id), RESOLVE_NOTE, now, ['open', 'in_progress']),
+    // What matching did on its own goes in the alert's activity (user_id NULL = system); only for a row the statements above wrote
+    ...auditRows(db, now, [
+      ...reopened.map((r) => ({ eventId: r.ex.event_id, tenantId: r.ex.tenant_id, prev: 'resolved', next: 'open', note: 'the indicator matches this asset again' })),
+      ...close.map((c) => ({ eventId: c.event_id, tenantId: c.tenant_id, prev: c.status, next: 'resolved', note: 'the indicator no longer matches (removed, unpublished, or the asset changed)' })),
+    ]),
+  ]
+  await runStatements(db, stmts)
   await linkMatchIndicators(db, inScope)
-  return { created: Number(row.created ?? 0), reopened: Number(row.reopened ?? 0), resolved: Number(row.resolved ?? 0) }
+  return { created: create.length, reopened: reopened.length, resolved: close.length }
+}
+
+/** The activity rows of alerts matching changed: one INSERT ... SELECT per chunk, written only for an alert updated by this run (its updated_at is `stamp`). */
+function auditRows(db: DB, stamp: Date, list: Array<{ eventId: string; tenantId: string; prev: string; next: string; note: string }>) {
+  return jsonChunks(list).map((chunk) => rawStatement(db, sql`
+    INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
+    SELECT NULL, ${jx('tenantId')}, 'alert_auto', ${jx('eventId')}, json_object('status', ${jx('prev')}),
+           json_object('status', ${jx('next')}, 'note', ${jx('note')})
+    FROM json_each(${chunk}) j
+    WHERE (SELECT e.updated_at FROM events e WHERE e.event_id = ${jx('eventId')}) = ${stamp.toISOString()}`))
 }
 
 /** What a refresh did, so the page can say it: threat-intel alerts opened, reopened and resolved, and
@@ -241,20 +319,22 @@ export async function refreshIntelAlerts(db: DB, scope: IntelScope): Promise<Ale
  *  alert); drop links that no longer hold. */
 async function linkMatchIndicators(db: DB, inScope: SQL): Promise<void> {
   const matchable = matchableSql(sql`a.tenant_id`)
-  await db.execute(sql`
-    DELETE FROM event_cti_indicators l
-    USING events e, assets a, cti_indicators c
-    LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-    WHERE l.event_id = e.event_id AND a.asset_id = e.asset_id AND c.indicator_id = l.indicator_id
-      AND e.event_type = 'cti_match' AND ${inScope}
-      AND (e.status NOT IN ('open', 'in_progress') OR NOT ${matchable})
+  await db.run(sql`
+    DELETE FROM event_cti_indicators WHERE rowid IN (
+      SELECT l.rowid FROM event_cti_indicators l
+      JOIN events e ON e.event_id = l.event_id
+      JOIN assets a ON a.asset_id = e.asset_id
+      JOIN cti_indicators c ON c.indicator_id = l.indicator_id
+      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+      WHERE e.event_type = 'cti_match' AND ${inScope}
+        AND (e.status NOT IN ('open', 'in_progress') OR NOT ${matchable}))
   `)
-  await db.execute(sql`
+  await db.run(sql`
     INSERT INTO event_cti_indicators (event_id, indicator_id)
     SELECT e.event_id, c.indicator_id
     FROM events e
     JOIN assets a ON a.asset_id = e.asset_id
-    JOIN cti_indicators c ON c.indicator_type::text = e.details->>'indicator_type' AND c.value = e.details->>'indicator_value'
+    JOIN cti_indicators c ON c.indicator_type = e.details->>'indicator_type' AND c.value = e.details->>'indicator_value'
     LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
     WHERE e.event_type = 'cti_match' AND e.status IN ('open', 'in_progress') AND ${inScope} AND ${matchable}
     ON CONFLICT DO NOTHING

@@ -4,10 +4,11 @@
  */
 
 import { Hono } from 'hono'
-import { eq, and, or, isNull, desc, gte, ilike, ne, inArray, sql, type SQL } from 'drizzle-orm'
+import { eq, and, or, isNull, gte, ne, sql, type SQL } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction, requirePlatformSuperadmin } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
+import { ciLike, csLike, descPg, inJson, jsonList, rows as sqlRows, type Decode } from '../db/d1Sql'
 import { ACTIVE_FEEDS, CTI_INGEST_LOCK, FEED_UNITS, LAST_INGEST_KEY, feedRefresh, type LastIngest } from '../services/cti'
 import { maybeHarvestMycert } from '../services/mycert'
 import { MYCERT_ORIGIN, MYCERT_SOURCE } from '../lib/mycert'
@@ -45,14 +46,15 @@ export function attackConditions(family?: string, technique?: string): SQL[] {
   if (family) {
     out.push(/^S\d{4}$/i.test(family)
       ? eq(ctiIndicators.attackSoftware, family.toUpperCase())
-      : ilike(ctiIndicators.malwareFamily, family))
+      : ciLike(ctiIndicators.malwareFamily, family))
   }
   if (technique) {
     // ids come from attack.json, never from the request, so they are safe to inline
     const techs = expandTechniques([technique])
     const soft = softwareUsing(techs)
-    const named = sql`${ctiIndicators.attackTechniques} && ${sql.raw(`ARRAY[${techs.map((t) => `'${t}'`).join(',') || "''"}]::text[]`)}`
-    out.push(soft.length ? or(inArray(ctiIndicators.attackSoftware, soft), named)! : named)
+    // the stored list of technique ids overlaps these (was `&&` on a text[])
+    const named = sql`EXISTS (SELECT 1 FROM json_each(${ctiIndicators.attackTechniques}) t WHERE t.value IN ${jsonList(techs.length ? techs : [''])})`
+    out.push(soft.length ? or(inJson(ctiIndicators.attackSoftware, soft), named)! : named)
   }
   return out
 }
@@ -71,7 +73,7 @@ function toSnake(row: typeof ctiIndicators.$inferSelect) {
     malware_family:     row.malwareFamily,
     attack_software:    row.attackSoftware,
     attack_software_name: softwareName(row.attackSoftware),
-    technique_count:    techniquesFor(row.attackSoftware, row.attackTechniques).length,
+    technique_count:    techniquesFor(row.attackSoftware, row.attackTechniques as string[] | null).length,
     first_seen:         row.firstSeen,
     last_seen:          row.lastSeen,
   }
@@ -94,7 +96,7 @@ function matchedIndicatorIds(db: DB, user: { role: string; tenantId?: string | n
     .innerJoin(assets, eq(assets.assetId, events.assetId))
     .where(and(
       eq(events.eventType, 'cti_match'),
-      inArray(events.status, [...OPEN]),
+      inJson(events.status, OPEN),
       user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? NO_TENANT),
     ))
 }
@@ -119,22 +121,22 @@ app.get('/indicators', authMiddleware, requireAction('cti.view'), async (c) => {
     // they add up to the total shown; `reference` is how many reference-only ones "Show all" would add.
     const base = [FEED, ...attackConditions(family, technique)]
     // Only indicators behind an open match alert on the user's own assets.
-    if (matched) base.push(inArray(ctiIndicators.indicatorId, matchedIndicatorIds(db, c.get('user'))))
-    if (source) base.push(ilike(ctiIndicators.source, `%${source}%`))
-    if (search) base.push(ilike(ctiIndicators.value, `%${search}%`))
+    if (matched) base.push(sql`${ctiIndicators.indicatorId} IN (${matchedIndicatorIds(db, c.get('user'))})`)
+    if (source) base.push(ciLike(ctiIndicators.source, `%${source}%`))
+    if (search) base.push(ciLike(ctiIndicators.value, `%${search}%`))
     const useCond = use === 'agents' || use === 'assets' ? sql`${USE} = ${use}`
       : use === 'in_use' ? sql`${USE} IN ('agents', 'assets')`            // the Indicators tab's default
-      : use === 'reference' ? sql`${USE} LIKE 'reference:%'` : undefined
+      : use === 'reference' ? csLike(USE, 'reference:%') : undefined
     const withUse = useCond ? [...base, useCond] : base
     const conditions = type ? [...withUse, eq(ctiIndicators.indicatorType, type as 'ip' | 'domain' | 'hash' | 'url' | 'email' | 'cve' | 'software')] : withUse
 
     const whereClause = and(...conditions)
 
     const [rows, countRows, typeRows, refRows] = await Promise.all([
-      db.select({ row: ctiIndicators, use: sql<string>`${USE}` }).from(ctiIndicators).where(whereClause).orderBy(desc(ctiIndicators.lastSeen)).limit(limit).offset(offset),
-      db.select({ count: sql<number>`count(*)::int` }).from(ctiIndicators).where(whereClause),
-      db.select({ type: ctiIndicators.indicatorType, n: sql<number>`count(*)::int` }).from(ctiIndicators).where(and(...withUse)).groupBy(ctiIndicators.indicatorType),
-      db.select({ n: sql<number>`count(*)::int` }).from(ctiIndicators).where(and(...base, sql`${USE} LIKE 'reference:%'`)),
+      db.select({ row: ctiIndicators, use: sql<string>`${USE}` }).from(ctiIndicators).where(whereClause).orderBy(descPg(ctiIndicators.lastSeen)).limit(limit).offset(offset),
+      db.select({ count: sql<number>`count(*)` }).from(ctiIndicators).where(whereClause),
+      db.select({ type: ctiIndicators.indicatorType, n: sql<number>`count(*)` }).from(ctiIndicators).where(and(...withUse)).groupBy(ctiIndicators.indicatorType),
+      db.select({ n: sql<number>`count(*)` }).from(ctiIndicators).where(and(...base, csLike(USE, 'reference:%'))),
     ])
 
     return c.json({
@@ -161,66 +163,66 @@ app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
 
     const [totalResult, bySource, byType, recent7d, matchRows, eventRows, lastIngest, usageRows, outcomeRows] = await Promise.all([
-      db.select({ count: sql<number>`count(*)::int` }).from(ctiIndicators).where(FEED),
+      db.select({ count: sql<number>`count(*)` }).from(ctiIndicators).where(FEED),
       db
-        .select({ source: ctiIndicators.source, count: sql<number>`count(*)::int` })
+        .select({ source: ctiIndicators.source, count: sql<number>`count(*)` })
         .from(ctiIndicators)
         .where(FEED)
         .groupBy(ctiIndicators.source)
-        .orderBy(desc(sql`count(*)`)),
+        .orderBy(sql`count(*) DESC`),
       db
-        .select({ indicator_type: ctiIndicators.indicatorType, count: sql<number>`count(*)::int` })
+        .select({ indicator_type: ctiIndicators.indicatorType, count: sql<number>`count(*)` })
         .from(ctiIndicators)
         .where(FEED)
         .groupBy(ctiIndicators.indicatorType)
-        .orderBy(desc(sql`count(*)`)),
+        .orderBy(sql`count(*) DESC`),
       db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({ count: sql<number>`count(*)` })
         .from(ctiIndicators)
         .where(and(FEED, gte(ctiIndicators.firstSeen, sevenDaysAgo))),
       // Open threat-intel matches on the user's assets
       db
         .select({
-          open:   sql<number>`count(*)::int`,
-          high:   sql<number>`count(*) FILTER (WHERE ${events.severity} IN ('critical', 'high'))::int`,
-          assets: sql<number>`count(DISTINCT ${events.assetId})::int`,
+          open:   sql<number>`count(*)`,
+          high:   sql<number>`count(*) FILTER (WHERE ${events.severity} IN ('critical', 'high'))`,
+          assets: sql<number>`count(DISTINCT ${events.assetId})`,
           // R7: an agent saw its computer contact a listed domain or IP (routes/sightings.ts)
-          sightings: sql<number>`count(*) FILTER (WHERE ${events.details}->>'match_kind' = 'sighting')::int`,
+          sightings: sql<number>`count(*) FILTER (WHERE ${events.details}->>'match_kind' = 'sighting')`,
         })
         .from(events)
         .innerJoin(assets, eq(assets.assetId, events.assetId))
         .where(and(
           eq(events.eventType, 'cti_match'),
-          inArray(events.status, [...OPEN]),
+          inJson(events.status, OPEN),
           isSuper ? undefined : eq(assets.tenantId, ownTenant),
         )),
       // Threat-intel events this user can see (own drafts and published shared ones), MyCERT's advisories
       // left out (they have their own tab and count): ours, ours published, and shared with us
       db
         .select({
-          total:     sql<number>`count(*)::int`,
-          published: sql<number>`count(*) FILTER (WHERE ${tiEvents.status} = 'published')::int`,
-          ours:      sql<number>`count(*) FILTER (WHERE ${tiEvents.tenantId} = ${ownTenant}::uuid)::int`,
-          ours_published: sql<number>`count(*) FILTER (WHERE ${tiEvents.tenantId} = ${ownTenant}::uuid AND ${tiEvents.status} = 'published')::int`,
+          total:     sql<number>`count(*)`,
+          published: sql<number>`count(*) FILTER (WHERE ${tiEvents.status} = 'published')`,
+          ours:      sql<number>`count(*) FILTER (WHERE ${tiEvents.tenantId} = ${ownTenant})`,
+          ours_published: sql<number>`count(*) FILTER (WHERE ${tiEvents.tenantId} = ${ownTenant} AND ${tiEvents.status} = 'published')`,
         })
         .from(tiEvents)
         .where(and(isNull(tiEvents.origin), isSuper ? undefined : or(
           eq(tiEvents.tenantId, ownTenant),
-          and(eq(tiEvents.status, 'published'), inArray(tiEvents.distribution, ['all_tenants', 'platform'])),
+          and(eq(tiEvents.status, 'published'), inJson(tiEvents.distribution, ['all_tenants', 'platform'])),
         ))),
       c.env.KV_CACHE.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null),
       // What the feed indicators are used for: checked by agents, against assets, or reference only (and why)
-      db.select({ use: sql<string>`${USE}`, n: sql<number>`count(*)::int` }).from(ctiIndicators).where(FEED).groupBy(sql`1`),
+      db.select({ use: sql<string>`${USE}`, n: sql<number>`count(*)` }).from(ctiIndicators).where(FEED).groupBy(sql`1`),
       // How this tenant's threat-intel alerts ended, last 90 days: the measured precision on real data
       db.select({
           kind: sql<string>`COALESCE(${events.details}->>'match_kind', 'ioc')`,
           status: events.status,
-          n: sql<number>`count(*)::int`,
+          n: sql<number>`count(*)`,
         })
         .from(events).innerJoin(assets, eq(assets.assetId, events.assetId))
         .where(and(
           eq(events.eventType, 'cti_match'),
-          inArray(events.status, ['resolved', 'false_positive', 'accepted_risk']),
+          inJson(events.status, ['resolved', 'false_positive', 'accepted_risk']),
           gte(events.resolvedAt, new Date(Date.now() - 90 * 86_400_000)),
           isSuper ? undefined : eq(assets.tenantId, ownTenant),
         ))
@@ -322,13 +324,14 @@ export async function matrixGroups(
   const notCve = ne(ctiIndicators.indicatorType, 'cve')
   let groups: MatrixGroup[]
 
+  // the ATT&CK ids are a JSON list of text in the table (a text[] on Neon): typed as the matrix reads them
   if (scope === 'matched') {
     groups = await db
       .select({
         family:   ctiIndicators.malwareFamily,
         software: ctiIndicators.attackSoftware,
         named:    ctiIndicators.attackTechniques,
-        count:    sql<number>`count(DISTINCT ${ctiIndicators.indicatorId})::int`,
+        count:    sql<number>`count(DISTINCT ${ctiIndicators.indicatorId})`,
       })
       .from(eventCtiIndicators)
       .innerJoin(ctiIndicators, eq(ctiIndicators.indicatorId, eventCtiIndicators.indicatorId))
@@ -336,10 +339,10 @@ export async function matrixGroups(
       .innerJoin(assets, eq(assets.assetId, events.assetId))
       .where(and(
         notCve,
-        inArray(events.status, ['open', 'in_progress']),
+        inJson(events.status, ['open', 'in_progress']),
         isSuper ? undefined : eq(assets.tenantId, ownTenant),
       ))
-      .groupBy(ctiIndicators.malwareFamily, ctiIndicators.attackSoftware, ctiIndicators.attackTechniques)
+      .groupBy(ctiIndicators.malwareFamily, ctiIndicators.attackSoftware, ctiIndicators.attackTechniques) as MatrixGroup[]
   } else if (scope === 'events') {
     const rows = await db
       .select({
@@ -348,29 +351,29 @@ export async function matrixGroups(
         software: tiEvents.attackSoftware,
         named:    tiEvents.attackTechniques,
         // qualified by hand: with no join drizzle writes a bare "ti_event_id", which the subquery would read as c's
-        count:    sql<number>`(SELECT count(*)::int FROM cti_indicators c WHERE c.ti_event_id = ti_events.ti_event_id AND c.indicator_type <> 'cve')`,
+        count:    sql<number>`(SELECT count(*) FROM cti_indicators c WHERE c.ti_event_id = ti_events.ti_event_id AND c.indicator_type <> 'cve')`,
       })
       .from(tiEvents)
       // the events the Events page lists: MyCERT's advisories are left out (their techniques count on the
       // overview, with the sources), so this view shows what that list shows
       .where(and(isNull(tiEvents.origin), isSuper ? undefined : or(
         eq(tiEvents.tenantId, ownTenant),
-        and(eq(tiEvents.status, 'published'), inArray(tiEvents.distribution, ['all_tenants', 'platform'])),
+        and(eq(tiEvents.status, 'published'), inJson(tiEvents.distribution, ['all_tenants', 'platform'])),
       )))
-      .orderBy(desc(tiEvents.updatedAt))
+      .orderBy(descPg(tiEvents.updatedAt))
       .limit(500)
-    groups = rows.map((r) => ({ ...r, label: r.title }))
+    groups = rows.map((r) => ({ ...r, named: r.named as string[] | null, label: r.title }))
   } else {
     groups = await db
       .select({
         family:   ctiIndicators.malwareFamily,
         software: ctiIndicators.attackSoftware,
         named:    ctiIndicators.attackTechniques,
-        count:    sql<number>`count(*)::int`,
+        count:    sql<number>`count(*)`,
       })
       .from(ctiIndicators)
       .where(and(FEED, notCve))
-      .groupBy(ctiIndicators.malwareFamily, ctiIndicators.attackSoftware, ctiIndicators.attackTechniques)
+      .groupBy(ctiIndicators.malwareFamily, ctiIndicators.attackSoftware, ctiIndicators.attackTechniques) as MatrixGroup[]
   }
   return groups
 }
@@ -413,7 +416,7 @@ app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
       .select({ indicator: ctiIndicators, eventTitle: tiEvents.title, use: sql<string>`${USE}` })
       .from(ctiIndicators)
       .leftJoin(tiEvents, eq(tiEvents.tiEventId, ctiIndicators.tiEventId))
-      .where(and(inArray(ctiIndicators.value, spellings), or(FEED, visibleEvent)))
+      .where(and(inJson(ctiIndicators.value, spellings), or(FEED, visibleEvent)))
       .orderBy(sql`${ctiIndicators.tiEventId} IS NOT NULL`)     // feed entries first
       .limit(1)
     const indicator = hit?.indicator
@@ -433,7 +436,7 @@ app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
           ipAddress:       assets.ipAddress,
           criticalityScore: assets.criticalityScore,
           isInternetFacing: assets.isInternetFacing,
-          hasCurrentAddr:  sql<boolean>`bool_or(${assetAddresses.addressId} IS NOT NULL)`,
+          hasCurrentAddr:  sql<boolean>`max(${assetAddresses.addressId} IS NOT NULL)`,
         })
         .from(assets)
         .leftJoin(assetAddresses, and(
@@ -447,7 +450,7 @@ app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
           user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? ''),
         ))
         .groupBy(assets.assetId)
-        .orderBy(desc(sql`bool_or(${assetAddresses.addressId} IS NOT NULL)`), desc(assets.lastScanned))
+        .orderBy(sql`max(${assetAddresses.addressId} IS NOT NULL) DESC`, descPg(assets.lastScanned))
         .limit(1)
 
       if (asset) {
@@ -480,11 +483,11 @@ app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
       .innerJoin(assets, eq(assets.assetId, events.assetId))
       .where(and(
         eq(events.eventType, 'cti_match'),
-        inArray(events.status, [...OPEN]),
+        inJson(events.status, OPEN),
         sql`lower(${events.details}->>'indicator_value') = lower(${refanged})`,
         user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? NO_TENANT),
       ))
-      .orderBy(desc(assets.criticalityScore))
+      .orderBy(descPg(assets.criticalityScore))
       .limit(50)
     const matched_assets: Array<{
       asset_id: string; hostname: string | null; ip_address: string | null; criticality_score: number | null
@@ -512,7 +515,7 @@ app.get('/lookup', authMiddleware, requireAction('cti.view'), async (c) => {
           event_title: hit?.eventTitle ?? null,
           // documented for the family in ATT&CK, or inferred from its kind or role (lib/malwareKind.ts),
           // or for a KEV CVE from MITRE CTID's mappings
-          techniques: techniquesFor(indicator.attackSoftware, indicator.attackTechniques).map((id) => ({
+          techniques: techniquesFor(indicator.attackSoftware, indicator.attackTechniques as string[] | null).map((id) => ({
             id, name: techniqueName(id),
             how: techniquesFor(indicator.attackSoftware, []).includes(id) ? 'documented'
               : indicator.source === 'CISA KEV' ? 'mapped' : 'inferred',
@@ -605,33 +608,36 @@ app.get('/mycert', authMiddleware, requireAction('cti.view'), async (c) => {
     // a superadmin may scope it to one tenant (the dashboard's tenant picker, ?tenant_id=)
     const picked = user.role === 'superadmin' ? c.req.query('tenant_id') : undefined
     const here = user.role === 'superadmin'
-      ? (picked && /^[0-9a-f-]{36}$/i.test(picked) ? sql`a.tenant_id = ${picked}::uuid` : sql`true`)
-      : sql`a.tenant_id = ${user.tenantId ?? NO_TENANT}::uuid`
-    const res = await db.execute(sql`
-      SELECT te.ti_event_id AS event_id, te.external_id, te.title, te.description, te.threat_level, te.published_at,
-             COALESCE(te.exploited_cves, '{}') AS exploited_cves, te.source_meta, te.tags,
-             (SELECT count(*)::int FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type = 'cve') AS cve_count,
-             (SELECT count(*)::int FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type <> 'cve') AS ioc_count,
-             (SELECT array_agg(c.value) FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type = 'cve') AS cves,
-             hit.devices, hit.alerts
-      FROM ti_events te
-      CROSS JOIN LATERAL (
-        SELECT count(DISTINCT e.asset_id)::int AS devices, count(DISTINCT e.event_id)::int AS alerts
-        FROM cti_indicators c
-        JOIN event_cti_indicators l ON l.indicator_id = c.indicator_id
-        JOIN events e ON e.event_id = l.event_id AND e.status IN ('open', 'in_progress')
-        JOIN assets a ON a.asset_id = e.asset_id
-        WHERE c.ti_event_id = te.ti_event_id AND ${here}
-      ) hit
-      WHERE te.origin = ${MYCERT_ORIGIN} AND te.status = 'published'
-      ORDER BY te.published_at DESC NULLS LAST, te.external_id DESC
-    `)
+      ? (picked && /^[0-9a-f-]{36}$/i.test(picked) ? sql`a.tenant_id = ${picked}` : sql`true`)
+      : sql`a.tenant_id = ${user.tenantId ?? NO_TENANT}`
     type Row = {
       event_id: string; external_id: string; title: string; description: string | null; threat_level: string
       published_at: string | null; exploited_cves: string[]; source_meta: Record<string, unknown> | null; tags: string[]
       cve_count: number; ioc_count: number; cves: string[] | null; devices: number; alerts: number
     }
-    const all = (res.rows as Row[]).map((r) => {
+    const advisoryRows = await sqlRows<Row>(db, sql`
+      SELECT te.ti_event_id AS event_id, te.external_id, te.title, te.description, te.threat_level, te.published_at,
+             COALESCE(te.exploited_cves, '[]') AS exploited_cves, te.source_meta, te.tags,
+             (SELECT count(*) FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type = 'cve') AS cve_count,
+             (SELECT count(*) FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type <> 'cve') AS ioc_count,
+             (SELECT json_group_array(c.value) FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type = 'cve') AS cves,
+             (SELECT count(DISTINCT e.asset_id)
+                FROM cti_indicators c
+                JOIN event_cti_indicators l ON l.indicator_id = c.indicator_id
+                JOIN events e ON e.event_id = l.event_id AND e.status IN ('open', 'in_progress')
+                JOIN assets a ON a.asset_id = e.asset_id
+                WHERE c.ti_event_id = te.ti_event_id AND ${here}) AS devices,
+             (SELECT count(DISTINCT e.event_id)
+                FROM cti_indicators c
+                JOIN event_cti_indicators l ON l.indicator_id = c.indicator_id
+                JOIN events e ON e.event_id = l.event_id AND e.status IN ('open', 'in_progress')
+                JOIN assets a ON a.asset_id = e.asset_id
+                WHERE c.ti_event_id = te.ti_event_id AND ${here}) AS alerts
+      FROM ti_events te
+      WHERE te.origin = ${MYCERT_ORIGIN} AND te.status = 'published'
+      ORDER BY te.published_at DESC NULLS LAST, te.external_id DESC
+    `, { exploited_cves: 'json', source_meta: 'json', tags: 'json', cves: 'json' } satisfies Decode<Row>)
+    const all = advisoryRows.map((r) => {
       const meta = r.source_meta ?? {}
       return {
         event_id: r.event_id,
@@ -690,30 +696,31 @@ app.get('/matches/summary', authMiddleware, requireAction('cti.view'), requireAc
     const user = c.get('user')
     const picked = user.role === 'superadmin' ? c.req.query('tenant_id') : undefined
     const tenantCond = user.role === 'superadmin'
-      ? (picked && /^[0-9a-f-]{36}$/i.test(picked) ? sql`a.tenant_id = ${picked}::uuid` : sql`true`)
-      : sql`a.tenant_id = ${user.tenantId ?? NO_TENANT}::uuid`
+      ? (picked && /^[0-9a-f-]{36}$/i.test(picked) ? sql`a.tenant_id = ${picked}` : sql`true`)
+      : sql`a.tenant_id = ${user.tenantId ?? NO_TENANT}`
     const list = (raw: string | undefined, allowed: readonly string[]) => (raw ?? '').split(',').map((s) => s.trim()).filter((s) => allowed.includes(s))
     const sev = list(c.req.query('severity'), ['critical', 'high', 'medium', 'low', 'info'])
     const kinds = list(c.req.query('match_kind'), MATCH_KINDS)
     const q = c.req.query('q')?.trim()
     const kind = sql`COALESCE(e.details->>'match_kind', 'ioc')`
     // on the columns of m below
-    const sevCond = sev.length ? sql`severity IN (${sql.join(sev.map((s) => sql`${s}`), sql`, `)})` : sql`true`
-    const kindCond = kinds.length ? sql`kind IN (${sql.join(kinds.map((k) => sql`${k}`), sql`, `)})` : sql`true`
-    const res = await db.execute(sql`
+    const sevCond = sev.length ? sql`severity IN ${jsonList(sev)}` : sql`true`
+    const kindCond = kinds.length ? sql`kind IN ${jsonList(kinds)}` : sql`true`
+    const pattern = `%${q}%`
+    type Summary = { by_severity: Record<string, number>; by_kind: Record<string, number>; matches: number; devices: number }
+    const [r = {} as Partial<Summary>] = await sqlRows<Summary>(db, sql`
       WITH m AS (
-        SELECT e.event_id, e.asset_id, e.severity::text AS severity, ${kind} AS kind
+        SELECT e.event_id, e.asset_id, e.severity AS severity, ${kind} AS kind
         FROM events e JOIN assets a ON a.asset_id = e.asset_id
         WHERE e.event_type = 'cti_match' AND e.status IN ('open', 'in_progress') AND ${tenantCond}
-          ${q ? sql`AND (a.hostname ILIKE ${'%' + q + '%'} OR a.ip_address ILIKE ${'%' + q + '%'} OR e.details->>'indicator_value' ILIKE ${'%' + q + '%'})` : sql``}
+          ${q ? sql`AND (${ciLike(sql`a.hostname`, pattern)} OR ${ciLike(sql`a.ip_address`, pattern)} OR ${ciLike(sql`e.details->>'indicator_value'`, pattern)})` : sql``}
       )
       SELECT
-        (SELECT COALESCE(jsonb_object_agg(severity, n), '{}'::jsonb) FROM (SELECT severity, count(*)::int AS n FROM m WHERE ${kindCond} GROUP BY 1) x) AS by_severity,
-        (SELECT COALESCE(jsonb_object_agg(kind, n), '{}'::jsonb) FROM (SELECT kind, count(*)::int AS n FROM m WHERE ${sevCond} GROUP BY 1) x) AS by_kind,
-        (SELECT count(*)::int FROM m WHERE ${sevCond} AND ${kindCond}) AS matches,
-        (SELECT count(DISTINCT asset_id)::int FROM m WHERE ${sevCond} AND ${kindCond}) AS devices
-    `)
-    const r = (res.rows[0] ?? {}) as { by_severity?: Record<string, number>; by_kind?: Record<string, number>; matches?: number; devices?: number }
+        (SELECT COALESCE(json_group_object(severity, n), '{}') FROM (SELECT severity, count(*) AS n FROM m WHERE ${kindCond} GROUP BY 1) x) AS by_severity,
+        (SELECT COALESCE(json_group_object(kind, n), '{}') FROM (SELECT kind, count(*) AS n FROM m WHERE ${sevCond} GROUP BY 1) x) AS by_kind,
+        (SELECT count(*) FROM m WHERE ${sevCond} AND ${kindCond}) AS matches,
+        (SELECT count(DISTINCT asset_id) FROM m WHERE ${sevCond} AND ${kindCond}) AS devices
+    `, { by_severity: 'json', by_kind: 'json' })
     return c.json({ by_severity: r.by_severity ?? {}, by_kind: r.by_kind ?? {}, matches: r.matches ?? 0, devices: r.devices ?? 0 })
   } catch (err) {
     console.error('cti GET /matches/summary error:', err)

@@ -9,7 +9,6 @@ import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { assetDrift, assets, events } from '../db/schema.d1'
 import { buildBaseline, runDriftAudit, UNSEEN_NOTE } from './drift'
 
-const PENDING_AREAS = [/threat-intel matching failed/]
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 const ago = (ms: number) => new Date(Date.now() - ms)
@@ -72,7 +71,7 @@ test('runDriftAudit raises a new port once, bumps it on a newer sighting, resolv
     assert.equal(all[0]!.reopenCount, 1)
     assert.ok(all[0]!.reopenedAt)
     assert.equal(all[0]!.occurrences, 3)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })
 
@@ -117,7 +116,7 @@ test('runDriftAudit merges duplicate open alerts, closes unseen Discovered devic
     const fresh = await portEvents(t, oldFp)
     assert.equal(fresh.length, 2)
     assert.deepEqual(fresh.map((e) => e.status).sort(), ['false_positive', 'open'])
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })
 
@@ -141,7 +140,7 @@ test('runDriftAudit merges a baseline patch into baseline_state, keeping its oth
     assert.equal(ev.status, 'resolved')
     assert.match(ev.resolutionNote!, /detection rule changed/)
     assert.equal((await history(t, a)).length, 0, 'a rule change is not recorded as a change')
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })
 
@@ -160,7 +159,7 @@ test('runDriftAudit with 150 assetIds and 120 drifting assets stays inside D1 li
     assert.equal(evs.length, 120)
     assert.equal((await t.db.select().from(assetDrift)).length, 120)
     assert.ok(t.stats.statements < 400, `statements: ${t.stats.statements}`)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })
 
@@ -214,7 +213,7 @@ test('a 1,000-asset audit stays far under D1\'s 1000 queries per invocation and 
     const re = stat("SELECT count(*) n, min(reopen_count) c, count(reopened_at) r, count(resolved_at) x FROM events WHERE status = 'open' AND event_type = 'port_opened'")
     assert.deepEqual([re.n, re.c, re.r, re.x], [1000, 1, 1000, 0])
     assert.equal(stat("SELECT count(*) n FROM events WHERE resolution_note = 'Reopened: the change was detected again'").n, 1000)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })
 
@@ -236,6 +235,6 @@ test('baseline patches with different key sets are each merged into the right as
     assert.deepEqual([p.hostname, p.is_internet_facing, p.rule_versions, p.device_type], ['h', false, { internet_facing: 2 }, 'server'])
     assert.deepEqual(await bs(keep), keepBaseline, 'no patch, no change')
     assert.deepEqual((await history(t, named)).map((h) => [h.field, h.fromValue, h.toValue, h.outcome]), [['hostname', 'localhost', 'Marias-Laptop', 'recorded']])
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); t.close() }
 })

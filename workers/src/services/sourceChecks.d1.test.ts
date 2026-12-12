@@ -18,7 +18,6 @@ const ago = (days: number) => new Date(Date.now() - DAY * days)
 const json = async (r: Response) => (await r.json()) as any
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 // what other areas still log until they are ported
-const PENDING_AREAS = [/threat-intel matching failed/]
 
 async function world() {
   const t = testDb()
@@ -103,7 +102,7 @@ test('source checks report stale sources by isoShift age', async () => {
     // a superadmin's all-tenant view counts both tenants' tools
     assert.equal((await sourceSummary(w.t.db, undefined)).integrations, 2)
     assert.ok(x.reg)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -156,7 +155,7 @@ test('sources routes: summary, listed and one asset, with JSON types', async () 
     assert.deepEqual(one.sources[0].data, { status: 'active', name: 'stale' })
     assert.match(one.sources[0].changed_at, ISO)
     assert.equal((await w.get(`/api/v1/sources/asset/${crypto.randomUUID()}`)).status, 404)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 

@@ -5,6 +5,7 @@
 // EPSS changes daily. The package alerts' scores follow at the nightly rescore (cron/triggers.ts).
 import type { DB } from '../db/client'
 import { sql } from 'drizzle-orm'
+import { NOW_ISO, csLike, isoShift, jsonChunks, rows as sqlRows } from '../db/d1Sql'
 
 /** FIRST.org takes up to 30 CVEs per call; 30 calls stay well inside one queue job's allowance. */
 export const EPSS_PER_CALL = 30
@@ -38,15 +39,15 @@ async function fetchBatch(ids: string[]): Promise<Map<string, number> | null> {
  * the most severe first. Returns how many CVEs were updated and how many still wait.
  */
 export async function refreshEpss(db: DB, max = EPSS_MAX_PER_RUN): Promise<{ updated: number; waiting: number }> {
-  const due = await db.execute(sql`
-    SELECT cve_id, bool_or(epss_checked_at IS NULL) AS never, min(epss_checked_at) AS checked, max(cvss) AS cvss
+  // max(x IS NULL) is the 0/1 of bool_or; min() skips NULL, and NULLS FIRST puts the never-checked CVEs first, as before
+  const rows = await sqlRows<{ cve_id: string }>(db, sql`
+    SELECT cve_id, max(epss_checked_at IS NULL) AS never, min(epss_checked_at) AS checked, max(cvss) AS cvss
     FROM cve_findings
-    WHERE fixed_at IS NULL AND cve_id LIKE 'CVE-%'
-      AND (epss IS NULL OR epss_checked_at IS NULL OR epss_checked_at < now() - make_interval(days => ${EPSS_STALE_DAYS}))
+    WHERE fixed_at IS NULL AND ${csLike(sql`cve_id`, 'CVE-%')}
+      AND (epss IS NULL OR epss_checked_at IS NULL OR epss_checked_at < ${isoShift(`-${EPSS_STALE_DAYS} days`)})
     GROUP BY cve_id
-    ORDER BY bool_or(epss_checked_at IS NULL) DESC, min(epss_checked_at) NULLS FIRST, max(cvss) DESC
+    ORDER BY max(epss_checked_at IS NULL) DESC, min(epss_checked_at) ASC NULLS FIRST, max(cvss) DESC
     LIMIT ${max + 1}`)
-  const rows = due.rows as { cve_id: string }[]
   const ids = rows.slice(0, max).map((r) => r.cve_id)
   const found = new Map<string, number>()
   for (const batch of epssBatches(ids)) {
@@ -55,9 +56,12 @@ export async function refreshEpss(db: DB, max = EPSS_MAX_PER_RUN): Promise<{ upd
   }
   if (found.size === 0) return { updated: 0, waiting: rows.length }
   const values = [...found].map(([cve, epss]) => ({ cve, epss }))
-  await db.execute(sql`
-    UPDATE cve_findings f SET epss = v.epss, epss_checked_at = now()
-    FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb) AS v(cve varchar, epss numeric)
-    WHERE f.cve_id = v.cve AND f.fixed_at IS NULL`)
+  // the scores travel as JSON, 500 CVEs a statement
+  for (const chunk of jsonChunks(values)) {
+    await db.run(sql`
+      UPDATE cve_findings SET epss = json_extract(v.value, '$.epss'), epss_checked_at = ${NOW_ISO}
+      FROM json_each(${chunk}) v
+      WHERE cve_findings.cve_id = json_extract(v.value, '$.cve') AND cve_findings.fixed_at IS NULL`)
+  }
   return { updated: found.size, waiting: Math.max(0, rows.length - found.size) }
 }

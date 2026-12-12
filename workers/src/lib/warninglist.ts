@@ -65,7 +65,7 @@ const CDN_RANGES: Array<[number, number]> = Object.values(LISTS.cdn.cidrs).flat(
 })
 const TOP_DOMAINS = new Set(LISTS.top_domains.domains)
 
-function inCdnRange(ip: string): boolean {
+export function inCdnRange(ip: string): boolean {
   const n = ipv4ToInt(ip)
   return n !== null && CDN_RANGES.some(([lo, hi]) => n >= lo && n <= hi)
 }

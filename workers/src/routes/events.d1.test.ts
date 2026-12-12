@@ -16,7 +16,6 @@ const DAY = 24 * HOUR
 const ago = (ms: number) => new Date(Date.now() - ms)
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const json = async (r: Response) => (await r.json()) as any
-const PENDING_AREAS = [/threat-intel matching failed/]
 
 async function world() {
   const t = testDb()
@@ -62,7 +61,7 @@ test('events triage list sorts by composite_risk_score numerically, 10.00 above 
     assert.equal(top.has_advisory, false)
     assert.equal(typeof body.total, 'number')
     assert.equal(body.total, 3)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -143,7 +142,7 @@ test('list filters: status, severity, type, sighting, match kind, age, overdue, 
     assert.equal(p2.items.length, 5)
     assert.equal(p2.page, 2)
     assert.equal(p2.total, 14)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -204,7 +203,7 @@ test('stats/summary: counts, tiers, trend, aging, risk average, MTTR and concern
     const all = await json(await w.call('GET', '/stats/summary', undefined, w.saHeaders))
     assert.equal(all.by_status.open, 5)
     assert.equal(all.sla_policy.critical, 360)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -273,7 +272,7 @@ test('GET /:eventId returns the triage context with typed fields, advisory, hist
     assert.equal((await w.call('GET', `/${crypto.randomUUID()}`)).status, 404)
     assert.equal((await w.call('GET', '/not-a-uuid')).status, 404)
     assert.equal((await w.call('GET', `/${await seedEvent(d, { assetId: w.otherAsset })}`)).status, 404)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -304,7 +303,7 @@ test('resolved to open through the API returns reopened_at and reopen_count + 1'
     assert.equal(b.assigned_to, w.userId, 'starting work takes the alert')
     const actions = (await w.t.db.select().from(auditLogs).where(eq(auditLogs.targetEntity, id))).map((l) => l.actionType)
     assert.deepEqual(actions, ['alert_update', 'alert_update', 'alert_update', 'alert_update'])
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -335,7 +334,7 @@ test('closing an alert resolves its advisory; assigning checks the assignee; ack
     assert.deepEqual((after.baselineState as any).ports, [22, 8080])
     assert.equal((after.baselineState as any).auto_set, false)
     assert.equal((await d.select().from(assetDrift)).length, 1)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -368,7 +367,7 @@ test('bulk update: 150 alerts, one audit row each, advisories resolved, tenant s
     assert.equal((await d.select().from(events).where(eq(events.eventId, fresh)))[0]!.assignedTo, w.userId)
     assert.equal((await w.call('POST', '/bulk', { event_ids: [fresh], status: 'resolved' })).status, 400)
     assert.equal((await w.call('POST', '/bulk', { event_ids: [], status: 'open' })).status, 400)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 

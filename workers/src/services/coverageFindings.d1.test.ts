@@ -140,7 +140,7 @@ test('GET /assets/findings and GET /assets?finding= return the JSON the Inventor
     // a superadmin without a tenant sees every tenant; naming one scopes it
     assert.equal((await json(await w.call('GET', '/findings', w.saHeaders))).counts.not_seen, 1)
     assert.equal((await json(await w.call('GET', `/findings?tenant_id=${crypto.randomUUID()}`, w.saHeaders))).counts.not_seen, 0)
-    assert.deepEqual(errors.unexpected([/threat-intel matching failed/]), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -181,6 +181,6 @@ test('POST /assets/rescore and POST /assets/:id/rescore refresh the CVE alert sc
     assert.equal((await json(await w.call('POST', '/rescore?scope=my_assets'))).alert_scores_changed, 0)
     assert.equal((await w.call('POST', `/${crypto.randomUUID()}/rescore`)).status, 404)
     assert.equal((await w.call('POST', '/not-a-uuid/rescore')).status, 400)
-    assert.deepEqual(errors.unexpected([/threat-intel matching failed/]), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })

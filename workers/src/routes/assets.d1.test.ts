@@ -20,7 +20,6 @@ const json = async (r: Response) => (await r.json()) as any
 const DAY = 86_400_000
 const ago = (days: number) => new Date(Date.now() - days * DAY)
 // what other areas still log until they are ported (threat-intel match, "Seen by" write, alert hygiene)
-const PENDING_AREAS = [/threat-intel matching failed/]
 
 async function world() {
   const t = testDb()
@@ -263,7 +262,7 @@ test('setting criticality_override returns criticality_score equal to the overri
     await w.t.db.update(assets).set({ baselineState: { hostname: 'again', device_type: 'server', is_internet_facing: true, auto_set: false } }).where(eq(assets.assetId, id))
     const based = await json(await w.send('PATCH', `/${id}`, { hostname: 'third', update_baseline: true }))
     assert.equal(based.baselineState.hostname, 'third')
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -300,7 +299,7 @@ test('POST assets creates, adopts and tags; the response carries the stored row'
     assert.equal(tagHit.assetId, body.assetId, 'the tag matches without case')
     assert.equal(tagHit.hostname, 'renamed-by-tag')
     assert.equal((await w.t.db.select().from(assets).where(eq(assets.tenantId, w.tenantId))).length, 1)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -347,7 +346,7 @@ test('POST assets/bulk sets one value for 150 assets with the lists as one param
     assert.equal((await w.send('POST', '/bulk', { asset_ids: [...ids.slice(0, 2), foreign], owner: 'x' })).status, 404)
     assert.equal((await w.send('POST', '/bulk', { asset_ids: ids.slice(0, 2) })).status, 400)
     assert.equal((await w.send('POST', '/bulk', { asset_ids: ids.slice(0, 2), importance: 'low', importance_reason: '' })).status, 400)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -408,7 +407,7 @@ test('PUT personal-data, DELETE inventory, baseline, score and per-asset rescore
     const log = await w.t.db.select().from(auditLogs).where(eq(auditLogs.actionType, 'asset.inventory_clear'))
     assert.equal((log[0]!.previousState as any).software_count, 2)
     assert.equal((await w.send('DELETE', `/${crypto.randomUUID()}/inventory`)).status, 404)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -450,7 +449,7 @@ test('DELETE asset removes it with its children and the discovery log entries; o
     assert.equal((await d.select().from(assets).where(eq(assets.assetId, keep))).length, 1)
     assert.equal((await d.select().from(auditLogs).where(eq(auditLogs.actionType, 'asset.delete'))).length, 1)
     assert.equal((await w.send('DELETE', `/${id}`)).status, 404)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -527,7 +526,7 @@ test('duplicates: detect, dismiss with an upsert, undo; the merge dry run counts
     assert.match(merges.merges[0].undo_until, ISO)
     assert.equal((await w.send('POST', '/merges/not-a-uuid/undo')).status, 404)
     assert.equal((await w.send('POST', `/merges/${crypto.randomUUID()}/undo`)).status, 404)
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 
@@ -685,7 +684,7 @@ test('the remaining handlers: ai-identify, collect-inventory, scan-sbom, job sta
     assert.equal((await post('hostname\nx')).status, 400)
     const bad = await json(await post('ip_address\nnot an ip'))
     assert.deepEqual(bad, { imported: 0, updated: 0, errors: ['Row 2: invalid or missing ip_address'] })
-    assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
+    assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
 

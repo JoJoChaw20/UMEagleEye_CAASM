@@ -20,11 +20,14 @@ import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
-import { agents, auditLogs, eventCtiIndicators, events } from '../db/schema.d1'
+import { jsonChunks, jsonList, jx, rawStatement, rows } from '../db/d1Sql'
+import { agents, events } from '../db/schema.d1'
 import { FEED_FRESH, matchableSql, sharedBySql } from '../services/threatIntel'
+import { urlHostAfterUserSql } from '../services/ctiSql'
+import { insertEvents, refreshEvents, runStatements } from '../services/eventWrites'
 import { hubOf } from '../services/agentHub'
 import {
-  LIST_PAGE, LIST_RULES, cleanHits, decodeCursor, encodeCursor, listItems, lookupValues, matchHits, planSightings,
+  LIST_PAGE, LIST_RULES, cleanHits, cursorIso, decodeCursor, encodeCursor, listItems, lookupValues, matchHits, planSightings,
   type ExistingSighting, type IndicatorRow,
 } from '../lib/sightings'
 
@@ -54,11 +57,12 @@ async function authenticateAgent(c: { req: { header(name: string): string | unde
   return agent && !agent.retiredAt && sameHash(await sha256Hex(auth.slice(7)), agent.apiKeyHash) ? agent : null
 }
 
+// One parameter whatever the length (D1 allows 100 per statement); an empty list matches nothing
 const inList = (column: SQL, values: string[]): SQL =>
-  values.length ? sql`${column} IN (${sql.join(values.map(v => sql`${v}`), sql`, `)})` : sql`false`
+  values.length ? sql`${column} IN ${jsonList(values)}` : sql`false`
 
 // The host of a URL indicator, as lib/sightings.ts listItem reads it; only an IPv4 host counts.
-const URL_HOST = sql.raw(`lower(substring(c.value from '^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@]*@)?([^]/?#:[]+)'))`)
+const URL_HOST = urlHostAfterUserSql(sql`c.value`)
 
 app.get('/indicators', async (c) => {
   const events = c.req.query('part') === 'events'
@@ -80,18 +84,17 @@ app.get('/indicators', async (c) => {
   const agent = await authenticateAgent(c, db)
   if (!agent) return c.json({ detail: 'Invalid credentials' }, 401)
   if (agent.kind !== 'host' || !agent.tenantId) return c.json({ detail: 'Sightings are for a computer\'s own agent' }, 403)
-  const tenant = sql`${agent.tenantId}::uuid`
+  const tenant = sql`${agent.tenantId}`
 
   if (events) {
-    const res = await db.execute(sql`
-      SELECT c.indicator_type::text AS type, c.value
+    const listed = await rows<{ type: string; value: string }>(db, sql`
+      SELECT c.indicator_type AS type, c.value
       FROM cti_indicators c JOIN ti_events te ON te.ti_event_id = c.ti_event_id
       WHERE c.indicator_type IN ('ip', 'domain', 'url', 'hash') AND ${matchableSql(tenant)}
       ORDER BY c.indicator_id
       LIMIT ${MAX_EVENT_VALUES + 1}
     `)
-    const rows = res.rows as { type: string; value: string }[]
-    const body = { items: listItems(rows.slice(0, MAX_EVENT_VALUES)), truncated: rows.length > MAX_EVENT_VALUES, rules: LIST_RULES }
+    const body = { items: listItems(listed.slice(0, MAX_EVENT_VALUES)), truncated: listed.length > MAX_EVENT_VALUES, rules: LIST_RULES }
     if (hub) await hub.rememberEvents(agent.tenantId, body).catch((err: unknown) => console.error('sightings: agent hub failed:', err))
     return c.json(body)
   }
@@ -102,20 +105,21 @@ app.get('/indicators', async (c) => {
   const limit = Math.min(Math.max(Number(c.req.query('limit')) || LIST_PAGE, 100), LIST_PAGE)
   // Feed entries only (ti_event_id NULL): matchable when to_ids, not on a warninglist, and still
   // listed by a feed recently (services/threatIntel.ts FEED_FRESH).
-  const res = await db.execute(sql`
-    SELECT c.indicator_type::text AS type, c.value, c.last_seen::text AS seen, c.indicator_id::text AS id
+  const afterSeen = after ? cursorIso(after.seen) : null
+  if (rawAfter && !afterSeen) return c.json({ detail: 'Invalid cursor' }, 400)
+  const page = await rows<{ type: string; value: string; seen: string; id: string }>(db, sql`
+    SELECT c.indicator_type AS type, c.value, c.last_seen AS seen, c.indicator_id AS id
     FROM cti_indicators c
     WHERE c.ti_event_id IS NULL AND c.to_ids AND c.warning IS NULL AND c.indicator_type IN ('ip', 'domain', 'url', 'hash') AND ${FEED_FRESH}
-      ${after ? sql`AND (c.last_seen, c.indicator_id) > (${after.seen}::timestamptz, ${after.id}::uuid)` : sql``}
+      ${after ? sql`AND (c.last_seen, c.indicator_id) > (${afterSeen}, ${after.id})` : sql``}
     ORDER BY c.last_seen, c.indicator_id
     LIMIT ${limit}
   `)
-  const rows = res.rows as { type: string; value: string; seen: string; id: string }[]
-  const last = rows[rows.length - 1]
+  const last = page[page.length - 1]
   return c.json({
-    items: listItems(rows),
+    items: listItems(page),
     next: last ? encodeCursor(last.seen, last.id) : (rawAfter ?? null),
-    done: rows.length < limit,
+    done: page.length < limit,
     rules: LIST_RULES,
   })
 })
@@ -134,12 +138,12 @@ app.post('/', zValidator('json', z.object({ hits: z.array(z.unknown()).max(1000)
 
   // The re-check: only what the tenant's matchable indicators list now counts.
   const { ips, names, hashes } = lookupValues(hits)
-  const res = await db.execute(sql`
-    SELECT c.indicator_id::text AS "indicatorId", c.indicator_type::text AS type, c.value, c.source,
-           c.ti_event_id::text AS "tiEventId", te.title, te.threat_level::text AS level,
-           c.confidence_score::float AS confidence, ${sharedBySql(sql`${agent.tenantId}::uuid`)} AS "sharedBy"
+  const indicators = await rows<IndicatorRow>(db, sql`
+    SELECT c.indicator_id AS "indicatorId", c.indicator_type AS type, c.value, c.source,
+           c.ti_event_id AS "tiEventId", te.title, te.threat_level AS level,
+           c.confidence_score AS confidence, ${sharedBySql(sql`${agent.tenantId}`)} AS "sharedBy"
     FROM cti_indicators c LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-    WHERE ${matchableSql(sql`${agent.tenantId}::uuid`)} AND (
+    WHERE ${matchableSql(sql`${agent.tenantId}`)} AND (
       (c.indicator_type = 'ip' AND ${inList(sql`c.value`, ips)})
       OR (c.indicator_type = 'domain' AND ${inList(sql`c.value`, names)})
       OR (c.indicator_type = 'url' AND ${inList(URL_HOST, ips)})
@@ -148,7 +152,7 @@ app.post('/', zValidator('json', z.object({ hits: z.array(z.unknown()).max(1000)
     )
     LIMIT 1000
   `)
-  const { matched, dropped } = matchHits(hits, res.rows as unknown as IndicatorRow[])
+  const { matched, dropped } = matchHits(hits, indicators)
   if (matched.length === 0) {
     return c.json({ accepted: 0, dropped: dropped.length, rejected, created: 0, updated: 0, reopened: 0 })
   }
@@ -164,33 +168,30 @@ app.post('/', zValidator('json', z.object({ hits: z.array(z.unknown()).max(1000)
     matched, existing: existingRows as unknown as ExistingSighting[], newId: () => crypto.randomUUID(),
   })
 
-  const statements: unknown[] = []
-  for (const w of plan.insert) {
-    statements.push(db.insert(events).values({
-      eventId: w.eventId, assetId, eventType: 'cti_match', severity: w.severity, details: w.details,
-      firstSeen: w.firstSeen, lastSeen: w.lastSeen, timestamp: now, updatedAt: now,
-    }))
-  }
-  for (const u of plan.update) {
-    statements.push(db.update(events).set({
-      details: u.details, severity: u.severity, lastSeen: u.lastSeen, updatedAt: now,
-      ...(u.reopen ? {
-        status: 'open' as const, resolvedAt: null, resolvedBy: null,
-        resolutionNote: 'Reopened: this computer contacted the listed domain or IP again',
-        occurrences: sql`${events.occurrences} + 1`,
-      } : {}),
-    }).where(eq(events.eventId, u.eventId)))
-    if (u.reopen) {
-      statements.push(db.insert(auditLogs).values({
-        userId: null, tenantId: agent.tenantId, actionType: 'alert_auto', targetEntity: u.eventId,
-        previousState: { status: u.prevStatus },
-        newState: { status: 'open', note: 'this computer contacted the listed domain or IP again' },
-      }))
-    }
-  }
-  const links = [...plan.insert, ...plan.update].flatMap(w => w.indicatorIds.map(indicatorId => ({ eventId: w.eventId, indicatorId })))
-  if (links.length) statements.push(db.insert(eventCtiIndicators).values(links).onConflictDoNothing())
-  await db.batch(statements as unknown as Parameters<typeof db.batch>[0])
+  // Set-based: a computer's matched values are one INSERT ... SELECT, one UPDATE ... FROM and a few more statements
+  // (services/eventWrites.ts), each carrying its rows as one JSON parameter, so an upload costs a handful of queries.
+  const reopenNote = 'Reopened: this computer contacted the listed domain or IP again'
+  const updates = plan.update
+  const statements: unknown[] = [
+    ...insertEvents(db, plan.insert.map(w => ({
+      eventId: w.eventId, assetId, eventType: 'cti_match' as const, severity: w.severity, details: w.details,
+      firstSeen: w.firstSeen, lastSeen: w.lastSeen,
+    }))),
+    ...refreshEvents(db, updates.map(u => ({
+      eventId: u.eventId, severity: u.severity, details: u.details, lastSeen: u.lastSeen,
+      bump: u.reopen, ...(u.reopen ? { reopen: { note: reopenNote } } : {}),
+    })), now),
+    ...jsonChunks(updates.filter(u => u.reopen).map(u => ({ eventId: u.eventId, prev: u.prevStatus }))).map(chunk => rawStatement(db, sql`
+      INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
+      SELECT NULL, ${agent.tenantId}, 'alert_auto', ${jx('eventId')}, json_object('status', ${jx('prev')}),
+             json_object('status', 'open', 'note', 'this computer contacted the listed domain or IP again')
+      FROM json_each(${chunk}) j`)),
+    ...jsonChunks([...plan.insert, ...plan.update].flatMap(w => w.indicatorIds.map(indicatorId => ({ eventId: w.eventId, indicatorId })))).map(chunk => rawStatement(db, sql`
+      INSERT INTO event_cti_indicators (event_id, indicator_id)
+      SELECT ${jx('eventId')}, ${jx('indicatorId')} FROM json_each(${chunk}) j WHERE true
+      ON CONFLICT DO NOTHING`)),
+  ]
+  await runStatements(db, statements)
 
   return c.json({
     accepted: hits.length - dropped.length, dropped: dropped.length, rejected,

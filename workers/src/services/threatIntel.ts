@@ -17,12 +17,11 @@
  * edited or deleted), both ways: a flag can also be cleared.
  */
 import { sql, type SQL } from 'drizzle-orm'
-import { isoShift } from '../db/d1Sql'
-import type { getDb } from '../db/client'
+import { NOW_ISO, isoShift, jsonList, rows, type Decode } from '../db/d1Sql'
+import type { DB } from '../db/client'
 import { recomputePackageAlerts } from './packageAlerts'
 import { MYCERT_SOURCE } from '../lib/mycert'
-
-type DB = ReturnType<typeof getDb>
+import { urlOnIpv4Sql } from './ctiSql'
 
 export const KEV_SOURCE = 'CISA KEV'
 
@@ -32,14 +31,15 @@ export const KEV_SOURCE = 'CISA KEV'
  * advisories set it). Use it on rows already known matchable.
  */
 export const EXPLOITED_SQL = sql`((c.ti_event_id IS NULL AND c.source = ${KEV_SOURCE})
-  OR COALESCE(te.status = 'published' AND te.distribution = 'platform' AND c.value = ANY(te.exploited_cves), false))`
+  OR COALESCE(te.status = 'published' AND te.distribution = 'platform'
+    AND EXISTS (SELECT 1 FROM json_each(te.exploited_cves) xc WHERE xc.value = c.value), false))`
 
 /** SQL: CVE `cveId` (an SQL text value) is exploited in the wild per CISA KEV or a published MyCERT advisory. */
 export function cveExploitedSql(cveId: SQL): SQL {
   return sql`(EXISTS (SELECT 1 FROM cti_indicators c WHERE c.indicator_type = 'cve' AND c.value = ${cveId}
                         AND c.ti_event_id IS NULL AND c.source = ${KEV_SOURCE})
     OR EXISTS (SELECT 1 FROM ti_events te WHERE te.status = 'published' AND te.distribution = 'platform'
-                 AND ${cveId} = ANY(te.exploited_cves)))`
+                 AND EXISTS (SELECT 1 FROM json_each(te.exploited_cves) xc WHERE xc.value = ${cveId})))`
 }
 
 /**
@@ -84,7 +84,7 @@ export const FEED_FRESH = freshSql('c')
  */
 export function indicatorUseSql(a: string): SQL {
   const t = sql.raw(a)
-  const ipv4Host = sql.raw(`${a}.value ~ '^[A-Za-z][A-Za-z0-9+.-]*://([^/?#@]*@)?[0-9]{1,3}(\\.[0-9]{1,3}){3}([:/?#]|$)'`)
+  const ipv4Host = urlOnIpv4Sql(sql.raw(`${a}.value`))
   return sql`(CASE
     WHEN ${t}.source IN (${RETIRED_LIST}) AND ${t}.ti_event_id IS NULL THEN 'reference:retired'
     WHEN ${t}.warning IS NOT NULL THEN 'reference:safe_list'
@@ -121,7 +121,7 @@ export function matchableSql(tenant: SQL): SQL {
 
 /** SQL: the name of the tenant that shared event `te`, when it is not `tenant` itself ("Shared by"). */
 export function sharedBySql(tenant: SQL): SQL {
-  return sql`(CASE WHEN te.tenant_id IS NOT NULL AND te.tenant_id IS DISTINCT FROM ${tenant}
+  return sql`(CASE WHEN te.tenant_id IS NOT NULL AND te.tenant_id IS NOT ${tenant}
     THEN (SELECT tn.name FROM tenants tn WHERE tn.tenant_id = te.tenant_id) END)`
 }
 
@@ -132,15 +132,14 @@ export async function cveIntelFor(db: DB, tenantId: string | null, cveIds: strin
   const out = new Map<string, CveIntel>()
   if (cveIds.length === 0) return out
   // Aliased c / te so the shared rule (eventAlertsSql) applies as everywhere else.
-  const res = await db.execute(sql`
+  const found = await rows<{ value: string; eventId: string | null; title: string | null; exploited: boolean }>(db, sql`
     SELECT c.value, c.ti_event_id AS "eventId", te.title, ${EXPLOITED_SQL} AS exploited
     FROM cti_indicators c LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-    WHERE c.indicator_type = 'cve' AND c.value IN (${sql.join(cveIds.map((v) => sql`${v}`), sql`, `)})
+    WHERE c.indicator_type = 'cve' AND c.value IN ${jsonList(cveIds)}
       AND c.to_ids AND c.warning IS NULL
-      AND (c.ti_event_id IS NULL OR (te.status = 'published' AND ${eventAlertsSql(sql`${tenantId}::uuid`)}))
-  `)
-  const rows = res.rows as Array<{ value: string; eventId: string | null; title: string | null; exploited: boolean }>
-  for (const r of rows) {
+      AND (c.ti_event_id IS NULL OR (te.status = 'published' AND ${eventAlertsSql(sql`${tenantId}`)}))
+  `, { exploited: 'bool' } satisfies Decode<{ exploited: boolean }>)
+  for (const r of found) {
     const cur = out.get(r.value) ?? { kev: false, titles: [] }
     if (r.exploited) cur.kev = true
     if (r.title && !cur.titles.includes(r.title) && cur.titles.length < 3) cur.titles.push(r.title)
@@ -166,30 +165,31 @@ function scopeSql(scope: IntelScope): SQL {
  */
 export async function refreshCveIntel(db: DB, scope: IntelScope): Promise<number> {
   const where = scopeSql(scope)
-  const res = await db.execute(sql`
-    WITH m AS (
-      SELECT f.finding_id, v.hit, v.kev, v.titles
+  // One statement: each finding's new mark is worked out in the sub-select (the matchable 'cve' indicators naming its CVE for
+  // its asset's tenant), and only a finding whose mark changed is written. The titles are the first three, in order.
+  const named = sql`FROM cti_indicators c LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+        WHERE c.indicator_type = 'cve' AND c.value = f.cve_id AND ${matchableSql(sql`a.tenant_id`)}`
+  const res = await rows<{ event_id: string }>(db, sql`
+    UPDATE cve_findings SET has_cti_match = m.hit, kev = m.kev, ti_event_titles = m.titles
+    FROM (
+      SELECT f.finding_id AS finding_id,
+        EXISTS (SELECT 1 ${named}) AS hit,
+        EXISTS (SELECT 1 ${named} AND ${EXPLOITED_SQL}) AS kev,
+        (SELECT json_group_array(t.title) FROM (
+           SELECT DISTINCT te.title AS title FROM cti_indicators c JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+           WHERE c.indicator_type = 'cve' AND c.value = f.cve_id AND ${matchableSql(sql`a.tenant_id`)}
+           ORDER BY te.title LIMIT 3) t) AS titles
       FROM cve_findings f
       JOIN events e ON e.event_id = f.event_id
       JOIN assets a ON a.asset_id = e.asset_id
-      CROSS JOIN LATERAL (
-        SELECT count(c.indicator_id) > 0 AS hit,
-               COALESCE(bool_or(${EXPLOITED_SQL}), false) AS kev,
-               COALESCE(to_jsonb((array_agg(DISTINCT te.title) FILTER (WHERE te.title IS NOT NULL))[1:3]), '[]'::jsonb) AS titles
-        FROM cti_indicators c
-        LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-        WHERE c.indicator_type = 'cve' AND c.value = f.cve_id
-          AND ${matchableSql(sql`a.tenant_id`)}
-      ) v
       WHERE f.fixed_at IS NULL AND e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress') ${where}
-    )
-    UPDATE cve_findings f SET has_cti_match = m.hit, kev = m.kev, ti_event_titles = m.titles
-    FROM m
-    WHERE f.finding_id = m.finding_id
-      AND (f.has_cti_match IS DISTINCT FROM m.hit OR f.kev IS DISTINCT FROM m.kev OR f.ti_event_titles IS DISTINCT FROM m.titles)
-    RETURNING f.event_id
+    ) m
+    WHERE cve_findings.finding_id = m.finding_id
+      AND (cve_findings.has_cti_match IS NOT m.hit OR cve_findings.kev IS NOT m.kev
+           OR json(cve_findings.ti_event_titles) IS NOT m.titles)
+    RETURNING cve_findings.event_id AS event_id
   `)
-  const changed = [...new Set((res.rows as { event_id: string }[]).map((r) => r.event_id))]
+  const changed = [...new Set(res.map((r) => r.event_id))]
   const alerts = await recomputePackageAlerts(db, { eventIds: changed })
   await linkCveIndicators(db, scope)
   return alerts + await refreshServiceKev(db, scope)
@@ -204,29 +204,33 @@ export async function refreshCveIntel(db: DB, scope: IntelScope): Promise<number
  */
 export async function refreshServiceKev(db: DB, scope: IntelScope): Promise<number> {
   const where = scopeSql(scope)
-  const res = await db.execute(sql`
+  // json_type(..., '$.kev') = 'true': `->>` gives 1 for a JSON true, so the type is what tells true from a string
+  const res = await rows<{ event_id: string }>(db, sql`
     WITH s AS (
-      SELECT e.event_id,
-        (SELECT jsonb_agg(CASE WHEN ${cveExploitedSql(sql`x->>'id'`)}
-                THEN x || '{"kev": true}'::jsonb ELSE x - 'kev' END ORDER BY t.ord)
-         FROM jsonb_array_elements(e.details->'cves') WITH ORDINALITY AS t(x, ord)) AS cves
+      SELECT e.event_id AS event_id,
+        (SELECT json_group_array(json(g.v)) FROM (
+           SELECT CASE WHEN ${cveExploitedSql(sql`cv.value->>'id'`)} THEN json_set(cv.value, '$.kev', json('true')) ELSE json_remove(cv.value, '$.kev') END AS v
+           FROM json_each(e.details, '$.cves') cv ORDER BY cv.key) g) AS cves
       FROM events e
       JOIN assets a ON a.asset_id = e.asset_id
       WHERE e.event_type = 'vulnerable_service' AND e.status IN ('open', 'in_progress')
-        AND jsonb_typeof(e.details->'cves') = 'array' ${where}
+        AND json_type(e.details, '$.cves') = 'array' ${where}
     ), k AS (
-      SELECT event_id, cves, (SELECT count(*) FROM jsonb_array_elements(cves) x WHERE x->>'kev' = 'true')::int AS n FROM s
+      SELECT s.event_id AS event_id, s.cves AS cves,
+             (SELECT count(*) FROM json_each(s.cves) x WHERE json_type(x.value, '$.kev') = 'true') AS n FROM s
     )
-    UPDATE events e SET
-      details = e.details || jsonb_build_object('cves', k.cves, 'kev_count', k.n, 'kev', k.n > 0, 'has_cti_match', k.n > 0),
-      severity = CASE WHEN k.n > 0 AND e.severity IN ('low', 'medium') THEN 'high'::severity ELSE e.severity END,
-      updated_at = now()
+    UPDATE events SET
+      details = json_set(events.details, '$.cves', json(k.cves), '$.kev_count', k.n,
+                         '$.kev', json(CASE WHEN k.n > 0 THEN 'true' ELSE 'false' END),
+                         '$.has_cti_match', json(CASE WHEN k.n > 0 THEN 'true' ELSE 'false' END)),
+      severity = CASE WHEN k.n > 0 AND events.severity IN ('low', 'medium') THEN 'high' ELSE events.severity END,
+      updated_at = ${NOW_ISO}
     FROM k
-    WHERE e.event_id = k.event_id
-      AND (COALESCE((e.details->>'kev_count')::int, 0) <> k.n OR (e.details->>'kev') IS DISTINCT FROM (k.n > 0)::text)
-    RETURNING e.event_id
+    WHERE events.event_id = k.event_id
+      AND (COALESCE(CAST(events.details->>'kev_count' AS INTEGER), 0) <> k.n OR (events.details->>'kev') IS NOT (k.n > 0))
+    RETURNING events.event_id AS event_id
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Link package alerts to the matchable 'cve' indicators naming one of their present CVEs, and
@@ -234,16 +238,18 @@ export async function refreshServiceKev(db: DB, scope: IntelScope): Promise<numb
  *  CVEs the package no longer has. */
 export async function linkCveIndicators(db: DB, scope: IntelScope): Promise<void> {
   const where = scopeSql(scope)
-  await db.execute(sql`
-      DELETE FROM event_cti_indicators l
-      USING events e, assets a, cti_indicators c
-      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-      WHERE l.event_id = e.event_id AND a.asset_id = e.asset_id AND c.indicator_id = l.indicator_id
-        AND e.event_type = 'cve_detected' AND c.indicator_type = 'cve' ${where}
-        AND (NOT ${matchableSql(sql`a.tenant_id`)}
-          OR NOT EXISTS (SELECT 1 FROM cve_findings f WHERE f.event_id = e.event_id AND f.cve_id = c.value AND f.fixed_at IS NULL))
+  await db.run(sql`
+      DELETE FROM event_cti_indicators WHERE rowid IN (
+        SELECT l.rowid FROM event_cti_indicators l
+        JOIN events e ON e.event_id = l.event_id
+        JOIN assets a ON a.asset_id = e.asset_id
+        JOIN cti_indicators c ON c.indicator_id = l.indicator_id
+        LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+        WHERE e.event_type = 'cve_detected' AND c.indicator_type = 'cve' ${where}
+          AND (NOT ${matchableSql(sql`a.tenant_id`)}
+            OR NOT EXISTS (SELECT 1 FROM cve_findings f WHERE f.event_id = e.event_id AND f.cve_id = c.value AND f.fixed_at IS NULL)))
   `)
-  await db.execute(sql`
+  await db.run(sql`
       INSERT INTO event_cti_indicators (event_id, indicator_id)
       SELECT DISTINCT e.event_id, c.indicator_id
       FROM cve_findings f
