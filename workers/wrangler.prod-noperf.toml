@@ -81,6 +81,14 @@ OR_DAILY_REQUESTS_CAP = "40"
 [ai]
 binding = "AI"
 
+# D1 (branch d1-migration, sub-plan 2a): bound but not read or written by any code until the switch
+# (sub-plan 2d) deploys the D1 build. The app's database stays Neon (DATABASE_URL) until then.
+[[d1_databases]]
+binding = "DB"
+database_name = "umeagleeye-prod"
+database_id = "be8aaedc-36e9-4db5-88ee-4ef13a144d79"
+migrations_dir = "drizzle-d1"
+
 # Routine agent check-ins answered without the database (src/durable/agentHub.ts). SQLite-backed, so it
 # runs on the free plan; its state is in memory, the storage holds only its alarm.
 [[durable_objects.bindings]]
@@ -144,6 +152,14 @@ max_retries = 2
 
 [env.staging.ai]
 binding = "AI"
+
+# D1 (branch d1-migration, sub-plan 2a): bound but not read or written by any code until the switch
+# (sub-plan 2d) deploys the D1 build. The app's database stays Neon (DATABASE_URL) until then.
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "umeagleeye-staging"
+database_id = "d0e13360-8b23-4692-b866-43305b8e3847"
+migrations_dir = "drizzle-d1"
 
 [[env.staging.durable_objects.bindings]]
 name = "AGENT_HUB"
