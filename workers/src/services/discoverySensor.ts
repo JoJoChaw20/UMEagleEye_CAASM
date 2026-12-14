@@ -1,8 +1,9 @@
 // Discovery sensors, the database side (rules in lib/discoverySensor.ts): who is each network's sensor
 // (discovery_sensors), the role that gives each agent's policy, a person's choice, and the weekly full
 // scan of each network by its sensor (decision D8).
-import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, gte, isNull, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson, jsonChunks, jx, rawStatement } from '../db/d1Sql'
 import type { Env } from '../types'
 import { agents, assets, discoverySensors, scanResults, tenants } from '../db/schema.d1'
 import { chooseSensors, discoveryRole, type SensorCandidate, type SensorChoice } from '../lib/discoverySensor'
@@ -28,7 +29,7 @@ export async function discoveryRoles(db: DB, agentRows: { agentId: string; tenan
   const tenantIds = [...new Set(agentRows.map((a) => a.tenantId).filter((t): t is string => !!t))]
   if (!tenantIds.length) return out
   const rows = await db.select({ tenantId: discoverySensors.tenantId, network: discoverySensors.network, agentId: discoverySensors.agentId })
-    .from(discoverySensors).where(inArray(discoverySensors.tenantId, tenantIds))
+    .from(discoverySensors).where(inJson(discoverySensors.tenantId, tenantIds))
   for (const a of agentRows) {
     const sensors = rows.filter((r) => r.tenantId === a.tenantId).map((r) => ({ network: r.network, agent_id: r.agentId }))
     out.set(a.agentId, discoveryRole({ agent_id: a.agentId, networks: reportedNetworks(a.reported), local_ip: a.gatewayIp }, sensors))
@@ -41,7 +42,7 @@ export async function sensorNetworksOf(db: DB, agentIds: string[]): Promise<Map<
   const out = new Map<string, string[]>()
   if (!agentIds.length) return out
   const rows = await db.select({ agentId: discoverySensors.agentId, network: discoverySensors.network })
-    .from(discoverySensors).where(inArray(discoverySensors.agentId, agentIds))
+    .from(discoverySensors).where(inJson(discoverySensors.agentId, agentIds))
   for (const r of rows) out.set(r.agentId, [...(out.get(r.agentId) ?? []), r.network].sort())
   return out
 }
@@ -79,7 +80,7 @@ export async function refreshSensors(db: DB, env: Env | null, tenantId: string):
   const gone = stored.filter((s) => !next.some((n) => n.network === s.network)).map((s) => s.network)
   const now = new Date()
   await db.batch([
-    ...(gone.length ? [db.delete(discoverySensors).where(and(eq(discoverySensors.tenantId, tenantId), inArray(discoverySensors.network, gone)))] : []),
+    ...(gone.length ? [db.delete(discoverySensors).where(and(eq(discoverySensors.tenantId, tenantId), inJson(discoverySensors.network, gone)))] : []),
     ...next.map((n) => db.insert(discoverySensors).values({ tenantId, network: n.network, agentId: n.agent_id, manualAgentId: n.manual_agent_id, updatedAt: now })
       .onConflictDoUpdate({ target: [discoverySensors.tenantId, discoverySensors.network],
         set: { agentId: n.agent_id, manualAgentId: n.manual_agent_id, updatedAt: now } })),
@@ -112,15 +113,16 @@ export async function queueWeeklyScans(db: DB, env: Env | null): Promise<number>
   if (!scannable.length) return 0
   const since = new Date(Date.now() - WEEKLY_SCAN_DAYS * 86400_000)
   const recent = await db.select({ tenantId: scanResults.tenantId, subnet: scanResults.subnet }).from(scanResults)
-    .where(and(eq(scanResults.scanType, 'active'), inArray(scanResults.subnet, scannable.map((d) => d.network)),
+    .where(and(eq(scanResults.scanType, 'active'), inJson(scanResults.subnet, scannable.map((d) => d.network)),
       sql`(${scanResults.status} IN ('pending', 'running') OR (${scanResults.status} = 'completed' AND ${gte(scanResults.completedAt, since)}))`))
   const done = new Set(recent.map((r) => `${r.tenantId}|${r.subnet}`))
   const queue = scannable.filter((d) => !done.has(`${d.tenantId}|${d.network}`))
   if (!queue.length) return 0
-  await db.insert(scanResults).values(queue.map((d) => ({
-    agentId: d.agentId, tenantId: d.tenantId, scanType: 'active' as const, subnet: d.network, status: 'pending' as const,
-    hostsDiscovered: 0, rawResults: [], networkInfo: { trigger: 'weekly' },
-  })))
+  // one INSERT ... SELECT per 500 networks (every statement of a batch counts toward D1's 1000 queries an invocation)
+  await db.batch(jsonChunks(queue).map((chunk) => rawStatement(db, sql`
+    INSERT INTO scan_results (agent_id, tenant_id, scan_type, subnet, status, hosts_discovered, raw_results, network_info)
+    SELECT ${jx('agentId')}, ${jx('tenantId')}, 'active', ${jx('network')}, 'pending', 0, '[]', '{"trigger":"weekly"}'
+    FROM json_each(${chunk}) j`)) as unknown as Parameters<typeof db.batch>[0])
   if (env) await invalidateAgentHub(env, { agentIds: [...new Set(queue.map((d) => d.agentId))] }).catch(() => {})
   return queue.length
 }

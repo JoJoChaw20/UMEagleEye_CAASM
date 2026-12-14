@@ -4,6 +4,7 @@
 
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { getDb } from '../db/client'
+import { NOW_ISO, isoShift } from '../db/d1Sql'
 import { scanResults } from '../db/schema.d1'
 import { UPDATE_FINISH_MINUTES, UPDATE_PICKUP_HOURS } from '../lib/agentUpdate'
 import {
@@ -28,7 +29,7 @@ export async function expireStaleActiveScans(db: Db, scope: SQL | undefined): Pr
       scope,
       eq(scanResults.scanType, 'active'),
       eq(scanResults.status, 'pending'),
-      sql`${scanResults.startedAt} < now() - make_interval(hours => ${ACTIVE_EXPIRE_HOURS})`,
+      sql`${scanResults.startedAt} < ${isoShift(`-${ACTIVE_EXPIRE_HOURS} hours`)}`,
     ))
     .returning({ scanId: scanResults.scanId, networkInfo: scanResults.networkInfo, failureReason: scanResults.failureReason })
   for (const row of expired) {
@@ -57,7 +58,7 @@ export async function pendingJobsFor(db: Db, agentId: string, kind?: string | nu
       eq(scanResults.agentId, agentId),
       eq(scanResults.status, 'pending'),
       eq(scanResults.scanType, 'passive'),
-      sql`${scanResults.startedAt} < now() - interval '10 minutes'`,
+      sql`${scanResults.startedAt} < ${isoShift('-10 minutes')}`,
     ))
 
   // Auto-expire SBOM scans the agent never picked up (pending > 90 min) or never finished
@@ -76,8 +77,8 @@ export async function pendingJobsFor(db: Db, agentId: string, kind?: string | nu
     .where(and(
       eq(scanResults.agentId, agentId),
       eq(scanResults.scanType, 'sbom'),
-      sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < now() - interval '90 minutes')
-        OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < now() - interval '3 hours'))`,
+      sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < ${isoShift('-90 minutes')})
+        OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < ${isoShift('-3 hours')}))`,
     ))
 
   // Inventory jobs: a few seconds of work, so give up sooner than SBOM jobs.
@@ -94,10 +95,10 @@ export async function pendingJobsFor(db: Db, agentId: string, kind?: string | nu
       eq(scanResults.scanType, 'inventory'),
       // A phone checks in every 15 minutes, later while it dozes: it gets 2 hours to pick the job up
       kind === 'mobile'
-        ? sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < now() - interval '2 hours')
-          OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < now() - interval '15 minutes'))`
-        : sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < now() - interval '30 minutes')
-          OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < now() - interval '15 minutes'))`,
+        ? sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < ${isoShift('-2 hours')})
+          OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < ${isoShift('-15 minutes')}))`
+        : sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < ${isoShift('-30 minutes')})
+          OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < ${isoShift('-15 minutes')}))`,
     ))
 
   // Network agent crawls ("Run now"): a crawl takes seconds to minutes.
@@ -112,7 +113,7 @@ export async function pendingJobsFor(db: Db, agentId: string, kind?: string | nu
     .where(and(
       eq(scanResults.agentId, agentId),
       eq(scanResults.scanType, 'snmp'),
-      sql`${scanResults.status} IN ('pending', 'running') AND ${scanResults.startedAt} < now() - interval '30 minutes'`,
+      sql`${scanResults.status} IN ('pending', 'running') AND ${scanResults.startedAt} < ${isoShift('-30 minutes')}`,
     ))
 
   // Agent updates (routes/agents.ts POST /:agentId/update): picked up within 2 hours, and the new
@@ -128,8 +129,8 @@ export async function pendingJobsFor(db: Db, agentId: string, kind?: string | nu
     .where(and(
       eq(scanResults.agentId, agentId),
       eq(scanResults.scanType, 'update'),
-      sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < now() - make_interval(hours => ${UPDATE_PICKUP_HOURS}))
-        OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < now() - make_interval(mins => ${UPDATE_FINISH_MINUTES})))`,
+      sql`((${scanResults.status} = 'pending' AND ${scanResults.startedAt} < ${isoShift(`-${UPDATE_PICKUP_HOURS} hours`)})
+        OR (${scanResults.status} = 'running' AND ${scanResults.startedAt} < ${isoShift(`-${UPDATE_FINISH_MINUTES} minutes`)}))`,
     ))
 
   await expireStaleActiveScans(db, eq(scanResults.agentId, agentId))
@@ -142,10 +143,10 @@ export async function pendingJobsFor(db: Db, agentId: string, kind?: string | nu
       eq(scanResults.status, 'pending'),
       // A new-device investigation waits a few minutes before it is handed out
       sql`(${scanResults.networkInfo}->>'not_before' IS NULL
-        OR (${scanResults.networkInfo}->>'not_before')::timestamptz <= now())`,
+        OR strftime('%Y-%m-%dT%H:%M:%fZ', ${scanResults.networkInfo}->>'not_before') <= ${NOW_ISO})`,
       // Skip SBOM and inventory jobs whose asset (stored in subnet) no longer exists
       sql`(${scanResults.scanType} NOT IN ('sbom', 'inventory') OR EXISTS (
-        SELECT 1 FROM assets WHERE asset_id::text = ${scanResults.subnet}
+        SELECT 1 FROM assets WHERE asset_id = ${scanResults.subnet}
       ))`,
     ))
     .limit(5)

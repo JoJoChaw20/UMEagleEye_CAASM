@@ -17,8 +17,9 @@
  *    also for agents that report nothing (older agents, endpoint inventory);
  *  - otherwise the /24 around the address, as before.
  */
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson } from '../db/d1Sql'
 import { assetAddresses } from '../db/schema.d1'
 
 const MIN_PREFIX = 16           // never key a whole /8 as one network
@@ -117,12 +118,12 @@ export async function resolveNetworkScope(db: DB, tenantId: string | null, repor
     // Belt and braces: a current row whose IP is already current under the wider key
     // (which no path should create) is ended first, so the unique index cannot trip.
     await db.update(assetAddresses).set({ endedAt: new Date() }).where(and(
-      tenant, inArray(assetAddresses.networkKey, scope.widen), isNull(assetAddresses.endedAt),
+      tenant, inJson(assetAddresses.networkKey, scope.widen), isNull(assetAddresses.endedAt),
       sql`${assetAddresses.ipAddress} IN (SELECT ip_address FROM asset_addresses
             WHERE tenant_id = ${tenantId} AND network_key = ${scope.widenTo} AND ended_at IS NULL)`,
     ))
     await db.update(assetAddresses).set({ networkKey: scope.widenTo })
-      .where(and(tenant, inArray(assetAddresses.networkKey, scope.widen)))
+      .where(and(tenant, inJson(assetAddresses.networkKey, scope.widen)))
     console.log(`[network] tenant ${tenantId}: ${scope.widen.length} network key(s) widened to ${scope.widenTo}`)
   }
   return scope

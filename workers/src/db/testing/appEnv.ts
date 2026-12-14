@@ -59,13 +59,14 @@ export async function authHeaders(
 }
 
 export async function callApi(
-  env: Env, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {},
+  env: Env, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string>; background?: Promise<unknown>[] } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = { ...opts.headers }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
   const req = new Request(`http://localhost${path}`, {
     method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   })
-  const ctx = { waitUntil: (_p: Promise<unknown>) => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
+  // `background`: a test that wants to await what the request leaves to waitUntil (a relationship refresh) passes an array
+  const ctx = { waitUntil: (p: Promise<unknown>) => { opts.background?.push(p) }, passThroughOnException: () => {} } as unknown as ExecutionContext
   return app.fetch!(req as never, env, ctx) as unknown as Promise<Response>
 }

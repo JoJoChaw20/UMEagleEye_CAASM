@@ -14,10 +14,11 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, hasAction, requireAction, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { descPg, inJson, isoShift, jsonChunks, jsonMerge, jx, rawStatement } from '../db/d1Sql'
 import { agents, assetAddresses, assetIdentifiers, assets, auditLogs, networkLinks, publicAddresses, scanResults, tenants } from '../db/schema.d1'
 import { audit } from '../services/audit'
 import { PUBLIC_ADDRESS_STATUSES, publicIpOf } from '../lib/publicAddress'
@@ -39,7 +40,9 @@ type Db = ReturnType<typeof getDb>
 // Links not seen for this long are left out of GET /links (the cable was moved or the
 // device is gone); the rows stay for history.
 const LINK_DAYS = 30
-const CHUNK = 500
+// Addresses and MACs travel as one JSON parameter per chunk (inJson), so a chunk is cut by size, not by D1's 100 parameters:
+// 5,000 values is about 100 KB, and a 50,000-host crawl is a few statements.
+const CHUNK = 5000
 
 async function sha256Hex(input: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
@@ -68,10 +71,10 @@ async function assetRefs(db: Db, tenantId: string, ips: string[], macs: string[]
   for (let i = 0; i < Math.max(ips.length, macs.length); i += CHUNK) {
     const ipPart = ips.slice(i, i + CHUNK)
     const macPart = macs.slice(i, i + CHUNK)
-    const addrConds = [ipPart.length ? inArray(assetAddresses.ipAddress, ipPart) : undefined,
-      macPart.length ? inArray(assetAddresses.macAddress, macPart) : undefined].filter(Boolean)
-    const assetConds = [ipPart.length ? inArray(assets.ipAddress, ipPart) : undefined,
-      macPart.length ? inArray(assets.macAddress, macPart) : undefined].filter(Boolean)
+    const addrConds = [ipPart.length ? inJson(assetAddresses.ipAddress, ipPart) : undefined,
+      macPart.length ? inJson(assetAddresses.macAddress, macPart) : undefined].filter(Boolean)
+    const assetConds = [ipPart.length ? inJson(assets.ipAddress, ipPart) : undefined,
+      macPart.length ? inJson(assets.macAddress, macPart) : undefined].filter(Boolean)
     if (!addrConds.length) continue
     const [addrs, own] = await Promise.all([
       db.select({ assetId: assetAddresses.assetId, ip: assetAddresses.ipAddress, mac: assetAddresses.macAddress })
@@ -98,7 +101,7 @@ async function bindOwnMachine(db: Db, agent: typeof agents.$inferSelect, tenantI
   const ids = [...new Set(refs.map((r) => r.assetId))]
   if (!ids.length) return
   const polled = new Set((await db.select({ assetId: assets.assetId }).from(assets)
-    .where(and(inArray(assets.assetId, ids), sql`${assets.networkDevice} IS NOT NULL`))).map((r) => r.assetId))
+    .where(and(inJson(assets.assetId, ids), sql`${assets.networkDevice} IS NOT NULL`))).map((r) => r.assetId))
   const assetId = pickHostAsset(self, refs.map((r) => ({ ...r, networkDevice: polled.has(r.assetId) })))
   if (!assetId) return
   const ownMac = selfIdentifierMac(self)
@@ -145,57 +148,56 @@ app.post('/topology', zValidator('json', topologySchema, (result, c) => {
     const index = assetIndex(await assetRefs(db, tenantId, ips, macs))
     const deviceAsset = deviceAssets(body.devices, index)
 
-    // What each polled device is: kept on its asset, shown on the asset page.
-    const deviceUpdates = body.devices.flatMap((d) => {
+    // What each polled device is: kept on its asset, shown on the asset page. One UPDATE ... FROM per chunk of devices (the rows
+    // travel as one JSON parameter; every statement of a batch counts toward D1's 1000 queries a request). Two devices that
+    // are one asset: the later one stays, as when they were written one after the other.
+    const deviceRecords = new Map<string, string>()
+    for (const d of body.devices) {
       const assetId = deviceAsset.get(d.label)
-      if (!assetId) return []
-      const record = {
+      if (!assetId) continue
+      deviceRecords.set(assetId, JSON.stringify({
         name: d.name, label: d.label, descr: d.descr ?? null, os: d.os ?? null, version: d.version ?? null,
         vendor: d.vendor ?? null, object_id: d.object_id ?? null, uptime_seconds: d.uptime_seconds ?? null,
         found_via: d.found_via ?? null, bridge_mac: d.bridge_mac ?? null, interfaces: d.interfaces,
         addresses: d.addresses, vlans: d.vlans ?? [], notes: d.notes ?? [], errors: d.errors ?? [],
         agent_id: agent.agentId, seen_at: seenAt.toISOString(),
-      }
-      return [db.update(assets).set({ networkDevice: record, updatedAt: seenAt })
-        .where(and(eq(assets.assetId, assetId), eq(assets.tenantId, tenantId)))]
-    })
-    for (let i = 0; i < deviceUpdates.length; i += 50) {
-      const part = deviceUpdates.slice(i, i + 50)
-      if (part.length) await db.batch(part as [typeof part[0], ...typeof part])
+      }))
     }
+    // a device record can be 300 KB (2,000 interfaces): chunks up to 1 MB, under D1's 2 MB a value
+    // (MATERIALIZED: else SQLite parses the JSON again for every asset row it visits, and the statement takes seconds)
+    const deviceStatements = jsonChunks([...deviceRecords].map(([assetId, record]) => ({ assetId, record })), 1_000_000).map((chunk) => rawStatement(db, sql`
+      WITH j AS MATERIALIZED (SELECT ${jx('assetId')} AS id, ${jx('record')} AS record FROM json_each(${chunk}) j)
+      UPDATE assets SET network_device = j.record, updated_at = ${seenAt.toISOString()}
+      FROM j
+      WHERE assets.asset_id = j.id AND assets.tenant_id = ${tenantId}`))
+    if (deviceStatements.length) await db.batch(deviceStatements as unknown as Parameters<typeof db.batch>[0])
 
     // One row per cable; seen again = last_seen moves on.
     const rows = linkRows(body.links)
     const assetOfName = (n: string) => deviceAsset.get(n) ?? null
-    for (let i = 0; i < rows.length; i += CHUNK) {
-      const part = rows.slice(i, i + CHUNK)
-      if (!part.length) continue
-      await db.insert(networkLinks).values(part.map((r) => ({
-        tenantId, agentId: agent.agentId, aName: r.aName, aPort: r.aPort, aAssetId: assetOfName(r.aName),
-        bName: r.bName, bPort: r.bPort, bAssetId: assetOfName(r.bName), protocols: r.protocols,
-        firstSeen: seenAt, lastSeen: seenAt,
-      }))).onConflictDoUpdate({
-        target: [networkLinks.tenantId, networkLinks.aName, networkLinks.aPort, networkLinks.bName, networkLinks.bPort],
-        set: {
-          lastSeen: seenAt, agentId: agent.agentId,
-          protocols: sql`excluded.protocols`,
-          aAssetId: sql`COALESCE(excluded.a_asset_id, ${networkLinks.aAssetId})`,
-          bAssetId: sql`COALESCE(excluded.b_asset_id, ${networkLinks.bAssetId})`,
-        },
-      })
-    }
+    const linkStatements = jsonChunks(rows.map((r) => ({
+      aName: r.aName, aPort: r.aPort, aAssetId: assetOfName(r.aName), bName: r.bName, bPort: r.bPort, bAssetId: assetOfName(r.bName),
+      protocols: JSON.stringify(r.protocols),
+    }))).map((chunk) => rawStatement(db, sql`
+      INSERT INTO network_links (tenant_id, agent_id, a_name, a_port, a_asset_id, b_name, b_port, b_asset_id, protocols, first_seen, last_seen)
+      SELECT ${tenantId}, ${agent.agentId}, ${jx('aName')}, ${jx('aPort')}, ${jx('aAssetId')}, ${jx('bName')}, ${jx('bPort')}, ${jx('bAssetId')},
+             ${jx('protocols')}, ${seenAt.toISOString()}, ${seenAt.toISOString()}
+      FROM json_each(${chunk}) j WHERE true
+      ON CONFLICT (tenant_id, a_name, a_port, b_name, b_port) DO UPDATE SET
+        last_seen = excluded.last_seen, agent_id = excluded.agent_id, protocols = excluded.protocols,
+        a_asset_id = COALESCE(excluded.a_asset_id, network_links.a_asset_id),
+        b_asset_id = COALESCE(excluded.b_asset_id, network_links.b_asset_id)`))
+    if (linkStatements.length) await db.batch(linkStatements as unknown as Parameters<typeof db.batch>[0])
 
-    // Where each device is plugged in: one UPDATE ... FROM (VALUES ...) per chunk.
+    // Where each device is plugged in: one UPDATE ... FROM per chunk of up to 2,000 rows (a row is about 300 bytes).
     const locations = planLocations(body.hosts as CrawlHost[], index, deviceAsset, agent.agentId, seenAt.toISOString())
-    for (let i = 0; i < locations.length; i += CHUNK) {
-      const part = locations.slice(i, i + CHUNK)
-      if (!part.length) continue
-      const values = sql.join(part.map((l) => sql`(${l.assetId}::uuid, ${JSON.stringify(l.location)}::jsonb)`), sql`, `)
-      await db.execute(sql`
-        UPDATE assets AS a SET network_location = v.loc
-        FROM (VALUES ${values}) AS v(id, loc)
-        WHERE a.asset_id = v.id AND a.tenant_id = ${tenantId}`)
-    }
+    const locationStatements = jsonChunks(locations.map((l) => ({ assetId: l.assetId, loc: JSON.stringify(l.location) })), 400_000, 2000)
+      .map((chunk) => rawStatement(db, sql`
+        WITH j AS MATERIALIZED (SELECT ${jx('assetId')} AS id, ${jx('loc')} AS loc FROM json_each(${chunk}) j)
+        UPDATE assets SET network_location = j.loc
+        FROM j
+        WHERE assets.asset_id = j.id AND assets.tenant_id = ${tenantId}`))
+    if (locationStatements.length) await db.batch(locationStatements as unknown as Parameters<typeof db.batch>[0])
 
     // The machine this agent runs on, now that the crawl has put it on the inventory.
     try {
@@ -216,7 +218,7 @@ app.post('/topology', zValidator('json', topologySchema, (result, c) => {
     }
     if (body.scan_id) {
       await db.update(scanResults)
-        .set({ networkInfo: sql`COALESCE(${scanResults.networkInfo}, '{}'::jsonb) || ${JSON.stringify({ crawl: summary })}::jsonb` })
+        .set({ networkInfo: jsonMerge(scanResults.networkInfo, { crawl: summary }) })
         .where(and(eq(scanResults.scanId, body.scan_id), eq(scanResults.agentId, agent.agentId)))
     }
     return c.json({
@@ -236,7 +238,7 @@ app.get('/links', authMiddleware, requireAction('network.view'), async (c) => {
   const db = getDb(c.env)
   const rows = await db.select().from(networkLinks)
     .where(and(eq(networkLinks.tenantId, user.tenantId),
-      sql`${networkLinks.lastSeen} > now() - make_interval(days => ${LINK_DAYS})`))
+      sql`${networkLinks.lastSeen} > ${isoShift(`-${LINK_DAYS} days`)}`))
     .orderBy(networkLinks.aName, networkLinks.aPort)
     .limit(5000)
   return c.json({
@@ -263,8 +265,8 @@ app.post('/run/:agentId', authMiddleware, requireAction('network.map.run'), asyn
   if (refusal) return c.json({ detail: refusal }, 409)
   const [waiting] = await db.select({ scanId: scanResults.scanId }).from(scanResults)
     .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'snmp'),
-      inArray(scanResults.status, ['pending', 'running'])))
-    .orderBy(desc(scanResults.startedAt)).limit(1)
+      inJson(scanResults.status, ['pending', 'running'])))
+    .orderBy(descPg(scanResults.startedAt)).limit(1)
   if (waiting) return c.json({ scan_id: waiting.scanId, status: 'already waiting' })
   const [job] = await db.insert(scanResults).values({
     agentId, tenantId: user.tenantId, scanType: 'snmp', subnet: 'snmp-crawl', status: 'pending',

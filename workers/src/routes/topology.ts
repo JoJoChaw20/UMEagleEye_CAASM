@@ -1,10 +1,11 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
-import { getDb } from '../db/client'
+import { getDb, type DB } from '../db/client'
+import { jsonChunks, jx, newId, rawStatement } from '../db/d1Sql'
 import { topologyNodes, assets, tenants } from '../db/schema.d1'
 
 const router = new Hono<{ Bindings: Env }>()
@@ -193,55 +194,46 @@ export async function inferForTenant(
   const tenantAssets = allAssets.filter((a): a is typeof a & { ipAddress: string } => !!a.ipAddress)
   if (tenantAssets.length === 0) return 0
 
-  // Insert all nodes without parent refs
-  const insertRows: (typeof topologyNodes.$inferInsert)[] = tenantAssets.map(asset => {
+  // The nodes get their ids here, so each is written once with its parent (no insert, read back, update round trip)
+  const nodes = tenantAssets.map(asset => {
     const { nodeType, layer } = classifyAsset(asset)
-    return {
-      tenantId,
-      assetId: asset.assetId,
-      parentNodeId: null,
-      nodeType,
-      layer,
-      label: asset.hostname ?? asset.ipAddress,
-      metadata: {
-        ip_address: asset.ipAddress,
-        device_type: asset.deviceType,
-        criticality_score: asset.criticalityScore,
-        is_internet_facing: asset.isInternetFacing,
-      },
-    }
+    return { nodeId: newId(), asset, nodeType, layer }
   })
-
-  const insertedNodes = await db.insert(topologyNodes).values(insertRows).returning()
-
-  // Build flat view for parent resolution
-  const assetMap = new Map(tenantAssets.map(a => [a.assetId, a]))
-  const flatNodes: FlatNode[] = insertedNodes
-    .filter(n => n.assetId != null)
-    .map(n => {
-      const a = assetMap.get(n.assetId!)!
-      return { nodeId: n.nodeId, nodeType: n.nodeType as NodeType, layer: n.layer, ip: a.ipAddress, subnet: getSubnet(a.ipAddress) }
-    })
-
-  // Resolve parents and batch-update
-  const updates: Array<{ nodeId: string; parentId: string }> = []
+  const flatNodes: FlatNode[] = nodes.map(n => ({
+    nodeId: n.nodeId, nodeType: n.nodeType, layer: n.layer, ip: n.asset.ipAddress, subnet: getSubnet(n.asset.ipAddress),
+  }))
+  const parentOf = new Map<string, string>()
   for (const node of flatNodes) {
     if (node.layer === 1) continue // gateways have no parent
     const parentId = resolveParent(node, flatNodes.filter(n => n.nodeId !== node.nodeId))
-    if (parentId) updates.push({ nodeId: node.nodeId, parentId })
+    if (parentId) parentOf.set(node.nodeId, parentId)
   }
 
-  // Batch the parent updates (one db.batch = one subrequest) instead of one
-  // UPDATE per node — a 100-asset tenant would otherwise fire 100 subrequests.
-  for (let i = 0; i < updates.length; i += 100) {
-    const slice = updates.slice(i, i + 100)
-    if (slice.length === 0) continue
-    const stmts = slice.map(({ nodeId, parentId }) =>
-      db.update(topologyNodes).set({ parentNodeId: parentId }).where(eq(topologyNodes.nodeId, nodeId)))
-    await db.batch(stmts as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])
-  }
+  // One INSERT ... SELECT per few hundred nodes, the rows as one JSON parameter each (D1 binds 100 values a statement and
+  // counts every statement of a batch toward its 1000 queries a request): 560 nodes are two statements.
+  const rows = nodes.map(({ nodeId, asset, nodeType, layer }) => ({
+    nodeId, assetId: asset.assetId, tenantId, parentNodeId: parentOf.get(nodeId) ?? null, nodeType, layer,
+    label: asset.hostname ?? asset.ipAddress,
+    metadata: JSON.stringify({
+      ip_address: asset.ipAddress,
+      device_type: asset.deviceType,
+      criticality_score: asset.criticalityScore,
+      is_internet_facing: asset.isInternetFacing,
+    }),
+  }))
+  await db.batch(insertNodes(db, rows) as unknown as Parameters<typeof db.batch>[0])
+  return nodes.length
+}
 
-  return insertedNodes.length
+interface NodeRow {
+  nodeId: string; assetId: string | null; tenantId: string | null; parentNodeId: string | null
+  nodeType: string; layer: number; label: string | null; metadata: string
+}
+function insertNodes(db: DB, rows: NodeRow[]) {
+  return jsonChunks(rows).map((chunk) => rawStatement(db, sql`
+    INSERT INTO topology_nodes (node_id, asset_id, tenant_id, parent_node_id, node_type, layer, label, metadata)
+    SELECT ${jx('nodeId')}, ${jx('assetId')}, ${jx('tenantId')}, ${jx('parentNodeId')}, ${jx('nodeType')}, ${jx('layer')}, ${jx('label')}, ${jx('metadata')}
+    FROM json_each(${chunk}) j`))
 }
 
 // ── GET / — Topology tree for current user ────────────────────────
@@ -320,19 +312,20 @@ router.post(
       return c.json({ detail: 'User has no tenant assigned' }, 400)
     }
 
-    const inserted = await db.insert(topologyNodes).values(
-      nodes.map(n => ({
-        tenantId:     user.tenantId ?? null,
-        assetId:      n.asset_id ?? null,
-        parentNodeId: n.parent_node_id ?? null,
-        nodeType:     n.node_type,
-        layer:        n.layer,
-        label:        n.label ?? null,
-        metadata:     n.metadata ?? {},
-      }))
-    ).returning()
+    // The ids are made here, so the response needs no read back; one INSERT ... SELECT per few hundred nodes
+    const created = nodes.map(n => ({
+      nodeId:       newId(),
+      tenantId:     user.tenantId ?? null,
+      assetId:      n.asset_id ?? null,
+      parentNodeId: n.parent_node_id ?? null,
+      nodeType:     n.node_type,
+      layer:        n.layer,
+      label:        n.label ?? null,
+      metadata:     JSON.stringify(n.metadata ?? {}),
+    }))
+    if (created.length) await db.batch(insertNodes(db, created) as unknown as Parameters<typeof db.batch>[0])
 
-    return c.json({ nodes: inserted.map(n => ({ node_id: n.nodeId, label: n.label })) }, 201)
+    return c.json({ nodes: created.map(n => ({ node_id: n.nodeId, label: n.label })) }, 201)
   }
 )
 

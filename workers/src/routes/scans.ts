@@ -1,11 +1,13 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, or, sql, desc, gte, inArray, isNull, notInArray, type SQL } from 'drizzle-orm'
+import { eq, and, or, sql, gte, isNull, type SQL } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { decide, refusalMessage, scanActionFor } from '../lib/actions'
 import { getDb } from '../db/client'
+import { NEW_ID, descPg, inJson, isoShift, jsonChunks, jsonMerge, jx, notInJson, rawStatement, rows } from '../db/d1Sql'
+import { isUniqueViolation } from '../lib/fkViolation'
 import { scanResults, agents, assets, assetAddresses, auditLogs, events, tenants } from '../db/schema.d1'
 import { matchIocs } from '../services/iocMatch'
 import { ACTIVE_MODEL, agentRoleOf, scoreAsset } from '../lib/rescore'
@@ -13,6 +15,7 @@ import { applyHint, deviceTypeHint } from '../lib/deviceHints'
 import { normalizeMac } from '../lib/mac'
 import { mergeOsInfo } from '../lib/osInfo'
 import { addressesToEnd, classifyMac, prefetchIdentity, resolveAssetIdentity, sanitizeHostKey } from '../lib/identity'
+import { ingestStatements } from '../services/ingestWrites'
 import { chunkPlan, observedBy, planIngest, resolveIngestDeviceType, type IngestOp, type PlanHost } from '../lib/ingest-plan'
 import { buildBaseline, runDriftAudit } from '../services/drift'
 import { reopenReturnedNewDevices, runAlertHygiene } from '../services/alertHygiene'
@@ -104,13 +107,8 @@ function buildOsInfo(os: Record<string, unknown> | null | undefined, ports: Nmap
 const app = new Hono<{ Bindings: Env }>()
 
 // ── Identity helpers ─────────────────────────────────────────────
-// Postgres unique-violation (SQLSTATE 23505) raised by the partial unique index
+// A unique violation (lib/fkViolation.ts: Postgres 23505, SQLite "UNIQUE constraint failed") raised by the partial unique index
 // on asset_addresses when a concurrent ingest records the same current address.
-function isUniqueViolation(e: unknown): boolean {
-  const err = e as { code?: string; cause?: { code?: string }; message?: string }
-  const code = err?.code ?? err?.cause?.code
-  return code === '23505' || /duplicate key value|unique constraint|23505/i.test(String(err?.message ?? ''))
-}
 
 // Record/refresh the current address row for a matched (updated) asset.
 // Handles: same IP (refresh last_seen, fill empty mac/network), IP change / DHCP
@@ -230,8 +228,8 @@ app.get('/', authMiddleware, requireAction('scan.view'), async (c) => {
     const tenantCondition = effectiveTenantId ? eq(scanResults.tenantId, effectiveTenantId) : undefined
 
     const whereClause = tenantCondition
-      ? and(notInArray(scanResults.scanType, ['sbom', 'inventory']), tenantCondition)
-      : notInArray(scanResults.scanType, ['sbom', 'inventory'])
+      ? and(notInJson(scanResults.scanType, ['sbom', 'inventory']), tenantCondition)
+      : notInJson(scanResults.scanType, ['sbom', 'inventory'])
 
     await expireStaleActiveScans(db, tenantCondition)
 
@@ -260,10 +258,10 @@ app.get('/', authMiddleware, requireAction('scan.view'), async (c) => {
         })
         .from(scanResults)
         .where(where)
-        .orderBy(desc(scanResults.startedAt))
+        .orderBy(descPg(scanResults.startedAt))
         .limit(pageSize)
         .offset((page - 1) * pageSize),
-      db.select({ n: sql<number>`count(*)::int` }).from(scanResults).where(where),
+      db.select({ n: sql<number>`count(*)` }).from(scanResults).where(where),
     ])
 
     const scans = rows.map((r) => {
@@ -288,11 +286,16 @@ app.get('/', authMiddleware, requireAction('scan.view'), async (c) => {
 })
 
 // SQL for lib/discoveryNetworks.ts scanKind (kept in step with it).
-const CIDR_RE = '^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$'
+// Postgres `subnet ~ '^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$'` without a regex engine: only digits, dots and one slash, exactly three
+// dots with the slash after them, no empty part, at most 3 digits in an address part and 2 in the prefix.
+const isCidrText = (c: SQL): SQL => sql`(${c} NOT GLOB '*[^0-9./]*' AND ${c} GLOB '*.*.*.*/*'
+  AND length(${c}) - length(replace(${c}, '.', '')) = 3 AND length(${c}) - length(replace(${c}, '/', '')) = 1
+  AND ${c} NOT GLOB '.*' AND ${c} NOT GLOB '*..*' AND ${c} NOT GLOB '*./*' AND ${c} NOT GLOB '*/'
+  AND ${c} NOT GLOB '*[0-9][0-9][0-9][0-9]*' AND ${c} NOT GLOB '*/[0-9][0-9][0-9]*')`
 function kindCondition(kind: ScanKind): SQL {
   const investigation = sql`${scanResults.networkInfo}->>'trigger' = ${INVESTIGATE_TRIGGER}`
-  const notInvestigation = sql`${scanResults.networkInfo}->>'trigger' IS DISTINCT FROM ${INVESTIGATE_TRIGGER}`
-  const rangeTarget = sql`(${scanResults.subnet} ~ ${CIDR_RE} AND ${scanResults.subnet} NOT LIKE '%/32')`
+  const notInvestigation = sql`${scanResults.networkInfo}->>'trigger' IS NOT ${INVESTIGATE_TRIGGER}`
+  const rangeTarget = sql`(${isCidrText(sql`${scanResults.subnet}`)} AND ${scanResults.subnet} NOT GLOB '*/32')`
   switch (kind) {
     case 'passive':       return eq(scanResults.scanType, 'passive')
     case 'snmp':          return eq(scanResults.scanType, 'snmp')
@@ -345,29 +348,29 @@ app.get('/networks', authMiddleware, requireAction('scan.view'), async (c) => {
           networkInfo: scanResults.networkInfo, startedAt: scanResults.startedAt, completedAt: scanResults.completedAt,
         })
         .from(scanResults)
-        .where(and(notInArray(scanResults.scanType, ['sbom', 'inventory']), gte(scanResults.startedAt, since), inTenant))
-        .orderBy(desc(scanResults.startedAt))
+        .where(and(notInJson(scanResults.scanType, ['sbom', 'inventory']), gte(scanResults.startedAt, since), inTenant))
+        .orderBy(descPg(scanResults.startedAt))
         .limit(5000),
-      db.execute(sql`
-        SELECT r.scan_id, array_agg(DISTINCT h->>'ip') AS ips
-        FROM scan_results r, jsonb_array_elements(CASE WHEN jsonb_typeof(r.raw_results) = 'array' THEN r.raw_results ELSE '[]'::jsonb END) h
-        WHERE r.scan_type NOT IN ('sbom', 'inventory') AND r.started_at >= ${dayAgo}
+      rows<{ scan_id: string; ips: string[] }>(db, sql`
+        SELECT r.scan_id, json_group_array(DISTINCT h.value ->> 'ip') AS ips
+        FROM scan_results r, json_each(CASE WHEN json_type(r.raw_results) = 'array' THEN r.raw_results ELSE '[]' END) h
+        WHERE r.scan_type NOT IN ('sbom', 'inventory') AND r.started_at >= ${dayAgo.toISOString()}
           AND ${tenantId ? sql`r.tenant_id = ${tenantId}` : sql`true`}
-          AND h->>'ip' IS NOT NULL
-        GROUP BY r.scan_id`),
+          AND h.value ->> 'ip' IS NOT NULL
+        GROUP BY r.scan_id`, { ips: 'json' }),
       db
         .select({ ip: sql<string | null>`${events.details}->>'ip'` })
         .from(events)
         .innerJoin(assets, eq(assets.assetId, events.assetId))
         .where(and(
           eq(events.eventType, 'new_device'),
-          inArray(events.status, ['open', 'in_progress']),
+          inJson(events.status, ['open', 'in_progress']),
           tenantId ? eq(assets.tenantId, tenantId) : undefined,
         )),
     ])
 
     const ipsByScan = new Map<string, string[]>()
-    for (const row of recentIps.rows as { scan_id: string; ips: string[] }[]) ipsByScan.set(row.scan_id, row.ips ?? [])
+    for (const row of recentIps) ipsByScan.set(row.scan_id, row.ips ?? [])
     const networks = buildNetworks(records, ipsByScan, newDevices.map((d) => d.ip).filter((ip): ip is string => !!ip))
     const crawls = buildCrawls(records)
     // How each network is covered by the agents on it, and its PCs/servers without an agent.
@@ -460,7 +463,7 @@ app.get('/:scanId/hosts', authMiddleware, requireAction('scan.view'), async (c) 
         })
         .from(assets)
         .leftJoin(assetAddresses, eq(assetAddresses.assetId, assets.assetId))
-        .where(and(tenantCond, or(inArray(assets.ipAddress, ips), inArray(assetAddresses.ipAddress, ips))))
+        .where(and(tenantCond, or(inJson(assets.ipAddress, ips), inJson(assetAddresses.ipAddress, ips))))
       const byId = new Map<string, HostAssetCandidate>()
       for (const r of rows) {
         let cand = byId.get(r.assetId)
@@ -506,14 +509,14 @@ app.get('/compare', authMiddleware, requireAction('scan.view'), async (c) => {
     const db = getDb(c.env)
 
     const tenantCond = (user.role !== 'superadmin' && user.tenantId)
-      ? and(eq(scanResults.status, 'completed'), notInArray(scanResults.scanType, ['sbom', 'inventory']), eq(scanResults.tenantId, user.tenantId))
-      : and(eq(scanResults.status, 'completed'), notInArray(scanResults.scanType, ['sbom', 'inventory']))
+      ? and(eq(scanResults.status, 'completed'), notInJson(scanResults.scanType, ['sbom', 'inventory']), eq(scanResults.tenantId, user.tenantId))
+      : and(eq(scanResults.status, 'completed'), notInJson(scanResults.scanType, ['sbom', 'inventory']))
 
     const scans = await db
       .select()
       .from(scanResults)
       .where(tenantCond)
-      .orderBy(desc(scanResults.startedAt))
+      .orderBy(descPg(scanResults.startedAt))
       .limit(500)
 
     // Collect most-recent data per IP per scan type (first occurrence = most recent)
@@ -677,7 +680,7 @@ app.post('/:scanId/cancel', authMiddleware,
       .set({ status: 'cancelled', completedAt: new Date(), failureReason: 'Cancelled by user' })
       .where(and(
         eq(scanResults.scanId, scanId),
-        inArray(scanResults.status, ['pending', 'running']),
+        inJson(scanResults.status, ['pending', 'running']),
       ))
 
     return c.json({ scan_id: scanId, status: 'cancelled' })
@@ -794,7 +797,7 @@ app.post('/active', authMiddleware, requireAction('scan.active.run', 'scan.passi
           eq(scanResults.scanType, 'active'),
           eq(scanResults.subnet, effectiveSubnet),
           eq(scanResults.status, 'pending'),
-          sql`${scanResults.networkInfo}->>'trigger' IS DISTINCT FROM ${INVESTIGATE_TRIGGER}`,
+          sql`${scanResults.networkInfo}->>'trigger' IS NOT ${INVESTIGATE_TRIGGER}`,
         ))
         .limit(1)
       if (waiting) {
@@ -1104,11 +1107,11 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
           eq(scanResults.scanType, scan_type),
           eq(scanResults.subnet, autoSubnet),
           eq(scanResults.status, 'completed'),
-          sql`${scanResults.startedAt} > now() - make_interval(mins => ${PASSIVE_FOLD_MINUTES})`,
+          sql`${scanResults.startedAt} > ${isoShift(`-${PASSIVE_FOLD_MINUTES} minutes`)}`,
           // a laptop that moved to another network starts a new record (one network per record)
-          sql`COALESCE(${scanResults.networkInfo}->>'lan_subnet', ${scanResults.networkInfo}->>'subnet') IS NOT DISTINCT FROM ${passiveNetworkOf(network)}`,
+          sql`COALESCE(${scanResults.networkInfo}->>'lan_subnet', ${scanResults.networkInfo}->>'subnet') IS ${passiveNetworkOf(network)}`,
         ))
-        .orderBy(desc(scanResults.startedAt))
+        .orderBy(descPg(scanResults.startedAt))
         .limit(1)
       if (open) {
         effectiveScanId = open.scanId
@@ -1183,18 +1186,6 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
     }
     const planHostByIp = new Map(planHosts.map(p => [p.ip, p]))
     const rawHostByIp = new Map(enhancedHosts.map(h => [h.ip, h]))
-
-    // Map a planned op to a Drizzle statement for db.batch.
-    const toStmt = (op: IngestOp): unknown => {
-      switch (op.k) {
-        case 'insertAsset':   return db.insert(assets).values(op.values as typeof assets.$inferInsert)
-        case 'updateAsset':   return db.update(assets).set(op.set as Partial<typeof assets.$inferInsert>).where(eq(assets.assetId, op.assetId))
-        case 'insertAddress': return db.insert(assetAddresses).values(op.values as typeof assetAddresses.$inferInsert)
-        case 'updateAddress': return db.update(assetAddresses).set(op.set as Partial<typeof assetAddresses.$inferInsert>).where(eq(assetAddresses.addressId, op.addressId))
-        case 'endAddress':    return db.update(assetAddresses).set({ endedAt: new Date() }).where(eq(assetAddresses.addressId, op.addressId))
-        case 'insertEvent':   return db.insert(events).values(op.values as typeof events.$inferInsert)
-      }
-    }
 
     // Slow per-host fallback — the proven resolver path, used only when a bulk
     // chunk hits a unique violation (transactional batch → whole chunk rolled back).
@@ -1274,31 +1265,48 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
       return newAssetId
     }
 
-    // Execute in bulk: each chunk is ONE db.batch (one subrequest), transactional.
+    // Execute in bulk: a chunk of about 1,500 planned operations is ONE db.batch (services/ingestWrites.ts writes them set-based,
+    // a few statements for hundreds of devices; D1 counts every statement of a batch), atomic. A chunk that hits a unique violation
+    // (two uploads racing for an address) is rolled back whole: its hosts are written again in groups of 25, and a group that still
+    // collides goes host by host through the slow path, capped.
     let slowBudget = 10
-    for (const chunk of chunkPlan(plan.perHost, 100)) {
+    const writeChunk = async (hosts: typeof plan.perHost, ops: IngestOp[]): Promise<void> => {
+      await db.batch(ingestStatements(db, ops, new Date()) as unknown as Parameters<typeof db.batch>[0])
+      for (const ph of hosts) upsertedAssetIds.push(ph.assetId)
+    }
+    const slowHosts = async (hosts: typeof plan.perHost): Promise<void> => {
+      for (const ph of hosts) {
+        const p = planHostByIp.get(ph.ip)
+        const raw = rawHostByIp.get(ph.ip)
+        if (!p || !raw) { failedHosts++; continue }
+        if (slowBudget <= 0) { failedHosts++; console.error(`identity: slow-path cap reached — skipping host ${ph.ip}`); continue }
+        slowBudget--
+        try {
+          const id = await persistHostSlow(p, raw.mac)
+          if (id) upsertedAssetIds.push(id)
+        } catch (err) {
+          failedHosts++
+          console.error(`identity: slow-path failed ip=${ph.ip} mac=${normalizeMac(raw.mac) ?? 'none'} rule=${ph.rule}: ${(err as Error)?.message ?? err}`)
+        }
+      }
+    }
+    for (const chunk of chunkPlan(plan.perHost, 1500)) {
       if (chunk.ops.length === 0) {
         for (const ph of chunk.hosts) upsertedAssetIds.push(ph.assetId)
         continue
       }
       try {
-        await db.batch(chunk.ops.map(toStmt) as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])
-        for (const ph of chunk.hosts) upsertedAssetIds.push(ph.assetId)
+        await writeChunk(chunk.hosts, chunk.ops)
       } catch (e) {
         if (!isUniqueViolation(e)) throw e
-        // Chunk rolled back — re-run its hosts via the slow path, capped.
-        for (const ph of chunk.hosts) {
-          const p = planHostByIp.get(ph.ip)
-          const raw = rawHostByIp.get(ph.ip)
-          if (!p || !raw) { failedHosts++; continue }
-          if (slowBudget <= 0) { failedHosts++; console.error(`identity: slow-path cap reached — skipping host ${ph.ip}`); continue }
-          slowBudget--
+        for (const small of chunkPlan(chunk.hosts, 75)) {
+          // (chunkPlan splits by operations: a group is about 25 hosts)
+          if (small.ops.length === 0) { for (const ph of small.hosts) upsertedAssetIds.push(ph.assetId); continue }
           try {
-            const id = await persistHostSlow(p, raw.mac)
-            if (id) upsertedAssetIds.push(id)
-          } catch (err) {
-            failedHosts++
-            console.error(`identity: slow-path failed ip=${ph.ip} mac=${normalizeMac(raw.mac) ?? 'none'} rule=${ph.rule}: ${(err as Error)?.message ?? err}`)
+            await writeChunk(small.hosts, small.ops)
+          } catch (e2) {
+            if (!isUniqueViolation(e2)) throw e2
+            await slowHosts(small.hosts)
           }
         }
       }
@@ -1307,7 +1315,7 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
     // An active scan checked these devices' ports: only that counts as a sighting for their port
     // alerts (services/drift.ts sightingFor); a passive upload or a crawl sees no ports.
     if (scan_type === 'active' && upsertedAssetIds.length) {
-      await db.update(assets).set({ portsSeenAt: new Date() }).where(inArray(assets.assetId, [...new Set(upsertedAssetIds)]))
+      await db.update(assets).set({ portsSeenAt: new Date() }).where(inJson(assets.assetId, [...new Set(upsertedAssetIds)]))
     }
     // "Seen by" (lib/assetSources.ts): this kind of sighting, through this agent; at most one write
     // per device an hour, so the 5-minute passive uploads add almost nothing.
@@ -1329,7 +1337,7 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
         hostsDiscovered: recordHosts.length,
         rawResults: recordHosts,
         // the agent's network block, for reference (merged: keeps an investigation's link)
-        ...(network ? { networkInfo: sql`COALESCE(${scanResults.networkInfo}, '{}'::jsonb) || ${JSON.stringify(network)}::jsonb` } : {}),
+        ...(network ? { networkInfo: jsonMerge(scanResults.networkInfo, network) } : {}),
         completedAt: new Date(),
       })
       .where(eq(scanResults.scanId, effectiveScanId))
@@ -1460,7 +1468,7 @@ app.post('/fail', async (c) => {
         .where(and(
           eq(scanResults.scanId, scan_id),
           eq(scanResults.agentId, agent_id),     // an agent can only fail its own scans
-          inArray(scanResults.status, ['pending', 'running']),
+          inJson(scanResults.status, ['pending', 'running']),
         ))
         .returning({ networkInfo: scanResults.networkInfo })
       const info = failed[0]?.networkInfo
