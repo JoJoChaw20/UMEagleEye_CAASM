@@ -114,7 +114,6 @@ const SCOPE = walk(SRC)
 
 // Files still on Postgres SQL, to be ported by the area tasks of sub-plan 2b (each removes its files).
 const PENDING: string[] = [
-  'durable/agentHub.ts',
   'kg/advisoryContext.ts',
   'kg/integrationList.ts',
   'kg/integrationLookup.ts',
@@ -123,32 +122,25 @@ const PENDING: string[] = [
   'lib/networkScope.ts',
   'mcp/intel.ts',
   'mcp/tools.ts',
-  'routes/agents.ts',
   'routes/breaches.ts',
   'routes/dashboard.ts',
-  'routes/enrolment.ts',
   'routes/integrations.ts',
   'routes/network.ts',
   'routes/posture.ts',
   'routes/reports.ts',
   'routes/sbom.ts',
   'routes/scans.ts',
-  'services/agentPolicy.ts',
-  'services/agentRouting.ts',
   'services/awsRegions.ts',
   'services/discoverySensor.ts',
   'services/frameworkMeasures.ts',
   'services/integrationSync.ts',
-  'services/linuxUpdates.ts',
   'services/networkMap.ts',
   'services/pendingJobs.ts',
   'services/posture.ts',
   'services/reportData.ts',
   'services/reportStory.ts',
   'services/retention.ts',
-  'services/securityBaseline.ts',
   'services/weekly.ts',
-  'services/windowsPatch.ts',
 ]
 
 test('no file outside PENDING uses Postgres-only SQL', () => {

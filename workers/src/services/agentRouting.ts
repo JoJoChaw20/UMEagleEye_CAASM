@@ -1,9 +1,11 @@
 // The database side of scan routing and network coverage (lib/agentRouting.ts): a
 // tenant's agents as the routing rules see them.
 
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
-import { agents, discoverySensors, scanResults } from '../db/schema.d1'
+import { agents, assets, discoverySensors, scanResults } from '../db/schema.d1'
+import { inJson } from '../db/d1Sql'
+import { inService } from '../lib/assetLifecycle'
 import { discoveryRole } from '../lib/discoverySensor'
 import type { RouteAgent } from '../lib/agentRouting'
 import { policyOf, reportedOf, tenantPolicies } from './agentPolicy'
@@ -23,7 +25,7 @@ function reportedNetworkList(a: Parameters<typeof reportedOf>[0]): string[] {
 // opts.ignoreDiscovery: without the discovery roles (choosing the sensors themselves needs no more).
 export async function routeAgents(db: Db, tenantId: string, opts: { ignoreDiscovery?: boolean } = {}): Promise<RouteAgent[]> {
   const rows = await db.select().from(agents).where(and(eq(agents.tenantId, tenantId), isNull(agents.retiredAt),
-    sql`${agents.kind} IS DISTINCT FROM 'network'`))
+    sql`${agents.kind} IS NOT 'network'`))
   if (!rows.length) return []
   const tenant = (await tenantPolicies(db, [tenantId])).get(tenantId) ?? null
   // Each network's discovery sensor (services/discoverySensor.ts): scans go to it first, and its role
@@ -33,9 +35,9 @@ export async function routeAgents(db: Db, tenantId: string, opts: { ignoreDiscov
   const queued = await db.select({ agentId: scanResults.agentId })
     .from(scanResults)
     .where(and(
-      inArray(scanResults.agentId, rows.map((r) => r.agentId)),
+      inJson(scanResults.agentId, rows.map((r) => r.agentId)),
       eq(scanResults.scanType, 'active'),
-      inArray(scanResults.status, ['pending', 'running']),
+      inJson(scanResults.status, ['pending', 'running']),
     ))
     .groupBy(scanResults.agentId)
   const busy = new Set(queued.map((q) => q.agentId))
@@ -62,13 +64,9 @@ export async function routeAgents(db: Db, tenantId: string, opts: { ignoreDiscov
 
 /** PCs and servers in this tenant with no agent of their own (their addresses). */
 export async function unmanagedHostIps(db: Db, tenantId: string): Promise<string[]> {
-  const rows = await db.execute(sql`
-    SELECT a.ip_address AS ip FROM assets a
-    WHERE a.tenant_id = ${tenantId} AND a.device_type IN ('server', 'workstation')
-      AND a.inventory_collected_at IS NULL
-      AND a.lifecycle NOT IN ('retired', 'lost', 'disposed')
-      -- not archived (lib/assetLifecycle.ts archivedSql)
-      AND NOT (a.archived_at IS NOT NULL AND COALESCE(GREATEST(a.last_scanned, a.inventory_collected_at), '-infinity'::timestamptz) <= a.archived_at)
-      AND NOT EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = a.asset_id AND g.retired_at IS NULL)`)
-  return (rows.rows as { ip: string | null }[]).map((r) => r.ip).filter((ip): ip is string => !!ip)
+  // in service = not retired, lost or disposed, and not archived (lib/assetLifecycle.ts inService)
+  const rows = await db.select({ ip: assets.ipAddress }).from(assets).where(and(
+    eq(assets.tenantId, tenantId), inJson(assets.deviceType, ['server', 'workstation']), isNull(assets.inventoryCollectedAt), inService(),
+    sql`NOT EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = ${assets.assetId} AND g.retired_at IS NULL)`))
+  return rows.map((r) => r.ip).filter((ip): ip is string => !!ip)
 }

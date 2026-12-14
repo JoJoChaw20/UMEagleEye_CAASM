@@ -10,10 +10,11 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { NOW_ISO, descPg } from '../db/d1Sql'
 import { agents, auditLogs, enrolmentTokens } from '../db/schema.d1'
 import { generateApiKey } from '../lib/auth'
 import { REFUSAL, agentName, tokenState } from '../lib/enrolment'
@@ -38,7 +39,7 @@ app.get('/tokens', authMiddleware, requireAction('agent.enrol'), async (c) => {
   if (!user.tenantId) return c.json({ tokens: [] })
   const db = getDb(c.env)
   const rows = await db.select().from(enrolmentTokens)
-    .where(eq(enrolmentTokens.tenantId, user.tenantId)).orderBy(desc(enrolmentTokens.createdAt)).limit(100)
+    .where(eq(enrolmentTokens.tenantId, user.tenantId)).orderBy(descPg(enrolmentTokens.createdAt)).limit(100)
   return c.json({ tokens: rows.map(tokenOut) })
 })
 
@@ -108,7 +109,7 @@ app.post('/enrol', zValidator('json', z.object({
     const [counted] = await db.update(enrolmentTokens)
       .set({ uses: sql`${enrolmentTokens.uses} + 1`, lastUsedAt: new Date() })
       .where(and(eq(enrolmentTokens.tokenId, token.tokenId), isNull(enrolmentTokens.revokedAt),
-        sql`${enrolmentTokens.expiresAt} > now()`,
+        sql`${enrolmentTokens.expiresAt} > ${NOW_ISO}`,
         or(isNull(enrolmentTokens.maxUses), sql`${enrolmentTokens.uses} < ${enrolmentTokens.maxUses}`)))
       .returning({ uses: enrolmentTokens.uses })
     if (!counted) return c.json({ detail: REFUSAL.used_up }, 403)

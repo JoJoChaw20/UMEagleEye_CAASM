@@ -1,5 +1,7 @@
-import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm'
+import { and, eq, isNotNull, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { descPg, inJson, jsonChunks, jx, rawStatement } from '../db/d1Sql'
+import { insertEvents, refreshEvents, resolveEvents, runStatements, type EventRefresh, type NewEvent } from './eventWrites'
 import { assets, events, tenants } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { baselineColumns, DEFAULT_TARGET, planBaselineAlert, type StoredBaseline } from '../lib/baseline'
@@ -13,7 +15,8 @@ import { inService } from '../lib/assetLifecycle'
 // (the whole tenant), and nightly (refreshTenantBaselines: "OS still supported" depends on the date,
 // and a rule change applies without new agent runs).
 
-const CHUNK = 200
+// computers whose alerts are read at a time (their ids travel as one JSON parameter)
+const CHUNK = 1000
 
 export async function tenantTarget(db: DB, tenantId: string): Promise<number> {
   const [t] = await db.select({ target: tenants.securityBaselineTarget }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
@@ -26,47 +29,49 @@ export interface BaselineAlertCounts { opened: number; updated: number; resolved
 export async function syncBaselineAlerts(db: DB, tenantId: string, assetIds?: string[], now = new Date()): Promise<BaselineAlertCounts> {
   const counts: BaselineAlertCounts = { opened: 0, updated: 0, resolved: 0, suppressed: 0 }
   const target = await tenantTarget(db, tenantId)
-  const scope = assetIds?.length ? inArray(assets.assetId, assetIds) : undefined
+  const scope = assetIds?.length ? inJson(assets.assetId, assetIds) : undefined
   const rows = await db.select({ assetId: assets.assetId, stored: assets.securityBaseline })
     .from(assets)
     .where(and(eq(assets.tenantId, tenantId), isNotNull(assets.securityBaseline), scope))
-  const stmts: unknown[] = []
+  // The writes are set-based (services/eventWrites.ts): D1 counts every statement of a batch toward its 1000 queries per
+  // invocation, and a tenant-wide run (target change, nightly) touches one alert per computer.
+  const fresh: NewEvent[] = []
+  const refreshed: EventRefresh[] = []
+  const merged: string[] = []
+  const resolved = new Map<string, string[]>()          // resolution note -> alerts
   for (let i = 0; i < rows.length; i += CHUNK) {
     const slice = rows.slice(i, i + CHUNK)
     const alerts = await db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details })
       .from(events)
-      .where(and(eq(events.eventType, 'security_baseline'), inArray(events.assetId, slice.map(r => r.assetId))))
-      .orderBy(desc(events.updatedAt))
+      .where(and(eq(events.eventType, 'security_baseline'), inJson(events.assetId, slice.map(r => r.assetId))))
+      .orderBy(descPg(events.updatedAt))
+    const byAsset = new Map<string, typeof alerts>()
+    for (const a of alerts) byAsset.set(a.assetId, [...(byAsset.get(a.assetId) ?? []), a])
     for (const row of slice) {
-      const mine = alerts.filter(a => a.assetId === row.assetId)
+      const mine = byAsset.get(row.assetId) ?? []
       const open = mine.filter(a => OPEN_STATUSES.includes(a.status))
-      if (open.length > 1) {                                  // two open copies (assets merged): keep the newest
-        stmts.push(db.update(events)
-          .set({ status: 'resolved', resolvedAt: now, updatedAt: now, resolutionNote: 'Merged into an identical open alert on the same asset' })
-          .where(inArray(events.eventId, open.slice(1).map(a => a.eventId))))
-      }
+      if (open.length > 1) merged.push(...open.slice(1).map(a => a.eventId))   // two open copies (assets merged): keep the newest
       const plan = planBaselineAlert(row.stored as StoredBaseline | null, target, open[0] ?? null, open.length ? null : mine[0] ?? null)
       if (plan.kind === 'open') {
-        stmts.push(db.insert(events).values({
-          assetId: row.assetId, eventType: 'security_baseline', severity: plan.severity, details: plan.details, firstSeen: now, lastSeen: now,
-        }))
+        fresh.push({ assetId: row.assetId, eventType: 'security_baseline', severity: plan.severity, details: plan.details, firstSeen: now, lastSeen: now })
         counts.opened++
       } else if (plan.kind === 'update') {
-        stmts.push(db.update(events).set({ severity: plan.severity, details: plan.details, lastSeen: now, updatedAt: now })
-          .where(eq(events.eventId, plan.eventId)))
+        refreshed.push({ eventId: plan.eventId, severity: plan.severity, details: plan.details, lastSeen: now })
         counts.updated++
       } else if (plan.kind === 'resolve') {
-        stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now, resolutionNote: plan.note })
-          .where(eq(events.eventId, plan.eventId)))
+        resolved.set(plan.note, [...(resolved.get(plan.note) ?? []), plan.eventId])
         counts.resolved++
       } else if (plan.kind === 'suppressed') {
         counts.suppressed++
       }
     }
   }
-  for (let i = 0; i < stmts.length; i += 100) {
-    await db.batch(stmts.slice(i, i + 100) as unknown as Parameters<typeof db.batch>[0])
-  }
+  const stmts: unknown[] = []
+  if (merged.length) stmts.push(...resolveEvents(db, merged, 'Merged into an identical open alert on the same asset', now))
+  for (const [note, ids] of resolved) stmts.push(...resolveEvents(db, ids, note, now))
+  if (refreshed.length) stmts.push(...refreshEvents(db, refreshed, now))
+  if (fresh.length) stmts.push(...insertEvents(db, fresh))
+  await runStatements(db, stmts)
   return counts
 }
 
@@ -135,15 +140,21 @@ export async function refreshTenantBaselines(db: DB, tenantId: string, now = new
   const rows = await db.select({
     assetId: assets.assetId, inventory: assets.endpointInventory, collectedAt: assets.inventoryCollectedAt, stored: assets.securityBaseline,
   }).from(assets).where(and(eq(assets.tenantId, tenantId), isNotNull(assets.endpointInventory)))
-  const stmts: unknown[] = []
+  // The changed scores in set-based UPDATE ... FROM statements (one JSON parameter per 500 computers).
+  const changed: { id: string; pct: number | null; baseline: string | null; at: string | null }[] = []
   for (const r of rows) {
     const cols = baselineColumns(r.inventory, r.collectedAt, now)
     if (!sameJson(cols.securityBaseline, r.stored ?? null)) {
-      stmts.push(db.update(assets).set(cols).where(eq(assets.assetId, r.assetId)))
+      changed.push({
+        id: r.assetId, pct: cols.securityBaselinePercent === null ? null : Number(cols.securityBaselinePercent),
+        baseline: cols.securityBaseline ? JSON.stringify(cols.securityBaseline) : null,
+        at: cols.securityBaselineAt ? cols.securityBaselineAt.toISOString() : null,
+      })
     }
   }
-  for (let i = 0; i < stmts.length; i += 100) {
-    await db.batch(stmts.slice(i, i + 100) as unknown as Parameters<typeof db.batch>[0])
-  }
-  return { changed: stmts.length, ...(await syncBaselineAlerts(db, tenantId, undefined, now)) }
+  await runStatements(db, jsonChunks(changed).map((chunk) => rawStatement(db, sql`
+    UPDATE assets SET security_baseline_percent = v.pct, security_baseline = v.baseline, security_baseline_at = v.at
+    FROM (SELECT ${jx('id')} AS id, ${jx('pct')} AS pct, ${jx('baseline')} AS baseline, ${jx('at')} AS at FROM json_each(${chunk}) j) AS v
+    WHERE assets.asset_id = v.id`)))
+  return { changed: changed.length, ...(await syncBaselineAlerts(db, tenantId, undefined, now)) }
 }

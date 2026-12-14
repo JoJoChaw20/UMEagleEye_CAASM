@@ -1,5 +1,6 @@
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { descPg, inJson } from '../db/d1Sql'
 import { events } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { linuxUpdateFacts, planLinuxUpdateAlert } from '../lib/linuxUpdates'
@@ -13,13 +14,13 @@ export async function checkLinuxUpdates(db: DB, assetId: string, inventory: unkn
   const rows = await db.select({ eventId: events.eventId, status: events.status, details: events.details })
     .from(events)
     .where(and(eq(events.assetId, assetId), eq(events.eventType, 'os_patch_missing')))
-    .orderBy(desc(events.updatedAt))
+    .orderBy(descPg(events.updatedAt))
   const open = rows.filter(r => OPEN_STATUSES.includes(r.status))
   const stmts: unknown[] = []
   if (open.length > 1) {
     stmts.push(db.update(events)
       .set({ status: 'resolved', resolvedAt: now, updatedAt: now, resolutionNote: 'Merged into an identical open alert on the same asset' })
-      .where(inArray(events.eventId, open.slice(1).map(r => r.eventId))))
+      .where(inJson(events.eventId, open.slice(1).map(r => r.eventId))))
   }
   const plan = planLinuxUpdateAlert(facts, open[0] ?? null, open.length ? null : rows[0] ?? null)
   if (plan.kind === 'open') {

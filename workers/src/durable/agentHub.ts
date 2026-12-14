@@ -6,9 +6,8 @@ import { DurableObject } from 'cloudflare:workers'
 import { sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
+import { jsonChunks, jx, rawStatement } from '../db/d1Sql'
 import { FLUSH_MS, HubState, type HubCheck, type HubRemember, type HubSelector } from '../lib/agentHub'
-
-const CHUNK = 500
 
 export class AgentHub extends DurableObject<Env> {
   private hub = new HubState()
@@ -43,14 +42,13 @@ export class AgentHub extends DurableObject<Env> {
     if (!rows.length) return 0
     try {
       const db = getDb(this.env)
-      for (let i = 0; i < rows.length; i += CHUNK) {
-        const values = sql.join(rows.slice(i, i + CHUNK).map((r) =>
-          sql`(${r.agentId}::uuid, ${new Date(r.lastSeen).toISOString()}::timestamptz)`), sql`, `)
-        await db.execute(sql`
-          UPDATE agents a SET last_heartbeat = v.seen, status = 'online'
-          FROM (VALUES ${values}) AS v(agent_id, seen)
-          WHERE a.agent_id = v.agent_id AND (a.last_heartbeat IS NULL OR a.last_heartbeat < v.seen)`)
-      }
+      // One UPDATE ... FROM per 500 agents, each chunk of rows one JSON parameter; all chunks in one batch (D1 counts every
+      // statement of a batch toward its 1000 queries, so 500 rows a statement, not a few per statement). Times are ISO text.
+      const chunks = jsonChunks(rows.map((r) => ({ id: r.agentId, seen: new Date(r.lastSeen).toISOString() })))
+      await db.batch(chunks.map((chunk) => rawStatement(db, sql`
+        UPDATE agents SET last_heartbeat = v.seen, status = 'online'
+        FROM (SELECT ${jx('id')} AS id, ${jx('seen')} AS seen FROM json_each(${chunk}) j) AS v
+        WHERE agents.agent_id = v.id AND (agents.last_heartbeat IS NULL OR agents.last_heartbeat < v.seen)`)) as unknown as Parameters<typeof db.batch>[0])
     } catch (err) {
       this.hub.restore(rows)
       throw err

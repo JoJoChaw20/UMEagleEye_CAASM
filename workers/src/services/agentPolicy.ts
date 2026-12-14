@@ -1,9 +1,10 @@
 // The database side of agent policy (lib/agentPolicy.ts has the rules): an agent's
 // resolved policy from its overrides and its tenant's defaults.
 
-import { eq, inArray } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import type { getDb } from '../db/client'
 import { agents, tenants } from '../db/schema.d1'
+import { inJson } from '../db/d1Sql'
 import { resolvePolicy, tenantDefaultsFor, type ResolvedPolicy } from '../lib/agentPolicy'
 import { discoveryRoles } from './discoverySensor'
 
@@ -27,7 +28,7 @@ export async function tenantPolicies(db: Db, tenantIds: (string | null)[]): Prom
   const ids = [...new Set(tenantIds.filter((t): t is string => !!t))]
   if (!ids.length) return new Map()
   const rows = await db.select({ tenantId: tenants.tenantId, agentPolicy: tenants.agentPolicy, allowLocalScans: tenants.allowLocalScans, discoverySensor: tenants.discoverySensor })
-    .from(tenants).where(inArray(tenants.tenantId, ids))
+    .from(tenants).where(inJson(tenants.tenantId, ids))
   return new Map(rows.map((r) => [r.tenantId, { agentPolicy: r.agentPolicy, allowLocalScans: r.allowLocalScans, discoverySensor: r.discoverySensor }]))
 }
 

@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, isNull, ne, or, sql, type AnyColumn, type SQL, type SQLWrapper } from 'drizzle-orm'
 import type { R2Bucket } from '@cloudflare/workers-types'
 import type { Env } from '../types'
 import { authMiddleware, hasAction, requireAction } from '../middleware/auth'
@@ -14,6 +14,7 @@ import { hasQueuedJobs, pendingJobsFor } from '../services/pendingJobs'
 import { withScanSecrets } from '../services/scanSecrets'
 import { agentLiveness } from '../lib/agentLiveness'
 import { getDb } from '../db/client'
+import { descPg, inJson, jsonChunks, jsonMerge, jx, rawStatement } from '../db/d1Sql'
 import { audit } from '../services/audit'
 import { refreshRelationshipsLater } from '../services/relationshipRefresh'
 import { networkTargetErrors } from '../services/scanTargets'
@@ -47,6 +48,11 @@ import {
 } from '../lib/agentUpdate'
 
 const router = new Hono<{ Bindings: Env }>()
+
+/** `col IN (subquery)`: the subquery stays a subquery, no value list is bound. */
+const inSub = (col: SQL | AnyColumn, sub: SQLWrapper): SQL => sql`${col} IN (${sub})`
+/** The text of a json_group_array(...) as a string[] (a select-list value D1 returns as text). */
+const listOf = (v: unknown): string[] => typeof v === 'string' ? JSON.parse(v) as string[] : []
 
 // ── Helper: SHA-256 hash of API key ───────────────────────────────
 async function hashApiKey(key: string): Promise<string> {
@@ -280,7 +286,7 @@ router.get('/:agentId', authMiddleware, requireAction('agent.view'), async (c) =
       failureReason: scanResults.failureReason, networkInfo: scanResults.networkInfo })
     .from(scanResults)
     .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'update')))
-    .orderBy(sql`${scanResults.startedAt} DESC`).limit(1)
+    .orderBy(descPg(scanResults.startedAt)).limit(1)
   const role = (await discoveryRoles(db, [row.agent])).get(row.agent.agentId) ?? null
   const sensorFor = (await sensorNetworksOf(db, [row.agent.agentId])).get(row.agent.agentId) ?? []
   return c.json({
@@ -313,7 +319,7 @@ router.post('/:agentId/update', authMiddleware, requireAction('agent.update'), a
   const manifest = manifests[buildOf(agent).install!]!
 
   const [waiting] = await db.select({ scanId: scanResults.scanId }).from(scanResults)
-    .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'update'), inArray(scanResults.status, ['pending', 'running'])))
+    .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'update'), inJson(scanResults.status, ['pending', 'running'])))
     .limit(1)
   if (waiting) return c.json({ scan_id: waiting.scanId, build: manifest.build, already_queued: true })
 
@@ -339,7 +345,7 @@ router.get('/:agentId/package', async (c) => {
   const kind = c.req.query('kind') as InstallKind
   if (!INSTALL_KINDS.includes(kind)) return c.json({ detail: 'kind must be windows or source' }, 400)
   const [job] = await db.select({ scanId: scanResults.scanId }).from(scanResults)
-    .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'update'), inArray(scanResults.status, ['pending', 'running'])))
+    .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'update'), inJson(scanResults.status, ['pending', 'running'])))
     .limit(1)
   if (!job) return c.json({ detail: 'No update is waiting for this agent' }, 409)
   const pkg = (await latestPackages(c.env.REPORTS_BUCKET))[PACKAGE_OF_INSTALL[kind]]
@@ -611,7 +617,7 @@ router.post(
     if (built.build && built.build !== 'dev' && built.build !== buildOf(agent).build) {
       await db.update(scanResults).set({ status: 'completed', completedAt: new Date(), failureReason: null })
         .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'update'),
-          inArray(scanResults.status, ['pending', 'running']),
+          inJson(scanResults.status, ['pending', 'running']),
           sql`${scanResults.networkInfo}->'manifest'->>'build' = ${built.build}`))
     }
     if (report.kind && report.kind !== agent.kind) updateData.kind = report.kind
@@ -764,19 +770,20 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
 
     // ── Candidate assets (one query per rule, all tenant-scoped) ──
     const hasMac = sql<boolean>`(${assets.macAddress} IS NOT NULL OR EXISTS (
-      SELECT 1 FROM ${assetAddresses} aa WHERE aa.asset_id = "assets"."asset_id" AND aa.mac_address IS NOT NULL))`
+      SELECT 1 FROM ${assetAddresses} aa WHERE aa.asset_id = "assets"."asset_id" AND aa.mac_address IS NOT NULL))`.mapWith(Boolean)
     // Hardware UUIDs an agent reported for the candidate (the VM-clone guard needs them).
     // Correlated subqueries name "assets"."asset_id" literally: in a select list Drizzle
     // renders ${assets.assetId} unqualified, which inside the subquery would bind to the
     // subquery's own asset_id column and make the condition always true.
-    const hardwareUuids = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
-      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'hardware_uuid')::text[]`
-    const osInstallIds = sql<string[]>`ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
-      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'os_install_id')::text[]`
+    // (json_group_array of the identifier values, decoded to a string[]; [] when there are none)
+    const hardwareUuids = sql<string[]>`(SELECT json_group_array(ai.value) FROM ${assetIdentifiers} ai
+      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'hardware_uuid')`.mapWith(listOf)
+    const osInstallIds = sql<string[]>`(SELECT json_group_array(ai.value) FROM ${assetIdentifiers} ai
+      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'os_install_id')`.mapWith(listOf)
     // the agents' serials and the one on the asset (a person's or a register's)
-    const serials = sql<string[]>`(ARRAY(SELECT ai.value FROM ${assetIdentifiers} ai
-      WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'serial')::text[]
-      || CASE WHEN "assets"."serial_number" IS NULL THEN '{}'::text[] ELSE ARRAY[upper("assets"."serial_number")] END)`
+    const serials = sql<string[]>`(SELECT json_group_array(v) FROM (
+      SELECT ai.value AS v FROM ${assetIdentifiers} ai WHERE ai.asset_id = "assets"."asset_id" AND ai.kind = 'serial'
+      UNION ALL SELECT upper("assets"."serial_number") WHERE "assets"."serial_number" IS NOT NULL))`.mapWith(listOf)
     const candidates = (where: SQL | undefined): Promise<BindingCandidate[]> =>
       where
         ? db.select({ assetId: assets.assetId, inMyAssets: assets.inMyAssets, lastScanned: assets.lastScanned, hasMac, hardwareUuids, osInstallIds, serials })
@@ -784,9 +791,9 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
         : Promise.resolve([])
     // Hardware UUIDs are looked up in both byte orders (rows stored before normalisation).
     const byIdentifier = (kind: string, value: string | null) => candidates(value
-      ? inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers).where(and(
+      ? inSub(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers).where(and(
           eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, kind),
-          inArray(assetIdentifiers.value, kind === 'hardware_uuid' ? hardwareUuidForms(value) : [value]))))
+          inJson(assetIdentifiers.value, kind === 'hardware_uuid' ? hardwareUuidForms(value) : [value]))))
       : undefined)
 
     const cloudMacList = cloudMacs(inv)
@@ -796,24 +803,24 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       byIdentifier('hardware_uuid', hardwareUuid),
       // a serial an agent reported, or the one a person or register put on the asset
       candidates(serial ? or(
-        inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
+        inSub(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
           .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'serial'), eq(assetIdentifiers.value, serial)))),
         sql`upper(${assets.serialNumber}) = ${serial}`,
       ) : undefined),
       byIdentifier('os_install_id', osInstallId),
       candidates(macs.length ? or(
-        inArray(assets.macAddress, macs),
-        inArray(assets.assetId, db.select({ id: assetAddresses.assetId }).from(assetAddresses)
-          .where(and(eq(assetAddresses.tenantId, tenantId), inArray(assetAddresses.macAddress, macs)))),
-        inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
-          .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'mac'), inArray(assetIdentifiers.value, macs)))),
+        inJson(assets.macAddress, macs),
+        inSub(assets.assetId, db.select({ id: assetAddresses.assetId }).from(assetAddresses)
+          .where(and(eq(assetAddresses.tenantId, tenantId), inJson(assetAddresses.macAddress, macs)))),
+        inSub(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
+          .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'mac'), inJson(assetIdentifiers.value, macs)))),
       ) : undefined),
       // locally administered MACs: only assets a cloud connector listed (source 'integration'), never another agent's
-      candidates(cloudMacList.length ? inArray(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
+      candidates(cloudMacList.length ? inSub(assets.assetId, db.select({ id: assetIdentifiers.assetId }).from(assetIdentifiers)
         .where(and(eq(assetIdentifiers.tenantId, tenantId), eq(assetIdentifiers.kind, 'cloud_mac'),
-          eq(assetIdentifiers.source, 'integration'), inArray(assetIdentifiers.value, cloudMacList)))) : undefined),
+          eq(assetIdentifiers.source, 'integration'), inJson(assetIdentifiers.value, cloudMacList)))) : undefined),
       candidates(hostKey ? or(eq(assets.hostKey, hostKey), sql`lower(${assets.hostname}) = ${hostKey}`) : undefined),
-      candidates(ips.length ? inArray(assets.ipAddress, ips) : undefined),
+      candidates(ips.length ? inJson(assets.ipAddress, ips) : undefined),
     ])
 
     const binding = bindMachine({
@@ -849,7 +856,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
         deviceTypeSource: dt.deviceTypeSource,
         ...(own.set.serial_number ? { serialNumber: own.set.serial_number } : {}),
         ...(own.set.model ? { model: own.set.model } : {}),
-        ...(Object.keys(own.origin).length ? { fieldOrigin: sql`${assets.fieldOrigin} || ${JSON.stringify(own.origin)}::jsonb` } : {}),
+        ...(Object.keys(own.origin).length ? { fieldOrigin: jsonMerge(assets.fieldOrigin, own.origin) } : {}),
         criticalityScore: scoreAsset({
           deviceType: dt.deviceType, deviceTypeSource: dt.deviceTypeSource, isInternetFacing: cur.isInternetFacing,
           internetFacingOverride: cur.internetFacingOverride, hostname: cur.hostname ?? hostname,
@@ -930,13 +937,13 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
     }
 
     // Machine identifiers: history, refreshed on every inventory.
-    if (identifiers.length > 0) {
-      statements.push(db.insert(assetIdentifiers)
-        .values(identifiers.map(i => ({ assetId, tenantId, kind: i.kind, value: i.value, source: 'agent', firstSeen: now, lastSeen: now })))
-        .onConflictDoUpdate({
-          target: [assetIdentifiers.assetId, assetIdentifiers.kind, assetIdentifiers.value],
-          set: { lastSeen: now },
-        }))
+    // (one INSERT ... SELECT per chunk of rows, which travel as one JSON parameter: 100 parameters per statement is all D1 takes)
+    const stamp = now.toISOString()
+    for (const chunk of jsonChunks(identifiers.map(i => ({ kind: i.kind, value: i.value })))) {
+      statements.push(rawStatement(db, sql`
+        INSERT INTO asset_identifiers (asset_id, tenant_id, kind, value, source, first_seen, last_seen)
+        SELECT ${assetId}, ${tenantId}, ${jx('kind')}, ${jx('value')}, 'agent', ${stamp}, ${stamp} FROM json_each(${chunk}) j WHERE true
+        ON CONFLICT (asset_id, kind, value) DO UPDATE SET last_seen = excluded.last_seen`))
     }
 
     // ── Store facts (and the posture they imply); fill identity gaps only (never overwrite what a user or scan set) ──
@@ -970,26 +977,29 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       // Any inventory from this agent answers its dashboard "Collect inventory" jobs.
       db.update(scanResults).set({ status: 'completed', completedAt: now, failureReason: null })
         .where(and(eq(scanResults.agentId, agentId), eq(scanResults.scanType, 'inventory'),
-          inArray(scanResults.status, ['pending', 'running']))),
+          inJson(scanResults.status, ['pending', 'running']))),
     )
-    for (let i = 0; i < diff.deleteIds.length; i += 500) {
-      statements.push(db.delete(assetSoftware).where(inArray(assetSoftware.softwareId, diff.deleteIds.slice(i, i + 500))))
+    for (let i = 0; i < diff.deleteIds.length; i += 2000) {
+      statements.push(db.delete(assetSoftware).where(inJson(assetSoftware.softwareId, diff.deleteIds.slice(i, i + 2000))))
     }
     statements.push(db.update(assetSoftware).set({ lastSeen: now }).where(eq(assetSoftware.assetId, assetId)))
     // Drift history: software installed, removed or updated since the last inventory (history only,
     // no alert: a watchlist or exploited CVE alerts on its own). Not on the first inventory.
     const softwareHistory = softwareChanges(existingSoftware, inv.software)
-    if (softwareHistory.length) {
-      statements.push(db.insert(assetDrift).values(softwareHistory.map(ch => ({
-        assetId, tenantId, field: 'software', fromValue: ch.from, toValue: ch.to, source: 'agent', outcome: 'recorded', at: now,
-      }))))
+    for (const chunk of jsonChunks(softwareHistory.map(ch => ({ from: ch.from, to: ch.to })))) {
+      statements.push(rawStatement(db, sql`
+        INSERT INTO asset_drift (asset_id, tenant_id, field, from_value, to_value, source, outcome, at)
+        SELECT ${assetId}, ${tenantId}, 'software', ${jx('from')}, ${jx('to')}, 'agent', 'recorded', ${stamp} FROM json_each(${chunk}) j`))
     }
-    for (let i = 0; i < diff.insert.length; i += 100) {
-      statements.push(db.insert(assetSoftware).values(diff.insert.slice(i, i + 100).map(s => ({
-        assetId, name: s.name, version: s.version ?? null, publisher: s.publisher ?? null,
-        installDate: s.install_date ?? null, scope: s.scope ?? null, arch: s.arch ?? null,
-        source: 'agent', firstSeen: now, lastSeen: now,
-      }))))
+    // The new packages: up to 5,000 per upload, 500 rows per statement (one JSON parameter each).
+    for (const chunk of jsonChunks(diff.insert.map(s => ({
+      name: s.name, version: s.version ?? null, publisher: s.publisher ?? null,
+      installDate: s.install_date ?? null, scope: s.scope ?? null, arch: s.arch ?? null,
+    })))) {
+      statements.push(rawStatement(db, sql`
+        INSERT INTO asset_software (asset_id, name, version, publisher, install_date, scope, arch, source, first_seen, last_seen)
+        SELECT ${assetId}, ${jx('name')}, ${jx('version')}, ${jx('publisher')}, ${jx('installDate')}, ${jx('scope')}, ${jx('arch')}, 'agent', ${stamp}, ${stamp}
+        FROM json_each(${chunk}) j`))
     }
     await db.batch(statements as unknown as Parameters<typeof db.batch>[0])
     // This computer now runs a bound agent, so its new-device alert has been dealt with.
