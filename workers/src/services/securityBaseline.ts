@@ -1,7 +1,7 @@
 import { and, eq, isNotNull, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import { descPg, inJson, jsonChunks, jx, rawStatement } from '../db/d1Sql'
-import { insertEvents, refreshEvents, resolveEvents, runStatements, type EventRefresh, type NewEvent } from './eventWrites'
+import { insertEvents, refreshEvents, resolveEvents, resolveEventsWithNotes, runStatements, type EventRefresh, type NewEvent } from './eventWrites'
 import { assets, events, tenants } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { baselineColumns, DEFAULT_TARGET, planBaselineAlert, type StoredBaseline } from '../lib/baseline'
@@ -38,7 +38,7 @@ export async function syncBaselineAlerts(db: DB, tenantId: string, assetIds?: st
   const fresh: NewEvent[] = []
   const refreshed: EventRefresh[] = []
   const merged: string[] = []
-  const resolved = new Map<string, string[]>()          // resolution note -> alerts
+  const resolved: { id: string; note: string }[] = []   // each alert with its own note (it names the computer's percent)
   for (let i = 0; i < rows.length; i += CHUNK) {
     const slice = rows.slice(i, i + CHUNK)
     const alerts = await db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details })
@@ -59,7 +59,7 @@ export async function syncBaselineAlerts(db: DB, tenantId: string, assetIds?: st
         refreshed.push({ eventId: plan.eventId, severity: plan.severity, details: plan.details, lastSeen: now })
         counts.updated++
       } else if (plan.kind === 'resolve') {
-        resolved.set(plan.note, [...(resolved.get(plan.note) ?? []), plan.eventId])
+        resolved.push({ id: plan.eventId, note: plan.note })
         counts.resolved++
       } else if (plan.kind === 'suppressed') {
         counts.suppressed++
@@ -68,7 +68,7 @@ export async function syncBaselineAlerts(db: DB, tenantId: string, assetIds?: st
   }
   const stmts: unknown[] = []
   if (merged.length) stmts.push(...resolveEvents(db, merged, 'Merged into an identical open alert on the same asset', now))
-  for (const [note, ids] of resolved) stmts.push(...resolveEvents(db, ids, note, now))
+  if (resolved.length) stmts.push(...resolveEventsWithNotes(db, resolved, now))
   if (refreshed.length) stmts.push(...refreshEvents(db, refreshed, now))
   if (fresh.length) stmts.push(...insertEvents(db, fresh))
   await runStatements(db, stmts)

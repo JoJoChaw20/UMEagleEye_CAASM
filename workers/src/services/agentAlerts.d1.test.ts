@@ -195,6 +195,28 @@ test('a tenant-wide baseline sync of 2,500 computers stays far under 1000 statem
   } finally { t.close() }
 })
 
+test('a tenant-wide baseline resolve with 400 distinct percents (a note each) stays under 100 statements and keeps each note', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    // percent 50.0 .. 89.9: 400 distinct values, so 400 distinct resolution notes
+    t.raw.prepare(`INSERT INTO assets (tenant_id, hostname, security_baseline)
+      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 400)
+      SELECT ?, 'h' || i, json_object('model', 1, 'os', 'linux', 'percent', 50 + i / 10.0, 'passed', 8, 'failed', 2, 'judged', 10, 'readable', 10,
+        'total', 31, 'assessed', json('true'), 'checks', json('[{"id":"linux.aide","state":"fail","found":"x"}]')) FROM n`).run(tenantId)
+    assert.deepEqual(await syncBaselineAlerts(t.db, tenantId), { opened: 400, updated: 0, resolved: 0, suppressed: 0 })
+    await t.db.update(tenants).set({ securityBaselineTarget: 40 }).where(eq(tenants.tenantId, tenantId))
+    const from = t.stats.statements
+    assert.deepEqual(await syncBaselineAlerts(t.db, tenantId), { opened: 0, updated: 0, resolved: 400, suppressed: 0 })
+    assert.ok(t.stats.statements - from < 100, `${t.stats.statements - from} statements to resolve 400 alerts with 400 notes`)
+    const notes = (await t.db.select().from(events)).map((e) => e.resolutionNote)
+    assert.equal(new Set(notes).size, 400)
+    assert.ok(notes.every((n) => /^Auto-resolved: security baseline \d+(\.\d)?% meets the 40% target$/.test(n!)))
+    assert.ok(notes.includes('Auto-resolved: security baseline 89.9% meets the 40% target'))
+    assert.ok(notes.includes('Auto-resolved: security baseline 50% meets the 40% target'))
+  } finally { t.close() }
+})
+
 test('baselineSummary counts the computers in service, by system and by group, lowest first', async () => {
   const t = testDb()
   try {

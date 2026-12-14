@@ -71,6 +71,16 @@ export function resolveEvents(db: DB, ids: string[], note: string, now: Date, on
   return out
 }
 
+/** Alerts closed as resolved with a note of their own each (rows {id, note}): one UPDATE ... FROM per chunk, however many
+ *  distinct notes there are. Same columns as resolveEvents. */
+export function resolveEventsWithNotes(db: DB, list: { id: string; note: string }[], now: Date): Statement[] {
+  const stamp = now.toISOString()
+  return jsonChunks(list).map((chunk) => rawStatement(db, sql`
+    UPDATE events SET status = 'resolved', resolved_at = ${stamp}, updated_at = ${stamp}, resolution_note = v.note
+    FROM (SELECT ${jx('id')} AS id, ${jx('note')} AS note FROM json_each(${chunk}) j) AS v
+    WHERE events.event_id = v.id`))
+}
+
 /** Runs statements in db.batch chunks. */
 export async function runStatements(db: DB, stmts: unknown[], size = 100): Promise<void> {
   for (let i = 0; i < stmts.length; i += size) {

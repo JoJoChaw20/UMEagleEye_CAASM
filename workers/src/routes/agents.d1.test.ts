@@ -462,6 +462,33 @@ test('the largest inventory (5,000 packages, 5,000 replaced, 5,000 listening por
   } finally { w.t.close() }
 })
 
+test('a CREATING upload at the real maxima (5,000 packages, 5,000 listening ports, 64 interfaces x 32 addresses) stays far under 1000 statements', async () => {
+  // The background relationship refresh a creating upload starts (refreshRelationshipsLater) is held off by the lock
+  // world() sets; its statement budget runs Task 8's inference and is covered there.
+  const w = await world()
+  try {
+    const a = await w.mk()
+    const nics = Array.from({ length: 64 }, (_, i) => ({ name: `n${i}`, mac: `a4:bb:cc:00:${(i >> 4).toString(16)}${(i & 15).toString(16)}:01`, physical: true,
+      ipv4: Array.from({ length: 32 }, (_, j) => `10.${i}.${j}.1`) }))
+    const listening = Array.from({ length: 5000 }, (_, i) => ({ port: i + 1, proto: 'tcp', process: `p${i}` }))
+    const big = inventory({
+      network: { primary_ip: '10.0.0.1', interfaces: nics, listening },
+      baseline: { security_updates: 40, security_update_packages: Array.from({ length: 40 }, (_, i) => ({ name: `pkg${i}`, installed: '1', available: '2' })) },
+    }, bulkSoftware(5000, 'new'))
+    const from = w.t.stats.statements
+    const res = await upload(w, a.agentId, big)
+    const used = w.t.stats.statements - from
+    assert.equal(res.status, 200)
+    const out = await json(res)
+    assert.equal(out.created, true)
+    assert.deepEqual(out.software, { added: 5000, removed: 0, unchanged: 0 })
+    process.stdout.write(`# CREATING ${used}\n`)
+    assert.ok(used < 100, `${used} statements for the creating request`)
+    assert.equal(softCount(w, out.asset_id), 5000)
+    assert.equal((await w.t.db.select().from(assetAddresses).where(eq(assetAddresses.assetId, out.asset_id))).length, 1)
+  } finally { w.t.close() }
+})
+
 test('an inventory with a Linux updates list opens its alert and stores the baseline in the same request', async () => {
   const w = await world()
   try {
