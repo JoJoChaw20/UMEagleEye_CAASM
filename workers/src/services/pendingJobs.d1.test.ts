@@ -148,7 +148,9 @@ test('hands out at most 5 jobs; a new-device scan waits for its not_before; SBOM
   } finally { w.t.close() }
 })
 
-test('pending job claim gives each job to one caller only', async () => {
+// Controller ruling (Task 8 fix round 1): Neon never claimed jobs (plain SELECT ... LIMIT 5; a job stays pending until /start), so the
+// brief's "one caller only" premise did not match it. This pins what Neon did: per-agent scoping, and a re-poll sees the same jobs.
+test('pending jobs are scoped to their own agent, and the same agent polling again sees the same jobs (no claim, as on Neon)', async () => {
   const w = await world()
   try {
     const second = await w.mkAgent('second')

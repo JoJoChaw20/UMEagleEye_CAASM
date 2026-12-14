@@ -103,8 +103,9 @@ export async function checkPublicAddresses(db: DB, scope: AddressScope): Promise
   const flush = async () => {
     if (!part.length) return
     await db.run(sql`
+      WITH v AS MATERIALIZED (SELECT value FROM json_each(${JSON.stringify(part)}))
       UPDATE public_addresses AS p SET blocklists = json_extract(v.value, '$.b'), checked_at = ${stamp}
-      FROM json_each(${JSON.stringify(part)}) AS v WHERE p.public_address_id = json_extract(v.value, '$.id')`)
+      FROM v WHERE p.public_address_id = json_extract(v.value, '$.id')`)
     part = []; size = 0
   }
   for (const a of addrs) {

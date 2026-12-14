@@ -153,8 +153,9 @@ export async function refreshTenantBaselines(db: DB, tenantId: string, now = new
     }
   }
   await runStatements(db, jsonChunks(changed).map((chunk) => rawStatement(db, sql`
+    WITH v AS MATERIALIZED (SELECT ${jx('id')} AS id, ${jx('pct')} AS pct, ${jx('baseline')} AS baseline, ${jx('at')} AS at FROM json_each(${chunk}) j)
     UPDATE assets SET security_baseline_percent = v.pct, security_baseline = v.baseline, security_baseline_at = v.at
-    FROM (SELECT ${jx('id')} AS id, ${jx('pct')} AS pct, ${jx('baseline')} AS baseline, ${jx('at')} AS at FROM json_each(${chunk}) j) AS v
+    FROM v
     WHERE assets.asset_id = v.id`)))
   return { changed: changed.length, ...(await syncBaselineAlerts(db, tenantId, undefined, now)) }
 }

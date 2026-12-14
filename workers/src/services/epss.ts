@@ -59,8 +59,9 @@ export async function refreshEpss(db: DB, max = EPSS_MAX_PER_RUN): Promise<{ upd
   // the scores travel as JSON, 500 CVEs a statement
   for (const chunk of jsonChunks(values)) {
     await db.run(sql`
+      WITH v AS MATERIALIZED (SELECT value FROM json_each(${chunk}))
       UPDATE cve_findings SET epss = json_extract(v.value, '$.epss'), epss_checked_at = ${NOW_ISO}
-      FROM json_each(${chunk}) v
+      FROM v
       WHERE cve_findings.cve_id = json_extract(v.value, '$.cve') AND cve_findings.fixed_at IS NULL`)
   }
   return { updated: found.size, waiting: Math.max(0, rows.length - found.size) }

@@ -831,8 +831,9 @@ export async function runDriftAudit(db: DB, tenantId?: string | null, assetIds?:
     const set = sql.join(keys.map((k, i) => sql`${sql.raw(`'$."${k}"'`)}, json(j.p${sql.raw(String(i))})`), sql`, `)
     const fields = sql.join(keys.map((_, i) => sql`${jx(`p${i}`)} AS p${sql.raw(String(i))}`), sql`, `)
     return jsonChunks(rows).map((chunk) => rawStatement(db, sql`
+      WITH j AS MATERIALIZED (SELECT ${jx('id')} AS id, ${fields} FROM json_each(${chunk}) j)
       UPDATE assets SET baseline_state = json_set(COALESCE(baseline_state, '{}'), ${set}), updated_at = ${stamp}
-      FROM (SELECT ${jx('id')} AS id, ${fields} FROM json_each(${chunk}) j) AS j
+      FROM j
       WHERE assets.asset_id = j.id`))
   })
 

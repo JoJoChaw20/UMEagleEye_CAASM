@@ -26,7 +26,7 @@ async function world(tenantOver: Parameters<typeof seedTenant>[1] = {}) {
   return { t, env, tenantId, mk, beat }
 }
 
-test('a heartbeat asking for jobs gets the agent\'s own jobs (the claim gives each job to one caller) in a few statements', async () => {
+test('a heartbeat asking for jobs gets the agent\'s own jobs (scoped per agent; no claim, as on Neon) in a few statements', async () => {
   const w = await world()
   try {
     const a = await w.mk('a'); const b = await w.mk('b')

@@ -89,21 +89,23 @@ export function planStatements(db: DB, assetId: string, plan: PackagePlan, findi
   }))
   for (const chunk of jsonChunks(updated)) {
     stmts.push(rawStatement(db, sql`
+      WITH j AS MATERIALIZED (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('score')} AS score, ${jx('details')} AS details,
+                   ${jx('reopen')} AS reopen, ${jx('status')} AS status, ${jx('note')} AS note FROM json_each(${chunk}) j)
       UPDATE events SET severity = j.severity, composite_risk_score = j.score, details = j.details,
         last_seen = ${nowIso}, occurrences = events.occurrences + 1, updated_at = ${nowIso},
         status = CASE WHEN j.reopen = 1 THEN j.status ELSE events.status END,
         resolved_at = CASE WHEN j.reopen = 1 THEN NULL ELSE events.resolved_at END,
         resolved_by = CASE WHEN j.reopen = 1 THEN NULL ELSE events.resolved_by END,
         resolution_note = CASE WHEN j.reopen = 1 THEN j.note ELSE events.resolution_note END
-      FROM (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('score')} AS score, ${jx('details')} AS details,
-                   ${jx('reopen')} AS reopen, ${jx('status')} AS status, ${jx('note')} AS note FROM json_each(${chunk}) j) AS j
+      FROM j
       WHERE events.event_id = j.id`))
   }
   const moves = plan.merge.filter((x) => x.moveAdvisory).map((m) => ({ from: m.from, into: m.into }))
   for (const chunk of jsonChunks(moves)) {
     stmts.push(rawStatement(db, sql`
-      UPDATE advisories SET event_id = j.into
-      FROM (SELECT ${jx('from')} AS from_id, ${jx('into')} AS into FROM json_each(${chunk}) j) AS j
+      WITH j AS MATERIALIZED (SELECT ${jx('from')} AS from_id, ${jx('into')} AS into_id FROM json_each(${chunk}) j)
+      UPDATE advisories SET event_id = j.into_id
+      FROM j
       WHERE advisories.event_id = j.from_id AND ${inJson(advisories.status, ['open', 'acknowledged', 'in_progress'])}`))
   }
   const folded = plan.merge.map((m) => m.from)
@@ -207,8 +209,9 @@ export async function recomputePackageAlerts(db: DB, scope: RecomputeScope): Pro
   const stamp = new Date().toISOString()
   // one UPDATE ... FROM per few hundred alerts, not one per alert (D1 counts every statement)
   const stmts = jsonChunks(changed).map((chunk) => rawStatement(db, sql`
+    WITH j AS MATERIALIZED (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('score')} AS score, ${jx('details')} AS details FROM json_each(${chunk}) j)
     UPDATE events SET severity = j.severity, composite_risk_score = j.score, details = j.details, updated_at = ${stamp}
-    FROM (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('score')} AS score, ${jx('details')} AS details FROM json_each(${chunk}) j) AS j
+    FROM j
     WHERE events.event_id = j.id`))
   await runBatches(db, stmts)
   return changed.length

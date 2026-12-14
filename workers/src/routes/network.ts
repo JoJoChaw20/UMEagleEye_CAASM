@@ -164,7 +164,8 @@ app.post('/topology', zValidator('json', topologySchema, (result, c) => {
       }))
     }
     // a device record can be 300 KB (2,000 interfaces): chunks up to 1 MB, under D1's 2 MB a value
-    // (MATERIALIZED: else SQLite parses the JSON again for every asset row it visits, and the statement takes seconds)
+    // (MATERIALIZED: without table statistics the planner may drive from the tenant index and scan json_each once per asset row,
+    // seconds for 50,000 assets; materialized, it drives from the JSON rows and finds each asset by its key. db/jsonJoinPlan.d1.test.ts)
     const deviceStatements = jsonChunks([...deviceRecords].map(([assetId, record]) => ({ assetId, record })), 1_000_000).map((chunk) => rawStatement(db, sql`
       WITH j AS MATERIALIZED (SELECT ${jx('assetId')} AS id, ${jx('record')} AS record FROM json_each(${chunk}) j)
       UPDATE assets SET network_device = j.record, updated_at = ${seenAt.toISOString()}

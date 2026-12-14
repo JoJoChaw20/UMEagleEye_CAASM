@@ -202,7 +202,8 @@ export async function undoMerge(db: Db, m: typeof assetMerges.$inferSelect, user
   for (const [k, list] of Object.entries(j.moved) as [MovedTable, Pair[]][]) {
     if (!list.length) continue
     const [table, pk, col] = MOVED[k]
-    stmts.push(sql`UPDATE ${sql.raw(table)} AS t SET ${sql.raw(col)} = json_extract(x.value, '$[1]') FROM json_each(${json(list)}) AS x
+    stmts.push(sql`WITH x AS MATERIALIZED (SELECT value FROM json_each(${json(list)}))
+      UPDATE ${sql.raw(table)} AS t SET ${sql.raw(col)} = json_extract(x.value, '$[1]') FROM x
       WHERE t.${sql.raw(pk)} = json_extract(x.value, '$[0]') AND t.${sql.raw(col)} = ${S}`)
   }
   // 3. addresses the merge ended are current again, unless another device holds that address now
@@ -215,8 +216,9 @@ export async function undoMerge(db: Db, m: typeof assetMerges.$inferSelect, user
   const rels = j.deleted.asset_relationships
   if (rels.length) {
     const f = (k: string) => `json_extract(x.value, '$.${k}')`
-    stmts.push(sql`UPDATE asset_relationships AS t SET source_asset_id = ${sql.raw(f('source_asset_id'))}, target_asset_id = ${sql.raw(f('target_asset_id'))}
-      FROM json_each(${json(rels)}) AS x
+    stmts.push(sql`WITH x AS MATERIALIZED (SELECT value FROM json_each(${json(rels)}))
+      UPDATE asset_relationships AS t SET source_asset_id = ${sql.raw(f('source_asset_id'))}, target_asset_id = ${sql.raw(f('target_asset_id'))}
+      FROM x
       WHERE t.relationship_id = ${sql.raw(f('relationship_id'))} AND NOT EXISTS (SELECT 1 FROM asset_relationships o WHERE o.relationship_id <> t.relationship_id
         AND o.source_asset_id = ${sql.raw(f('source_asset_id'))} AND o.target_asset_id = ${sql.raw(f('target_asset_id'))} AND o.relationship_type = ${sql.raw(f('relationship_type'))})`)
   }
@@ -226,7 +228,8 @@ export async function undoMerge(db: Db, m: typeof assetMerges.$inferSelect, user
     stmts.push(insertRows(DELETED[k], list))
   }
   if (j.topologyChildren.length) {
-    stmts.push(sql`UPDATE topology_nodes AS t SET parent_node_id = json_extract(x.value, '$[1]') FROM json_each(${json(j.topologyChildren)}) AS x
+    stmts.push(sql`WITH x AS MATERIALIZED (SELECT value FROM json_each(${json(j.topologyChildren)}))
+      UPDATE topology_nodes AS t SET parent_node_id = json_extract(x.value, '$[1]') FROM x
       WHERE t.node_id = json_extract(x.value, '$[0]') AND EXISTS (SELECT 1 FROM topology_nodes n WHERE n.node_id = json_extract(x.value, '$[1]'))`)
   }
   // 6. "Seen by": the survivor loses the sources only a copy had, and gets its first sightings back
@@ -235,7 +238,8 @@ export async function undoMerge(db: Db, m: typeof assetMerges.$inferSelect, user
     SELECT 1 FROM json_each(${json(before)}) AS x WHERE json_extract(x.value, '$.source_kind') = asset_sources.source_kind
       AND json_extract(x.value, '$.source_ref') = asset_sources.source_ref)`)
   if (before.length) {
-    stmts.push(sql`UPDATE asset_sources AS s SET first_seen = strftime(${sql.raw(ISO_FORMAT)}, json_extract(x.value, '$.first_seen')) FROM json_each(${json(before)}) AS x
+    stmts.push(sql`WITH x AS MATERIALIZED (SELECT value FROM json_each(${json(before)}))
+      UPDATE asset_sources AS s SET first_seen = strftime(${sql.raw(ISO_FORMAT)}, json_extract(x.value, '$.first_seen')) FROM x
       WHERE s.asset_id = ${S} AND s.source_kind = json_extract(x.value, '$.source_kind') AND s.source_ref = json_extract(x.value, '$.source_ref')`)
   }
   // 8. the survivor's fields nobody changed since (7, the alerts, is a builder below)

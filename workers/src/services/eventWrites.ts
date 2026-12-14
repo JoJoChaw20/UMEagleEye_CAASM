@@ -48,14 +48,15 @@ export function refreshEvents(db: DB, list: EventRefresh[], updatedAt: Date, onl
     bump: r.bump ? 1 : 0, reopen: r.reopen ? 1 : 0, note: r.reopen?.note ?? null,
   }))
   return jsonChunks(rows).map((chunk) => rawStatement(db, sql`
+    WITH j AS MATERIALIZED (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('details')} AS details, ${jx('lastSeen')} AS last_seen,
+                 ${jx('bump')} AS bump, ${jx('reopen')} AS reopen, ${jx('note')} AS note FROM json_each(${chunk}) j)
     UPDATE events SET severity = j.severity, details = j.details,
       last_seen = COALESCE(j.last_seen, events.last_seen), occurrences = events.occurrences + j.bump, updated_at = ${stamp},
       status = CASE WHEN j.reopen = 1 THEN 'open' ELSE events.status END,
       resolved_at = CASE WHEN j.reopen = 1 THEN NULL ELSE events.resolved_at END,
       resolved_by = CASE WHEN j.reopen = 1 THEN NULL ELSE events.resolved_by END,
       resolution_note = CASE WHEN j.reopen = 1 THEN j.note ELSE events.resolution_note END
-    FROM (SELECT ${jx('eventId')} AS id, ${jx('severity')} AS severity, ${jx('details')} AS details, ${jx('lastSeen')} AS last_seen,
-                 ${jx('bump')} AS bump, ${jx('reopen')} AS reopen, ${jx('note')} AS note FROM json_each(${chunk}) j) AS j
+    FROM j
     WHERE events.event_id = j.id${onlyStatuses ? sql` AND ${inJson(events.status, onlyStatuses)}` : sql``}`))
 }
 
@@ -76,8 +77,9 @@ export function resolveEvents(db: DB, ids: string[], note: string, now: Date, on
 export function resolveEventsWithNotes(db: DB, list: { id: string; note: string }[], now: Date): Statement[] {
   const stamp = now.toISOString()
   return jsonChunks(list).map((chunk) => rawStatement(db, sql`
+    WITH v AS MATERIALIZED (SELECT ${jx('id')} AS id, ${jx('note')} AS note FROM json_each(${chunk}) j)
     UPDATE events SET status = 'resolved', resolved_at = ${stamp}, updated_at = ${stamp}, resolution_note = v.note
-    FROM (SELECT ${jx('id')} AS id, ${jx('note')} AS note FROM json_each(${chunk}) j) AS v
+    FROM v
     WHERE events.event_id = v.id`))
 }
 

@@ -112,7 +112,8 @@ export function ingestStatements(db: DB, ops: IngestOp[], now: Date): Statement[
     out.push(rawStatement(db, sql`UPDATE asset_addresses SET ended_at = ${nowIso} WHERE ${inJson(assetAddresses.addressId, [...endLate])}`))
   }
   // The optional columns (the address and MAC of a computer with an agent are left alone; the baseline only changes when the plan says)
-  // travel with a flag. MATERIALIZED: else SQLite parses the JSON again for every asset row it visits.
+  // travel with a flag. MATERIALIZED: without table statistics the planner may drive from an index on the
+  // table and scan json_each once per row of it; materialized, it drives from the JSON rows and finds each row by its key.
   const updateRows = [...assetUpdates].map(([assetId, s]) => ({
     assetId, setAddress: 'ipAddress' in s ? 1 : 0, ipAddress: s.ipAddress ?? null, macAddress: s.macAddress ?? null,
     setBaseline: 'baselineState' in s ? 1 : 0, baselineState: jsonText(s.baselineState),
