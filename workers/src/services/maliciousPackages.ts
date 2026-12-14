@@ -176,7 +176,7 @@ export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: Mal
         assetId: r.asset_id, eventType: 'cti_match' as const, severity: r.severity, details: r.details, firstSeen: now, lastSeen: now,
       }))),
       ...refreshEvents(db, again.map((a) => ({
-        eventId: a.eventId, severity: a.severity, details: a.details, lastSeen: now, bump: a.resolved,
+        eventId: a.eventId, severity: a.severity, details: a.details, lastSeen: now, bump: false,   // Postgres never touched occurrences here
         ...(a.resolved ? { reopen: { note: 'Reopened: the malicious package is on the device again' } } : {}),
       })), now, ['open', 'in_progress', 'resolved']),
     ])

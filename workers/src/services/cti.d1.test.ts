@@ -321,10 +321,11 @@ test('EPSS: due CVEs ordered never-checked first, then oldest check, then CVSS; 
     await fnd('CVE-2024-0005', { cvss: '4.0', epss: '0.2', epssCheckedAt: ago(8) })                     // FIRST does not know it: gets 0
     await fnd('CVE-2024-0006', { cvss: '4.0', epss: '0.2', epssCheckedAt: ago(1) })                     // fresh: not due
     await fnd('GHSA-xxxx-1', { epss: null })                                                           // not a CVE id
+    await fnd('CVE-2024-0008', {})                                                                     // never checked, CVSS 0 (the default; the column is NOT NULL on Neon too, so no NULL can come first): after 0003
     await fnd('CVE-2024-0007', { cvss: '4.0', fixedAt: new Date() })                                    // fixed: not present
     const r = await refreshEpss(d)
-    assert.deepEqual(r, { updated: 5, waiting: 0 })
-    assert.deepEqual(asked, [['CVE-2024-0004', 'CVE-2024-0003', 'CVE-2024-0002', 'CVE-2024-0001', 'CVE-2024-0005']])
+    assert.deepEqual(r, { updated: 6, waiting: 0 })
+    assert.deepEqual(asked, [['CVE-2024-0004', 'CVE-2024-0003', 'CVE-2024-0008', 'CVE-2024-0002', 'CVE-2024-0001', 'CVE-2024-0005']])
     const got = Object.fromEntries((await d.select().from(cveFindings)).map((x) => [x.cveId, x]))
     assert.deepEqual([got['CVE-2024-0004']!.epss, got['CVE-2024-0005']!.epss, got['CVE-2024-0006']!.epss, got['CVE-2024-0007']!.epss], ['0.97530', '0.00000', '0.20000', null])
     assert.ok(got['CVE-2024-0004']!.epssCheckedAt instanceof Date)

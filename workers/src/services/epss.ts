@@ -46,7 +46,7 @@ export async function refreshEpss(db: DB, max = EPSS_MAX_PER_RUN): Promise<{ upd
     WHERE fixed_at IS NULL AND ${csLike(sql`cve_id`, 'CVE-%')}
       AND (epss IS NULL OR epss_checked_at IS NULL OR epss_checked_at < ${isoShift(`-${EPSS_STALE_DAYS} days`)})
     GROUP BY cve_id
-    ORDER BY max(epss_checked_at IS NULL) DESC, min(epss_checked_at) ASC NULLS FIRST, max(cvss) DESC
+    ORDER BY max(epss_checked_at IS NULL) DESC, min(epss_checked_at) ASC NULLS FIRST, max(cvss) DESC NULLS FIRST
     LIMIT ${max + 1}`)
   const ids = rows.slice(0, max).map((r) => r.cve_id)
   const found = new Map<string, number>()

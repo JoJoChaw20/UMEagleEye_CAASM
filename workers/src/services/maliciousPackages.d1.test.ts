@@ -101,7 +101,7 @@ test('a resolved alert reopens when the package is back; one gone from the devic
     assert.deepEqual([back.created, back.reopened, back.resolved], [0, 1, 0])
     const [reopened] = await d.select().from(events).where(eq(events.eventId, one!.eventId))
     assert.deepEqual([reopened!.status, reopened!.occurrences, reopened!.resolvedAt, reopened!.resolutionNote],
-      ['open', 2, null, 'Reopened: the malicious package is on the device again'])
+      ['open', 1, null, 'Reopened: the malicious package is on the device again'])
     assert.equal((await d.select().from(events).where(eq(events.eventId, two!.eventId)))[0]!.status, 'false_positive')
     // the packages leave the device: the open alert resolves (the false positive is not open: untouched)
     await d.delete(dependencies).where(eq(dependencies.assetId, asset))
