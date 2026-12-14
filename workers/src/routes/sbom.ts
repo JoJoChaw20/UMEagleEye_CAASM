@@ -1,15 +1,16 @@
 /**
  * UMEagleEye Workers — SBOM routes
- * Serves SBOM list, stats, single record, and dependency data from Neon DB.
+ * Serves SBOM list, stats, single record, and dependency data from D1.
  */
 
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, desc, ilike, isNull, sql, count, inArray } from 'drizzle-orm'
+import { eq, and, isNull, sql, count } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { ciLike, descPg, inJson, jsonMerge, jx, rawStatement, jsonChunks, rows as sqlRows } from '../db/d1Sql'
 import { sboms, dependencies, assets, scanResults, agents } from '../db/schema.d1'
 import { buildPackageMap, planPackageBaselineCompletion, type AssetBaseline } from '../services/drift'
 import { cveIntelFor, linkCveIndicators, type CveIntel } from '../services/threatIntel'
@@ -52,38 +53,29 @@ app.get('/stats/summary', authMiddleware, requireAction('sbom.view'), async (c) 
       ? (tenantIdParam ?? undefined)
       : (user.tenantId ?? undefined)
 
-    // If tenant-scoped, get allowed asset IDs first
-    let assetIdFilter: string[] | undefined
-    if (effectiveTenantId) {
-      const tenantAssets = await db
-        .select({ assetId: assets.assetId })
-        .from(assets)
-        .where(eq(assets.tenantId, effectiveTenantId))
-      assetIdFilter = tenantAssets.map(a => a.assetId)
-      if (assetIdFilter.length === 0) {
-        return c.json({ total_sboms: 0, total_dependencies: 0, assets_scanned: 0, by_package_manager: {}, latest_scan: null })
-      }
-    }
-
-    const sbomWhere = assetIdFilter ? inArray(sboms.assetId, assetIdFilter) : undefined
-    const depJoinFilter = assetIdFilter
-      ? and(eq(dependencies.sbomId, sboms.sbomId), inArray(sboms.assetId, assetIdFilter))
+    // Tenant-scoped: only the SBOMs of the tenant's assets (a subquery, not a list of ids: a tenant has thousands)
+    const scope = effectiveTenantId
+      ? db.select({ id: assets.assetId }).from(assets).where(eq(assets.tenantId, effectiveTenantId))
+      : undefined
+    const sbomWhere = scope ? sql`${sboms.assetId} IN ${scope}` : undefined
+    const depJoinFilter = scope
+      ? and(eq(dependencies.sbomId, sboms.sbomId), sbomWhere)
       : eq(dependencies.sbomId, sboms.sbomId)
 
     const [totalSboms, totalDeps, assetsWithSbom, latestRow, pmRows] = await Promise.all([
       sbomWhere
         ? db.select({ n: count() }).from(sboms).where(sbomWhere)
         : db.select({ n: count() }).from(sboms),
-      assetIdFilter
+      scope
         ? db.select({ n: count() }).from(dependencies).innerJoin(sboms, depJoinFilter)
         : db.select({ n: count() }).from(dependencies),
       sbomWhere
-        ? db.select({ n: sql<number>`count(distinct ${sboms.assetId})::int` }).from(sboms).where(sbomWhere)
-        : db.select({ n: sql<number>`count(distinct ${sboms.assetId})::int` }).from(sboms),
+        ? db.select({ n: sql<number>`count(distinct ${sboms.assetId})` }).from(sboms).where(sbomWhere)
+        : db.select({ n: sql<number>`count(distinct ${sboms.assetId})` }).from(sboms),
       sbomWhere
-        ? db.select({ t: sboms.generatedAt }).from(sboms).where(sbomWhere).orderBy(desc(sboms.generatedAt)).limit(1)
-        : db.select({ t: sboms.generatedAt }).from(sboms).orderBy(desc(sboms.generatedAt)).limit(1),
-      assetIdFilter
+        ? db.select({ t: sboms.generatedAt }).from(sboms).where(sbomWhere).orderBy(descPg(sboms.generatedAt)).limit(1)
+        : db.select({ t: sboms.generatedAt }).from(sboms).orderBy(descPg(sboms.generatedAt)).limit(1),
+      scope
         ? db.select({ pm: dependencies.packageManager, n: count() }).from(dependencies).innerJoin(sboms, depJoinFilter).groupBy(dependencies.packageManager)
         : db.select({ pm: dependencies.packageManager, n: count() }).from(dependencies).groupBy(dependencies.packageManager),
     ])
@@ -118,7 +110,7 @@ app.get('/scans/active', authMiddleware, requireAction('sbom.view'), async (c) =
 
     const conditions = [
       eq(scanResults.scanType, 'sbom'),
-      inArray(scanResults.status, ['pending', 'running']),
+      inJson(scanResults.status, ['pending', 'running']),
     ]
     if (effectiveTenantId) conditions.push(eq(scanResults.tenantId, effectiveTenantId))
 
@@ -133,7 +125,7 @@ app.get('/scans/active', authMiddleware, requireAction('sbom.view'), async (c) =
       })
       .from(scanResults)
       .where(and(...conditions))
-      .orderBy(desc(scanResults.startedAt))
+      .orderBy(descPg(scanResults.startedAt))
       .limit(100)
 
     return c.json({
@@ -177,18 +169,10 @@ app.get('/', authMiddleware, requireAction('sbom.view'), async (c) => {
       : (user.tenantId ?? undefined)
 
     if (effectiveTenantId) {
-      // Join with assets to scope by tenant
-      const tenantAssets = await db
-        .select({ assetId: assets.assetId })
-        .from(assets)
-        .where(eq(assets.tenantId, effectiveTenantId))
-      const assetIds = tenantAssets.map(a => a.assetId)
-      if (assetIds.length === 0) {
-        return c.json({ items: [], total: 0, page, page_size: pageSize })
-      }
-      const scopedConditions = [...conditions, inArray(sboms.assetId, assetIds)]
+      // Scope by tenant: the SBOMs of the tenant's assets (a subquery, not a list of ids)
+      const scopedConditions = [...conditions, sql`${sboms.assetId} IN ${db.select({ id: assets.assetId }).from(assets).where(eq(assets.tenantId, effectiveTenantId))}`]
       const [data, cnt] = await Promise.all([
-        db.select().from(sboms).where(and(...scopedConditions)).orderBy(desc(sboms.generatedAt)).limit(pageSize).offset(offset),
+        db.select().from(sboms).where(and(...scopedConditions)).orderBy(descPg(sboms.generatedAt)).limit(pageSize).offset(offset),
         db.select({ n: count() }).from(sboms).where(and(...scopedConditions)),
       ])
       rows = data
@@ -196,7 +180,7 @@ app.get('/', authMiddleware, requireAction('sbom.view'), async (c) => {
     } else {
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined
       const [data, cnt] = await Promise.all([
-        db.select().from(sboms).where(whereClause).orderBy(desc(sboms.generatedAt)).limit(pageSize).offset(offset),
+        db.select().from(sboms).where(whereClause).orderBy(descPg(sboms.generatedAt)).limit(pageSize).offset(offset),
         db.select({ n: count() }).from(sboms).where(whereClause),
       ])
       rows = data
@@ -207,7 +191,7 @@ app.get('/', authMiddleware, requireAction('sbom.view'), async (c) => {
     const pageAssetIds = [...new Set(rows.map(r => r.assetId))]
     const assetRows = pageAssetIds.length
       ? await db.select({ assetId: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress })
-          .from(assets).where(inArray(assets.assetId, pageAssetIds))
+          .from(assets).where(inJson(assets.assetId, pageAssetIds))
       : []
     const assetById = new Map(assetRows.map(a => [a.assetId, a]))
 
@@ -251,61 +235,65 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
     if (user.role !== 'superadmin' && !tenantId) return c.json({ items: [], stale_hours: SBOM_STALE_HOURS })
     const inTenant = tenantId ? sql`a.tenant_id = ${tenantId}` : sql`true`
 
-    const result = await db.execute(sql`
+    // Each per-computer "latest" is found by a correlated subquery on its key (the Postgres LATERAL joins); the counts are
+    // grouped once over the listed computers.
+    type ComputerRow = Record<string, unknown> & { run: unknown; scope: unknown; component_count: number | null }
+    const result = await sqlRows<ComputerRow>(db, sql`
       WITH comp AS (
         SELECT g.host_asset_id AS asset_id FROM agents g JOIN assets a ON a.asset_id = g.host_asset_id
           WHERE g.retired_at IS NULL AND g.kind = 'host' AND ${inTenant}
         UNION
         SELECT s.asset_id FROM sboms s JOIN assets a ON a.asset_id = s.asset_id WHERE ${inTenant}
+      ),
+      -- CVEs: the present findings of open package alerts
+      cve AS (
+        SELECT f.asset_id, count(DISTINCT f.cve_id) AS n_open,
+               count(DISTINCT f.cve_id) FILTER (WHERE f.severity = 'critical') AS n_critical,
+               count(DISTINCT f.cve_id) FILTER (WHERE f.severity = 'high') AS n_high,
+               count(DISTINCT f.cve_id) FILTER (WHERE f.kev) AS n_kev
+        FROM cve_findings f JOIN events e ON e.event_id = f.event_id
+        WHERE f.asset_id IN (SELECT asset_id FROM comp) AND f.fixed_at IS NULL AND NOT f.dismissed AND e.status IN ('open', 'in_progress')
+        GROUP BY f.asset_id
+      ),
+      -- packages: those alerts
+      pkg AS (
+        SELECT e.asset_id, count(*) AS n_open,
+               count(*) FILTER (WHERE e.severity = 'critical') AS n_critical,
+               count(*) FILTER (WHERE e.severity = 'high') AS n_high
+        FROM events e
+        WHERE e.asset_id IN (SELECT asset_id FROM comp) AND e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress')
+        GROUP BY e.asset_id
       )
       SELECT a.asset_id, a.hostname, a.ip_address, a.tenant_id,
              ag.agent_id, ag.name AS agent_name, ag.status AS agent_status, ag.version AS agent_version,
              ag.last_heartbeat,
              s.sbom_id, s.generated_at, s.format, s.format_version, s.tool_used,
              s.raw_data->'run' AS run, s.raw_data->'scope' AS scope, s.raw_data->>'generated_by' AS generated_by,
-             COALESCE((s.raw_data->>'component_count')::int,
-                      CASE WHEN jsonb_typeof(s.raw_data->'components') = 'array'
-                           THEN jsonb_array_length(s.raw_data->'components') END) AS component_count,
-             cve.open AS cve_open, cve.critical AS cve_critical, cve.high AS cve_high, cve.kev AS cve_kev,
-             pkg.open AS pkg_open, pkg.critical AS pkg_critical, pkg.high AS pkg_high,
+             COALESCE(CAST(s.raw_data->>'component_count' AS INTEGER),
+                      CASE WHEN json_type(s.raw_data, '$.components') = 'array'
+                           THEN json_array_length(s.raw_data, '$.components') END) AS component_count,
+             cve.n_open AS cve_open, cve.n_critical AS cve_critical, cve.n_high AS cve_high, cve.n_kev AS cve_kev,
+             pkg.n_open AS pkg_open, pkg.n_critical AS pkg_critical, pkg.n_high AS pkg_high,
              job.scan_id AS job_id, job.status AS job_status, job.failure_reason AS job_failure,
-             job.started_at AS job_started_at, job.completed_at AS job_completed_at, job.mode AS job_mode
+             job.started_at AS job_started_at, job.completed_at AS job_completed_at, job.network_info->>'sbom_mode' AS job_mode
       FROM comp JOIN assets a ON a.asset_id = comp.asset_id
-      LEFT JOIN LATERAL (
-        SELECT g.agent_id, g.name, g.status, g.version, g.last_heartbeat FROM agents g
+      LEFT JOIN agents ag ON ag.agent_id = (
+        SELECT g.agent_id FROM agents g
         WHERE g.host_asset_id = a.asset_id AND g.retired_at IS NULL AND g.kind = 'host'
-        ORDER BY g.last_heartbeat DESC NULLS LAST LIMIT 1
-      ) ag ON true
-      LEFT JOIN LATERAL (
-        SELECT * FROM sboms s WHERE s.asset_id = a.asset_id ORDER BY s.generated_at DESC LIMIT 1
-      ) s ON true
-      -- CVEs: the present findings of open package alerts; packages: those alerts
-      LEFT JOIN LATERAL (
-        SELECT count(DISTINCT f.cve_id)::int AS open,
-               count(DISTINCT f.cve_id) FILTER (WHERE f.severity = 'critical')::int AS critical,
-               count(DISTINCT f.cve_id) FILTER (WHERE f.severity = 'high')::int AS high,
-               count(DISTINCT f.cve_id) FILTER (WHERE f.kev)::int AS kev
-        FROM cve_findings f JOIN events e ON e.event_id = f.event_id
-        WHERE f.asset_id = a.asset_id AND f.fixed_at IS NULL AND NOT f.dismissed AND e.status IN ('open', 'in_progress')
-      ) cve ON true
-      LEFT JOIN LATERAL (
-        SELECT count(*)::int AS open,
-               count(*) FILTER (WHERE e.severity = 'critical')::int AS critical,
-               count(*) FILTER (WHERE e.severity = 'high')::int AS high
-        FROM events e
-        WHERE e.asset_id = a.asset_id AND e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress')
-      ) pkg ON true
-      LEFT JOIN LATERAL (
-        SELECT r.scan_id, r.status, r.failure_reason, r.started_at, r.completed_at, r.network_info->>'sbom_mode' AS mode
-        FROM scan_results r
-        WHERE r.scan_type = 'sbom' AND r.subnet = a.asset_id::text
-        ORDER BY r.started_at DESC LIMIT 1
-      ) job ON true
-      ORDER BY lower(COALESCE(a.hostname, a.ip_address))
-      LIMIT 500`)
+        ORDER BY g.last_heartbeat DESC NULLS LAST, g.agent_id LIMIT 1)
+      LEFT JOIN sboms s ON s.sbom_id = (
+        SELECT s2.sbom_id FROM sboms s2 WHERE s2.asset_id = a.asset_id ORDER BY s2.generated_at DESC NULLS FIRST, s2.sbom_id LIMIT 1)
+      LEFT JOIN cve ON cve.asset_id = a.asset_id
+      LEFT JOIN pkg ON pkg.asset_id = a.asset_id
+      LEFT JOIN scan_results job ON job.scan_id = (
+        SELECT r.scan_id FROM scan_results r
+        WHERE r.scan_type = 'sbom' AND r.subnet = a.asset_id
+        ORDER BY r.started_at DESC NULLS FIRST, r.scan_id LIMIT 1)
+      ORDER BY lower(COALESCE(a.hostname, a.ip_address)) ASC NULLS LAST, a.asset_id
+      LIMIT 500`, { run: 'json', scope: 'json', component_count: 'int' })
 
     const now = new Date()
-    const items = (result.rows as Record<string, unknown>[]).map((r) => {
+    const items = result.map((r) => {
       const job = r.job_id
         ? {
             scan_id: r.job_id, status: r.job_status, failure_reason: r.job_failure,
@@ -360,7 +348,7 @@ app.get('/packages/search', authMiddleware, requireAction('sbom.view'), async (c
     if (user.role !== 'superadmin' && !tenantId) return c.json({ items: [], total: 0, assets: 0 })
 
     const LIMIT = 500
-    const rows = await db.execute(sql`
+    const found = await sqlRows<Record<string, unknown>>(db, sql`
       SELECT d.name, d.version, d.package_manager, d.purl, a.asset_id, a.hostname, a.ip_address,
              a.in_my_assets, s.generated_at
       FROM dependencies d
@@ -368,11 +356,11 @@ app.get('/packages/search', authMiddleware, requireAction('sbom.view'), async (c
       JOIN assets a ON a.asset_id = d.asset_id
       WHERE s.generated_at = (SELECT max(s2.generated_at) FROM sboms s2 WHERE s2.asset_id = d.asset_id)
         AND ${tenantId ? sql`a.tenant_id = ${tenantId}` : sql`true`}
-        AND d.name ILIKE ${'%' + q.replace(/[\\%_]/g, m => '\\' + m) + '%'}
+        AND ${ciLike(sql`d.name`, '%' + q.replace(/[\\%_]/g, m => '\\' + m) + '%')}
         AND ${version ? sql`d.version = ${version}` : sql`true`}
-      ORDER BY (lower(d.name) = lower(${q})) DESC, d.name, d.version, a.hostname NULLS LAST
-      LIMIT ${LIMIT + 1}`)
-    const items = (rows.rows as Record<string, unknown>[]).slice(0, LIMIT).map(r => ({
+      ORDER BY (lower(d.name) = lower(${q})) DESC, d.name, d.version, a.hostname ASC NULLS LAST
+      LIMIT ${LIMIT + 1}`, { in_my_assets: 'bool' })
+    const items = found.slice(0, LIMIT).map(r => ({
       name: r.name, version: r.version, package_manager: r.package_manager, purl: r.purl,
       asset_id: r.asset_id, hostname: r.hostname, ip_address: r.ip_address,
       in_my_assets: r.in_my_assets, sbom_generated_at: r.generated_at,
@@ -380,7 +368,7 @@ app.get('/packages/search', authMiddleware, requireAction('sbom.view'), async (c
     return c.json({
       items,
       total: items.length,
-      truncated: rows.rows.length > LIMIT,
+      truncated: found.length > LIMIT,
       assets: new Set(items.map(i => i.asset_id)).size,
     })
   } catch (err) {
@@ -453,7 +441,7 @@ app.get('/:sbomId/dependencies', authMiddleware, requireAction('sbom.view'), asy
     const conditions = [eq(dependencies.sbomId, sbomId)]
     // 'system' = packages with no package manager (the UI's label for them)
     if (pm) conditions.push(pm === 'system' ? isNull(dependencies.packageManager) : eq(dependencies.packageManager, pm))
-    if (search) conditions.push(ilike(dependencies.name, `%${search}%`))
+    if (search) conditions.push(ciLike(dependencies.name, `%${search}%`))
 
     const [rows, cnt, pmRows] = await Promise.all([
       db.select().from(dependencies).where(and(...conditions))
@@ -625,11 +613,19 @@ app.get('/agent-status/:scanId', async (c) => {
 })
 
 // ── POST /ingest ─── agent submits the CycloneDX SBOM of its own machine ─────
+function licenseJson(raw: unknown): string | null {
+  const names = licenseNames(raw)
+  return names === null ? null : JSON.stringify(names)
+}
+
 function extractPackageManager(purl?: string | null): string | null {
   if (!purl) return null
   const m = purl.match(/^pkg:([^/]+)\//)
   return m ? (m[1] ?? null) : null
 }
+
+/** The largest package baseline merged into an asset's baseline_state (the row limit of D1 is 2 MB). */
+const MAX_BASELINE_JSON = 1_000_000
 
 const sbomIngestSchema = z.object({
   agent_id: z.string().uuid(),
@@ -705,7 +701,8 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
         version:        String(comp.version).slice(0, 100),
         packageManager: extractPackageManager(comp.purl as string | null | undefined),
         purl:           comp.purl ? String(comp.purl).slice(0, 500) : null,
-        licenses:       licenseNames(comp.licenses),
+        // a JSON column: the text of the array, or null
+        licenses:       licenseJson(comp.licenses),
       }))
 
     // First real SBOM for an asset whose baseline packages are still unknown →
@@ -716,9 +713,13 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
     // this SBOM carried no packages. Same batch as the scan-complete update, so the
     // drift cron can never observe one without the other.
     const pkgMap = buildPackageMap((sbomJson as Record<string, unknown>).components)
-    const completion = planPackageBaselineCompletion(asset.baselineState as AssetBaseline | null, pkgMap)
+    let completion = planPackageBaselineCompletion(asset.baselineState as AssetBaseline | null, pkgMap)
+    // a D1 row holds at most 2 MB: a package map that large (tens of thousands of distinct names) is not stored
+    if (completion && JSON.stringify(completion).length > MAX_BASELINE_JSON) {
+      console.warn(`sbom ingest: the package baseline of asset ${assetId} is too large to store (${Object.keys(pkgMap).length} packages)`)
+      completion = null
+    }
 
-    const DEP_BATCH = 500   // rows per INSERT: 7 params each, well under Postgres' 65k limit
     const stmts: unknown[] = [
       // Replace any existing SBOMs for this asset — cascade deletes old dependencies
       db.delete(sboms).where(eq(sboms.assetId, assetId)),
@@ -732,8 +733,13 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
         r2Path:        storedInR2 ? r2Key : null,
       }),
     ]
-    for (let i = 0; i < depRows.length; i += DEP_BATCH) {
-      stmts.push(db.insert(dependencies).values(depRows.slice(i, i + DEP_BATCH)))
+    // The packages travel as JSON, up to 500 rows in ONE parameter of one statement (D1 allows 100 parameters a statement and
+    // 1,000 queries an invocation, and every statement of the batch counts)
+    for (const chunk of jsonChunks(depRows.map(d => ({ name: d.name, version: d.version, packageManager: d.packageManager, purl: d.purl, licenses: d.licenses })))) {
+      stmts.push(rawStatement(db, sql`
+        INSERT INTO dependencies (asset_id, sbom_id, name, version, package_manager, purl, licenses)
+        SELECT ${assetId}, ${sbomId}, ${jx('name')}, ${jx('version')}, ${jx('packageManager')}, ${jx('purl')}, ${jx('licenses')}
+        FROM json_each(${chunk}) j`))
     }
     // A record the 90-minute window already failed still completes when its SBOM arrives.
     stmts.push(db.update(scanResults)
@@ -741,7 +747,7 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
       .where(eq(scanResults.scanId, scan_id)))
     if (completion) {
       stmts.push(db.update(assets)
-        .set({ baselineState: sql`${assets.baselineState} || ${JSON.stringify(completion)}::jsonb`, updatedAt: new Date() })
+        .set({ baselineState: jsonMerge(assets.baselineState, completion), updatedAt: new Date() })
         .where(eq(assets.assetId, assetId)))
     }
     await db.batch(stmts as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])

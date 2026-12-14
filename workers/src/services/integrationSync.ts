@@ -5,8 +5,9 @@
 //   gone from the tool    → removed_at set; deleted 30 days later
 //   back in the tool      → removed_at cleared
 // An unchanged record is not written at all, so a quiet nightly sync costs reads only.
-import { and, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson, jsonChunks, jx, rawStatement } from '../db/d1Sql'
 import type { Env } from '../types'
 import { assetAddresses, assetIdentifiers, assets, integrations, sourceRecords } from '../db/schema.d1'
 import { connectorOf, fieldSourceOf } from '../lib/integrations/registry'
@@ -112,11 +113,11 @@ export async function loadMatchIndex(db: DB, tenantId: string): Promise<MatchInd
   const index = emptyIndex()
   const ids = await db.select({ assetId: assetIdentifiers.assetId, kind: assetIdentifiers.kind, value: assetIdentifiers.value })
     .from(assetIdentifiers)
-    .where(and(eq(assetIdentifiers.tenantId, tenantId), inArray(assetIdentifiers.kind, ['hardware_uuid', 'serial', 'mac', 'cloud_mac'])))
+    .where(and(eq(assetIdentifiers.tenantId, tenantId), inJson(assetIdentifiers.kind, ['hardware_uuid', 'serial', 'mac', 'cloud_mac'])))
   for (const r of ids) addToIndex(index, r.kind as 'hardware_uuid' | 'serial' | 'mac' | 'cloud_mac', r.value, r.assetId)
   const rows = await db.select({
     assetId: assets.assetId, mac: assets.macAddress, serialNumber: assets.serialNumber, assetTag: assets.assetTag,
-    serial: sql<string | null>`${assets.endpointInventory} #>> '{identity,serial_number}'`,
+    serial: sql<string | null>`CAST(${assets.endpointInventory} ->> '$.identity.serial_number' AS TEXT)`,
   }).from(assets).where(eq(assets.tenantId, tenantId))
   for (const r of rows) {
     if (r.mac) addToIndex(index, 'mac', r.mac, r.assetId)
@@ -143,28 +144,56 @@ async function enrichLinkedAssets(db: DB, kind: string, linked: { assetId: strin
       assetId: assets.assetId, owner: assets.owner, location: assets.location, assetTag: assets.assetTag,
       serialNumber: assets.serialNumber, model: assets.model, lifecycle: assets.lifecycle, fieldOrigin: assets.fieldOrigin,
       department: assets.department, tags: assets.tags,
-    }).from(assets).where(inArray(assets.assetId, ids.slice(i, i + 1000)))
-    for (const r of rows) byId.set(r.assetId, r)
+    }).from(assets).where(inJson(assets.assetId, ids.slice(i, i + 1000)))
+    for (const r of rows) byId.set(r.assetId, { ...r, tags: r.tags as string[] | null })
   }
-  const stmts: unknown[] = []
+  // One merged change per asset (a second record of the same asset in this sync compares with what the first set), written
+  // set-based: each field travels with a flag saying whether this asset changes it.
+  const merged = new Map<string, { set: Record<string, unknown>; origin: Record<string, unknown> }>()
   const outOfService: string[] = []
+  let updates = 0
   for (const { assetId, rec } of linked) {
     const a = byId.get(assetId)
     if (!a) continue
     const u = recordUpdate(rec, kind, a, now)
     if (!Object.keys(u.set).length) continue
-    stmts.push(db.update(assets).set({ ...u.set, fieldOrigin: sql`${assets.fieldOrigin} || ${JSON.stringify(u.origin)}::jsonb`, updatedAt: now })
-      .where(eq(assets.assetId, assetId)))
-    // a second record of the same asset in this sync compares with what was just set
+    updates++
+    const m = merged.get(assetId) ?? { set: {}, origin: {} }
+    merged.set(assetId, { set: { ...m.set, ...u.set }, origin: { ...m.origin, ...u.origin } })
     byId.set(assetId, { ...a, ...(u.set as Partial<AssetKnown>), fieldOrigin: { ...(a.fieldOrigin as object), ...u.origin } })
     if (typeof u.set.lifecycle === 'string' && !inServiceValue(u.set.lifecycle)) outOfService.push(assetId)
   }
-  for (let i = 0; i < stmts.length; i += 50) {
-    const chunk = stmts.slice(i, i + 50)
-    await db.batch(chunk as unknown as Parameters<typeof db.batch>[0])
-  }
+  const FIELDS = ['owner', 'location', 'assetTag', 'serialNumber', 'model', 'department', 'lifecycle'] as const
+  const nowIso = now.toISOString()
+  const rows = [...merged].map(([assetId, m]) => {
+    const row: Record<string, unknown> = { id: assetId, origin: JSON.stringify(m.origin), sTags: 'tags' in m.set ? 1 : 0, tags: JSON.stringify(m.set.tags ?? []),
+      sLifecycleAt: 'lifecycleAt' in m.set ? 1 : 0 }
+    for (const f of FIELDS) { row[`s_${f}`] = f in m.set ? 1 : 0; row[f] = (m.set[f] as string | null | undefined) ?? null }
+    return row
+  })
+  const stmts = jsonChunks(rows).map((chunk) => rawStatement(db, sql`
+    WITH v AS MATERIALIZED (SELECT ${jx('id')} AS id, ${jx('origin')} AS origin, ${jx('sTags')} AS s_tags, ${jx('tags')} AS tags, ${jx('sLifecycleAt')} AS s_lifecycle_at,
+      ${jx('s_owner')} AS s_owner, ${jx('owner')} AS owner, ${jx('s_location')} AS s_location, ${jx('location')} AS location,
+      ${jx('s_assetTag')} AS s_asset_tag, ${jx('assetTag')} AS asset_tag, ${jx('s_serialNumber')} AS s_serial, ${jx('serialNumber')} AS serial,
+      ${jx('s_model')} AS s_model, ${jx('model')} AS model, ${jx('s_department')} AS s_department, ${jx('department')} AS department,
+      ${jx('s_lifecycle')} AS s_lifecycle, ${jx('lifecycle')} AS lifecycle
+      FROM json_each(${chunk}) j)
+    UPDATE assets SET
+      owner = CASE WHEN v.s_owner = 1 THEN v.owner ELSE assets.owner END,
+      location = CASE WHEN v.s_location = 1 THEN v.location ELSE assets.location END,
+      asset_tag = CASE WHEN v.s_asset_tag = 1 THEN v.asset_tag ELSE assets.asset_tag END,
+      serial_number = CASE WHEN v.s_serial = 1 THEN v.serial ELSE assets.serial_number END,
+      model = CASE WHEN v.s_model = 1 THEN v.model ELSE assets.model END,
+      department = CASE WHEN v.s_department = 1 THEN v.department ELSE assets.department END,
+      tags = CASE WHEN v.s_tags = 1 THEN v.tags ELSE assets.tags END,
+      lifecycle = CASE WHEN v.s_lifecycle = 1 THEN v.lifecycle ELSE assets.lifecycle END,
+      lifecycle_at = CASE WHEN v.s_lifecycle_at = 1 THEN ${nowIso} ELSE assets.lifecycle_at END,
+      field_origin = json_patch(assets.field_origin, v.origin),
+      updated_at = ${nowIso}
+    FROM v WHERE assets.asset_id = v.id`))
+  for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50) as unknown as Parameters<typeof db.batch>[0])
   if (outOfService.length) await closeOutOfServiceAlerts(db, { assetIds: outOfService })
-  return stmts.length
+  return updates
 }
 
 async function sha256(text: string): Promise<string> {
@@ -225,7 +254,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
     const stored = await db.select({
       recordId: sourceRecords.recordId, externalId: sourceRecords.externalId, hash: sourceRecords.hash,
       assetId: sourceRecords.assetId, matchedBy: sourceRecords.matchedBy, removedAt: sourceRecords.removedAt,
-      region: sql<string | null>`${sourceRecords.data} #>> '{cloud,region}'`,
+      region: sql<string | null>`${sourceRecords.data} ->> '$.cloud.region'`,
     }).from(sourceRecords).where(eq(sourceRecords.integrationId, integrationId))
     const byExternal = new Map(stored.map((s) => [s.externalId, s]))
 
@@ -276,7 +305,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
       const ids = [...new Set(linked.map((l) => l.assetId))]
       const seen = new Set<string>()
       for (let i = 0; i < ids.length; i += 1000) {
-        const rows = await db.select({ id: assets.assetId }).from(assets).where(and(inArray(assets.assetId, ids.slice(i, i + 1000)),
+        const rows = await db.select({ id: assets.assetId }).from(assets).where(and(inJson(assets.assetId, ids.slice(i, i + 1000)),
           sql`(${assets.lastScanned} IS NOT NULL OR ${assets.inventoryCollectedAt} IS NOT NULL)`))
         for (const r of rows) seen.add(r.id)
       }
@@ -284,33 +313,61 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
         removed: goneIds.length, purged: 0, assets_created: created.length, assets_updated: 0, listed_matched: linked.filter((l) => !seen.has(l.assetId)).length }
     }
 
-    // The assets records made, before the records point at them
+    // The assets records made, before the records point at them. Rows travel as JSON (one parameter and one query per
+    // chunk of up to 500: D1 allows 100 parameters a statement and 1,000 queries an invocation).
     const model = ACTIVE_MODEL
-    for (let i = 0; i < created.length; i += 100) {
-      const chunk = created.slice(i, i + 100)
-      const stmts = [
-        db.insert(assets).values(chunk.map(({ assetId, plan: { values: v } }) => ({
-          assetId, tenantId: row.tenantId, ipAddress: null, ...v,
-          deviceTypeSource: 'auto', source: 'manual' as const, inMyAssets: true,
-          criticalityScore: scoreAsset({ deviceType: v.deviceType, deviceTypeSource: 'auto', isInternetFacing: false, hostname: v.hostname, owner: v.owner, osInfo: {} }, model),
-          criticalityModel: model, lifecycleAt: now, createdAt: now, updatedAt: now,
-        }))),
-        ...(chunk.some((c) => c.plan.identifiers.length) ? [db.insert(assetIdentifiers).values(chunk.flatMap(({ assetId, plan }) =>
-          plan.identifiers.map((i) => ({ assetId, tenantId: row.tenantId, kind: i.kind, value: i.value, source: 'integration', firstSeen: now, lastSeen: now }))))
-          .onConflictDoNothing()] : []),
-      ]
-      await db.batch(stmts as [typeof stmts[number], ...typeof stmts])
-    }
+    const nowIso = now.toISOString()
+    const assetRows = created.map(({ assetId, plan: { values: v } }) => ({
+      assetId, hostname: v.hostname, macAddress: v.macAddress, hardwareVendor: v.hardwareVendor, deviceType: v.deviceType, owner: v.owner,
+      serialNumber: v.serialNumber, model: v.model, assetTag: v.assetTag, location: v.location, department: v.department,
+      tags: JSON.stringify(v.tags), lifecycle: v.lifecycle, fieldOrigin: JSON.stringify(v.fieldOrigin),
+      criticalityScore: scoreAsset({ deviceType: v.deviceType, deviceTypeSource: 'auto', isInternetFacing: false, hostname: v.hostname, owner: v.owner, osInfo: {} }, model),
+    }))
+    const identifierRows = created.flatMap(({ assetId, plan }) => plan.identifiers.map((i) => ({ assetId, kind: i.kind, value: i.value })))
+    const assetStmts = [
+      ...jsonChunks(assetRows).map((chunk) => rawStatement(db, sql`
+        INSERT INTO assets (asset_id, tenant_id, ip_address, hostname, mac_address, hardware_vendor, device_type, owner, serial_number, model, asset_tag,
+          location, department, tags, lifecycle, field_origin, device_type_source, source, in_my_assets, criticality_score, criticality_model,
+          lifecycle_at, created_at, updated_at)
+        SELECT ${jx('assetId')}, ${row.tenantId}, NULL, ${jx('hostname')}, ${jx('macAddress')}, ${jx('hardwareVendor')}, ${jx('deviceType')}, ${jx('owner')},
+          ${jx('serialNumber')}, ${jx('model')}, ${jx('assetTag')}, ${jx('location')}, ${jx('department')}, ${jx('tags')}, ${jx('lifecycle')},
+          ${jx('fieldOrigin')}, 'auto', 'manual', 1, ${jx('criticalityScore')}, ${model}, ${nowIso}, ${nowIso}, ${nowIso}
+        FROM json_each(${chunk}) j`)),
+      ...jsonChunks(identifierRows).map((chunk) => rawStatement(db, sql`
+        INSERT INTO asset_identifiers (asset_id, tenant_id, kind, value, source, first_seen, last_seen)
+        SELECT ${jx('assetId')}, ${row.tenantId}, ${jx('kind')}, ${jx('value')}, 'integration', ${nowIso}, ${nowIso}
+        FROM json_each(${chunk}) j WHERE true ON CONFLICT DO NOTHING`)),
+    ]
+    for (let i = 0; i < assetStmts.length; i += 50) await db.batch(assetStmts.slice(i, i + 50) as unknown as Parameters<typeof db.batch>[0])
     // On the assets records matched: what the organisation knows, by the trust order (lib/fieldTrust.ts)
     const enriched = await enrichLinkedAssets(db, row.kind, linked, now)
 
-    for (let i = 0; i < inserts.length; i += 200) await db.insert(sourceRecords).values(inserts.slice(i, i + 200))
-    for (let i = 0; i < updates.length; i += 50) {
-      const chunk = updates.slice(i, i + 50).map((u) => db.update(sourceRecords).set(u.set).where(eq(sourceRecords.recordId, u.recordId)))
-      await db.batch(chunk as [typeof chunk[number], ...typeof chunk])
-    }
-    for (let i = 0; i < goneIds.length; i += 500) {
-      await db.update(sourceRecords).set({ removedAt: now }).where(inArray(sourceRecords.recordId, goneIds.slice(i, i + 500)))
+    const recordStmts = [
+      ...jsonChunks(inserts.map((r) => ({ externalId: r.externalId, data: JSON.stringify(r.data), hash: r.hash, assetId: r.assetId ?? null, matchedBy: r.matchedBy ?? null }))).map((chunk) =>
+        rawStatement(db, sql`
+          INSERT INTO source_records (integration_id, tenant_id, external_id, data, hash, asset_id, matched_by)
+          SELECT ${integrationId}, ${row.tenantId}, ${jx('externalId')}, ${jx('data')}, ${jx('hash')}, ${jx('assetId')}, ${jx('matchedBy')}
+          FROM json_each(${chunk}) j`)),
+      // changed fields travel with a flag; the rest of the row stays as it is
+      ...jsonChunks(updates.map(({ recordId, set }) => ({
+        id: recordId, sData: 'data' in set ? 1 : 0, data: 'data' in set ? JSON.stringify(set.data) : null, hash: set.hash ?? null,
+        sAsset: 'assetId' in set ? 1 : 0, assetId: set.assetId ?? null, matchedBy: set.matchedBy ?? null, sRemoved: 'removedAt' in set ? 1 : 0,
+      }))).map((chunk) => rawStatement(db, sql`
+        WITH v AS MATERIALIZED (SELECT ${jx('id')} AS id, ${jx('sData')} AS s_data, ${jx('data')} AS data, ${jx('hash')} AS hash,
+          ${jx('sAsset')} AS s_asset, ${jx('assetId')} AS asset_id, ${jx('matchedBy')} AS matched_by, ${jx('sRemoved')} AS s_removed
+          FROM json_each(${chunk}) j)
+        UPDATE source_records SET
+          data = CASE WHEN v.s_data = 1 THEN v.data ELSE source_records.data END,
+          hash = CASE WHEN v.s_data = 1 THEN v.hash ELSE source_records.hash END,
+          changed_at = CASE WHEN v.s_data = 1 THEN ${nowIso} ELSE source_records.changed_at END,
+          asset_id = CASE WHEN v.s_asset = 1 THEN v.asset_id ELSE source_records.asset_id END,
+          matched_by = CASE WHEN v.s_asset = 1 THEN v.matched_by ELSE source_records.matched_by END,
+          removed_at = CASE WHEN v.s_removed = 1 THEN NULL ELSE source_records.removed_at END
+        FROM v WHERE source_records.record_id = v.id`)),
+    ]
+    for (let i = 0; i < recordStmts.length; i += 50) await db.batch(recordStmts.slice(i, i + 50) as unknown as Parameters<typeof db.batch>[0])
+    for (let i = 0; i < goneIds.length; i += 2000) {
+      await db.update(sourceRecords).set({ removedAt: now }).where(inJson(sourceRecords.recordId, goneIds.slice(i, i + 2000)))
     }
     const cutoff = new Date(now.getTime() - REMOVED_KEEP_DAYS * 86400_000)
     const purged = await db.delete(sourceRecords)
@@ -325,7 +382,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
 
     // "matched" as the page counts it: tied to a device UMEagleEye has seen (an asset a record only added
     // to the inventory is listed only until a sensor sees it)
-    const [seen] = await db.select({ n: sql<number>`count(*)::int` }).from(sourceRecords)
+    const [seen] = await db.select({ n: sql<number>`count(*)` }).from(sourceRecords)
       .where(and(eq(sourceRecords.integrationId, integrationId), RECORD_MATCHED))
     const warnings = (fetched.skippedRegions ?? []).map((r) => `Skipped ${r}: access denied`)
     const counts = { records: records.size, matched: seen?.n ?? 0, added: inserts.length, changed, removed: goneIds.length, assets_created: created.length, assets_updated: enriched,

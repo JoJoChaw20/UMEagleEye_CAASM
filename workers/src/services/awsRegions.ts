@@ -1,7 +1,8 @@
 // Which AWS regions hold servers. A sync reads only those (a Worker run has a 50-subrequest budget), so
 // a search over every region runs on its own: from Test, and once a day from the cron for one stale
 // connection. The result is saved with ONE update (found_regions + regions_checked_at).
-import { sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
+import { jsonMerge } from '../db/d1Sql'
 import type { DB } from '../db/client'
 import type { Env } from '../types'
 import { integrations } from '../db/schema.d1'
@@ -44,7 +45,7 @@ export async function refreshAwsRegions(env: Env, db: DB, row: IntegrationRow, c
   // ONE update either way, merged into the stored settings and only while the role is still the one searched.
   // A failure only stamps the time (found_regions kept) so one broken connection cannot hog every night.
   const save = (patch: Record<string, unknown>) => db.update(integrations)
-    .set({ settings: sql`${integrations.settings} || ${JSON.stringify(patch)}::jsonb`, updatedAt: new Date() })
+    .set({ settings: jsonMerge(integrations.settings, patch), updatedAt: new Date() })
     .where(sql`${integrations.integrationId} = ${row.integrationId} AND ${integrations.settings}->>'role_arn' = ${settings.role_arn}`)
   const checked = new Date().toISOString()
   let use = creds
@@ -70,7 +71,7 @@ export function pickStale<T extends { settings: unknown }>(rows: T[], now: Date)
 
 /** The cron step: one connection per run. */
 export async function searchOneStaleAwsConnection(env: Env, db: DB, now: Date = new Date()): Promise<string> {
-  const rows = await db.select().from(integrations).where(sql`${integrations.kind} = 'aws' AND ${integrations.enabled} = true`)
+  const rows = await db.select().from(integrations).where(and(eq(integrations.kind, 'aws'), eq(integrations.enabled, true)))
   const row = pickStale(rows, now)
   if (!row) return 'No AWS connection needs a region search'
   const r = await refreshAwsRegions(env, db, row)

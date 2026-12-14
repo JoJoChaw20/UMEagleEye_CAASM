@@ -5,7 +5,8 @@
 // renders ${assets.assetId} bare, which would bind to the sub-select's own table.
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { ciLike, descPg, inJson, isoShift } from '../db/d1Sql'
+import { ciLike, descPg, inJson, isoShift, jsonChunks, jx, rawStatement } from '../db/d1Sql'
+import { insertEvents, resolveEventsWithNotes, runStatements, type NewEvent } from './eventWrites'
 import { assets, events, integrations, sourceRecords } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
@@ -221,23 +222,35 @@ export async function syncRetiredAlerts(db: DB, tenantId: string, now = new Date
     db.select({ eventId: events.eventId, assetId: events.assetId, status: events.status, details: events.details }).from(events)
       .where(and(eq(events.eventType, 'retired_active'), inJson(events.assetId, ids))).orderBy(descPg(events.updatedAt)),
   ])
-  const stmts: unknown[] = []
+  // One alert per asset at most, so the three kinds are independent. Each kind is written set-based (one statement per few hundred
+  // rows, not per alert): a list that retires 20,000 seen devices must stay inside D1's 1,000 queries an invocation.
+  const opens: NewEvent[] = []
+  const updates: { id: string; details: string }[] = []
+  const resolves: { id: string; note: string }[] = []
   for (const row of seenRows) {
     const mine = alerts.filter((a) => a.assetId === row.assetId)
     const open = mine.find((a) => OPEN_STATUSES.includes(a.status)) ?? null
     const plan = planRetiredAlert(linked.get(row.assetId) ?? [], lastSeenOf(row.lastScanned, row.inventoryAt), now, open, open ? null : mine[0] ?? null,
       { lifecycle: row.lifecycle, lifecycleAt: row.lifecycleAt, assetTag: row.assetTag, owner: row.owner })
     if (plan.kind === 'open') {
-      stmts.push(db.insert(events).values({ assetId: row.assetId, eventType: 'retired_active', severity: 'high', details: plan.details, firstSeen: now, lastSeen: now }))
+      opens.push({ assetId: row.assetId, eventType: 'retired_active', severity: 'high', details: plan.details, firstSeen: now, lastSeen: now })
       counts.opened++
     } else if (plan.kind === 'update') {
-      stmts.push(db.update(events).set({ details: plan.details, lastSeen: now, updatedAt: now }).where(eq(events.eventId, plan.eventId)))
+      updates.push({ id: plan.eventId, details: JSON.stringify(plan.details) })
       counts.updated++
     } else if (plan.kind === 'resolve') {
-      stmts.push(db.update(events).set({ status: 'resolved', resolvedAt: now, updatedAt: now, resolutionNote: plan.note }).where(eq(events.eventId, plan.eventId)))
+      resolves.push({ id: plan.eventId, note: plan.note })
       counts.resolved++
     } else if (plan.kind === 'suppressed') counts.suppressed++
   }
-  for (let i = 0; i < stmts.length; i += 100) await db.batch(stmts.slice(i, i + 100) as unknown as Parameters<typeof db.batch>[0])
+  const stamp = now.toISOString()
+  const stmts = [
+    ...insertEvents(db, opens),
+    ...jsonChunks(updates).map((chunk) => rawStatement(db, sql`
+      WITH v AS MATERIALIZED (SELECT ${jx('id')} AS id, ${jx('details')} AS details FROM json_each(${chunk}) j)
+      UPDATE events SET details = v.details, last_seen = ${stamp}, updated_at = ${stamp} FROM v WHERE events.event_id = v.id`)),
+    ...resolveEventsWithNotes(db, resolves, now),
+  ]
+  await runStatements(db, stmts)
   return counts
 }

@@ -205,3 +205,31 @@ test('a 10,000-finding upload stays far under D1\'s 1000 queries per invocation 
     assert.equal(await recomputePackageAlerts(t.db, { assetIds: [assetId] }), 0, 'and the rows hold the new values')
   } finally { t.close() }
 })
+
+test('an alert folded into the kept one takes the live advisory of the legacy alert with it; an unrelated advisory is untouched; the legacy alert is deleted', async () => {
+  const { t, assetId } = await world()
+  try {
+    // the kept alert (package shape) has no advisory; the legacy per-CVE alert of the same package has an acknowledged one;
+    // another package's alert has an open one that no fold touches
+    const pkg = await seedEvent(t.db, { assetId, details: { shape: 'package', package_name: 'openssl', package_type: 'deb', package_version: '1.0', cve_count: 1 } })
+    const legacy = await seedEvent(t.db, { assetId, details: { cve_id: 'CVE-1', package_name: 'openssl', package_type: 'deb', package_version: '1.0', cvss_base_score: 7.5 } })
+    const other = await seedEvent(t.db, { assetId, details: { shape: 'package', package_name: 'zlib', package_type: 'deb', package_version: '1', cve_count: 1 } })
+    await t.db.insert(advisories).values([
+      { eventId: legacy, summary: 'the live one', recommendedAction: 'r', status: 'acknowledged' },
+      { eventId: other, summary: 'untouched', recommendedAction: 'r', status: 'open' },
+    ])
+    const findings = [finding('CVE-1'), finding('CVE-X', { packageName: 'zlib', packageVersion: '1' })]
+    const existing = await loadAlerts(t.db, assetId)
+    const plan = planPackageAlerts({ findings, existing, criticality: 5, newId: () => crypto.randomUUID() })
+    assert.ok(plan.merge.some((m) => m.moveAdvisory), 'the plan moves the advisory')
+    await runBatches(t.db, planStatements(t.db, assetId, plan, findings, new Date()))
+    const advs = await t.db.select().from(advisories)
+    assert.equal(advs.length, 2)
+    assert.equal(advs.find((a) => a.summary === 'the live one')!.eventId, pkg, 'the advisory moved to the kept alert')
+    assert.equal(advs.find((a) => a.summary === 'the live one')!.status, 'acknowledged')
+    assert.equal(advs.find((a) => a.summary === 'untouched')!.eventId, other)
+    const evs = await t.db.select().from(events).where(eq(events.assetId, assetId))
+    assert.equal(evs.find((e) => e.eventId === legacy), undefined, 'the legacy alert is deleted')
+    assert.ok(evs.find((e) => e.eventId === pkg) && evs.find((e) => e.eventId === other))
+  } finally { t.close() }
+})

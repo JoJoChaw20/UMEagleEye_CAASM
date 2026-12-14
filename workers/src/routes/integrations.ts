@@ -4,10 +4,11 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, count, desc, eq, sql } from 'drizzle-orm'
+import { and, count, eq, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
+import { descPg } from '../db/d1Sql'
 import { audit } from '../services/audit'
 import { assets, integrations, sourceRecords } from '../db/schema.d1'
 import { AWS_AUDIENCE, AZURE_AUDIENCE, tenantSubject } from '../lib/oidcIssuer'
@@ -206,12 +207,12 @@ router.get('/:id/records', zValidator('param', idParam), zValidator('query', lis
       changed_at: sourceRecords.changedAt, removed_at: sourceRecords.removedAt,
       asset_hostname: assets.hostname, asset_ip: assets.ipAddress,
     }).from(sourceRecords).leftJoin(assets, eq(assets.assetId, sourceRecords.assetId))
-      .where(where).orderBy(desc(sourceRecords.changedAt)).limit(page_size).offset((page - 1) * page_size),
+      .where(where).orderBy(descPg(sourceRecords.changedAt)).limit(page_size).offset((page - 1) * page_size),
     db.select({ n: count() }).from(sourceRecords).where(where),
     db.select({
-      matched: sql<number>`count(*) filter (where ${recordState.matched})::int`,
-      unmatched: sql<number>`count(*) filter (where ${recordState.unmatched})::int`,
-      removed: sql<number>`count(*) filter (where removed_at is not null)::int`,
+      matched: sql<number>`count(*) filter (where ${recordState.matched})`,
+      unmatched: sql<number>`count(*) filter (where ${recordState.unmatched})`,
+      removed: sql<number>`count(*) filter (where removed_at is not null)`,
     }).from(sourceRecords).where(eq(sourceRecords.integrationId, row.integrationId)),
   ])
   return c.json({ records: rows, total: total?.n ?? 0, page, page_size, states: states[0] })
