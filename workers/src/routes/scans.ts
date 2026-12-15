@@ -23,7 +23,8 @@ import { syncRetiredAlerts } from '../services/sourceChecks'
 import { archiveStaleDiscovered } from '../services/assetArchive'
 import { isIPv4, resolveInternetFacing } from '../lib/exposure'
 import { inferDeviceType, isNetworkBySnmp, type NmapPort } from '../lib/deviceClassify'
-import { PASSIVE_FOLD_MINUTES, mergePassiveHosts, resolveHostAssets, type HostAssetCandidate } from '../lib/scanLog'
+import { PASSIVE_FOLD_MINUTES, fitHostLog, mergePassiveHosts, resolveHostAssets, type HostAssetCandidate } from '../lib/scanLog'
+import { jsonBytes, shrinkObject } from '../lib/valueSize'
 import { buildCrawls, buildNetworks, crawlSubnetsOf, networkOf, passiveNetworkOf, scanKind, type ScanKind } from '../lib/discoveryNetworks'
 import { resolveVendors, storedDescription } from '../lib/hostEvidence'
 import { isGenericHostname, newDeviceSeverity, pickHostname } from '../lib/hostnames'
@@ -911,6 +912,8 @@ app.post('/:scanId/start', async (c) => {
 
 // ── POST /ingest ─────────────────────────────────────────────────
 const MAX_INGEST_HOSTS = 4096
+/** One host entry of an upload, at most (its ports and interfaces go in separate cells of other tables too). */
+const MAX_HOST_BYTES = 1_000_000
 const hostSchema = z.object({
   ip: z.string().min(1).max(45),
   hostname: z.string().max(255).nullish(),
@@ -971,7 +974,10 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
     const incomingKeyHash = await sha256Hex(incomingKey)
 
     const { agent_id, scan_id, scan_type, hosts: sentHosts, network } = c.req.valid('json')
-    let hosts = sentHosts
+    // A host entry over 1 MB (long port lists) loses detail before it is used: it is stored in more than one cell (D1: 2 MB a value).
+    let hosts = sentHosts.map(h => jsonBytes(h) > MAX_HOST_BYTES
+      ? shrinkObject(h, 'a host entry', { target: MAX_HOST_BYTES, keep: ['ip', 'mac', 'hostname', 'mac_vendor', 'snmp_sysname'], bestEffort: true }).value
+      : h)
     // Seen without a port scan (passive listening, or a network agent's crawl): no port facts.
     const isPassive = scan_type !== 'active'
     const isSnmp = scan_type === 'snmp'
@@ -1127,7 +1133,7 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
             subnet: autoSubnet,
             status: 'completed',
             hostsDiscovered: enhancedHosts.length,
-            rawResults: enhancedHosts,
+            rawResults: fitHostLog(enhancedHosts as Record<string, unknown>[]).hosts,
             networkInfo: network ?? null,
             completedAt: new Date(),
           })
@@ -1330,14 +1336,19 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
 
     // Mark scan completed — unified for active, dashboard-triggered passive, and
     // auto-created passive records (auto-created are already 'completed' but this is idempotent)
+    // The Discovery record is one value of at most 2 MB on D1: a bigger log loses detail (lib/scanLog.ts fitHostLog), and
+    // its network block says so (raw_results_truncated); hosts_discovered keeps the true count.
+    const fit = fitHostLog(recordHosts as Record<string, unknown>[])
+    if (fit.trimmed) console.warn(`[ingest] the Discovery record of ${effectiveScanId} was cut to fit: ${JSON.stringify(fit.trimmed)}`)
+    const networkPatch = fit.trimmed ? { ...(network ?? {}), raw_results_truncated: fit.trimmed } : network
     await db
       .update(scanResults)
       .set({
         status: 'completed',
         hostsDiscovered: recordHosts.length,
-        rawResults: recordHosts,
+        rawResults: fit.hosts,
         // the agent's network block, for reference (merged: keeps an investigation's link)
-        ...(network ? { networkInfo: jsonMerge(scanResults.networkInfo, network) } : {}),
+        ...(networkPatch ? { networkInfo: jsonMerge(scanResults.networkInfo, networkPatch) } : {}),
         completedAt: new Date(),
       })
       .where(eq(scanResults.scanId, effectiveScanId))

@@ -294,6 +294,31 @@ test('an upload of 4,096 hosts with heavy facts (1,024 ports and 1,024 interface
     process.stdout.write(`# INGEST 4096 hosts, 20 heavy: ${used} statements\n`)
     assert.ok(used < 1000, `${used} statements`)
     assert.equal(count(w, 'assets', "hostname LIKE 'h%'"), 4096, "'assets' hostname LIKE 'h%'")
+    // the Discovery record (one D1 value, 2 MB at most) lost detail, not hosts, and says so
+    const rec = w.t.raw.prepare('SELECT raw_results, hosts_discovered, network_info FROM scan_results WHERE scan_id = ?').get(s.scanId) as { raw_results: string; hosts_discovered: number; network_info: string }
+    assert.ok(Buffer.byteLength(rec.raw_results) <= 1_500_000, `${Buffer.byteLength(rec.raw_results)} bytes stored`)
+    const stored = JSON.parse(rec.raw_results) as Record<string, any>[]
+    assert.equal(stored.length, 4096); assert.equal(rec.hosts_discovered, 4096)
+    assert.equal(stored[0]!.ip, hosts[0]!.ip); assert.equal(stored[0]!.truncated, true); assert.equal(stored[0]!.truncated_fields.ports.original, 1024)
+    assert.equal(stored[4000]!.truncated, undefined); assert.equal(stored[4000]!.ports.length, 1)
+    const info = JSON.parse(rec.network_info)
+    assert.equal(info.raw_results_truncated.original_hosts, 4096); assert.equal(info.raw_results_truncated.kept_hosts, 4096); assert.ok(info.raw_results_truncated.hosts_trimmed >= 1)
+    assert.equal(info.lan_subnet, '10.0.0.0/20')                       // the agent's own network block is still there
+  } finally { w.t.close() }
+})
+
+test('a normal upload keeps its Discovery record as sent: no trimming marker anywhere', async () => {
+  const w = await world()
+  try {
+    const s = await w.scan()
+    const hosts = Array.from({ length: 300 }, (_, i) => host(i))
+    const res = await ingest(w, { agent_id: w.agent.agentId, scan_id: s.scanId, network: { lan_subnet: '10.0.0.0/20' }, hosts })
+    assert.equal(res.status, 200)
+    const rec = w.t.raw.prepare('SELECT raw_results, network_info FROM scan_results WHERE scan_id = ?').get(s.scanId) as { raw_results: string; network_info: string }
+    const stored = JSON.parse(rec.raw_results) as Record<string, any>[]
+    assert.equal(stored.length, 300)
+    for (let i = 0; i < 300; i++) { assert.deepEqual(stored[i]!.ports, hosts[i]!.ports); assert.equal(stored[i]!.truncated, undefined) }
+    assert.equal(JSON.parse(rec.network_info).raw_results_truncated, undefined)
   } finally { w.t.close() }
 })
 void ({} as T)
