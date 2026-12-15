@@ -15,7 +15,8 @@ import { sboms, dependencies, assets, scanResults, agents } from '../db/schema.d
 import { buildPackageMap, planPackageBaselineCompletion, type AssetBaseline } from '../services/drift'
 import { cveIntelFor, linkCveIndicators, type CveIntel } from '../services/threatIntel'
 import { matchIocs } from '../services/iocMatch'
-import { isStoredInR2, licenseNames, sbomObjectKey, sbomSummary } from '../lib/sbomStore'
+import { isStoredInR2, isDocumentOmitted, licenseNames, sbomObjectKey, sbomSummary } from '../lib/sbomStore'
+import { D1_VALUE_TARGET, jsonBytes } from '../lib/valueSize'
 import { computerState, SBOM_STALE_HOURS } from '../lib/sbomCoverage'
 import { mapSeverity } from '../lib/riskScore'
 import { findingKey, planPackageAlerts, type Finding } from '../lib/packageAlerts'
@@ -416,6 +417,7 @@ app.get('/:sbomId/download', authMiddleware, requireAction('sbom.download'), asy
       'Content-Type': 'application/vnd.cyclonedx+json',
       'Content-Disposition': `attachment; filename="${filename}"`,
     }
+    if (isDocumentOmitted(sbom.rawData)) return c.json({ detail: 'The SBOM file was too large to keep in the database and could not be stored; scan the device again' }, 404)
     if (!isStoredInR2(sbom.rawData)) return new Response(JSON.stringify(sbom.rawData ?? {}, null, 2), { headers })
     const obj = await c.env.REPORTS_BUCKET.get(sbom.r2Path ?? sbomObjectKey(sbom.assetId))
     if (!obj) return c.json({ detail: 'The SBOM file is no longer stored' }, 404)
@@ -692,6 +694,7 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
     // so a failure never leaves a half-stored SBOM. The id is made here so the
     // dependency rows can reference it inside the same batch.
     const sbomId = crypto.randomUUID()
+    let documentBytes = 0
     const depRows = components
       .filter(comp => comp.name && comp.version && comp.type !== 'operating-system' && comp.type !== 'file')
       .map(comp => ({
@@ -714,10 +717,16 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
     // drift cron can never observe one without the other.
     const pkgMap = buildPackageMap((sbomJson as Record<string, unknown>).components)
     let completion = planPackageBaselineCompletion(asset.baselineState as AssetBaseline | null, pkgMap)
-    // a D1 row holds at most 2 MB: a package map that large (tens of thousands of distinct names) is not stored
-    if (completion && JSON.stringify(completion).length > MAX_BASELINE_JSON) {
-      console.warn(`sbom ingest: the package baseline of asset ${assetId} is too large to store (${Object.keys(pkgMap).length} packages)`)
-      completion = null
+    // a D1 cell holds at most 2 MB: a package map that large (tens of thousands of distinct names) is not stored; the
+    // baseline says so (packages_skipped), and the drift audit keeps treating the packages as unknown
+    let skipped: { packages: number; bytes: number } | null = null
+    if (completion) {
+      const bytes = jsonBytes(completion)
+      if (bytes > MAX_BASELINE_JSON || bytes + jsonBytes(asset.baselineState) > D1_VALUE_TARGET) {
+        console.warn(`sbom ingest: the package baseline of asset ${assetId} is too large to store (${Object.keys(pkgMap).length} packages)`)
+        skipped = { packages: Object.keys(pkgMap).length, bytes }
+        completion = null
+      }
     }
 
     const stmts: unknown[] = [
@@ -728,7 +737,10 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
         assetId,
         format:        'cyclonedx',
         formatVersion,
-        rawData:       storedInR2 ? sbomSummary(sbomJson, components.length, scope, run) : sbomJson,
+        // R2 down: the document stays here when it fits one D1 value; a bigger one is left out, and the summary says so
+        rawData:       storedInR2 ? sbomSummary(sbomJson, components.length, scope, run)
+          : (documentBytes = jsonBytes(sbomJson)) <= D1_VALUE_TARGET ? sbomJson
+          : sbomSummary(sbomJson, components.length, scope, run, { omittedBytes: documentBytes }),
         toolUsed:      'syft',
         r2Path:        storedInR2 ? r2Key : null,
       }),
@@ -745,9 +757,9 @@ app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
     stmts.push(db.update(scanResults)
       .set({ status: 'completed', completedAt: new Date(), failureReason: null, hostsDiscovered: depRows.length })
       .where(eq(scanResults.scanId, scan_id)))
-    if (completion) {
+    if (completion || skipped) {
       stmts.push(db.update(assets)
-        .set({ baselineState: jsonMerge(assets.baselineState, completion), updatedAt: new Date() })
+        .set({ baselineState: jsonMerge(assets.baselineState, completion ?? { packages_skipped: skipped }), updatedAt: new Date() })
         .where(eq(assets.assetId, assetId)))
     }
     await db.batch(stmts as [unknown, ...unknown[]] as Parameters<typeof db.batch>[0])

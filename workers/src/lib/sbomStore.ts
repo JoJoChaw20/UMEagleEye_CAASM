@@ -13,13 +13,15 @@ type Json = Record<string, unknown>
 
 /** Summary stored in sboms.raw_data for an SBOM whose document is in R2. `run` is how the
  *  agent built it (2.2.6+), including the folders it could not list this time. */
-export function sbomSummary(doc: Json, componentCount: number, scope: unknown, run?: unknown): Json {
+export function sbomSummary(doc: Json, componentCount: number, scope: unknown, run?: unknown, omitted?: { omittedBytes: number }): Json {
   const meta = (doc.metadata ?? {}) as Json
   const tools = meta.tools as Json | unknown[] | undefined
   const toolComponents = Array.isArray(tools) ? tools : Array.isArray((tools as Json | undefined)?.components) ? (tools as Json).components as unknown[] : []
   const tool = toolComponents[0] as Json | undefined
   return {
-    stored_in: 'r2',
+    // 'omitted': R2 was down and the document was too big for the database (2 MB a value): only this summary exists
+    stored_in: omitted ? 'omitted' : 'r2',
+    ...(omitted ? { document_omitted: true, document_bytes: omitted.omittedBytes } : {}),
     component_count: componentCount,
     spec_version: doc.specVersion ?? null,
     generated_by: tool ? `${tool.name ?? 'syft'} ${tool.version ?? ''}`.trim() : null,
@@ -41,3 +43,6 @@ export function licenseNames(raw: unknown): string[] | null {
 
 /** True when an SBOM's raw_data is only the summary (document in R2). */
 export const isStoredInR2 = (rawData: unknown) => (rawData as Json | null)?.stored_in === 'r2'
+
+/** True when an SBOM's document was kept nowhere (R2 down, and too big for the database): raw_data is only the summary. */
+export const isDocumentOmitted = (rawData: unknown) => (rawData as Json | null)?.stored_in === 'omitted'

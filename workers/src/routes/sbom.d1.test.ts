@@ -130,8 +130,33 @@ test('an upload at the largest SBOM stays inside 1,000 statements', async () => 
     const [{ c }] = w.t.raw.prepare('SELECT count(*) AS c FROM dependencies').all() as any
     assert.equal(Number(c), n)
     const [a] = await w.t.db.select().from(assets).where(eq(assets.assetId, w.assetId))
-    assert.deepEqual(a!.baselineState, { ports: [22], packages_known: false })
+    assert.deepEqual(a!.baselineState, { ports: [22], packages_known: false, packages_skipped: { packages: n, bytes: (a!.baselineState as any).packages_skipped.bytes } }, 'the rest is untouched, and the skip is marked')
+    assert.ok((a!.baselineState as any).packages_skipped.bytes > 1_000_000)
   } finally { w.t.close() }
+})
+
+test('R2 down and a document over one D1 value: the packages are stored, the document is left out and the summary says so; no 500', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    ;(w.env as any).REPORTS_BUCKET.put = async () => { throw new Error('R2 down') }
+    const scan = await w.scan()
+    const big = Array.from({ length: 2000 }, (_, i) => ({ ...comps(2000)[i]!, description: 'd'.repeat(1000) }))     // 2 MB of CycloneDX
+    const res = await w.asAgent('POST', '/ingest', ingestBody(w, scan.scanId, big))
+    assert.equal(res.status, 201)
+    const out = await json(res)
+    assert.equal(out.dependencies_inserted, 2000); assert.equal(out.stored_in_r2, false)
+    const [row] = await w.t.db.select().from(sboms).where(eq(sboms.assetId, w.assetId))
+    const raw = row!.rawData as any
+    assert.equal(raw.components, undefined)
+    assert.equal(raw.stored_in, 'omitted'); assert.equal(raw.document_omitted, true); assert.ok(raw.document_bytes > 1_500_000); assert.equal(raw.component_count, 2000)
+    assert.ok(Buffer.byteLength(JSON.stringify(raw)) < 5_000)
+    const meta = await json(await w.asUser('GET', `/${out.sbom_id}`))
+    assert.equal(meta.stored_in_r2, false); assert.equal(meta.component_count, 2000)
+    const dl = await w.asUser('GET', `/${out.sbom_id}/download`)
+    assert.equal(dl.status, 404)
+    assert.match((await json(dl)).detail, /too large/)
+  } finally { errors.restore(); w.t.close() }
 })
 
 test('an upload replaces the asset\'s earlier SBOM, completes an unknown baseline, and keeps the document in the database when R2 fails', async () => {
