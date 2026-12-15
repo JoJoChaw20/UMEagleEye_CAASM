@@ -6,7 +6,7 @@
 //   npm run d1:enginecheck -- cti sbom  only the files whose path holds one of these words
 // Prints the failures that come from the engine (by statement, with the test file that sent it) and a count of the
 // others: replaying one file's statements in a fresh database out of their tests' order breaks keys and foreign keys,
-// which says nothing about the SQL. Exit code 1 when an engine failure is found. Never prints parameter values.
+// which says nothing about the SQL. Exit code 1 when an engine failure is found or the d1 test run itself exits non-zero. Never prints parameter values.
 import { build } from 'esbuild'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -106,7 +106,7 @@ try {
   const others = [...other.entries()].sort((a, b) => b[1] - a[1])
   console.log(`\nother errors (replay order and data; not engine limits): ${others.reduce((n, [, c]) => n + c, 0)}`)
   for (const [k, n] of others.slice(0, 10)) console.log(`  ${n} x ${k}`)
-  process.exitCode = engine.length ? 1 : 0
+  process.exitCode = engine.length || run.status !== 0 ? 1 : 0
 } finally {
   if (mf) await mf.dispose()
   rmSync(out, { recursive: true, force: true })

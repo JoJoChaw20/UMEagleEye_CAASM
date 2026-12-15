@@ -119,18 +119,28 @@ function likeWithoutLike(col: SQLWrapper, pattern: string, fold: boolean): SQL {
   if (shape === '02') return sql`(substr(${s}, 1, ${chars(0)}) = ${text(0)})`
   if (shape === '20') return sql`(substr(${s}, -${chars(1)}) = ${text(1)})`
   if (shape === '202') return sql`(instr(${s}, ${text(1)}) > 0)`
-  return sql`(CASE WHEN ${s} IS NULL THEN NULL ELSE EXISTS (
-    WITH RECURSIVE p(i, k, v) AS (SELECT CAST(key AS INTEGER), json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(${JSON.stringify(runs)})),
-    m(i, j) AS (
+  if (shape === '2') return sql`(CASE WHEN ${s} IS NULL THEN NULL ELSE 1 END)`
+  // Cheap reject first: every literal run must occur somewhere (instr is linear), so rows that cannot match never reach the walk.
+  const prefilter = runs.filter((r): r is [0, string] => r[0] === 0 && r[1] !== '').map((r) => sql`instr(${s}, ${r[1]}) > 0`)
+  const gate = prefilter.length ? sql`${sql.join(prefilter, sql` AND `)} AND ` : sql``
+  // The walk's names are prefixed (__lk_*) so they cannot capture a column of the caller's `col` fragment.
+  return sql`(CASE WHEN ${s} IS NULL THEN NULL ELSE (${gate}EXISTS (
+    WITH RECURSIVE __lk_p(__lk_i, __lk_k, __lk_v) AS (SELECT CAST(__lk_r.key AS INTEGER), json_extract(__lk_r.value, '$[0]'), json_extract(__lk_r.value, '$[1]') FROM json_each(${JSON.stringify(runs)}) AS __lk_r),
+    __lk_m(__lk_i, __lk_j) AS (
       SELECT 0, 0
       UNION
-      SELECT CASE WHEN p.k = 2 AND x.value = 1 THEN m.i ELSE m.i + 1 END,
-             m.j + CASE p.k WHEN 0 THEN length(p.v) WHEN 1 THEN p.v ELSE x.value END
-      FROM m JOIN p ON p.i = m.i JOIN json_each('[0,1]') x ON x.value = 0 OR p.k = 2
-      WHERE CASE p.k WHEN 0 THEN substr(${s}, m.j + 1, length(p.v)) = p.v
-                     WHEN 1 THEN m.j + p.v <= length(${s})
-                     ELSE x.value = 0 OR m.j < length(${s}) END)
-    SELECT 1 FROM m WHERE m.i = ${sql.raw(String(runs.length))} AND m.j = length(${s})) END)`
+      SELECT CASE WHEN __lk_p.__lk_k = 2 AND __lk_x.__lk_x = 1 THEN __lk_m.__lk_i ELSE __lk_m.__lk_i + 1 END,
+             __lk_m.__lk_j + CASE __lk_p.__lk_k WHEN 0 THEN length(__lk_p.__lk_v) WHEN 1 THEN __lk_p.__lk_v ELSE __lk_x.__lk_x END
+      FROM __lk_m JOIN __lk_p ON __lk_p.__lk_i = __lk_m.__lk_i JOIN (SELECT 0 AS __lk_x UNION ALL SELECT 1) AS __lk_x ON __lk_x.__lk_x = 0 OR __lk_p.__lk_k = 2
+      WHERE CASE __lk_p.__lk_k WHEN 0 THEN substr(${s}, __lk_m.__lk_j + 1, length(__lk_p.__lk_v)) = __lk_p.__lk_v
+                     WHEN 1 THEN __lk_m.__lk_j + __lk_p.__lk_v <= length(${s})
+                     ELSE __lk_x.__lk_x = 0 OR __lk_m.__lk_j < length(${s}) END)
+    SELECT 1 FROM __lk_m WHERE __lk_m.__lk_i = ${sql.raw(String(runs.length))} AND __lk_m.__lk_j = length(${s}))) END)`
+}
+
+/** Escapes % _ and \ so a user-typed term is a literal inside a LIKE pattern (ciLike/csLike, backslash escape). */
+export function escapeLike(term: string): string {
+  return term.replace(/[\\%_]/g, (m) => '\\' + m)
 }
 
 /** Translates a LIKE pattern to GLOB: % -> *, _ -> ?, and literal GLOB specials are bracketed. */

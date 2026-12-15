@@ -250,3 +250,24 @@ test('"Seen by": sensors first, names from agents and tools, 150 assets, and the
     assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
+
+test('listed only: a long search term with _ and % is a literal and stays fast over wide records', async () => {
+  const w = await world()
+  try {
+    await seedChecks(w)
+    const [reg] = await w.t.db.select().from(integrations).where(eq(integrations.name, 'Register'))
+    const pad = 'x'.repeat(4000)
+    for (let i = 0; i < 300; i++) {
+      await w.t.db.insert(sourceRecords).values({ integrationId: reg!.integrationId, tenantId: w.tenantId, externalId: `w${i}`, data: { status: 'active', name: `wide ${i}`, pad }, hash: `w${i}` })
+    }
+    const term = 'ab_cd%ef_gh%ij_kl%mn_op%qr_st%uv_wx%yz_01%23_45%67_89'   // 54 bytes
+    const t0 = Date.now()
+    const none = await listedOnly(w.t.db, w.tenantId, { search: term, page: 1, limit: 50 })
+    const ms = Date.now() - t0
+    assert.equal(none.total, 0)
+    assert.ok(ms < 1500, `took ${ms} ms`)
+    // _ and % in a typed term are literal: 'wide_1' does not match 'wide 1'
+    assert.equal((await listedOnly(w.t.db, w.tenantId, { search: 'wide_1', page: 1, limit: 50 })).total, 0)
+    assert.ok((await listedOnly(w.t.db, w.tenantId, { search: 'wide 1', page: 1, limit: 50 })).total > 0)
+  } finally { w.t.close() }
+})

@@ -96,7 +96,7 @@ test('the listed-only source records find a 64-character term', async () => {
     }
     const ext = async (q: string) => (await w.get(`/sources/listed?search=${q}`)).items.map((i: any) => i.external_id)
     assert.deepEqual(await ext(L.toUpperCase()), ['r1'])
-    assert.deepEqual(await ext(W), ['r1'])
+    assert.deepEqual(await ext(W), [])                                // a typed _ is a literal here (N1), not a wildcard
     assert.deepEqual(await ext(NOPE), [])
     assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }

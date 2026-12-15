@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { lt, sql } from 'drizzle-orm'
+import { lt, sql, type SQLWrapper } from 'drizzle-orm'
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core'
 import { assets } from './schema.d1'
 import { testDb } from './testing/sqliteDb'
 import { seedAsset, seedTenant } from './testing/seed'
-import { ascPg, chunkFor, ciLike, csLike, descPg, inJson, isoShift, jsonMerge, likeToGlob, rawStatement, row, rows } from './d1Sql'
+import { ascPg, chunkFor, ciLike, csLike, descPg, escapeLike, inJson, isoShift, jsonMerge, likeToGlob, rawStatement, row, rows } from './d1Sql'
 
 test('inJson matches 150 ids in one parameter', async () => {
   const t = testDb()
@@ -191,4 +192,94 @@ test('ciLike and csLike give LIKE\'s answer for patterns over D1\'s 50-byte limi
     // not a vacuous comparison: many patterns do match
     assert.ok(matched.ciLike > 150 && matched.csLike > 30, JSON.stringify(matched))
   } finally { t.close(); ref.close() }
+})
+
+// N1: a user-typed term is a literal. Escaped wildcards never need the recursive matcher; it stays for data-built wildcards.
+const sqlText = (q: SQLWrapper) => new SQLiteSyncDialect().sqlToQuery(q.getSQL()).sql
+
+test('a long typed term with _ and % is an instr test at any length, fast over many wide rows', async () => {
+  const t = testDb()
+  try {
+    t.raw.exec('CREATE TABLE wide (id INTEGER PRIMARY KEY, data)')
+    const ins = t.raw.prepare('INSERT INTO wide (id, data) VALUES (?, ?)')
+    const body = JSON.stringify({ k: 'x'.repeat(4000) })
+    for (let i = 0; i < 300; i++) ins.run(i, body)
+    const term = 'ab_cd%ef_gh%ij_kl%mn_op%qr_st%uv_wx%yz_01%23_45%67_89'   // 54 bytes
+    assert.ok(Buffer.byteLength(term) >= 50)
+    for (const build of [ciLike, csLike]) {
+      const cond = build(sql`CAST(data AS TEXT)`, `%${escapeLike(term)}%`)
+      assert.ok(!/RECURSIVE/i.test(sqlText(cond)), sqlText(cond))
+      const t0 = Date.now()
+      const got = await t.db.all<{ n: number }>(sql`SELECT count(*) AS n FROM wide WHERE ${cond}`)
+      assert.equal(got[0]!.n, 0)
+      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`)
+    }
+    // and it does match a row that holds the term, ASCII-case-insensitively for ciLike
+    t.raw.prepare('INSERT INTO wide (id, data) VALUES (?, ?)').run(999, `{"n":"${term.toUpperCase()}"}`)
+    const hit = await t.db.all<{ id: number }>(sql`SELECT id FROM wide WHERE ${ciLike(sql`CAST(data AS TEXT)`, `%${escapeLike(term)}%`)}`)
+    assert.deepEqual(hit.map((r) => r.id), [999])
+  } finally { t.close() }
+})
+
+test('a pattern whose wildcards are all escaped answers as LIKE ESCAPE does, at any length', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const ref = new DatabaseSync(':memory:')
+  const t = testDb()
+  try {
+    t.raw.exec('CREATE TABLE likes (id INTEGER PRIMARY KEY, s)')
+    const ins = t.raw.prepare('INSERT INTO likes (id, s) VALUES (?, ?)')
+    const subj = [...SUBJECTS, 'x'.repeat(60) + '_%\\' + 'Y'.repeat(10), 'é'.repeat(30), 'É'.repeat(30), 'ab' + '_'.repeat(60)]
+    ref.exec('CREATE TABLE likes (id INTEGER PRIMARY KEY, s)')
+    subj.forEach((s, i) => { ins.run(i, s); ref.prepare('INSERT INTO likes (id, s) VALUES (?, ?)').run(i, s) })
+    const long = 'x'.repeat(60) + '_%\\'
+    const pats = [
+      `%${escapeLike(long)}%`, `${escapeLike(long)}%`, `%${escapeLike(long)}`, escapeLike(long), `%${escapeLike('X'.repeat(60))}%`,
+      `%${escapeLike('é'.repeat(30))}%`, `%${escapeLike('É'.repeat(30))}%`, `%${escapeLike('ab' + '_'.repeat(60))}%`,
+      '%' + '\\%'.repeat(30) + '%', '%' + '\\_'.repeat(30), '%%%', '%'.repeat(60), `${'x'.repeat(60)}\\`, `%${'x'.repeat(60)}\\`, '', '%', '_',
+      `%${escapeLike('a'.repeat(60))}`, `%\\\\${'y'.repeat(55)}%`,
+    ]
+    for (const p of pats) {
+      const want = ref.prepare(`SELECT s, s LIKE ? ESCAPE '\\' AS m FROM likes ORDER BY id`).all(p) as { m: number | null }[]
+      const got = await t.db.all<{ m: unknown }>(sql`SELECT ${ciLike(sql`s`, p)} AS m FROM likes ORDER BY id`)
+      got.forEach((g, i) => assert.equal(g.m === null ? null : Number(g.m) !== 0, want[i]!.m === null ? null : want[i]!.m !== 0, `${JSON.stringify(subj[i])} vs ${JSON.stringify(p)}`))
+      if (Buffer.byteLength(p) > 50 && !/(^|[^\\])(\\\\)*[%_]./.test(p.slice(1, -1))) assert.ok(!/RECURSIVE/i.test(sqlText(ciLike(sql`s`, p))) || /^%+$/.test(p), p)
+    }
+  } finally { t.close(); ref.close() }
+})
+
+test('a data-built wildcard in the middle still matches by the walk, behind an instr prefilter per literal run', async () => {
+  const t = testDb()
+  try {
+    t.raw.exec('CREATE TABLE names (id INTEGER PRIMARY KEY, s)')
+    const ins = t.raw.prepare('INSERT INTO names (id, s) VALUES (?, ?)')
+    const head = 'prefix-of-a-long-enough-literal-run-to-pass-fifty-bytes-'
+    ;[`${head}ZZ-tail-run`, `${head}-tail-run`, `${head}tail`, 'unrelated', null].forEach((s, i) => ins.run(i, s))
+    const pattern = `${head}%tail-run`
+    const cond = ciLike(sql`s`, pattern)
+    const q = sqlText(cond)
+    assert.match(q, /RECURSIVE/i)
+    assert.equal((q.match(/instr\(/gi) ?? []).length, 2, q)       // one prefilter per literal run
+    assert.ok(q.indexOf('instr(') < q.indexOf('RECURSIVE'))
+    const got = await t.db.all<{ id: number }>(sql`SELECT id FROM names WHERE ${cond} ORDER BY id`)
+    assert.deepEqual(got.map((r) => r.id), [0, 1])
+  } finally { t.close() }
+})
+
+test('the long-pattern walk cannot capture a caller column named like a CTE internal', async () => {
+  const t = testDb()
+  try {
+    t.raw.exec('CREATE TABLE cap (id INTEGER PRIMARY KEY, v, i, j, k, m, p, x, key, value, type, path)')
+    const names = ['v', 'i', 'j', 'k', 'm', 'p', 'x', 'key', 'value', 'type', 'path']
+    const text = 'Hello-World_' + 'z'.repeat(50) + '-end'
+    const rowsIn = [text, text.toUpperCase(), 'nope', null]
+    for (const [n, name] of names.entries()) {
+      t.raw.exec('DELETE FROM cap')
+      rowsIn.forEach((s, r) => t.raw.prepare(`INSERT INTO cap (id, ${name}) VALUES (?, ?)`).run(r, s))
+      const pattern = `hello-world_%${'z'.repeat(50)}-end`
+      const cond = ciLike(sql.raw(name), pattern)
+      assert.match(sqlText(cond), /RECURSIVE/i)
+      const got = await t.db.all<{ id: number }>(sql`SELECT id FROM cap WHERE ${cond} ORDER BY id`)
+      assert.deepEqual(got.map((r) => r.id), [0, 1], `column ${name} (${n})`)
+    }
+  } finally { t.close() }
 })
