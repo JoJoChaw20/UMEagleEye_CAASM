@@ -169,3 +169,20 @@ test('dashboard summary for a large tenant stays within D1 limits (3000 assets, 
     assert.ok(t.stats.statements < 80, `a dashboard load is ${t.stats.statements} statements`)
   } finally { w.t.close() }
 })
+
+test('dashboard summary survives a CVE alert with an empty fix_versions array and offers no upgrade target for it', async () => {
+  const w = await world()
+  try {
+    const a = await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'nofix-01', deviceType: 'server', criticalityScore: 5 } as never)
+    await seedEvent(w.t.db, { assetId: a, eventType: 'cve_detected', severity: 'high', firstSeen: ago(DAY),
+      details: { package_name: 'libfoo', package_version: '1.0', fix_versions: [] } } as never)
+    await seedEvent(w.t.db, { assetId: a, eventType: 'cve_detected', severity: 'low', firstSeen: ago(DAY),
+      details: { package_name: 'libbar', package_version: '2.0', fix_versions: ['2.1', '2.2'] } } as never)
+    const res = await w.get()
+    assert.equal(res.status, 200)
+    const b = await json(res)
+    const byPkg = Object.fromEntries(b.patch_backlog.packages.map((p: any) => [p.package, p]))
+    assert.equal(byPkg.libfoo.upgrade_to, null)
+    assert.equal(byPkg.libbar.upgrade_to, '2.2')
+  } finally { w.t.close?.() }
+})

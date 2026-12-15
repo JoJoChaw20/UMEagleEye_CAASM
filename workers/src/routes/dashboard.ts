@@ -142,7 +142,7 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
           installed: sql<string>`json_group_array(distinct ${events.details}->>'package_version')`,
           fixes: sql<string>`json_group_array(distinct CASE
             WHEN ${events.details}->>'shape' = 'package' THEN ${events.details}->>'fix_to'
-            WHEN json_type(${events.details}, '$.fix_versions') = 'array'
+            WHEN json_type(${events.details}, '$.fix_versions') = 'array' AND json_array_length(${events.details}, '$.fix_versions') > 0
             THEN json_extract(${events.details}, '$.fix_versions[' || (json_array_length(${events.details}, '$.fix_versions') - 1) || ']') END)`,
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
