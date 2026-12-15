@@ -10,18 +10,29 @@ const ID = '22222222-2222-4222-8222-222222222222'
 const access: Access = { tenantId: TENANT, platform: false, analyst: true, none: false }
 const noAi = {} as Env
 const node = (key: string) => ({ key, type: 'asset', title: key, body: 'Recorded observation', props: {} })
-const ai = () => ({ AI: { run: async () => ({ data: [[0.1, 0.2]] }) } }) as unknown as Env
+/** A Vectorize stand-in: `hits` are the node keys it returns (in order), or an Error it throws. `calls` counts query() calls. */
+const vz = (hits: string[] | Error = []) => {
+  const calls = { query: 0 }
+  const index = { query: async () => {
+    calls.query++
+    if (hits instanceof Error) throw hits
+    return { count: hits.length, matches: hits.map((key, i) => ({ id: `id${i}`, score: 1 - i / 100, metadata: { key } })) }
+  } }
+  return { index, calls }
+}
+const ai = (hits: string[] | Error = ['asset:semantic']) =>
+  ({ AI: { run: async () => ({ data: [[0.1, 0.2]] }) }, VECTORIZE: vz(hits).index }) as unknown as Env
+// The semantic branch's D1 statement is the only one that reads through json_each.
+const isSemantic = (text: string) => text.includes('json_each')
 
-test('healthy keyword evidence survives a failed vector query', async () => {
-  const q: Q = async text => {
-    if (text.includes('<=>')) throw new Error('vector index unavailable')
-    return [node('asset:keyword')]
-  }
-  const r = await searchGraphDetailed(q, ai(), access, 'web server')
+test('healthy keyword evidence survives a failed Vectorize query', async () => {
+  const q: Q = async () => [node('asset:keyword')]
+  const env = ai(new Error('vector index unavailable'))
+  const r = await searchGraphDetailed(q, env, access, 'web server')
   assert.deepEqual(r.results.map(n => n.key), ['asset:keyword'])
   assert.equal(r.status, 'degraded')
   assert.deepEqual(r.branches, { keyword: 'ok', semantic: 'unavailable' })
-  assert.equal((await searchGraph(q, ai(), access, 'web server')).length, 1, 'existing array API retains partial results')
+  assert.equal((await searchGraph(q, env, access, 'web server')).length, 1, 'existing array API retains partial results')
 })
 
 test('healthy semantic evidence survives a failed keyword query', async () => {
@@ -52,20 +63,23 @@ test('a successful empty search is distinguished from unavailable search', async
 
 test('keyword-only retrieval makes no embedding or vector call', async () => {
   let embeddings = 0
-  const env = { AI: { run: async () => { embeddings++; throw new Error('must not run') } } } as unknown as Env
+  const vec = vz()
+  const env = { AI: { run: async () => { embeddings++; throw new Error('must not run') } }, VECTORIZE: vec.index } as unknown as Env
   const queries: string[] = []
   const q: Q = async text => { queries.push(text); return [node('asset:keyword')] }
   const r = await searchGraphDetailed(q, env, access, 'web server', { mode: 'keyword' })
   assert.equal(embeddings, 0)
   assert.equal(queries.length, 1)
-  assert.ok(queries.every(sql => !sql.includes('<=>')))
+  assert.equal(vec.calls.query, 0)
+  assert.ok(queries.every(sql => !isSemantic(sql)))
   assert.equal(r.status, 'ok')
   assert.equal(r.branches.semantic, 'skipped')
 })
 
-test('a slow embedding cannot hold healthy keyword evidence or start a late vector query', async () => {
+test('a slow embedding cannot hold healthy keyword evidence or start a late Vectorize query', async () => {
   let finishEmbedding!: (value: { data: number[][] }) => void
-  const env = { AI: { run: () => new Promise(resolve => { finishEmbedding = resolve }) } } as unknown as Env
+  const vec = vz(['asset:late'])
+  const env = { AI: { run: () => new Promise(resolve => { finishEmbedding = resolve }) }, VECTORIZE: vec.index } as unknown as Env
   const queries: string[] = []
   const q: Q = async text => { queries.push(text); return [node('asset:keyword')] }
   const r = await searchGraphDetailed(q, env, access, 'web server', { semanticTimeoutMs: 5 })
@@ -75,6 +89,7 @@ test('a slow embedding cannot hold healthy keyword evidence or start a late vect
   finishEmbedding({ data: [[0.1]] })
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(queries.length, 1, 'expired semantic branch never starts its database query')
+  assert.equal(vec.calls.query, 0, 'expired semantic branch never starts its Vectorize query')
   assert.deepEqual(r.results.map(n => n.key), ['asset:keyword'], 'late completion cannot modify the returned answer')
 })
 
@@ -90,20 +105,23 @@ test('a late database rejection is consumed after its bounded wait', async () =>
 })
 
 test('reciprocal-rank fusion still deduplicates results and honors requested limits', async () => {
-  const q: Q = async text => text.includes('<=>')
-    ? [node('asset:shared'), node('asset:semantic')]
+  const q: Q = async text => isSemantic(text)
+    ? [node('asset:semantic'), node('asset:shared')]
     : [node('asset:shared'), node('asset:keyword')]
-  const r = await searchGraphDetailed(q, ai(), access, 'web server', { limit: 2 })
+  // Vectorize ranks shared first; the D1 read returns its rows in any order and the branch restores Vectorize's order.
+  const r = await searchGraphDetailed(q, ai(['asset:shared', 'asset:semantic']), access, 'web server', { limit: 2 })
   assert.equal(r.status, 'ok')
   assert.equal(r.results.length, 2)
   assert.equal(r.results[0]?.key, 'asset:shared')
 })
 
-test('denied access and pre-aborted searches make no database or AI calls', async () => {
+test('denied access, keyword-only mode and pre-aborted searches make no AI, Vectorize or D1 call', async () => {
   let calls = 0
   const q: Q = async () => { calls++; return [] }
-  const env = { AI: { run: async () => { calls++; return { data: [[0.1]] } } } } as unknown as Env
+  const vec = { query: async () => { calls++; return { count: 0, matches: [] } } }
+  const env = { AI: { run: async () => { calls++; return { data: [[0.1]] } } }, VECTORIZE: vec } as unknown as Env
   await searchGraphDetailed(q, env, { ...access, none: true }, 'web server')
+  await searchGraphDetailed(q, env, access, 'what is the', { mode: 'keyword' }) // only stop words: no keyword query either
   const ctl = new AbortController()
   ctl.abort()
   const r = await searchGraphDetailed(q, env, access, 'web server', { signal: ctl.signal })

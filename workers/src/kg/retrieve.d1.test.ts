@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import { testDb } from '../db/testing/sqliteDb'
 import { testEnv } from '../db/testing/appEnv'
 import { seedTenant } from '../db/testing/seed'
+import { fakeVectorize } from '../db/testing/fakeVectorize'
+import { pushVectors } from './vectors'
 import { kgQuery } from './store'
 import type { Access } from './access'
 import { accessSql } from './access'
@@ -220,4 +222,123 @@ test('accessSql keeps its parameter order and gives ?N without a cast', () => {
   const sql = accessSql(access('aaaaaaaa-1111-4111-8111-111111111111', { analyst: false, breach: true }), 'n', p)
   assert.deepEqual(p, ['x', 'aaaaaaaa-1111-4111-8111-111111111111'])
   assert.equal(sql, "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR n.tenant_id = ?2) AND n.role_group = 'all')")
+})
+
+// ---- Semantic search: Vectorize finds the nearest vectors, one D1 read re-checks access and returns the rows ----
+const DIMS = 768
+let seedState = 12345
+const rnd = () => { seedState = (seedState * 1664525 + 1013904223) % 4294967296; return seedState / 4294967296 - 0.5 }
+const unitVec = (): number[] => { const v = Array.from({ length: DIMS }, rnd); const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0)); return v.map(x => x / n) }
+const withEmbedding = (t: T, n: N, vec: number[]) => {
+  node(t, n)
+  t.raw.prepare(`UPDATE kg_nodes SET embedding = ? WHERE key = ?`).run(JSON.stringify(vec), n.key)
+}
+const EMBED_STOP_ONLY = 'what is the' // no keyword words: only the semantic branch runs
+function semEnv(t: T, vec: number[]) {
+  const counts = { ai: 0 }
+  const env = testEnv(t, { AI: { run: async () => { counts.ai++; return { data: [vec] } } } as unknown as Env })
+  const stmts: string[] = []
+  const base = kgQuery(env)
+  const q = (async (text: string, params?: unknown[], decode?: never) => { stmts.push(text); return base(text, params, decode) }) as typeof base
+  return { env, q, counts, stmts, index: env.VECTORIZE as unknown as ReturnType<typeof fakeVectorize> }
+}
+const search = (q: ReturnType<typeof kgQuery>, env: Env, a: Access, text = EMBED_STOP_ONLY, opts: Parameters<typeof searchGraphDetailed>[4] = {}) =>
+  searchGraphDetailed(q, env, a, text, opts)
+
+test('semantic search returns the nearest visible nodes in Vectorize order', async () => {
+  const { t, A } = await world()
+  const vecs = Array.from({ length: 30 }, unitVec)
+  vecs.forEach((v, i) => withEmbedding(t, { key: `doc:n${i}`, tenant: A, type: 'doc' }, v))
+  const target = vecs[7]!
+  const s = semEnv(t, target)
+  await pushVectors(kgQuery(s.env), s.env)
+  const r = await search(s.q, s.env, access(A))
+  assert.equal(r.branches.semantic, 'ok')
+  assert.equal(r.results[0]!.key, 'doc:n7', 'the node whose own vector is the query is nearest')
+  assert.equal(r.status, 'ok')
+  t.close()
+})
+
+test('a stale vector whose node moved to another company is dropped by the D1 re-check', async () => {
+  const { t, A, B } = await world()
+  const v = unitVec()
+  withEmbedding(t, { key: 'asset:moving', tenant: A }, v)
+  withEmbedding(t, { key: 'asset:other', tenant: A }, unitVec())
+  const s = semEnv(t, v)
+  await pushVectors(kgQuery(s.env), s.env)
+  assert.equal((await search(s.q, s.env, access(A))).results[0]?.key, 'asset:moving')
+  t.raw.prepare(`UPDATE kg_nodes SET tenant_id = ? WHERE key = 'asset:moving'`).run(B) // moved in D1; the index is not pushed
+  const a = await search(s.q, s.env, access(A))
+  assert.ok(!a.results.some(x => x.key === 'asset:moving'), 'the old company no longer sees it')
+  const b = await search(s.q, s.env, access(B)) // Vectorize still says scope = A, so B's filter does not even ask for it
+  assert.deepEqual(b.results, [])
+  // The stale vector is still in the index under the old scope: the re-check, not the filter, is what holds the line.
+  const stale = await s.index.query(v, { topK: 5, returnMetadata: 'all' })
+  assert.equal(stale.matches[0]?.metadata?.key, 'asset:moving')
+  assert.equal(stale.matches[0]?.metadata?.scope, A)
+  t.close()
+})
+
+test('a node whose embedding was cleared is not returned before the push catches up', async () => {
+  const { t, A } = await world()
+  const v = unitVec()
+  withEmbedding(t, { key: 'asset:cleared', tenant: A }, v)
+  const s = semEnv(t, v)
+  await pushVectors(kgQuery(s.env), s.env)
+  assert.equal((await search(s.q, s.env, access(A))).results.length, 1)
+  t.raw.prepare(`UPDATE kg_nodes SET embedding = NULL WHERE key = 'asset:cleared'`).run()
+  const r = await search(s.q, s.env, access(A))
+  assert.deepEqual(r.results, [])
+  assert.equal(r.status, 'no_match')
+  t.close()
+})
+
+test('a semantic search costs one AI call, one Vectorize query and one D1 statement', async () => {
+  const { t, A } = await world()
+  const v = unitVec()
+  withEmbedding(t, { key: 'asset:one', tenant: A }, v)
+  const s = semEnv(t, v)
+  await pushVectors(kgQuery(s.env), s.env)
+  s.stmts.length = 0
+  s.index.calls.length = 0
+  const r = await search(s.q, s.env, access(A))
+  assert.equal(r.results.length, 1)
+  assert.equal(s.counts.ai, 1)
+  assert.deepEqual(s.index.calls, ['query'])
+  assert.equal(s.stmts.length, 1)
+  t.close()
+})
+
+test("topK 40 with metadata stays within Vectorize's 50 limit", async () => {
+  const { t, A } = await world()
+  const vecs = Array.from({ length: 60 }, unitVec)
+  vecs.forEach((v, i) => withEmbedding(t, { key: `doc:k${i}`, tenant: A, type: 'doc' }, v))
+  const s = semEnv(t, vecs[0]!)
+  await pushVectors(kgQuery(s.env), s.env)
+  const seen: Array<VectorizeQueryOptions | undefined> = []
+  const real = s.index.query.bind(s.index)
+  s.index.query = (async (vec: number[], o?: VectorizeQueryOptions) => { seen.push(o); return real(vec, o) }) as typeof s.index.query
+  const r = await search(s.q, s.env, access(A), EMBED_STOP_ONLY, { limit: 25 })
+  assert.equal(r.branches.semantic, 'ok', 'the fake throws above 50 with metadata')
+  assert.equal(seen[0]?.topK, 40)
+  assert.equal(seen[0]?.returnMetadata, 'all')
+  assert.equal(r.results.length, 25)
+  t.close()
+})
+
+test('semantic search respects the type filter, the role group and the breach flag', async () => {
+  const { t, A } = await world()
+  const v = unitVec()
+  withEmbedding(t, { key: 'doc:d', tenant: A, type: 'doc' }, v)
+  withEmbedding(t, { key: 'breach:b', tenant: A, type: 'breach' }, v)
+  withEmbedding(t, { key: 'asset:analyst', tenant: A, role: 'analyst' }, v)
+  const s = semEnv(t, v)
+  await pushVectors(kgQuery(s.env), s.env)
+  const keys = async (a: Access, types?: string[]) => (await search(s.q, s.env, a, EMBED_STOP_ONLY, { types })).results.map(x => x.key).sort()
+  assert.deepEqual(await keys(access(A)), ['asset:analyst', 'doc:d'])
+  assert.deepEqual(await keys(access(A, { breach: true })), ['asset:analyst', 'breach:b', 'doc:d'])
+  assert.deepEqual(await keys(access(A), ['doc']), ['doc:d'])
+  assert.deepEqual(await keys(access(A), ['breach']), [])
+  assert.deepEqual(await keys(access(A, { analyst: false })), [])
+  t.close()
 })

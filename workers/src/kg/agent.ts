@@ -65,8 +65,8 @@ export const CHAT_SUBREQUESTS = 45
 export const ROUTE_SUBREQUESTS = 3
 /** What kg/advisoryContext.ts fetchAdvisoryRows spends before the agent runs: the advisory row, its agent and asset type, its CVEs. */
 export const ADVISORY_CONTEXT_SUBREQUESTS = 4
-/** The most one tool call makes: search_graph's keyword read, embedding and vector read. */
-const TOOL_SUBREQUESTS = 3
+/** The most one tool call makes: search_graph's keyword read, embedding, Vectorize query and the D1 access re-check. */
+const TOOL_SUBREQUESTS = 4
 const ANSWER_SUBREQUESTS = 3
 /** Held back as well for a fix answer: the safety review, one safety rewrite and its second review. */
 const REVIEW_SUBREQUESTS = 3
@@ -848,7 +848,7 @@ class Budget {
   }
 }
 
-/** A binding (KV, Workers AI, the queue) whose every method call counts as one subrequest. */
+/** A binding (KV, Workers AI, Vectorize, the queue) whose every method call counts as one subrequest. */
 function counted<T extends object>(binding: T, budget: Budget): T {
   return new Proxy(binding, {
     get(target, p) {
@@ -869,7 +869,7 @@ function metered(ctx: GraphCtx, budget: Budget, deadline: number): { ctx: GraphC
   const batch = ctx.query.batch
   if (batch) query.batch = async stmts => { budget.take(); return batch(stmts) }
   const bindings = new Map<PropertyKey, unknown>()
-  for (const name of ['KV_CACHE', 'AI', 'ADVISORY_QUEUE'] as const) {
+  for (const name of ['KV_CACHE', 'AI', 'VECTORIZE', 'ADVISORY_QUEUE'] as const) {
     const b = ctx.env[name] as object | undefined
     if (b) bindings.set(name, counted(b, budget))
   }

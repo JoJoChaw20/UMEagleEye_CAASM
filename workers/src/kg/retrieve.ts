@@ -1,14 +1,17 @@
 /**
  * kg/retrieve.ts — finding things in the graph: meaning plus keyword search, walking links,
- * and exact counts. Every query is limited by the caller's Access. The vector search is exact
- * (no approximate index): it is filtered per company, and an approximate index would filter
- * after searching and could return nothing for a small company.
+ * and exact counts. Every query is limited by the caller's Access. The vector search runs on Vectorize, which
+ * applies the metadata filter (company, role group, type) before it takes the topK nearest, so a small company is
+ * not crowded out by a large one. That filter is only an optimisation: one D1 read then re-checks every hit with
+ * accessSql, so a stale vector (a node moved to another company, or its embedding cleared, before the push caught up)
+ * can never return a node the caller may not see.
  */
 import type { Env } from '../types'
 import { accessSql, type Access } from './access'
 import { clip, type Row } from './extract'
 import { embed, NODE_DECODE, type Q } from './store'
 import { inList, pgText, propsHas } from './kgSql'
+import { VECTOR_TOPK, vectorFilter } from './vectors'
 
 const STOP = new Set(('a an and are as at be but by can could did do does for from had has have how i in is it its me my of on or our '
   + 'please show should tell than that the their them there these they this to us was we were what when where which who why will with would you your').split(' '))
@@ -91,6 +94,19 @@ function searchBranch(run: (signal: AbortSignal) => Promise<Row[]>, timeoutMs: n
   })
 }
 
+/** Reciprocal-rank fusion (k = 60) of ranked branches: a row's score is the sum of 1/(60 + rank); at most `limit` rows, best first. */
+export function fuseRrf(branches: Row[][], limit: number): Row[] {
+  const scores = new Map<string, { row: Row; score: number }>()
+  for (const rows of branches) {
+    rows.forEach((row, i) => {
+      const cur = scores.get(row.key) ?? { row, score: 0 }
+      cur.score += 1 / (RRF + i)
+      scores.set(row.key, cur)
+    })
+  }
+  return [...scores.values()].sort((x, y) => y.score - x.score).slice(0, limit).map(x => x.row)
+}
+
 /** Independent searches: an unavailable vector index must not discard healthy keyword evidence. */
 export async function searchGraphDetailed(q: Q, env: Env, a: Access, text: string, opts: SearchGraphOptions = {}): Promise<SearchGraphResult> {
   const limit = resultLimit(opts.limit)
@@ -114,28 +130,28 @@ export async function searchGraphDetailed(q: Q, env: Env, a: Access, text: strin
     const vec = (await embed(env, [text]))?.[0]
     if (signal.aborted) return []
     if (!vec) throw new Error('Embedding unavailable')
-    const params: unknown[] = [`[${vec.join(',')}]`]
+    const filter = vectorFilter(a, opts.types)
+    if (!filter) return []
+    const found = await env.VECTORIZE!.query(vec, { topK: VECTOR_TOPK, returnMetadata: 'all', filter })
+    if (signal.aborted) return []
+    const keys = [...new Set(found.matches.map(m => m.metadata?.key).filter((k): k is string => typeof k === 'string'))]
+    if (keys.length === 0) return []
+    // The access re-check: the filter above is not trusted, the index can be behind D1.
+    const params: unknown[] = [keys]
     const where = accessSql(a, 'n', params)
     const types = typeFilter(params)
-    return q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n
-      WHERE ${where}${types} AND n.embedding IS NOT NULL
-      ORDER BY n.embedding <=> $1::vector LIMIT 40`, params)
+    const rows = await q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n
+      WHERE ${inList('n.key', 1)} AND n.embedding IS NOT NULL AND ${where}${types}`, params, NODE_DECODE)
+    const rank = new Map(keys.map((k, i) => [k, i]))
+    return rows.sort((x, y) => rank.get(x.key)! - rank.get(y.key)!)
   }
   const skipped: SearchBranch = { rows: [], status: 'skipped' }
   const [kw, sem] = await Promise.all([
     a.none || !tsq ? Promise.resolve(skipped) : searchBranch(keyword, boundedMs(opts.timeoutMs, QUERY_TIMEOUT_MS), opts.signal),
-    a.none || opts.mode === 'keyword' || !env.AI ? Promise.resolve(skipped)
+    a.none || opts.mode === 'keyword' || !env.AI || !env.VECTORIZE ? Promise.resolve(skipped)
       : searchBranch(semantic, boundedMs(opts.semanticTimeoutMs, SEMANTIC_TIMEOUT_MS), opts.signal),
   ])
-  const scores = new Map<string, { row: Row; score: number }>()
-  for (const branch of [kw, sem]) {
-    branch.rows.forEach((row, i) => {
-      const cur = scores.get(row.key) ?? { row, score: 0 }
-      cur.score += 1 / (RRF + i)
-      scores.set(row.key, cur)
-    })
-  }
-  const results = [...scores.values()].sort((x, y) => y.score - x.score).slice(0, limit).map(x => view(x.row))
+  const results = fuseRrf([kw.rows, sem.rows], limit).map(view)
   const failed = [kw, sem].some(b => b.status === 'unavailable' || b.status === 'timeout')
   const succeeded = [kw, sem].some(b => b.status === 'ok' || b.status === 'empty')
   return {

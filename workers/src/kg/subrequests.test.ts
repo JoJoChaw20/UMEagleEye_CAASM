@@ -170,6 +170,7 @@ test('a read that keeps failing is bounded too, and its rows wait instead of fai
 // and perfMiddleware's speed-history data point, counted although Analytics Engine may not count it.
 const ROUTE_REQUESTS = 4
 const CHAT_LIMIT = 45
+const D1_STATEMENT_LIMIT = 1000 // per invocation, every statement of a batch counted
 const ADV = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 const NODE = { key: 'asset:1', type: 'asset', title: 'web-01', body: 'Device web-01, IP 10.0.0.5.', props: {}, source_ref: null }
 
@@ -215,13 +216,15 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
     if (text.includes('AS start')) return windows.map(w => ({ start: w.start }))
     if (text.includes('FROM kg_outbox') && text.includes('stuck')) return [{ n: 900, oldest: '2026-11-09T00:00:00Z', stuck: 1 }]
     if (text.includes("props ->> 'rule' IN")) return [{ key: 'problem:platform:gone' }]
-    if (text.includes('bm25') || text.includes('<=>') || text.includes('n.key = ?1')) return [NODE]
+    if (text.includes('bm25') || text.includes('n.embedding IS NOT NULL') || text.includes('n.key = ?1')) return [NODE]
     if (text.includes('FROM kg_edges e JOIN')) { link++; return [{ ...NODE, key: `asset:l${link}`, from_key: 'asset:1', to_key: `asset:l${link}`, relation: 'LINKS' }] }
     if (text.includes('FROM advisories adv')) return [{ advisory_id: ADV, summary: 'Patch web-01', status: 'open' }]
     return []
   }
-  const q = (async (text: string, params?: unknown[]) => { tick('database'); return answer(text, params) }) as Q
-  q.batch = async (stmts: Stmt[]) => { tick('database'); return stmts.map(s => answer(s.text, s.params)) }
+  let statements = 0
+  const q = (async (text: string, params?: unknown[]) => { tick('database'); statements++; return answer(text, params) }) as Q
+  // The 45 above counts a batch once, as the agent's Budget does; D1's own cap (2b's stricter rule) counts every statement of it.
+  q.batch = async (stmts: Stmt[]) => { tick('database'); statements += stmts.length; return stmts.map(s => answer(s.text, s.params)) }
 
   const kvStore = new Map<string, string>()
   const kvBinding = {
@@ -231,7 +234,8 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
   }
   const aiBinding = { run: async (_model: string, input: { text: string[] }) => { tick('ai'); return { data: input.text.map(() => [0.1, 0.2, 0.3]) } } }
   const queue = { send: async () => { tick('queue') } }
-  const chatEnv = { DATABASE_URL: 'x', KV_CACHE: kvBinding, AI: aiBinding, ADVISORY_QUEUE: queue, CF_ACCOUNT_ID: 'acct', CF_ANALYTICS_TOKEN: 'tok' } as unknown as Env
+  const vectorize = { query: async () => { tick('vectorize'); return { count: 1, matches: [{ id: 'v1', score: 1, metadata: { key: NODE.key } }] } } }
+  const chatEnv = { DATABASE_URL: 'x', KV_CACHE: kvBinding, AI: aiBinding, VECTORIZE: vectorize, ADVISORY_QUEUE: queue, CF_ACCOUNT_ID: 'acct', CF_ANALYTICS_TOKEN: 'tok' } as unknown as Env
 
   let classified = false, rounds = 0, corrected = false
   const ai: GraphCtx['ai'] = async (messages, offered) => {
@@ -259,7 +263,7 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
       advisoryContext: fromAdvisory ? { advisoryId: ADV, sources: [{ key: `advisory:${ADV}`, title: 'Advisory 7c9e6679', type: 'advisory', text: 'Status: open' }] } : null,
     }
     const r = await runGraphAgent(ctx, 'Why was the site slow at 3pm on 2026-11-09? Also close advisory 7c9e6679.', [], async () => {})
-    return { r, counts, total: ROUTE_REQUESTS + (fromAdvisory ? ADVISORY_CONTEXT_SUBREQUESTS : 0) + total(), corrected, proposalsLeft: [...kvStore.keys()].filter(k => k.startsWith('kg:proposal:')).length }
+    return { r, counts, statements, total: ROUTE_REQUESTS + (fromAdvisory ? ADVISORY_CONTEXT_SUBREQUESTS : 0) + total(), corrected, proposalsLeft: [...kvStore.keys()].filter(k => k.startsWith('kg:proposal:')).length }
   } finally {
     globalThis.fetch = realFetch
   }
@@ -274,6 +278,7 @@ for (const role of ['superadmin', 'tenant_admin'] as const) {
       const breakdown = `${w.total} subrequests: ${JSON.stringify({ route: ROUTE_REQUESTS, ...w.counts })}`
       t.diagnostic(breakdown)
       assert.ok(w.total <= CHAT_LIMIT, breakdown)
+      assert.ok(w.statements <= D1_STATEMENT_LIMIT, `${w.statements} D1 statements`)
       assert.equal(w.r.failed, false)
       assert.equal(w.corrected, true, 'the answer still got its one regeneration')
       assert.ok(w.r.content.endsWith(IDK), w.r.content)
@@ -290,6 +295,7 @@ test(`F2: the dearest chat opened from an advisory stays within ${CHAT_LIMIT} su
     const breakdown = `${w.total} subrequests: ${JSON.stringify({ route: ROUTE_REQUESTS, advisory: ADVISORY_CONTEXT_SUBREQUESTS, ...w.counts })}`
     t.diagnostic(breakdown)
     assert.ok(w.total <= CHAT_LIMIT, breakdown)
+    assert.ok(w.statements <= D1_STATEMENT_LIMIT, `${w.statements} D1 statements`)
     assert.equal(w.r.failed, false)
     assert.ok(w.r.content.endsWith(IDK), w.r.content)
     assert.equal(w.proposalsLeft, 0, 'a refused answer still removes its proposal')
