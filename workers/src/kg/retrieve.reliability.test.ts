@@ -108,7 +108,7 @@ test('reciprocal-rank fusion still deduplicates results and honors requested lim
   const q: Q = async text => isSemantic(text)
     ? [node('asset:semantic'), node('asset:shared')]
     : [node('asset:shared'), node('asset:keyword')]
-  // Vectorize ranks shared first; the D1 read returns its rows in any order and the branch restores Vectorize's order.
+  // Vectorize ranks shared first. The D1 read's row order is arbitrary here; retrieve.d1.test.ts pins the Vectorize order.
   const r = await searchGraphDetailed(q, ai(['asset:shared', 'asset:semantic']), access, 'web server', { limit: 2 })
   assert.equal(r.status, 'ok')
   assert.equal(r.results.length, 2)
@@ -180,4 +180,15 @@ test('exact lookup reports a timeout separately from no match', async () => {
   const r = await lookupGraphIdentity(q, access, 'web-01', { timeoutMs: 5 })
   assert.equal(r.status, 'timeout')
   assert.deepEqual(r.results, [])
+})
+
+test('an expired semantic branch makes no D1 read after its Vectorize query returns', async () => {
+  const ctl = new AbortController()
+  let d1 = 0
+  const q: Q = async text => { if (isSemantic(text)) d1++; return [] }
+  const index = { query: async () => { ctl.abort(); return { count: 1, matches: [{ id: 'x', score: 1, metadata: { key: 'asset:late' } }] } } }
+  const env = { AI: { run: async () => ({ data: [[0.1]] }) }, VECTORIZE: index } as unknown as Env
+  await searchGraphDetailed(q, env, access, 'what is the', { signal: ctl.signal })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(d1, 0)
 })

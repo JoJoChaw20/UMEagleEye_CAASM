@@ -130,7 +130,7 @@ export async function searchGraphDetailed(q: Q, env: Env, a: Access, text: strin
     const vec = (await embed(env, [text]))?.[0]
     if (signal.aborted) return []
     if (!vec) throw new Error('Embedding unavailable')
-    const filter = vectorFilter(a, opts.types)
+    const filter = vectorFilter(a, opts.types?.length ? opts.types : undefined)
     if (!filter) return []
     const found = await env.VECTORIZE!.query(vec, { topK: VECTOR_TOPK, returnMetadata: 'all', filter })
     if (signal.aborted) return []

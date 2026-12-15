@@ -342,3 +342,15 @@ test('semantic search respects the type filter, the role group and the breach fl
   assert.deepEqual(await keys(access(A, { analyst: false })), [])
   t.close()
 })
+
+test('an empty type list means no type filter in semantic search, as in the Neon era', async () => {
+  const { t, A } = await world()
+  const v = unitVec()
+  withEmbedding(t, { key: 'doc:d', tenant: A, type: 'doc' }, v)
+  withEmbedding(t, { key: 'asset:a', tenant: A, type: 'asset' }, v)
+  const s = semEnv(t, v)
+  await pushVectors(kgQuery(s.env), s.env)
+  const r = await search(s.q, s.env, access(A), EMBED_STOP_ONLY, { types: [] })
+  assert.deepEqual(r.results.map(x => x.key).sort(), ['asset:a', 'doc:d'])
+  t.close()
+})
