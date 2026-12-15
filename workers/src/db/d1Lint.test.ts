@@ -126,3 +126,17 @@ test('every PENDING file still has at least one finding', () => {
   const clean = PENDING.filter((f) => !SCOPE.includes(f) || findings(readFileSync(path.join(SRC, f), 'utf8')).length === 0)
   assert.deepEqual(clean, [])
 })
+
+// Only the graph core (kg/store.ts, kgQuery) may still import Neon; sub-plan 2c removes it.
+// db/schema.ts is the pg-core schema itself; db/d1copy is the Neon->D1 copy tooling (not in the Worker bundle).
+const NEON_ALLOWED = new Set(['kg/store.ts', 'db/schema.ts'])
+const PG_SCHEMA_IMPORT = /(?:from|import\s*\(|require\s*\()\s*['"](?:\.{1,2}\/)+(?:db\/)?schema(?:\.js)?['"]|from\s+['"]\.\/schema(?:\.js)?['"]|@neondatabase\/serverless/
+
+test('PENDING is empty and no app file imports the Postgres schema or @neondatabase/serverless except src/kg/store.ts', () => {
+  assert.deepEqual(PENDING, [])
+  const bad = walk(SRC)
+    .map((f) => path.relative(SRC, f).replace(/\\/g, '/'))
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.startsWith('db/d1copy/') && !NEON_ALLOWED.has(f))
+    .filter((f) => PG_SCHEMA_IMPORT.test(strip(readFileSync(path.join(SRC, f), 'utf8'))))
+  assert.deepEqual(bad, [])
+})
