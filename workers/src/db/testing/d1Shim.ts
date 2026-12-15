@@ -1,7 +1,7 @@
 // A D1Database over node:sqlite, so tests drive the same drizzle-orm/d1 driver the Worker uses.
 // Every statement goes through guardD1 and the D1 bind rules (booleans 1/0, no undefined, no Date), and through the
-// engine limits of D1's SQLite (workerd) that node:sqlite does not have: the compiled program size and the LIKE/GLOB
-// pattern length (measured on local miniflare, 15 Dec 2026). npm run d1:enginecheck replays the statements the d1
+// engine limits of D1's SQLite (workerd) that node:sqlite does not have: the compiled program size, the LIKE/GLOB
+// pattern length (measured on local miniflare, 15 Dec 2026) and the 2 MB of a bound value. npm run d1:enginecheck replays the statements the d1
 // tests send against a local workerd D1, for any limit this shim does not copy.
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -14,6 +14,8 @@ import { guardD1 } from './sqliteDb'
  * under the lowest size known to pass.
  */
 export const MAX_PROGRAM_OPS = 10_000
+/** D1's cap on one string or blob, bound or stored ("string or blob too big: SQLITE_TOOBIG"); lib/valueSize.ts D1_VALUE_LIMIT. */
+export const MAX_VALUE_BYTES = 2_000_000
 /** SQLite's SQLITE_LIMIT_LIKE_PATTERN_LENGTH on D1: a pattern of 51 bytes or more fails ("LIKE or GLOB pattern too complex"). */
 export const MAX_LIKE_PATTERN_BYTES = 50
 
@@ -136,6 +138,8 @@ export function bindable(params: unknown[]): SQLInputValue[] {
     if (p !== null && typeof p === 'object' && !ArrayBuffer.isView(p)) {
       throw new Error(`D1_TYPE_ERROR: Type '${p.constructor?.name ?? 'object'}' not supported`)
     }
+    const bytes = typeof p === 'string' ? Buffer.byteLength(p, 'utf8') : ArrayBuffer.isView(p) ? p.byteLength : 0
+    if (bytes > MAX_VALUE_BYTES) throw new Error(`D1_ERROR: string or blob too big: SQLITE_TOOBIG (${bytes} bytes bound; D1 takes ${MAX_VALUE_BYTES})`)
     return p as SQLInputValue
   })
 }

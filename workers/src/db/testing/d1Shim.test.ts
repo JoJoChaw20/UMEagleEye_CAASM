@@ -150,3 +150,14 @@ test('a variadic function call with more than 32 arguments is refused; 32 run', 
     await t.d1.prepare(`SELECT 1 AS x FROM tenants WHERE name IN (${Array.from({ length: 40 }, (_, i) => `'n${i}'`).join(', ')})`).all()
   } finally { t.close() }
 })
+
+test('a bound string or blob over 2,000,000 bytes is refused as SQLITE_TOOBIG, counted in bytes; 2,000,000 runs', async () => {
+  const t = testDb()
+  const one = async (q: string, ...b: unknown[]) => (await t.d1.prepare(q).bind(...b).first<{ m: unknown }>())!.m
+  try {
+    assert.equal(await one('SELECT length(?) AS m', 'x'.repeat(2_000_000)), 2_000_000)
+    await assert.rejects(one('SELECT length(?) AS m', 'x'.repeat(2_000_001)), /SQLITE_TOOBIG/)
+    await assert.rejects(one('SELECT length(?) AS m', '日'.repeat(700_000)), /SQLITE_TOOBIG/)     // 700,000 characters, 2.1 MB
+    await assert.rejects(one('SELECT length(?) AS m', new Uint8Array(2_000_001)), /SQLITE_TOOBIG/)
+  } finally { t.close() }
+})
