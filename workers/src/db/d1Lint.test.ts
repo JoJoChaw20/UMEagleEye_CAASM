@@ -2,7 +2,7 @@
 // src/db/** (the dialect helpers and schemas) and the graph core owned by sub-plan 2c. A file not yet
 // ported is listed in PENDING; porting a file means fixing it AND removing it from PENDING (the second
 // test fails if a PENDING file is already clean). A line ending in `// d1-lint-ok: <reason>` is exempt.
-// The template passed to kgQuery(...) is not scanned: kgQuery stays on Neon until sub-plan 2c.
+// The template passed to kgQuery(...) is not scanned.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -11,10 +11,7 @@ import path from 'node:path'
 const SRC = path.join(process.cwd(), 'src')
 
 // kg/perf.ts: its SQL is Analytics Engine's, not D1's.
-// The graph core and the graph chatbot run on kgQuery/ctx.query (Neon); sub-plan 2c ports them.
-const KG_2C = ['kg/sync.ts', 'kg/store.ts', 'kg/retrieve.ts', 'kg/extract.ts',
-  'kg/access.ts', 'kg/agent.ts', 'kg/confirm.ts', 'kg/detection.ts', 'kg/problems.ts']
-const EXCLUDED = new Set([...KG_2C, 'kg/perf.ts'])
+const EXCLUDED = new Set(['kg/perf.ts'])
 
 const PATTERNS: RegExp[] = [
   /::[a-z_]+/i,
@@ -44,6 +41,9 @@ const PATTERNS: RegExp[] = [
   /\bUSING\b/,
   /AS\s*\(\s*(INSERT|UPDATE|DELETE)\b/,
   /\bINSERT OR REPLACE\b|\bREPLACE INTO\b/,
+  /<=>|::vector|\bto_tsquery\b|\bts_rank\b|\s@@\s/,
+  /\b(unnest|btrim)\s*\(/,
+  /(?:=|<>|<=|>=|<|>|\bLIKE|\bLIMIT|\bOFFSET)\s*\$\d+\b/i,
 ]
 
 const KG_QUERY_CALL = /\bkgQuery\s*(<[^>]*>)?\(\s*$/
@@ -112,8 +112,8 @@ const SCOPE = walk(SRC)
   .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.startsWith('db/') && !EXCLUDED.has(f))
   .sort()
 
-// Files still on Postgres SQL, to be ported by the area tasks of sub-plan 2b (each removes its files).
-const PENDING: string[] = []
+// Files still on Postgres SQL, to be ported by the tasks of sub-plan 2c (each removes its files).
+const PENDING: string[] = ['kg/sync.ts', 'kg/store.ts', 'kg/retrieve.ts', 'kg/access.ts', 'kg/agent.ts', 'kg/confirm.ts', 'kg/detection.ts', 'kg/problems.ts']
 
 test('no file outside PENDING uses Postgres-only SQL', () => {
   const bad = SCOPE.filter((f) => !PENDING.includes(f))
@@ -127,13 +127,19 @@ test('every PENDING file still has at least one finding', () => {
   assert.deepEqual(clean, [])
 })
 
-// Only the graph core (kg/store.ts, kgQuery) may still import Neon; sub-plan 2c removes it.
 // db/schema.ts is the pg-core schema itself; db/d1copy is the Neon->D1 copy tooling (not in the Worker bundle).
-const NEON_ALLOWED = new Set(['kg/store.ts', 'db/schema.ts'])
+const NEON_ALLOWED = new Set(['db/schema.ts'])
 const PG_SCHEMA_IMPORT = /(?:from|import\s*\(|require\s*\()\s*['"](?:\.{1,2}\/)+(?:db\/)?schema(?:\.js)?['"]|from\s+['"]\.\/schema(?:\.js)?['"]|@neondatabase\/serverless/
 
-test('PENDING is empty and no app file imports the Postgres schema or @neondatabase/serverless except src/kg/store.ts', () => {
-  assert.deepEqual(PENDING, [])
+test('no file under src/ imports @neondatabase/serverless', () => {
+  const bad = walk(SRC)
+    .map((f) => path.relative(SRC, f).replace(/\\/g, '/'))
+    .filter((f) => f.endsWith('.ts') && f !== 'db/d1Lint.test.ts')
+    .filter((f) => /@neondatabase\/serverless/.test(strip(readFileSync(path.join(SRC, f), 'utf8'))))
+  assert.deepEqual(bad, [])
+})
+
+test('no app file imports the Postgres schema', () => {
   const bad = walk(SRC)
     .map((f) => path.relative(SRC, f).replace(/\\/g, '/'))
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.startsWith('db/d1copy/') && !NEON_ALLOWED.has(f))

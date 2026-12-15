@@ -24,7 +24,7 @@ class TimedStatement {
   raw(opts?: { columnNames?: boolean }) { return timed(opts ? this.inner.raw(opts as { columnNames: true }) : this.inner.raw()) }
 }
 
-function timedBinding(binding: D1Database): D1Database {
+export function timedBinding(binding: D1Database): D1Database {
   return {
     prepare: (sql: string) => new TimedStatement(binding.prepare(sql)),
     batch: (stmts: TimedStatement[]) => timed(binding.batch(stmts.map((s) => s.inner))),

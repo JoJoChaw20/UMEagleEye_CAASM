@@ -167,6 +167,16 @@ function checkRowCap(db: DatabaseSync, table: string): void {
 
 type Stats = { statements: number }
 
+const NUMBERED = /\?\d+/
+/**
+ * D1 binds ?NNN by position (?1 may repeat); node:sqlite reads `?1` as a NAMED parameter. So a statement with numbered
+ * parameters gets its values as one object keyed '?1', '?2', ... (a statement with bare ? keeps the positional list).
+ */
+export function bindArgs(sql: string, args: SQLInputValue[]): SQLInputValue[] {
+  if (!NUMBERED.test(sql.replace(/'(?:[^']|'')*'/g, "''"))) return args
+  return [Object.fromEntries(args.map((a, i) => [`?${i + 1}`, a])) as unknown as SQLInputValue]
+}
+
 function meta(changes = 0, lastRowId = 0) {
   return { duration: 0, changes, last_row_id: lastRowId, changed_db: changes > 0, size_after: 0, rows_read: 0, rows_written: changes }
 }
@@ -202,6 +212,7 @@ class Stmt {
   private execute(args: SQLInputValue[]): { names: string[]; rows: unknown[][]; changes: number; lastRowId: number } {
     const stmt = this.db.prepare(this.sql)
     const names = stmt.columns().map((c) => c.name)
+    args = bindArgs(this.sql, args)
     if (names.length === 0) {
       const r = stmt.run(...args)
       return { names, rows: [], changes: Number(r.changes), lastRowId: Number(r.lastInsertRowid) }

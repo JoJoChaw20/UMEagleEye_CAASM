@@ -2,30 +2,68 @@
  * kg/store.ts — reads and writes of the graph tables, and embeddings. Raw SQL through one
  * query function: vector and tsvector columns are not in the Drizzle schema.
  */
-import { neon } from '@neondatabase/serverless'
 import type { Env } from '../types'
 import { wellFormed, type KgEdge, type KgNode, type Row } from './extract'
+import { timedBinding } from '../db/client'
+import { decodeRow, type Decode } from '../db/d1Sql'
 
-export interface Stmt { text: string; params?: unknown[] }
-/** One query, plus an optional way to send many as a single request (one Worker subrequest). */
-export type Q = ((text: string, params?: unknown[]) => Promise<Row[]>) & { batch?: (stmts: Stmt[]) => Promise<Row[][]> }
+export interface KgStats { statements: number; rowsRead: number; rowsWritten: number }
+export interface Stmt { text: string; params?: unknown[]; decode?: Decode<Row> }
+/** One query, plus an optional way to send many as one atomic batch. Any wrapper of a Q must forward `decode` and `batch`. */
+export type Q = ((text: string, params?: unknown[], decode?: Decode<Row>) => Promise<Row[]>) & { batch?: (stmts: Stmt[]) => Promise<Row[][]>; stats?: KgStats }
 
-export function kgQuery(env: Env): Q {
-  const sql = neon(env.DATABASE_URL)
-  const q: Q = (text, params = []) => sql(text, params) as unknown as Promise<Row[]>
-  q.batch = (stmts) => sql.transaction(stmts.map(s => sql(s.text, s.params ?? [])) as never) as unknown as Promise<Row[][]>
+/** Decode for every read of kg_nodes rows: the JS types the Neon driver gave (jsonb -> object, timestamptz -> Date). */
+export const NODE_DECODE: Decode<Row> = { props: 'json', updated_at: 'date' }
+
+/** A parameter as D1 takes it: arrays and objects as JSON text, booleans as 1/0, undefined as NULL; a Date is refused. */
+export function kgBind(v: unknown): string | number | null {
+  if (v === undefined || v === null) return null
+  if (v instanceof Date) throw new Error('kgQuery: Date parameter; pass toISOString()')
+  if (typeof v === 'boolean') return v ? 1 : 0
+  if (typeof v === 'object') return JSON.stringify(v)
+  return v as string | number
+}
+
+interface D1Result { results?: Row[]; meta?: { rows_read?: number; rows_written?: number } }
+
+export function kgQuery(env: { DB: D1Database }): Q {
+  const db = timedBinding(env.DB)
+  const stats: KgStats = { statements: 0, rowsRead: 0, rowsWritten: 0 }
+  const count = (r: D1Result) => {
+    stats.statements++
+    stats.rowsRead += r.meta?.rows_read ?? 0
+    stats.rowsWritten += r.meta?.rows_written ?? 0
+  }
+  const prep = (text: string, params: unknown[] | undefined) => db.prepare(text).bind(...(params ?? []).map(kgBind))
+  const q: Q = async (text, params = [], decode) => {
+    const r = await prep(text, params).all() as D1Result
+    count(r)
+    return (r.results ?? []).map((row) => decodeRow<Row>(row, decode))
+  }
+  q.stats = stats
+  q.batch = async (stmts) => {
+    // The statements count even when the batch fails: D1 charges each one toward the invocation's 1000.
+    try {
+      const res = await db.batch(stmts.map((s) => prep(s.text, s.params))) as D1Result[]
+      res.forEach(count)
+      return res.map((r, i) => (r.results ?? []).map((row) => decodeRow<Row>(row, stmts[i]!.decode)))
+    } catch (err) {
+      stats.statements += stmts.length
+      throw err
+    }
+  }
   return q
 }
 
 /**
- * Runs the statements as one request when the driver can, else one after another. A Worker on the
- * free plan has 50 subrequests per run and each query is one, so per-table round trips do not fit.
+ * Runs the statements as one atomic batch when the query function has one, else one after another. Every statement still
+ * counts toward the invocation's 1000 D1 queries.
  */
 export async function runBatch(q: Q, stmts: Stmt[]): Promise<Row[][]> {
   if (stmts.length === 0) return []
   if (q.batch) return q.batch(stmts)
   const out: Row[][] = []
-  for (const s of stmts) out.push(await q(s.text, s.params ?? []))
+  for (const s of stmts) out.push(await q(s.text, s.params ?? [], s.decode))
   return out
 }
 

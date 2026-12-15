@@ -202,15 +202,21 @@ function decodeValue(v: unknown, how: Decode<Record<string, unknown>>[string]): 
   return v
 }
 
+/** Decodes the listed columns of one raw row in place so the JS types match what Neon returned. */
+export function decodeRow<T>(r: Record<string, unknown>, decode?: Decode<T>): T {
+  if (decode) {
+    for (const [k, how] of Object.entries(decode) as [string, Decode<Record<string, unknown>>[string]][]) {
+      if (k in r) r[k] = decodeValue(r[k], how)
+    }
+  }
+  return r as T
+}
+
 /** Runs raw SQL and decodes the listed columns so the JS types match what Neon returned. */
 export async function rows<T>(db: DB, q: SQL, decode?: Decode<T>): Promise<T[]> {
   const out = await db.all<Record<string, unknown>>(q)
   if (!decode) return out as T[]
-  const entries = Object.entries(decode) as [string, Decode<Record<string, unknown>>[string]][]
-  return out.map((r) => {
-    for (const [k, how] of entries) if (k in r) r[k] = decodeValue(r[k], how)
-    return r
-  }) as T[]
+  return out.map((r) => decodeRow<T>(r, decode))
 }
 
 export async function row<T>(db: DB, q: SQL, decode?: Decode<T>): Promise<T | undefined> {
