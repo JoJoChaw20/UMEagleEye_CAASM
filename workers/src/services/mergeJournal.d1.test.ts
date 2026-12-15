@@ -324,7 +324,7 @@ test('a merge whose journal would pass 1.5 MB is refused with a 413 before it wr
   const errors = catchErrors()
   try {
     const x = await seedDevice(w.t.db, w.tenantId, w.userId)
-    const inv = JSON.stringify({ schema: 1, junk: 'x'.repeat(1_400_000) })           // two copies of 1.4 MB: a 2.8 MB journal
+    const inv = JSON.stringify({ schema: 1, junk: 'x'.repeat(400_000) })           // two copies of 400 KB: journal 0.8 MB + survivor-after 0.8 MB in ONE row
     for (const id of [x.L1, x.L2]) w.t.raw.prepare('UPDATE assets SET endpoint_inventory = ? WHERE asset_id = ?').run(inv, id)
     const before = snapshot(w.t.raw)
     const res = await w.send('POST', '/merge', { survivor_id: x.S, loser_ids: [x.L1, x.L2], reason: 'one machine, two scans' })
@@ -332,7 +332,7 @@ test('a merge whose journal would pass 1.5 MB is refused with a 413 before it wr
     assert.match((await json(res)).detail, /too much data to merge/)
     assert.deepEqual(snapshot(w.t.raw), before, 'nothing was changed')
     assert.equal((await w.t.db.select().from(assetMerges)).length, 0)
-    // one copy at a time fits
+    // one copy at a time fits (the shim refuses a row over 2 MB as D1 does, so this is a real check)
     const one = await w.send('POST', '/merge', { survivor_id: x.S, loser_ids: [x.L1], reason: 'one machine, two scans' })
     assert.equal(one.status, 200)
     assert.deepEqual(errors.unexpected([/TOOBIG|too big/]), [])

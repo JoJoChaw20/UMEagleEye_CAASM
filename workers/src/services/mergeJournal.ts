@@ -165,8 +165,11 @@ export async function readJournal(db: Db, survivorId: string, loserIds: string[]
     topologyChildren: list<Pair>('children'),
     newDevicesOpen: list<string>('new_devices'),
   }
+  // D1 caps the whole asset_merges row too: it holds the journal and, written last, the survivor as the merge leaves it (the
+  // survivor and the copies' fields, at most their rows). Both together must fit.
   const bytes = jsonBytes(journal)
-  if (bytes > D1_VALUE_TARGET) throw new ValueTooLarge('The journal of this merge', bytes)
+  const after = jsonBytes(journal.survivor) + journal.losers.reduce((n, l) => n + jsonBytes(l), 0)
+  if (bytes + after > D1_VALUE_TARGET) throw new ValueTooLarge('The journal of this merge', bytes + after)
   return journal
 }
 

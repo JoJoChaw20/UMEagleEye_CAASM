@@ -144,6 +144,27 @@ export function bindable(params: unknown[]): SQLInputValue[] {
   })
 }
 
+/** D1 also caps a whole row at 2 MB (measured on local workerd: two 1.2 MB columns fail on INSERT and on UPDATE growth). */
+export const MAX_ROW_BYTES = 2_000_000
+// the tables whose rows can hold several big JSON columns (assets: inventory, baseline, device record; the others as named)
+const ROW_CAPPED = new Set(['assets', 'asset_merges', 'scan_results', 'sboms'])
+const WRITE_TARGET = /^\s*(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?)\s+["`]?(\w+)["`]?/i
+function rowCapTable(sql: string): string | null {
+  const t = WRITE_TARGET.exec(sql)?.[1]?.toLowerCase()
+  return t && ROW_CAPPED.has(t) ? t : null
+}
+const rowExpr = new Map<string, string>()
+function checkRowCap(db: DatabaseSync, table: string): void {
+  let expr = rowExpr.get(table)
+  if (!expr) {
+    const cols = prepareOwn(db, `PRAGMA table_info(${table})`).all() as { name: string }[]
+    expr = cols.map((c) => `COALESCE(octet_length("${c.name}"), 0)`).join(' + ')
+    rowExpr.set(table, expr)
+  }
+  const big = prepareOwn(db, `SELECT max(${expr}) AS n FROM ${table}`).get() as { n: number | null }
+  if ((big.n ?? 0) > MAX_ROW_BYTES) throw new Error(`D1_ERROR: string or blob too big: SQLITE_TOOBIG (a row of ${table} is ${big.n} bytes; D1 takes ${MAX_ROW_BYTES})`)
+}
+
 type Stats = { statements: number }
 
 function meta(changes = 0, lastRowId = 0) {
@@ -162,6 +183,23 @@ class Stmt {
     const args = bindable(this.params)
     if (CAPTURE_DIR) capture(this.sql, args)
     checkProgram(this.db, this.sql)
+    const table = rowCapTable(this.sql)
+    if (!table) return this.execute(args)
+    // a write to a table whose rows can hold several big JSON columns: undone and refused when a row ends over D1's cap
+    prepareOwn(this.db, 'SAVEPOINT rowcap').run()
+    try {
+      const r = this.execute(args)
+      checkRowCap(this.db, table)
+      prepareOwn(this.db, 'RELEASE rowcap').run()
+      return r
+    } catch (e) {
+      prepareOwn(this.db, 'ROLLBACK TO rowcap').run()
+      prepareOwn(this.db, 'RELEASE rowcap').run()
+      throw e
+    }
+  }
+
+  private execute(args: SQLInputValue[]): { names: string[]; rows: unknown[][]; changes: number; lastRowId: number } {
     const stmt = this.db.prepare(this.sql)
     const names = stmt.columns().map((c) => c.name)
     if (names.length === 0) {

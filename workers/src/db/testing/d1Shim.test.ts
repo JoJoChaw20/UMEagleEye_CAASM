@@ -161,3 +161,17 @@ test('a bound string or blob over 2,000,000 bytes is refused as SQLITE_TOOBIG, c
     await assert.rejects(one('SELECT length(?) AS m', new Uint8Array(2_000_001)), /SQLITE_TOOBIG/)
   } finally { t.close() }
 })
+
+test('a row of assets over 2,000,000 bytes in all is refused on INSERT and on UPDATE growth, and the write is undone', async () => {
+  const t = testDb()
+  const n = () => (t.raw.prepare('SELECT count(*) AS n FROM assets').get() as { n: number }).n
+  try {
+    await t.db.insert(tenants).values({ tenantId: T1, name: 'One', slug: 'one' })
+    const ins = (id: string, a: string, b: string) => t.d1.prepare('INSERT INTO assets (asset_id, tenant_id, endpoint_inventory, network_device) VALUES (?, ?, ?, ?)').bind(id, T1, a, b).run()
+    await assert.rejects(ins('big', 'x'.repeat(1_200_000), 'y'.repeat(1_200_000)), /SQLITE_TOOBIG/)
+    assert.equal(n(), 0)
+    await ins('a1', 'x'.repeat(900_000), 'y'.repeat(900_000))
+    await assert.rejects(t.d1.prepare('UPDATE assets SET baseline_state = ? WHERE asset_id = ?').bind('z'.repeat(400_000), 'a1').run(), /SQLITE_TOOBIG/)
+    assert.equal((t.raw.prepare('SELECT baseline_state AS b FROM assets').get() as { b: string | null }).b, null)
+  } finally { t.close() }
+})
