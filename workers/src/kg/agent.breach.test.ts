@@ -19,7 +19,7 @@ function setup(actions: string[], replies: ModelReply[]) {
     sql.push(text)
     if (text.includes('count(*) FILTER')) return [{ n: 0, quarantined: 0 }]
     if (text.includes('SELECT updated_at')) return [{ updated_at: new Date().toISOString() }]
-    if (text.includes('count(*)::int AS total')) return [{ total: 0 }]
+    if (/count\(\*\)(::int)? AS total/.test(text)) return [{ total: 0 }]
     return []
   }
   const seen: ChatMessage[][] = []

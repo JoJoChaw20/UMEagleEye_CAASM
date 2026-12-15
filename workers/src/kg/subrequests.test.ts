@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DRAIN_REQUESTS, drainOutbox, SOURCES_FOR_TEST } from './sync'
 import { refreshProblems } from './problems'
-import { keywordQuery } from './retrieve'
+import { ftsQuery } from './retrieve'
 import { classify, IDK, type ModelCall, type ModelReply, type ToolCall } from './guard'
 import { ADVISORY_CONTEXT_SUBREQUESTS, runGraphAgent, type GraphCtx } from './agent'
 import type { Q, Stmt } from './store'
@@ -73,10 +73,10 @@ test('in a batch, one poison row is isolated and every other row still lands', a
 })
 
 test('a URL path in a question is kept whole, because that is how it is indexed', () => {
-  const q = keywordQuery('Which page calls POST /api/v1/chatbot/confirm?')!
-  assert.ok(q.includes(`'/api/v1/chatbot/confirm'`), q)
-  assert.ok(q.includes(`'confirm'`), 'the parts are searched too')
-  assert.ok(!q.includes(`''`), 'no empty term')
+  const q = ftsQuery('Which page calls POST /api/v1/chatbot/confirm?')!
+  assert.ok(q.includes(`"/api/v1/chatbot/confirm"`), q)
+  assert.ok(q.includes(`"confirm"`), 'the parts are searched too')
+  assert.ok(!q.includes(`""`), 'no empty term')
 })
 
 test('classify leaves a reasoning model room to reply', async () => {
@@ -215,7 +215,7 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
     if (text.includes('AS start')) return windows.map(w => ({ start: w.start }))
     if (text.includes('FROM kg_outbox') && text.includes('stuck')) return [{ n: 900, oldest: '2026-11-09T00:00:00Z', stuck: 1 }]
     if (text.includes("props ->> 'rule' IN")) return [{ key: 'problem:platform:gone' }]
-    if (text.includes('ts_rank') || text.includes('<=>') || text.includes('n.key = $1')) return [NODE]
+    if (text.includes('bm25') || text.includes('<=>') || text.includes('n.key = ?1')) return [NODE]
     if (text.includes('FROM kg_edges e JOIN')) { link++; return [{ ...NODE, key: `asset:l${link}`, from_key: 'asset:1', to_key: `asset:l${link}`, relation: 'LINKS' }] }
     if (text.includes('FROM advisories adv')) return [{ advisory_id: ADV, summary: 'Patch web-01', status: 'open' }]
     return []

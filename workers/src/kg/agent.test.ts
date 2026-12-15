@@ -44,8 +44,8 @@ function fakeQ(opts: { remaining?: number; drainThrows?: boolean; rows?: Array<R
     if (sql.includes('count(*) FILTER')) return [{ n: opts.remaining ?? 0, quarantined: 0 }]
     if (sql.includes('SELECT updated_at')) return [{ updated_at: new Date().toISOString() }]
     if (sql.includes('FROM advisories')) return opts.advisory === null ? [] : [opts.advisory ?? { advisory_id: ADV, summary: 'Patch web-01', status: 'open' }]
-    if (sql.includes('count(*)::int AS total')) return [{ total: opts.total ?? 3 }]
-    if (sql.includes('ts_rank') || sql.includes("n.type = 'problem'")) return opts.rows ?? [NODE]
+    if (/count\(\*\)(::int)? AS total/.test(sql)) return [{ total: opts.total ?? 3 }]
+    if (sql.includes('bm25') || sql.includes("n.type = 'problem'")) return opts.rows ?? [NODE]
     return []
   }
   return { q, calls }
@@ -114,7 +114,7 @@ test('the tool loop stops at the call limit', async () => {
   const eight = Array.from({ length: 8 }, (_, i) => call('search_graph', { query: `q${i}` }, `c${i}`))
   const s = setup({ replies: [tools(...eight), text('web-01 at 10.0.0.5 [S1].')] })
   await runGraphAgent(s.ctx, 'x', [], s.emit)
-  assert.equal(s.calls.filter(c => c.text.includes('ts_rank')).length, MAX_TOOL_CALLS)
+  assert.equal(s.calls.filter(c => c.text.includes('bm25')).length, MAX_TOOL_CALLS)
   // the extra calls got an error, and the next round offered no tools
   const toolMsgs = s.m.seen[1]?.messages.filter(m => m.role === 'tool') ?? []
   assert.equal(toolMsgs.length, 8)
@@ -143,7 +143,7 @@ test('arguments of the wrong shape, or a tenant from the model, are refused', as
   const s = setup({ replies: [tools(call('search_graph', { query: 'x', tenant_id: A })), text("I don't know.")] })
   await runGraphAgent(s.ctx, 'x', [], s.emit)
   assert.match(String(s.m.seen[1]?.messages.find(m => m.role === 'tool')?.content), /Invalid arguments/)
-  assert.equal(s.calls.filter(c => c.text.includes('ts_rank')).length, 0)
+  assert.equal(s.calls.filter(c => c.text.includes('bm25')).length, 0)
 })
 
 test('an unknown tool gets an error result', async () => {
@@ -155,7 +155,7 @@ test('an unknown tool gets an error result', async () => {
 test('a tool that throws returns an error result, without internal details', async () => {
   const s = setup({ replies: [tools(search), text("I don't know.")] })
   const original = s.ctx.query
-  s.ctx.query = async (sql, p) => { if (sql.includes('ts_rank')) throw new Error('connection string postgres://secret'); return original(sql, p) }
+  s.ctx.query = async (sql, p) => { if (sql.includes('bm25')) throw new Error('connection string postgres://secret'); return original(sql, p) }
   const r = await runGraphAgent(s.ctx, 'x', [], s.emit)
   const content = String(s.m.seen[1]?.messages.find(m => m.role === 'tool')?.content)
   assert.match(content, /failed/)
@@ -307,8 +307,8 @@ test('a superadmin with no company picked gets shared knowledge only, and is tol
   const r = await runGraphAgent(s.ctx, 'how many assets?', [], s.emit)
   assert.ok(!s.calls.some(c => c.text.includes('kg_outbox')))
   assert.match(r.content, /shared knowledge only/i)
-  const sql = s.calls.find(c => c.text.includes('ts_rank'))
-  assert.ok(!sql?.text.includes('tenant_id = $'))
+  const sql = s.calls.find(c => c.text.includes('bm25'))
+  assert.ok(!sql?.text.includes('tenant_id = ?'))
 })
 
 test('a superadmin with a company picked syncs that company', async () => {
@@ -327,7 +327,7 @@ test('a business owner is limited to status and score', async () => {
   }
   const s = setup({ role: 'business_owner', replies: [tools(search), text("I don't know.")] })
   await runGraphAgent(s.ctx, 'status', [], s.emit)
-  assert.ok(s.calls.find(c => c.text.includes('ts_rank'))?.text.includes("role_group = 'all'"))
+  assert.ok(s.calls.find(c => c.text.includes('bm25'))?.text.includes("role_group = 'all'"))
 })
 
 test('a user with no company gets no graph access', async () => {
@@ -447,7 +447,7 @@ test('list_problems reads problem nodes under the access filter, with an exact t
   const s = setup({ q: { rows }, replies: [tools(call('list_problems', {})), text('Open RDP on 3 assets [S1].')] })
   const r = await runGraphAgent(s.ctx, 'what should I fix first?', [], s.emit)
   const sql = s.calls.find(c => c.text.includes("n.type = 'problem'"))
-  assert.ok(sql?.text.includes('tenant_id = $'))
+  assert.ok(sql?.text.includes('tenant_id = ?'))
   assert.match(r.content, /3 assets/)
   assert.equal(finalOf(s.events)?.sources[0]?.key, 'problem:x')
 })
@@ -1195,13 +1195,13 @@ test('superadmin system question limited to counts', async () => {
   const r = await runGraphAgent(s.ctx, 'how many assets does this company have?', [], s.emit)
   assert.match(r.content, /7 assets \[S1\]/)
   // the count reads the picked company, but gives totals only, no record names
-  const countSql = s.calls.find(c => c.text.includes('count(*)::int AS total FROM kg_nodes'))
+  const countSql = s.calls.find(c => c.text.includes('count(*) AS total FROM kg_nodes'))
   assert.ok(countSql?.params.includes(A), 'the count is scoped to the picked company')
   assert.ok(!s.calls.some(c => c.text.includes('SELECT n.key, n.title FROM kg_nodes')), 'no record list for the superadmin')
   const countResult = String(s.m.seen[1].messages.find(m => m.role === 'tool' && (m as { tool_call_id?: string }).tool_call_id === 'c1')?.content)
   assert.doesNotMatch(countResult, /"items"/)
   // search, get_node and follow_links never read the company's records
-  const recordReads = s.calls.filter(c => c.text.includes('ts_rank') || c.text.includes('n.key = $1') || c.text.includes('FROM kg_edges'))
+  const recordReads = s.calls.filter(c => c.text.includes('bm25') || c.text.includes('n.key = ?1') || c.text.includes('FROM kg_edges'))
   assert.ok(recordReads.every(c => !c.params.includes(A)), 'record tools see shared and platform knowledge only')
   assert.match(String(s.m.seen[0].messages[0].content), /Platform Superadmin\. Company records can only be counted/)
 })

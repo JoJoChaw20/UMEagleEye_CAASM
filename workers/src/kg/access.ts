@@ -50,8 +50,9 @@ export function accessSql(a: Access, alias: string, params: unknown[]): string {
   const scopes = [`(${alias}.tenant_id IS NULL AND ${alias}.visibility = 'all_staff')`]
   if (a.platform) scopes.push(`(${alias}.tenant_id IS NULL AND ${alias}.visibility = 'platform')`)
   if (a.tenantId) {
-    params.push(a.tenantId)
-    scopes.push(`${alias}.tenant_id = $${params.length}::uuid`)
+    // Company ids are lower-case text on D1; Postgres compared uuids, so a picked id in upper case matched too.
+    params.push(a.tenantId.toLowerCase())
+    scopes.push(`${alias}.tenant_id = ?${params.length}`)
   }
   const breach = a.breach === true ? '' : ` AND ${alias}.type <> 'breach'`
   return `((${scopes.join(' OR ')})${a.analyst ? '' : ` AND ${alias}.role_group = 'all'`}${breach})`

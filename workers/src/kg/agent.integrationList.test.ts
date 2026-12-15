@@ -147,7 +147,7 @@ async function liveChat(listName = 'list_integration') {
     if (sql.includes('AS start')) return windows.map(w => ({ start: w.start }))
     if (sql.includes('FROM kg_outbox') && sql.includes('stuck')) return [{ n: 900, oldest: '2026-11-09T00:00:00Z', stuck: 1 }]
     if (sql.includes("props ->> 'rule' = ANY")) return [{ key: 'problem:platform:gone' }]
-    if (sql.includes('ts_rank') || sql.includes('<=>') || sql.includes('n.key = $1')) return [NODE]
+    if (sql.includes('bm25') || sql.includes('<=>') || sql.includes('n.key = ?1')) return [NODE]
     if (sql.includes('FROM kg_edges e JOIN')) { link++; return [{ ...NODE, key: `asset:l${link}`, from_key: 'asset:1', to_key: `asset:l${link}`, relation: 'LINKS' }] }
     return []
   }

@@ -7,19 +7,29 @@
 import type { Env } from '../types'
 import { accessSql, type Access } from './access'
 import { clip, type Row } from './extract'
-import { embed, type Q } from './store'
+import { embed, NODE_DECODE, type Q } from './store'
+import { inList, pgText, propsHas } from './kgSql'
 
 const STOP = new Set(('a an and are as at be but by can could did do does for from had has have how i in is it its me my of on or our '
   + 'please show should tell than that the their them there these they this to us was we were what when where which who why will with would you your').split(' '))
 
-/** A tsquery matching any meaningful word of the question, or null when there is none. */
-export function keywordQuery(text: string): string | null {
+/** The meaningful words of a question: lower-case, a path kept whole and also word by word, at most 24. */
+export function keywordWords(text: string): string[] {
   // A path such as /api/v1/assets is one token in the index, so it is searched whole, and word by word too.
-  const words = [...new Set((text.toLowerCase().match(/[\w.\/-]+/g) ?? [])
+  return [...new Set((text.toLowerCase().match(/[\p{L}\p{N}_.\/-]+/gu) ?? [])
     .map(w => w.replace(/^[.-]+|[.\/-]+$/g, ''))
     .flatMap(w => (w.includes('/') ? [w, ...w.split('/')] : [w]))
-    .filter(w => w.length > 1 && !STOP.has(w)))].slice(0, 24)
-  return words.length ? words.map(w => `'${w}'`).join(' | ') : null
+    // A word with no letter or number would be an empty phrase for the unicode61 tokenizer.
+    .filter(w => w.length > 1 && !STOP.has(w) && /[\p{L}\p{N}]/u.test(w)))].slice(0, 24)
+}
+
+/**
+ * An FTS5 MATCH expression matching any meaningful word of the question, or null when there is none. Every word is a
+ * quoted phrase (an inner quote doubled), so user text never reaches MATCH as syntax: 10.0.0.1 is the phrase "10 0 0 1".
+ */
+export function ftsQuery(text: string): string | null {
+  const words = keywordWords(text)
+  return words.length ? words.map(w => `"${w.replace(/"/g, '""')}"`).join(' OR ') : null
 }
 
 export interface NodeView { key: string; type: string; title: string; body: string; props: Row; source: string | null }
@@ -87,17 +97,18 @@ export async function searchGraphDetailed(q: Q, env: Env, a: Access, text: strin
   const typeFilter = (params: unknown[]) => {
     if (!opts.types?.length) return ''
     params.push(opts.types)
-    return ` AND n.type = ANY($${params.length}::text[])`
+    return ` AND ${inList('n.type', params.length)}`
   }
-  const tsq = keywordQuery(text)
+  const tsq = ftsQuery(text)
   const keyword = async (): Promise<Row[]> => {
     if (!tsq) return []
     const params: unknown[] = [tsq]
     const where = accessSql(a, 'n', params)
     const types = typeFilter(params)
-    return q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n
-      WHERE ${where}${types} AND n.tsv @@ to_tsquery('simple', $1)
-      ORDER BY ts_rank(n.tsv, to_tsquery('simple', $1)) DESC LIMIT 40`, params)
+    return q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref
+      FROM kg_nodes_fts JOIN kg_nodes n ON n.rowid = kg_nodes_fts.rowid
+      WHERE kg_nodes_fts MATCH ?1 AND ${where}${types}
+      ORDER BY bm25(kg_nodes_fts), n.key LIMIT 40`, params, NODE_DECODE)
   }
   const semantic = async (signal: AbortSignal): Promise<Row[]> => {
     const vec = (await embed(env, [text]))?.[0]
@@ -168,26 +179,26 @@ export async function lookupGraphIdentity(q: Q, a: Access, identity: string, opt
   let param: unknown
   const record = RECORD_IDENTITY.exec(value)
   if (record) {
-    kind = 'record'; predicate = 'n.key = $1'; param = value.toLowerCase()
+    kind = 'record'; predicate = 'n.key = ?1'; param = value.toLowerCase()
   } else if (UUID_IDENTITY.test(value)) {
-    kind = 'record'; predicate = 'n.key = ANY($1::text[])'
+    kind = 'record'; predicate = inList('n.key', 1)
     param = ['asset', 'event', 'advisory'].map(type => `${type}:${value.toLowerCase()}`)
   } else if (/^CVE-\d{4}-\d{4,}$/i.test(value)) {
-    kind = 'cve'; predicate = "n.type = 'cve' AND upper(n.props ->> 'cve') = $1"; param = value.toUpperCase()
+    kind = 'cve'; predicate = "n.type = 'cve' AND upper(n.props ->> 'cve') = ?1"; param = value.toUpperCase()
   } else if (isIpIdentity(value)) {
-    kind = 'ip'; predicate = "n.type = 'asset' AND lower(n.props ->> 'ip') = $1"; param = value.toLowerCase()
+    kind = 'ip'; predicate = "n.type = 'asset' AND lower(n.props ->> 'ip') = ?1"; param = value.toLowerCase()
   } else if (HOSTNAME_IDENTITY.test(value) && !/^[\d.]+$/.test(value)) {
-    kind = 'hostname'; predicate = "n.type = 'asset' AND lower(n.props ->> 'hostname') = $1"; param = value.toLowerCase()
+    kind = 'hostname'; predicate = "n.type = 'asset' AND lower(n.props ->> 'hostname') = ?1"; param = value.toLowerCase()
   } else return { results: [], status: 'unsupported', kind }
   if (a.none) return { results: [], status: 'no_match', kind }
   const params: unknown[] = [param]
   const scope = accessSql(a, 'n', params)
   let typeFilter = ''
-  if (opts.types?.length) { params.push(opts.types); typeFilter = ` AND n.type = ANY($${params.length}::text[])` }
+  if (opts.types?.length) { params.push(opts.types); typeFilter = ` AND ${inList('n.type', params.length)}` }
   const limit = resultLimit(opts.limit)
   params.push(limit + 1)
   const result = await searchBranch(async () => q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n
-    WHERE (${predicate}) AND ${scope}${typeFilter} ORDER BY n.key LIMIT $${params.length}`, params), boundedMs(opts.timeoutMs, QUERY_TIMEOUT_MS), opts.signal)
+    WHERE (${predicate}) AND ${scope}${typeFilter} ORDER BY n.key LIMIT ?${params.length}`, params, NODE_DECODE), boundedMs(opts.timeoutMs, QUERY_TIMEOUT_MS), opts.signal)
   const results = result.rows.slice(0, limit).map(view)
   const status = result.status === 'timeout' || result.status === 'unavailable' ? result.status
     : result.rows.length > 1 ? 'ambiguous' : results.length ? 'ok' : 'no_match'
@@ -197,7 +208,7 @@ export async function lookupGraphIdentity(q: Q, a: Access, identity: string, opt
 export async function getNode(q: Q, a: Access, key: string): Promise<NodeView | null> {
   const params: unknown[] = [key]
   const where = accessSql(a, 'n', params)
-  const [row] = await q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n WHERE n.key = $1 AND ${where}`, params)
+  const [row] = await q(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n WHERE n.key = ?1 AND ${where}`, params, NODE_DECODE)
   return row ? { ...view(row), body: clip(row.body, 2500) } : null
 }
 
@@ -214,9 +225,9 @@ export async function followLinks(q: Q, a: Access, key: string, depth = 1, budge
     const where = accessSql(a, 'n', params)
     const rows = await q(`
       SELECT e.from_key, e.to_key, e.relation, n.key, n.type, n.title, n.body, n.props, n.source_ref
-      FROM kg_edges e JOIN kg_nodes n ON n.key = CASE WHEN e.from_key = ANY($1::text[]) THEN e.to_key ELSE e.from_key END
-      WHERE (e.from_key = ANY($1::text[]) OR e.to_key = ANY($1::text[])) AND ${where}
-      ORDER BY n.updated_at DESC LIMIT $2`, params)
+      FROM kg_edges e JOIN kg_nodes n ON n.key = CASE WHEN ${inList('e.from_key', 1)} THEN e.to_key ELSE e.from_key END
+      WHERE (${inList('e.from_key', 1)} OR ${inList('e.to_key', 1)}) AND ${where}
+      ORDER BY n.updated_at DESC LIMIT ?2`, params, NODE_DECODE)
     const next: string[] = []
     for (const r of rows) {
       if (seen.has(r.key) || out.length >= budget) continue
@@ -248,15 +259,17 @@ export async function countNodes(q: Q, a: Access, input: { type: string; where?:
   const filter = Object.fromEntries(entries)
   if (Object.keys(filter).some(k => !SAFE_FIELD.test(k))) return { error: 'Invalid filter name.' }
   if (input.groupBy && !SAFE_FIELD.test(input.groupBy)) return { error: 'Invalid group name.' }
-  const params: unknown[] = [input.type, JSON.stringify(filter)]
+  const params: unknown[] = [input.type]
+  let has: string
+  try { has = propsHas('n', filter as Record<string, string | number | boolean>, params) } catch { return { error: 'Invalid filter value.' } }
   // Assets out of service (retired, lost, disposed, archived: extract.ts inService) are not counted unless asked
   // for, as on the dashboard (kg/overview.ts). Nodes synced before inService existed have none and still count.
-  const inServiceOnly = input.type === 'asset' && !('inService' in filter) ? ` AND NOT (n.props @> '{"inService":false}'::jsonb)` : ''
-  const where = `n.type = $1 AND n.props @> $2::jsonb AND ${accessSql(a, 'n', params)}${inServiceOnly}`
-  const [countRow] = await q(`SELECT count(*)::int AS total FROM kg_nodes n WHERE ${where}`, params)
+  const inServiceOnly = input.type === 'asset' && !('inService' in filter) ? ` AND json_type(n.props,'$.inService') IS NOT 'false'` : ''
+  const where = `n.type = ?1 AND ${has} AND ${accessSql(a, 'n', params)}${inServiceOnly}`
+  const [countRow] = await q(`SELECT count(*) AS total FROM kg_nodes n WHERE ${where}`, params)
   const result: CountResult = { total: Number(countRow?.total ?? 0), items: [], shown: 0 }
   if (input.groupBy) {
-    const rows = await q(`SELECT n.props ->> '${input.groupBy}' AS value, count(*)::int AS count FROM kg_nodes n WHERE ${where} GROUP BY 1 ORDER BY 2 DESC LIMIT 50`, params)
+    const rows = await q(`SELECT ${pgText('n', input.groupBy)} AS value, count(*) AS count FROM kg_nodes n WHERE ${where} GROUP BY 1 ORDER BY 2 DESC LIMIT 50`, params)
     result.groups = rows.map(r => ({ value: r.value, count: r.count as number }))
     return result
   }

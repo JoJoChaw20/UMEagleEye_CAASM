@@ -26,7 +26,7 @@ test('healthy keyword evidence survives a failed vector query', async () => {
 
 test('healthy semantic evidence survives a failed keyword query', async () => {
   const q: Q = async text => {
-    if (text.includes('ts_rank')) throw new Error('text search unavailable')
+    if (text.includes('bm25')) throw new Error('text search unavailable')
     return [node('asset:semantic')]
   }
   const r = await searchGraphDetailed(q, ai(), access, 'web server')
@@ -118,7 +118,7 @@ test('exact hostnames use scoped equality and return ambiguity without choosing 
   assert.equal(r.status, 'ambiguous')
   assert.equal(r.kind, 'hostname')
   assert.equal(r.results.length, 2)
-  assert.match(seen.text, /lower\(n\.props ->> 'hostname'\) = \$1/)
+  assert.match(seen.text, /lower\(n\.props ->> 'hostname'\) = \?1/)
   assert.doesNotMatch(seen.text, /ILIKE|LIKE /)
   assert.equal(seen.params[0], 'web-01.example')
   assert.ok(seen.params.includes(TENANT), 'ordinary tenant boundary is retained')

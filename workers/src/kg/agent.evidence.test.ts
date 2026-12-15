@@ -19,7 +19,7 @@ function setup(user: GraphCtx['user'], replies: ModelReply[], total = 0) {
     sql.push({ text, params })
     if (text.includes('count(*) FILTER')) return [{ n: 0, quarantined: 0 }]
     if (text.includes('SELECT updated_at')) return [{ updated_at: new Date().toISOString() }]
-    if (text.includes('count(*)::int AS total')) return [{ total }]
+    if (/count\(\*\)(::int)? AS total/.test(text)) return [{ total }]
     return []
   }
   const seen: ChatMessage[][] = []

@@ -19,7 +19,7 @@ function setup(kind: string, replies: ModelReply[], opts: { role?: 'superadmin';
     calls.push({ text: sql, params })
     if (sql.includes('count(*) FILTER')) return [{ n: 0, quarantined: 0 }]
     if (sql.includes('SELECT updated_at')) return [{ updated_at: new Date().toISOString() }]
-    if (sql.includes('ts_rank')) return [NODE]
+    if (sql.includes('bm25')) return [NODE]
     return []
   }
   const seen: Array<{ messages: ChatMessage[]; tools?: unknown[] }> = []

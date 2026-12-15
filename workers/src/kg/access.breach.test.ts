@@ -34,8 +34,8 @@ test('breachCountRefusal refuses a count without breach.view', () => {
 
 test('the gate only adds the breach filter: scopes, role filter and parameters are as before', () => {
   // The exact strings accessSql returned before the breach flag existed.
-  const before = "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR n.tenant_id = $1::uuid))"
-  const beforeOwner = "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR n.tenant_id = $1::uuid) AND n.role_group = 'all')"
+  const before = "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR n.tenant_id = ?1))"
+  const beforeOwner = "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR n.tenant_id = ?1) AND n.role_group = 'all')"
   const beforePlatform = "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR (n.tenant_id IS NULL AND n.visibility = 'platform')))"
   const p: unknown[] = []
   assert.equal(accessSql({ tenantId: T, platform: false, analyst: true, none: false, breach: true }, 'n', p), before)
@@ -49,7 +49,7 @@ test('the gate only adds the breach filter: scopes, role filter and parameters a
   assert.equal(accessSql({ tenantId: T, platform: false, analyst: false, none: false }, 'n', []), beforeOwner.slice(0, -1) + " AND n.type <> 'breach')")
   // A later parameter keeps its number: the filter adds no parameter.
   const r: unknown[] = ['performance_window']
-  assert.match(accessSql({ tenantId: T, platform: false, analyst: true, none: false }, 'n', r), /n\.tenant_id = \$2::uuid/)
+  assert.match(accessSql({ tenantId: T, platform: false, analyst: true, none: false }, 'n', r), /n\.tenant_id = \?2/)
   assert.deepEqual(r, ['performance_window', T])
 })
 

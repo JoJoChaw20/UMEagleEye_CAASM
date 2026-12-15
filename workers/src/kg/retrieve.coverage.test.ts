@@ -13,13 +13,13 @@ function fakeQ() {
 test('countNodes: assets out of service (retired, lost, disposed, archived) are not counted, as on the dashboard', async () => {
   const { q, seen } = fakeQ()
   await countNodes(q, access, { type: 'asset', list: false })
-  assert.match(seen[0]!, /NOT \(n\.props @> '\{"inService":false\}'::jsonb\)/)
+  assert.match(seen[0]!, /json_type\(n\.props,'\$\.inService'\) IS NOT 'false'/)
 })
 
 test('countNodes: asking for out-of-service assets counts them', async () => {
   const { q, seen } = fakeQ()
   await countNodes(q, access, { type: 'asset', where: { inService: false }, list: false })
-  assert.doesNotMatch(seen[0]!, /NOT \(n\.props/)
+  assert.doesNotMatch(seen[0]!, /IS NOT 'false'/)
 })
 
 test('countNodes: other types are counted as before', async () => {

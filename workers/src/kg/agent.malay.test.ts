@@ -19,8 +19,8 @@ function graph(sqls: string[] = []) {
   return (async (sql: string, params: unknown[] = []) => {
     sqls.push(sql)
     if (sql.includes('GROUP BY 1')) return [{ value: A(1), count: 2 }, { value: A(2), count: 2 }, { value: A(3), count: 1 }, { value: A(4), count: 1 }, { value: A(5), count: 1 }]
-    if (sql.includes('count(*)::int AS total') && sql.includes('n.type = $1')) return [{ total: params[0] === 'asset' ? 19 : 7 }]
-    if (sql.includes('WHERE n.key = $1')) { const k = String(params[0]); return NAMES[k] ? [{ key: k, type: 'asset', title: NAMES[k], body: '', props: {}, source_ref: null }] : [] }
+    if (/count\(\*\)(::int)? AS total/.test(sql) && sql.includes('n.type = ?1')) return [{ total: params[0] === 'asset' ? 19 : 7 }]
+    if (sql.includes('WHERE n.key = ?1')) { const k = String(params[0]); return NAMES[k] ? [{ key: k, type: 'asset', title: NAMES[k], body: '', props: {}, source_ref: null }] : [] }
     if (sql.includes('SELECT n.key, n.title FROM kg_nodes')) return [{ key: 'event:e1', title: 'high open-port on KGTEST-alpha-db-01' }, { key: 'event:e2', title: 'medium weak-tls on KGTEST-alpha-db-01' }]
     return []
   }) as any
