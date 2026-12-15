@@ -10,7 +10,7 @@ import type { Q, Stmt } from './store'
 import type { Env } from '../types'
 
 const A = '22222222-2222-2222-2222-222222222222'
-const env = { DATABASE_URL: 'x' } as unknown as Env
+const env = {} as unknown as Env
 
 const sourceSql = new Set(Object.values(SOURCES_FOR_TEST).map(s => s.sql))
 const TABLES = ['assets', 'asset_addresses', 'asset_software', 'asset_identifiers', 'asset_relationships', 'sboms', 'dependencies',
@@ -235,7 +235,7 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
   const aiBinding = { run: async (_model: string, input: { text: string[] }) => { tick('ai'); return { data: input.text.map(() => [0.1, 0.2, 0.3]) } } }
   const queue = { send: async () => { tick('queue') } }
   const vectorize = { query: async () => { tick('vectorize'); return { count: 1, matches: [{ id: 'v1', score: 1, metadata: { key: NODE.key } }] } } }
-  const chatEnv = { DATABASE_URL: 'x', KV_CACHE: kvBinding, AI: aiBinding, VECTORIZE: vectorize, ADVISORY_QUEUE: queue, CF_ACCOUNT_ID: 'acct', CF_ANALYTICS_TOKEN: 'tok' } as unknown as Env
+  const chatEnv = { KV_CACHE: kvBinding, AI: aiBinding, VECTORIZE: vectorize, ADVISORY_QUEUE: queue, CF_ACCOUNT_ID: 'acct', CF_ANALYTICS_TOKEN: 'tok' } as unknown as Env
 
   let classified = false, rounds = 0, corrected = false
   const ai: GraphCtx['ai'] = async (messages, offered) => {

@@ -6,7 +6,7 @@ import type { Env } from '../types'
 
 const A = '22222222-2222-2222-2222-222222222222'
 const B = '33333333-3333-3333-3333-333333333333'
-const env = { DATABASE_URL: 'x', ADVISORY_QUEUE: { send: async () => {} } } as unknown as Env
+const env = { ADVISORY_QUEUE: { send: async () => {} } } as unknown as Env
 
 interface Call { text: string; params: unknown[] }
 

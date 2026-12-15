@@ -80,7 +80,7 @@ function setup(kind: string, replies: ModelReply[], overview?: GraphCtx['overvie
     seen.push({ messages: messages.map(m => ({ ...m })) as ChatMessage[], tools: t })
     return replies[next++] ?? text("I don't know.")
   }
-  const env = { DATABASE_URL: 'x', KV_CACHE: { get: async () => null, put: async () => {}, delete: async () => {} } } as unknown as Env
+  const env = { KV_CACHE: { get: async () => null, put: async () => {}, delete: async () => {} } } as unknown as Env
   const user = role === 'superadmin' ? { userId: 'u0', role: 'superadmin', tenantId: null, actions: [] } : { userId: 'u1', role: 'tenant_user', tenantId: '22222222-2222-2222-2222-222222222222', actions: MIGRATION_ACTIONS.tenant_admin }
   const ctx: GraphCtx = { query: q, env, ai, user, pickedTenant: null, overview }
   return { ctx, seen, reviews: () => reviews, emit: async () => {} }

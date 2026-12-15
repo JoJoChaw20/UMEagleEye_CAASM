@@ -31,7 +31,7 @@ function setup(kind: string, replies: ModelReply[], reviews: string[] = [], inte
     seen.push(messages.map(m => ({ ...m })) as ChatMessage[])
     return replies[next++] ?? text("I don't know.")
   }
-  const env = { DATABASE_URL: 'x', KV_CACHE: { get: async () => null, put: async () => {}, delete: async () => {} } } as unknown as Env
+  const env = { KV_CACHE: { get: async () => null, put: async () => {}, delete: async () => {} } } as unknown as Env
   const ctx: GraphCtx = { query: q, env, ai, user: { userId: 'u1', role: 'tenant_user', tenantId: A, actions: MIGRATION_ACTIONS.tenant_admin }, pickedTenant: null, intel }
   return { ctx, seen, reviewCalls: () => reviewCalls, emit: async () => {} }
 }

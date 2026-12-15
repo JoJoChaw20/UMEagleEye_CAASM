@@ -2,7 +2,6 @@
 // src/db/** (the dialect helpers and schemas) and the graph core owned by sub-plan 2c. A file not yet
 // ported is listed in PENDING; porting a file means fixing it AND removing it from PENDING (the second
 // test fails if a PENDING file is already clean). A line ending in `// d1-lint-ok: <reason>` is exempt.
-// The template passed to kgQuery(...) is not scanned.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -46,9 +45,7 @@ const PATTERNS: RegExp[] = [
   /(?:=|<>|<=|>=|<|>|\bLIKE|\bLIMIT|\bOFFSET)\s*\$\d+\b/i,
 ]
 
-const KG_QUERY_CALL = /\bkgQuery\s*(<[^>]*>)?\(\s*$/
-
-/** Removes // and block comments (newlines kept, so line numbers hold) and the template given to kgQuery(). */
+/** Removes // and block comments; newlines are kept, so line numbers hold. */
 export function strip(src: string): string {
   let out = ''
   let i = 0
@@ -70,8 +67,7 @@ export function strip(src: string): string {
     } else if (c === '`') {
       let j = i + 1
       while (j < src.length && src[j] !== '`') j += src[j] === '\\' ? 2 : 1
-      const body = src.slice(i, j + 1)
-      out += KG_QUERY_CALL.test(out) ? body.replace(/[^\n]/g, '') : body
+      out += src.slice(i, j + 1)
       i = j + 1
     } else {
       out += c
@@ -112,8 +108,16 @@ const SCOPE = walk(SRC)
   .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.startsWith('db/') && !EXCLUDED.has(f))
   .sort()
 
-// Files still on Postgres SQL, to be ported by the tasks of sub-plan 2c (each removes its files).
+// Every Worker file is ported. A new Postgres-only file must be fixed, not listed here.
 const PENDING: string[] = []
+
+test('PENDING is empty', () => {
+  assert.deepEqual(PENDING, [])
+})
+
+test('Env has no DATABASE_URL', () => {
+  assert.doesNotMatch(strip(readFileSync(path.join(SRC, 'types.ts'), 'utf8')), /DATABASE_URL/)
+})
 
 test('no file outside PENDING uses Postgres-only SQL', () => {
   const bad = SCOPE.filter((f) => !PENDING.includes(f))

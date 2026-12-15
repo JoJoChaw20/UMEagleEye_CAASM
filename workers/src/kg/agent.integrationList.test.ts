@@ -155,7 +155,7 @@ async function liveChat(listName = 'list_integration') {
   q.batch = async (stmts: Stmt[]) => { tick('database'); return stmts.map(x => answer(x.text, x.params)) }
   const kv = { get: async () => { tick('kv'); return null }, put: async () => { tick('kv') }, delete: async () => { tick('kv') } }
   const aiBinding = { run: async (_m: string, input: { text: string[] }) => { tick('ai'); return { data: input.text.map(() => [0.1, 0.2, 0.3]) } } }
-  const env = { DATABASE_URL: 'x', KV_CACHE: kv, AI: aiBinding, ADVISORY_QUEUE: { send: async () => { tick('queue') } }, CF_ACCOUNT_ID: 'acct', CF_ANALYTICS_TOKEN: 'tok' } as unknown as Env
+  const env = { KV_CACHE: kv, AI: aiBinding, ADVISORY_QUEUE: { send: async () => { tick('queue') } }, CF_ACCOUNT_ID: 'acct', CF_ANALYTICS_TOKEN: 'tok' } as unknown as Env
 
   // Real runners, fake deps that spend what the real ones spend at worst: each fetch is one subrequest.
   let listRan = 0, lookupRan = 0

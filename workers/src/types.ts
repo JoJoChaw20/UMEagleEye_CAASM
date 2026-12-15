@@ -2,7 +2,6 @@ import type { Ai, AnalyticsEngineDataset, DurableObjectNamespace, Queue, R2Bucke
 
 export interface Env {
   // ── Secrets ──
-  DATABASE_URL: string
   DB: D1Database
   JWT_SECRET_KEY: string
   GOOGLE_CLIENT_ID: string

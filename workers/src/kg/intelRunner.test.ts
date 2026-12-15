@@ -4,7 +4,7 @@ import { intelRunner, intelTenant } from './intelRunner'
 import type { Env } from '../types'
 
 const T = '11111111-1111-1111-1111-111111111111'
-const env = { DATABASE_URL: 'postgres://never-used' } as unknown as Env
+const env = {} as unknown as Env
 
 test('intel tenant comes from the user, never the model; the superadmin only with a valid picked tenant', () => {
   assert.equal(intelTenant({ userId: 'u', role: 'tenant_user', tenantId: T, actions: [] }, 'ffffffff-ffff-ffff-ffff-ffffffffffff'), T)

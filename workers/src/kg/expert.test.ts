@@ -31,7 +31,7 @@ function setup(kind: string, replies: ModelReply[], opts: { role?: 'superadmin';
     return replies[next++] ?? text("I don't know.")
   }
   const kv = new Map<string, string>()
-  const env = { DATABASE_URL: 'x', KV_CACHE: { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, v: string) => { kv.set(k, v) }, delete: async () => {} } } as unknown as Env
+  const env = { KV_CACHE: { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, v: string) => { kv.set(k, v) }, delete: async () => {} } } as unknown as Env
   const ctx: GraphCtx = {
     query: q, env, ai,
     user: opts.role === 'superadmin' ? { userId: 'u0', role: 'superadmin', tenantId: null, actions: [] } : { userId: 'u1', role: 'tenant_user', tenantId: A, actions: MIGRATION_ACTIONS.tenant_admin },

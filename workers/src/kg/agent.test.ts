@@ -79,7 +79,7 @@ function setup(opts: {
   const m = model(opts.kind ?? 'system', opts.replies ?? [])
   const k = opts.kv ?? kv()
   const sends: unknown[] = opts.sends ?? []
-  const env = { DATABASE_URL: 'x', KV_CACHE: k.binding, ADVISORY_QUEUE: { send: async (m: unknown) => { sends.push(m) } } } as unknown as Env
+  const env = { KV_CACHE: k.binding, ADVISORY_QUEUE: { send: async (m: unknown) => { sends.push(m) } } } as unknown as Env
   const events: Array<Record<string, unknown>> = []
   const ctx: GraphCtx = {
     query: q, env, ai: m.ai,

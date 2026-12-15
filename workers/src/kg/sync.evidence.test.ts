@@ -72,7 +72,7 @@ test('breach and identification are not embedded', () => {
 
 // ---- the drain ----
 
-const env = { DATABASE_URL: 'x', ADVISORY_QUEUE: { send: async () => {} } } as unknown as Env
+const env = { ADVISORY_QUEUE: { send: async () => {} } } as unknown as Env
 const claim = (table: string, id: string) => ({ table_name: table, row_pk: id, tenant_id: T, changed_at: '2026-01-01T00:00:00.000Z', claimed_until: '2026-01-01T00:01:30.000Z' })
 const breachRow = (id: string, title: string) => ({
   breach_id: id, tenant_id: T, asset_id: 'a1', event_id: null, title, aware_at: '2026-12-01T00:00:00Z', harm_criteria: [],

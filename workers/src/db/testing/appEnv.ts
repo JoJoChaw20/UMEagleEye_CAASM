@@ -35,7 +35,7 @@ export type TestEnv = Env & { ADVISORY_QUEUE: ReturnType<typeof fakeQueue>; REPO
 export function testEnv(t: ReturnType<typeof testDb>, over: Partial<Env> = {}): TestEnv {
   const env = {
     DB: t.d1,
-    DATABASE_URL: '', JWT_SECRET_KEY: 'test-secret', GOOGLE_CLIENT_ID: '', OPENROUTER_API_KEY: '',
+    JWT_SECRET_KEY: 'test-secret', GOOGLE_CLIENT_ID: '', OPENROUTER_API_KEY: '',
     DEEPSEEK_API_KEY: '', OTX_API_KEY: '', THREATFOX_API_KEY: '',
     APP_ENV: 'test', OPENROUTER_MODEL: '', SCAN_DEFAULT_SUBNET: '', JWT_EXPIRE_MINUTES: '60', FRONTEND_URL: '',
     KV_CACHE: fakeKv(), ADVISORY_QUEUE: fakeQueue(), REPORT_QUEUE: fakeQueue(),

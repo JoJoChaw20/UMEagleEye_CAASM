@@ -33,7 +33,7 @@ function setup(actions: string[], replies: ModelReply[]) {
   }
   const store = new Map<string, string>()
   const kv = { get: async (k: string) => store.get(k) ?? null, put: async (k: string, v: string) => { store.set(k, v) }, delete: async (k: string) => { store.delete(k) } }
-  const env = { DATABASE_URL: 'x', KV_CACHE: kv, ADVISORY_QUEUE: { send: async () => {} } } as unknown as Env
+  const env = { KV_CACHE: kv, ADVISORY_QUEUE: { send: async () => {} } } as unknown as Env
   const ctx: GraphCtx = { query: q, env, ai, user: { userId: 'u1', role: 'tenant_user', tenantId: A, actions } }
   const toolResult = () => String(seen[1]?.find(m => m.role === 'tool')?.content)
   return { ctx, sql, toolResult }
