@@ -188,9 +188,11 @@ const NOW_PLUS = (seconds: number) => `strftime('%Y-%m-%dT%H:%M:%fZ','now','+${s
 interface RowDelta { table: string; id: string; nodes: GraphDelta['nodes']; edges: GraphDelta['edges']; owner: string | null; goneKey: string | null }
 
 /**
- * The requests one drain may use in all. A Worker run has 50 subrequests, and the refreshes and
- * backfill after a queue drain can take 26 of them. A chat also pays for its model calls and tools,
- * so it gets less. Rows the budget does not reach wait for the next drain.
+ * The requests one drain may use in all. A Worker run has 50 subrequests on the free plan (1,000 on Workers Paid, the
+ * owner's plan), and the refreshes and backfill after a queue drain can take 26 of them. The vector push after them adds
+ * about 4 D1 calls (a read, a write batch) and up to 3 upsert calls for 500 rows, plus at most SPLIT_BUDGET (24) retry
+ * calls when Vectorize rejects a chunk, up to about 31 in all. A chat also pays for its model calls and tools, so it gets
+ * less. Rows the budget does not reach wait for the next drain.
  */
 export const DRAIN_REQUESTS = 18
 /**
@@ -385,7 +387,8 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
   return { processed: done.length, remaining: Number(left?.n ?? 0), blocked, quarantined, tenants: [...tenants] }
 }
 
-// A refresh is about four requests; a drain about ten; a run has 50 subrequests in all.
+// A refresh is about four requests; a drain about ten; the vector push up to about 31 more (see DRAIN_REQUESTS); the free plan
+// has 50 subrequests in all, Workers Paid 1,000.
 const MAX_REFRESH_PER_JOB = 6
 
 const SIGNAL_KEY = 'kg:sync:signal'
@@ -431,7 +434,11 @@ export async function runKgSync(q: Q, env: Env, refresh: (tenantId: string) => P
   const filled = r.remaining === 0 ? await backfillEmbeddings(q, env) : 0
   // The vector index follows kg_nodes.embedding through kg_vector_outbox. A Vectorize error pushes nothing, so an outage is
   // no progress and cannot loop the job; the queued rows wait for the next job or the cron.
-  const pushed = env.VECTORIZE ? await pushVectors(q, env) : { upserted: 0, deleted: 0, dropped: 0, left: 0 }
+  let pushed = { upserted: 0, deleted: 0, dropped: 0, left: 0 }
+  if (env.VECTORIZE) {
+    // A D1 or Vectorize error here is zero progress (counts only in the log): the job result is unaffected and nothing is requeued.
+    try { pushed = await pushVectors(q, env) } catch (err) { console.error(`[kg] vector push failed (${err instanceof Error ? err.name : 'error'}); no progress counted`) }
+  }
   // Requeue only when progress was made: a drain that applied nothing (all claimed by others, or
   // failing) waits for the cron instead of spinning. A failed embedding fills nothing, so an outage cannot loop.
   const owesSweep = !!flags.signalled || !!flags.owesSweep

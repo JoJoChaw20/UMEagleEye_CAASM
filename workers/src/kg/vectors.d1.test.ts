@@ -267,3 +267,25 @@ test('an outage (every call rejected) spends few calls and leaves everything que
   assert.equal(Object.keys(queue(t)).length, 500)
   t.close()
 })
+
+test('a D1 error inside the vector push is a logged counter and zero progress: the job finishes and sends no follow-up', async () => {
+  const t = testDb()
+  addNode(t, 'n1')
+  t.raw.exec(`DELETE FROM kg_outbox`)
+  const sent: unknown[] = []
+  const env = testEnv(t, { VECTORIZE: fakeVectorize(), ADVISORY_QUEUE: { send: async (m: unknown) => { sent.push(m) } } as unknown as Env['ADVISORY_QUEUE'] })
+  const real = kgQuery(env)
+  const q: Q = Object.assign(async (text: string, params?: unknown[], decode?: never) => {
+    if (/FROM kg_vector_outbox ORDER BY rowid/.test(text)) throw new Error('D1_ERROR: secret-token-123 something broke')
+    return real(text, params, decode)
+  }, { batch: real.batch!, stats: real.stats! })
+  const logged: string[] = []
+  const origErr = console.error
+  console.error = (...a: unknown[]) => { logged.push(a.map(String).join(' ')) }
+  try { await runKgSync(q, env, async () => {}, {}) } finally { console.error = origErr }
+  assert.deepEqual(sent, [])
+  assert.equal(logged.length, 1)
+  assert.ok(/vector push/.test(logged[0]!) && !logged[0]!.includes('secret-token-123'), 'a counter, no error text')
+  assert.deepEqual(queue(t), { n1: 1 })
+  t.close()
+})
