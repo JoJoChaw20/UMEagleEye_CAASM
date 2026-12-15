@@ -266,8 +266,12 @@ test('listed only: a long search term with _ and % is a literal and stays fast o
     const ms = Date.now() - t0
     assert.equal(none.total, 0)
     assert.ok(ms < 1500, `took ${ms} ms`)
-    // _ and % in a typed term are literal: 'wide_1' does not match 'wide 1'
-    assert.equal((await listedOnly(w.t.db, w.tenantId, { search: 'wide_1', page: 1, limit: 50 })).total, 0)
-    assert.ok((await listedOnly(w.t.db, w.tenantId, { search: 'wide 1', page: 1, limit: 50 })).total > 0)
+    // short term: _ and % stay wildcards (as ILIKE); over 50 bytes they are literal
+    assert.ok((await listedOnly(w.t.db, w.tenantId, { search: 'wide_1', page: 1, limit: 50 })).total > 0)
+    assert.ok((await listedOnly(w.t.db, w.tenantId, { search: 'wi%1', page: 1, limit: 50 })).total > 0)
+    const longWild = 'wide_1' + 'x'.repeat(50)
+    await w.t.db.insert(sourceRecords).values({ integrationId: reg!.integrationId, tenantId: w.tenantId, externalId: 'lit', data: { status: 'active', name: `a ${longWild} b` }, hash: 'lit' })
+    await w.t.db.insert(sourceRecords).values({ integrationId: reg!.integrationId, tenantId: w.tenantId, externalId: 'lit2', data: { status: 'active', name: `a wide 1${'x'.repeat(50)} b` }, hash: 'lit2' })
+    assert.deepEqual((await listedOnly(w.t.db, w.tenantId, { search: longWild, page: 1, limit: 50 })).items.map((i) => i.external_id), ['lit'])
   } finally { w.t.close() }
 })

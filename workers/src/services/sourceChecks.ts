@@ -5,7 +5,7 @@
 // renders ${assets.assetId} bare, which would bind to the sub-select's own table.
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { ciLike, descPg, escapeLike, inJson, isoShift, jsonChunks, jx, rawStatement } from '../db/d1Sql'
+import { MAX_LIKE_PATTERN_BYTES, ciLike, descPg, escapeLike, inJson, isoShift, jsonChunks, jx, rawStatement } from '../db/d1Sql'
 import { insertEvents, resolveEventsWithNotes, runStatements, type NewEvent } from './eventWrites'
 import { assets, events, integrations, sourceRecords } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
@@ -159,7 +159,9 @@ export async function listedOnly(db: DB, tenantId: string | undefined, opts: {
 }) {
   const conds = [LISTED, tenantId ? eq(sourceRecords.tenantId, tenantId) : undefined]
   if (opts.search) {
-    const like = `%${escapeLike(opts.search)}%` // a typed term is a literal: its _ and % are not wildcards
+    // As ILIKE did: a typed _ or % is a wildcard. Over D1's 50-byte pattern limit the term is a literal instead (instr, never the walk).
+    const raw = `%${opts.search}%`
+    const like = Buffer.byteLength(raw, 'utf8') > MAX_LIKE_PATTERN_BYTES ? `%${escapeLike(opts.search)}%` : raw
     conds.push(sql`(${ciLike(sql`${sourceRecords.data}->>'name'`, like)} OR ${ciLike(sql`${sourceRecords.data}->>'serial'`, like)}
       OR ${ciLike(sql`${sourceRecords.data}->>'asset_tag'`, like)} OR ${ciLike(sql`${sourceRecords.data}->>'owner'`, like)}
       OR ${ciLike(sql`CAST(${sourceRecords.data} AS TEXT)`, like)})`)
