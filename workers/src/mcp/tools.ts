@@ -13,17 +13,18 @@
  *     package names) is returned as data; the agent tells the model not to obey it.
  */
 import { z } from 'zod'
-import { and, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, or, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { ciLike, descPg, inJson } from '../db/d1Sql'
 import type { Env } from '../types'
 import { advisories, agents, assets, deviceTypeEnum, eventTypeEnum, events, sboms, severityEnum } from '../db/schema.d1'
 import { decide } from '../lib/actions'
 import { analystAccess } from '../kg/access'
 import { computePosture } from '../services/posture'
-import { isOpenEvent, OPEN_STATUSES } from '../lib/eventStatus'
+import { isOpenEvent } from '../lib/eventStatus'
 import { priorityExpr } from '../lib/priority'
 import {
-  ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix, advisoryIdStartsWith, advisoryInTenant,
+  ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix, advisoryIdStartsWith,
 } from '../lib/advisoryScope'
 import { INTEL_TOOLS } from './intel'
 import { KNOWLEDGE_TOOLS } from './knowledge'
@@ -135,11 +136,11 @@ const getSecurityOverview: ToolDef = {
   async run(ctx) {
     const [posture, sev, adv] = await Promise.all([
       computePosture(ctx.db, ctx.tenantId),
-      ctx.db.select({ severity: events.severity, n: sql<number>`count(*)::int` }).from(events)
+      ctx.db.select({ severity: events.severity, n: sql<number>`count(*)` }).from(events)
         .innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(assetScope(ctx), isOpenEvent())).groupBy(events.severity),
-      ctx.db.select({ n: sql<number>`count(*)::int` }).from(advisories)
-        .where(and(inArray(advisories.status, [...ACTIVE_ADVISORY_STATUSES]), advScope(ctx))),
+      ctx.db.select({ n: sql<number>`count(*)` }).from(advisories)
+        .where(and(inJson(advisories.status, ACTIVE_ADVISORY_STATUSES), advScope(ctx))),
     ])
     return {
       posture_score: posture.overallScore,
@@ -178,11 +179,11 @@ const searchAssets: ToolDef<{
     }).from(assets)
       .where(and(
         assetScope(ctx),
-        q ? or(ilike(assets.hostname, q), ilike(assets.ipAddress, q), ilike(assets.macAddress, q)) : undefined,
+        q ? or(ciLike(assets.hostname, q), ciLike(assets.ipAddress, q), ciLike(assets.macAddress, q)) : undefined,
         a.device_type ? eq(assets.deviceType, a.device_type) : undefined,
         a.internet_facing !== undefined ? eq(assets.isInternetFacing, a.internet_facing) : undefined,
       ))
-      .orderBy(desc(assets.criticalityScore))
+      .orderBy(descPg(assets.criticalityScore))
       .limit(a.limit ?? 10)
     return { count: rows.length, assets: rows }
   },
@@ -201,13 +202,13 @@ const getAsset: ToolDef<{ asset_id: z.ZodString }> = {
       ctx.db.select({ name: agents.name, version: agents.version, last_heartbeat: agents.lastHeartbeat })
         .from(agents).where(eq(agents.hostAssetId, asset.assetId)).limit(1),
       ctx.db.select({ generated_at: sboms.generatedAt }).from(sboms)
-        .where(eq(sboms.assetId, asset.assetId)).orderBy(desc(sboms.generatedAt)).limit(1),
-      ctx.db.select({ severity: events.severity, n: sql<number>`count(*)::int` }).from(events)
+        .where(eq(sboms.assetId, asset.assetId)).orderBy(descPg(sboms.generatedAt)).limit(1),
+      ctx.db.select({ severity: events.severity, n: sql<number>`count(*)` }).from(events)
         .where(and(eq(events.assetId, asset.assetId), isOpenEvent())).groupBy(events.severity),
       ctx.db.select({ event_id: events.eventId, type: events.eventType, severity: events.severity, details: events.details })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(eq(events.assetId, asset.assetId), isOpenEvent()))
-        .orderBy(desc(priorityExpr)).limit(5),
+        .orderBy(descPg(priorityExpr)).limit(5),
     ])
     return {
       asset_id: asset.assetId, hostname: asset.hostname, ip: asset.ipAddress, mac: asset.macAddress,
@@ -249,14 +250,14 @@ const listAlerts: ToolDef<{
       details: events.details,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(
-        assetScope(ctx), inArray(events.status, OPEN_STATUSES),
-        a.severity?.length ? inArray(events.severity, a.severity) : undefined,
+        assetScope(ctx), isOpenEvent(),
+        a.severity?.length ? inJson(events.severity, a.severity) : undefined,
         a.event_type ? eq(events.eventType, a.event_type) : undefined,
         a.asset_id ? eq(events.assetId, a.asset_id) : undefined,
         a.cve_id ? sql`(${events.details}->>'cve_id' = ${a.cve_id.toUpperCase()} OR EXISTS (SELECT 1 FROM cve_findings f
           WHERE f.event_id = ${events.eventId} AND f.fixed_at IS NULL AND f.cve_id = ${a.cve_id.toUpperCase()}))` : undefined,
       ))
-      .orderBy(desc(priorityExpr), desc(events.firstSeen))
+      .orderBy(descPg(priorityExpr), descPg(events.firstSeen))
       .limit(a.limit ?? 10)
     return {
       count: rows.length,
@@ -282,7 +283,7 @@ const explainAlert: ToolDef<{ event_id: z.ZodString }> = {
       .where(and(eq(events.eventId, a.event_id), assetScope(ctx))).limit(1)
     if (!row) return { error: 'Alert not found' }
     const [adv] = await ctx.db.select({ advisory_id: advisories.advisoryId, status: advisories.status, summary: advisories.summary })
-      .from(advisories).where(eq(advisories.eventId, row.event.eventId)).orderBy(desc(advisories.createdAt)).limit(1)
+      .from(advisories).where(eq(advisories.eventId, row.event.eventId)).orderBy(descPg(advisories.createdAt)).limit(1)
     return {
       event_id: row.event.eventId, type: row.event.eventType, severity: row.event.severity, status: row.event.status,
       first_seen: row.event.firstSeen, last_seen: row.event.lastSeen, occurrences: row.event.occurrences,
@@ -321,11 +322,11 @@ const listAdvisories: ToolDef<{ status: z.ZodOptional<z.ZodEnum<['live', 'resolv
       created_at: advisories.createdAt, event_id: advisories.eventId,
     }).from(advisories)
       .where(and(
-        s === 'live' ? inArray(advisories.status, [...ACTIVE_ADVISORY_STATUSES])
+        s === 'live' ? inJson(advisories.status, ACTIVE_ADVISORY_STATUSES)
           : s === 'resolved' ? eq(advisories.status, 'resolved') : undefined,
         advScope(ctx),
       ))
-      .orderBy(desc(advisories.createdAt)).limit(a.limit ?? 10)
+      .orderBy(descPg(advisories.createdAt)).limit(a.limit ?? 10)
     return { count: rows.length, advisories: rows.map(r => ({ ...r, summary: clip(r.summary, 300) })) }
   },
 }
@@ -334,7 +335,7 @@ async function advisoryByPrefix(ctx: ToolContext, raw: string, liveOnly: boolean
   const prefix = advisoryIdPrefix(raw)
   if (!prefix) return { error: 'advisory_id is not valid' } as const
   const rows = await ctx.db.select().from(advisories)
-    .where(and(advisoryIdStartsWith(prefix), liveOnly ? inArray(advisories.status, [...ACTIVE_ADVISORY_STATUSES]) : undefined, advScope(ctx)))
+    .where(and(advisoryIdStartsWith(prefix), liveOnly ? inJson(advisories.status, ACTIVE_ADVISORY_STATUSES) : undefined, advScope(ctx)))
     .limit(2)
   if (rows.length === 0) return { error: liveOnly ? 'No live advisory with that ID' : 'Advisory not found' } as const
   if (rows.length > 1) return { error: 'More than one advisory starts with that ID; give more of it' } as const
@@ -366,9 +367,9 @@ const getCoverage: ToolDef = {
   access: 'all',
   async run(ctx) {
     const [row] = await ctx.db.select({
-      total: sql<number>`count(*)::int`,
-      with_agent: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = assets.asset_id))::int`,
-      with_sbom: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM sboms s WHERE s.asset_id = assets.asset_id))::int`,
+      total: sql<number>`count(*)`,
+      with_agent: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = assets.asset_id))`,
+      with_sbom: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM sboms s WHERE s.asset_id = assets.asset_id))`,
     }).from(assets).where(assetScope(ctx))
     const total = row?.total ?? 0, withSbom = row?.with_sbom ?? 0
     return {

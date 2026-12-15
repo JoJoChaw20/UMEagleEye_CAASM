@@ -7,13 +7,14 @@
  * Access is decided by the caller (intelRunner-style, from the signed-in user): `detail` false gives counts
  * only, with no device names (a role limited to status and score, and the Platform Superadmin).
  */
-import { and, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, gte, isNull, sql } from 'drizzle-orm'
 import { inService } from '../lib/assetLifecycle'
 import type { getDb } from '../db/client'
+import { NOW_ISO, descPg } from '../db/d1Sql'
 import { advisories, agents, assets, events, scanResults } from '../db/schema.d1'
 import { agentLiveness } from '../lib/agentLiveness'
 import { ACTIVE_ADVISORY_STATUSES } from '../lib/advisoryScope'
-import { OPEN_STATUSES, postureScore } from '../lib/eventStatus'
+import { isOpenEvent, postureScore } from '../lib/eventStatus'
 import { dueAtExpr, priorityExpr, tierExpr } from '../lib/priority'
 import { kbLabel } from '../lib/alertSignals'
 import { TIER_LABEL, tierOfPriority } from '../lib/alertRank'
@@ -58,35 +59,35 @@ export function alertWhat(alertType: string, d: Record<string, unknown>): string
 
 export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now()) {
   const assetScope = scope.tenantId ? eq(assets.tenantId, scope.tenantId) : undefined
-  const open = inArray(events.status, [...OPEN_STATUSES])
+  const open = isOpenEvent()
 
   const [assetRow, agentRows, scanRow, alertRow, advisoryRows, top] = await Promise.all([
     db.select({
-      total: sql<number>`count(*)::int`,
-      critical: sql<number>`count(*) filter (where ${assets.criticalityScore} >= 8)::int`,
-      internet: sql<number>`count(*) filter (where COALESCE(${assets.internetFacingOverride}, ${assets.isInternetFacing}))::int`,
+      total: sql<number>`count(*)`,
+      critical: sql<number>`count(*) filter (where ${assets.criticalityScore} >= 8)`,
+      internet: sql<number>`count(*) filter (where COALESCE(${assets.internetFacingOverride}, ${assets.isInternetFacing}))`,
     }).from(assets).where(and(assetScope, inService())),   // retired, lost and disposed assets do not count
     db.select({ kind: agents.kind, lastHeartbeat: agents.lastHeartbeat }).from(agents)
       .where(and(scope.tenantId ? eq(agents.tenantId, scope.tenantId) : undefined, isNull(agents.retiredAt))),
     db.select({
-      total: sql<number>`count(*)::int`,
-      failed: sql<number>`count(*) filter (where ${scanResults.status} = 'failed')::int`,
-      running: sql<number>`count(*) filter (where ${scanResults.status} in ('pending', 'running', 'queued'))::int`,
+      total: sql<number>`count(*)`,
+      failed: sql<number>`count(*) filter (where ${scanResults.status} = 'failed')`,
+      running: sql<number>`count(*) filter (where ${scanResults.status} in ('pending', 'running', 'queued'))`,
       last: sql<string | null>`max(${scanResults.completedAt})`,
     }).from(scanResults).where(and(scope.tenantId ? eq(scanResults.tenantId, scope.tenantId) : undefined, gte(scanResults.startedAt, new Date(now - 7 * DAY)))),
     db.select({
-      total: sql<number>`count(*)::int`,
-      critical: sql<number>`count(*) filter (where ${events.severity} = 'critical')::int`,
-      high: sql<number>`count(*) filter (where ${events.severity} = 'high')::int`,
-      medium: sql<number>`count(*) filter (where ${events.severity} = 'medium')::int`,
-      low: sql<number>`count(*) filter (where ${events.severity} = 'low')::int`,
-      newWeek: sql<number>`count(*) filter (where ${events.firstSeen} >= ${new Date(now - 7 * DAY)})::int`,
-      p0: sql<number>`count(*) filter (where ${tierExpr} = 1)::int`,
-      p1: sql<number>`count(*) filter (where ${tierExpr} = 2)::int`,
-      p2: sql<number>`count(*) filter (where ${tierExpr} = 3)::int`,
-      overdue: sql<number>`count(*) filter (where now() > ${dueAtExpr})::int`,
+      total: sql<number>`count(*)`,
+      critical: sql<number>`count(*) filter (where ${events.severity} = 'critical')`,
+      high: sql<number>`count(*) filter (where ${events.severity} = 'high')`,
+      medium: sql<number>`count(*) filter (where ${events.severity} = 'medium')`,
+      low: sql<number>`count(*) filter (where ${events.severity} = 'low')`,
+      newWeek: sql<number>`count(*) filter (where ${events.firstSeen} >= ${new Date(now - 7 * DAY).toISOString()})`,
+      p0: sql<number>`count(*) filter (where ${tierExpr} = 1)`,
+      p1: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
+      p2: sql<number>`count(*) filter (where ${tierExpr} = 3)`,
+      overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(assetScope, open)),
-    db.select({ status: advisories.status, n: sql<number>`count(*)::int` }).from(advisories)
+    db.select({ status: advisories.status, n: sql<number>`count(*)` }).from(advisories)
       .innerJoin(events, eq(advisories.eventId, events.eventId)).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(assetScope).groupBy(advisories.status),
     scope.detail
@@ -94,10 +95,10 @@ export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now(
           eventId: events.eventId, type: events.eventType, severity: events.severity, status: events.status, details: events.details,
           firstSeen: events.firstSeen, score: priorityExpr, dueAt: dueAtExpr, hostname: assets.hostname, ip: assets.ipAddress,
           internet: sql<boolean>`COALESCE(${assets.internetFacingOverride}, ${assets.isInternetFacing})`,
-          advisory: sql<string | null>`(SELECT a.advisory_id::text FROM advisories a WHERE a.event_id = ${events.eventId}
+          advisory: sql<string | null>`(SELECT a.advisory_id FROM advisories a WHERE a.event_id = ${events.eventId}
             AND a.status IN (${sql.join(ACTIVE_ADVISORY_STATUSES.map(s => sql`${s}`), sql`, `)}) ORDER BY a.created_at DESC LIMIT 1)`,
         }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-          .where(and(assetScope, open)).orderBy(desc(priorityExpr), desc(events.firstSeen)).limit(TOP_PRIORITIES)
+          .where(and(assetScope, open)).orderBy(descPg(priorityExpr), descPg(events.firstSeen)).limit(TOP_PRIORITIES)
       : Promise.resolve([]),
   ])
   return buildOverview({ assets: assetRow[0], agents: agentRows, scans: scanRow[0], alerts: alertRow[0], advisories: advisoryRows, top }, scope, now)

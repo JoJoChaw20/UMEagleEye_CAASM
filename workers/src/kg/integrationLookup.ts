@@ -5,8 +5,9 @@
  * liveQueryOf's allowlist goes out, only to that tenant's own enabled integrations. The result carries the
  * integration's name and kind and the records found: never its secret, its settings or a token.
  */
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
+import { ascPg, descPg } from '../db/d1Sql'
 import { integrations, sourceRecords } from '../db/schema.d1'
 import { connectorOf } from '../lib/integrations/registry'
 import { liveQueryOf, type LiveQuery } from '../lib/integrations/liveQuery'
@@ -28,7 +29,7 @@ export interface LookupDeps {
    *  its region and its external id (for AWS the instance id). */
   hint(tenantId: string, q: LiveQuery): Promise<{ integrationId: string; region: string | null; externalId?: string | null } | null>
   find(row: IntegrationRow, q: LiveQuery, regionHint: string | null): Promise<FetchResult & { unchecked?: string[] }>
-  now(): number
+  now(): number // d1-lint-ok: JS now() clock, not SQL
 }
 
 const MAX_RECORDS = 5
@@ -75,7 +76,7 @@ function defaultDeps(env: Env): LookupDeps {
       const rows = await db().select({
         integrationId: integrations.integrationId, tenantId: integrations.tenantId, kind: integrations.kind, name: integrations.name,
         settings: integrations.settings, secret: integrations.secret, enabled: integrations.enabled,
-      }).from(integrations).where(and(eq(integrations.tenantId, tenantId), eq(integrations.enabled, true))).orderBy(asc(integrations.createdAt)).limit(50)
+      }).from(integrations).where(and(eq(integrations.tenantId, tenantId), eq(integrations.enabled, true))).orderBy(ascPg(integrations.createdAt)).limit(50)
       return rows as IntegrationRow[]
     },
     async hint(tenantId, q) {
@@ -87,10 +88,13 @@ function defaultDeps(env: Env): LookupDeps {
         .innerJoin(integrations, eq(integrations.integrationId, sourceRecords.integrationId))
         .where(and(
           eq(sourceRecords.tenantId, tenantId), eq(integrations.tenantId, tenantId), eq(integrations.enabled, true), isNull(sourceRecords.removedAt),
-          sql`(lower(${sourceRecords.data}->>'name') = lower(${q.value}::text)
-            OR (${sourceRecords.data}->'ips') @> ${JSON.stringify([q.value])}::jsonb
-            OR ${sourceRecords.externalId} = ${q.value}::text)`,
-        )).orderBy(desc(sourceRecords.changedAt)).limit(1)
+          // The name matches ignoring case, an ip by equality with a member of the ips list (jsonb @> of a one-element
+          // array), the external id exactly.
+          sql`(lower(${sourceRecords.data}->>'name') = lower(${q.value})
+            OR (json_type(${sourceRecords.data}, '$.ips') = 'array'
+              AND EXISTS (SELECT 1 FROM json_each(${sourceRecords.data}, '$.ips') WHERE value = ${q.value}))
+            OR ${sourceRecords.externalId} = ${q.value})`,
+        )).orderBy(descPg(sourceRecords.changedAt)).limit(1)
       return r ? { integrationId: r.integrationId, region: r.region ?? null, externalId: r.externalId } : null
     },
     find: (row, q, regionHint) => findRecords(env, row, q, regionHint),

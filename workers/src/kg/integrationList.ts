@@ -13,11 +13,12 @@
  * generic message with the HTTP status or a category. A list that is not complete says so, and says not to
  * claim that none exist. The chat tool (agent.ts) adds the ref the answer cites.
  *
- * Subrequests, worst case (LIVE_LIST_SUBREQUESTS = 7): 1 Neon HTTP query (the integration rows), then AWS =
+ * Subrequests, worst case (LIVE_LIST_SUBREQUESTS = 7): 1 D1 query (the integration rows), then AWS =
  * STS + 4 regions = 5 (total 6), Azure = token + 3 pages = 4 (total 5), Snipe-IT = 1 (total 2). 1 spare.
  */
-import { and, asc, eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { getDb } from '../db/client'
+import { ascPg } from '../db/d1Sql'
 import { integrations } from '../db/schema.d1'
 import { connectorOf } from '../lib/integrations/registry'
 import { LIST_FILTERS, type ListFilter, type SourceRecord } from '../lib/integrations/types'
@@ -122,11 +123,11 @@ const jsonLength = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c').le
 function defaultDeps(env: Env): ListDeps {
   return {
     async integrations(tenantId) {
-      // ONE Neon query. Only the columns listRecords needs; the secret and settings stay inside listRecords.
+      // ONE D1 query. Only the columns listRecords needs; the secret and settings stay inside listRecords.
       const rows = await getDb(env).select({
         integrationId: integrations.integrationId, tenantId: integrations.tenantId, kind: integrations.kind, name: integrations.name,
         settings: integrations.settings, secret: integrations.secret, enabled: integrations.enabled,
-      }).from(integrations).where(and(eq(integrations.tenantId, tenantId), eq(integrations.enabled, true))).orderBy(asc(integrations.createdAt)).limit(50)
+      }).from(integrations).where(and(eq(integrations.tenantId, tenantId), eq(integrations.enabled, true))).orderBy(ascPg(integrations.createdAt)).limit(50)
       return rows as IntegrationRow[]
     },
     list: (row, filter) => listRecords(env, row, filter),

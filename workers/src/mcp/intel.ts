@@ -7,12 +7,12 @@
  * fails soft: a missing source is reported as missing, never guessed.
  */
 import { z } from 'zod'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { assets, ctiIndicators, events } from '../db/schema.d1'
 import { enrichCve } from '../lib/advisoryEnrich'
 import { ATTACK, softwareUsing, tacticsOf, techniqueName } from '../lib/attack'
 import { cweList } from '../lib/cwe'
-import { OPEN_STATUSES } from '../lib/eventStatus'
+import { isOpenEvent } from '../lib/eventStatus'
 import { KEV_SOURCE } from '../services/threatIntel'
 import type { ToolContext, ToolDef } from './tools'
 import { assetScope } from './scope'
@@ -57,12 +57,12 @@ const lookupCve: ToolDef<{ cve_id: z.ZodString }> = {
         .where(and(eq(ctiIndicators.indicatorType, 'cve'), eq(ctiIndicators.value, id), eq(ctiIndicators.source, KEV_SOURCE)))
         .limit(1),
       ctx.db.select({
-        alerts: sql<number>`count(*)::int`,
-        assets: sql<number>`count(DISTINCT ${events.assetId})::int`,
+        alerts: sql<number>`count(*)`,
+        assets: sql<number>`count(DISTINCT ${events.assetId})`,
       }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(
           assetScope(ctx),
-          inArray(events.status, OPEN_STATUSES),
+          isOpenEvent(),
           eq(events.eventType, 'cve_detected'),
           // a package alert holds its CVEs as findings
           sql`(${events.details}->>'cve_id' = ${id} OR EXISTS (SELECT 1 FROM cve_findings f

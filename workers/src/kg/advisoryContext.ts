@@ -6,8 +6,9 @@
  * Platform Superadmin is refused at the route before this runs (spec: superadmin may not debug
  * advisories). Every source becomes an S# reference in the agent, so the model can cite it.
  */
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import type { getDb } from '../db/client'
+import { descPg } from '../db/d1Sql'
 import { advisories, assets, cveFindings, events } from '../db/schema.d1'
 import { decide } from '../lib/actions'
 import { sanitizeText } from '../lib/advisoryKit'
@@ -174,14 +175,15 @@ export const fetchAdvisoryRows: FetchAdvisoryRows = async (db, advisoryId) => {
       })
       .from(cveFindings)
       .where(and(eq(cveFindings.eventId, row.event.eventId), isNull(cveFindings.fixedAt), eq(cveFindings.dismissed, false)))
-      .orderBy(desc(cveFindings.kev), desc(cveFindings.cvss))
+      .orderBy(descPg(cveFindings.kev), descPg(cveFindings.cvss))
       .limit(MAX_CVE_SOURCES),
   ])
   return {
     ...row,
     advisory: { ...row.advisory, content: (row.advisory.content ?? null) as AdvisoryContent | null },
     device: device.get(row.asset.assetId) ?? { hasAgent: false, isNetworkDevice: false, remediationEnabled: false, capabilities: [] },
-    cves,
+    // The D1 schema types a JSON array column as unknown (Postgres had string[]): keep only the strings of an array.
+    cves: cves.map(c => ({ ...c, fixVersions: Array.isArray(c.fixVersions) ? c.fixVersions.filter((v): v is string => typeof v === 'string') : [] })),
   }
 }
 

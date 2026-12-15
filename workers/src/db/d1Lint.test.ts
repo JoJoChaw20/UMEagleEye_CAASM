@@ -113,15 +113,7 @@ const SCOPE = walk(SRC)
   .sort()
 
 // Files still on Postgres SQL, to be ported by the area tasks of sub-plan 2b (each removes its files).
-const PENDING: string[] = [
-  'kg/advisoryContext.ts',
-  'kg/integrationList.ts',
-  'kg/integrationLookup.ts',
-  'kg/overview.ts',
-  'kg/sections.ts',
-  'mcp/intel.ts',
-  'mcp/tools.ts',
-]
+const PENDING: string[] = []
 
 test('no file outside PENDING uses Postgres-only SQL', () => {
   const bad = SCOPE.filter((f) => !PENDING.includes(f))

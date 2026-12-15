@@ -4,9 +4,10 @@
  * the model; each section needs the permission its page needs. Each default loader makes at most
  * SECTION_SUBREQUESTS queries and never reads the integrations' secret.
  */
-import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { breachRegister, ctiIndicators, integrations, tenants, weeklySnapshots } from '../db/schema.d1'
+import { descPg } from '../db/d1Sql'
+import { breachRegister, ctiIndicators, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
 import { decide } from '../lib/actions'
 import { SLA_DEFAULTS, cleanSlaPolicy, type SlaKey } from '../lib/alertRank'
 import { evaluateFramework } from '../lib/frameworks/measures'
@@ -79,7 +80,7 @@ function defaultLoaders(env: Env): SectionLoaders {
     },
     async report_history(tenantId) {
       const rows = await db().select({ weekStart: weeklySnapshots.weekStart, metrics: weeklySnapshots.metrics, backfilled: weeklySnapshots.backfilled })
-        .from(weeklySnapshots).where(eq(weeklySnapshots.tenantId, tenantId!)).orderBy(desc(weeklySnapshots.weekStart)).limit(12)
+        .from(weeklySnapshots).where(eq(weeklySnapshots.tenantId, tenantId!)).orderBy(descPg(weeklySnapshots.weekStart)).limit(12)
       return reportHistoryView(rows)
     },
     async integrations(tenantId) {
@@ -93,23 +94,23 @@ function defaultLoaders(env: Env): SectionLoaders {
     },
     async threat_feed(tenantId, value) {
       const scope = tenantId ? or(isNull(ctiIndicators.tenantId), eq(ctiIndicators.tenantId, tenantId)) : undefined
-      const n = sql<number>`count(*)::int`
-      const byType = await db().select({ k: sql<string>`${ctiIndicators.indicatorType}::text`, n }).from(ctiIndicators).where(scope).groupBy(ctiIndicators.indicatorType)
+      const n = sql<number>`count(*)`
+      const byType = await db().select({ k: ctiIndicators.indicatorType, n }).from(ctiIndicators).where(scope).groupBy(ctiIndicators.indicatorType)
       const bySource = await db().select({ k: ctiIndicators.source, n }).from(ctiIndicators).where(scope).groupBy(ctiIndicators.source)
       const out: Record<string, unknown> = { total: byType.reduce((s, r) => s + Number(r.n), 0), by_type: count(byType), by_source: count(bySource) }
       if (value && tenantId) {
         const [m] = await db().select({
-          indicator_type: sql<string>`${ctiIndicators.indicatorType}::text`, source: ctiIndicators.source, malware_family: ctiIndicators.malwareFamily,
+          indicator_type: ctiIndicators.indicatorType, source: ctiIndicators.source, malware_family: ctiIndicators.malwareFamily,
           confidence_score: ctiIndicators.confidenceScore, first_seen: ctiIndicators.firstSeen, last_seen: ctiIndicators.lastSeen,
-        }).from(ctiIndicators).where(and(scope, sql`lower(${ctiIndicators.value}) = lower(${value})`)).orderBy(desc(ctiIndicators.lastSeen)).limit(1)
+        }).from(ctiIndicators).where(and(scope, sql`lower(${ctiIndicators.value}) = lower(${value})`)).orderBy(descPg(ctiIndicators.lastSeen)).limit(1)
         out.match = m ?? null
       }
       return out
     },
     async public_addresses(tenantId) {
       if (!tenantId) {
-        const res = await db().execute(sql`SELECT status::text AS k, count(*)::int AS n FROM public_addresses GROUP BY status`)
-        return { counts: { by_status: count(res.rows as unknown as { k: string; n: number }[]) } }
+        const byStatus = await db().select({ k: publicAddresses.status, n: sql<number>`count(*)` }).from(publicAddresses).groupBy(publicAddresses.status)
+        return { counts: { by_status: count(byStatus) } }
       }
       const rows = await listPublicAddresses(db(), tenantId)
       return { items: rows.map(r => ({ ip: r.ip, source: r.source, status: r.status, blocklists: r.blocklists, last_seen: r.last_seen })) }
@@ -172,9 +173,9 @@ export function loadFrameworksNoKv(env: Env) {
     const m = await gather(null, db, tenantId, now)
     // Counts only: never a breach's title, people affected, chronology or any other column.
     const [b] = await db.select({
-      total: sql<number>`count(*)::int`,
-      commissioner: sql<number>`count(${breachRegister.commissionerNotifiedAt})::int`,
-      subjects: sql<number>`count(${breachRegister.subjectsNotifiedAt})::int`,
+      total: sql<number>`count(*)`,
+      commissioner: sql<number>`count(${breachRegister.commissionerNotifiedAt})`,
+      subjects: sql<number>`count(${breachRegister.subjectsNotifiedAt})`,
     }).from(breachRegister).where(tenantId ? eq(breachRegister.tenantId, tenantId) : undefined)
     return {
       frameworks: [evaluateFramework(RMIT_ORG, m, now), evaluateFramework(PDPA, m, now)],
