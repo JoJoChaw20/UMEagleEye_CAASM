@@ -139,6 +139,12 @@ test('merge then undo restores every moved row', async () => {
     assert.deepEqual(merge!.loserIds, [x.L1, x.L2])
     assert.equal((merge!.survivorAfter as { asset_id: string }).asset_id, x.S)
     assert.equal((merge!.journal as { survivor: { asset_id: string } }).survivor.asset_id, x.S)
+    // the journal row has every assets column as a key, a NULL one as null (D1's 32-argument cap splits the json_object)
+    const journalled = (merge!.journal as { survivor: Record<string, unknown> }).survivor
+    const cols = Object.keys(t.raw.prepare('SELECT * FROM assets LIMIT 1').get() as object)
+    assert.ok(cols.length > 32)
+    assert.deepEqual(Object.keys(journalled).sort(), [...cols].sort())
+    assert.equal(journalled.hostname, null, 'the survivor had no hostname: a null-valued key, kept')
     const closed = (await t.db.select().from(events).where(eq(events.eventId, x.n2)))[0]!
     assert.equal(closed.status, 'resolved')
 

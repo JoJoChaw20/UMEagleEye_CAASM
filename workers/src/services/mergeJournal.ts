@@ -77,9 +77,19 @@ const columnsOf = (table: string): Col[] => Object.values(getTableColumns(ROW_TA
 /** A timestamp column (isoTimestamp in the schema), the ones a Postgres journal holds as '2026-12-10T08:00:00.123456+00:00'. */
 const isTime = (c: Col): boolean => { try { return c.mapFromDriverValue('2020-01-01T00:00:00.000Z') instanceof Date } catch { return false } }
 
-/** to_jsonb(alias) of a row: json_object over the table's columns. */
-const rowJson = (table: string, alias: string): string =>
-  `json_object(${columnsOf(table).map((c) => `'${c.name}', ${alias}."${c.name}"`).join(', ')})`
+/**
+ * to_jsonb(alias) of a row: every column of the table as a key, a NULL one as null. D1 allows 32 arguments per SQL function
+ * (assets has ~50 columns), so json_object takes the first 16 columns and each json_insert adds up to 15 more (1 + 30
+ * arguments). json_insert keeps a null-valued key, where json_patch would drop it.
+ */
+const rowJson = (table: string, alias: string): string => {
+  const cols = columnsOf(table)
+  let out = `json_object(${cols.slice(0, 16).map((c) => `'${c.name}', ${alias}."${c.name}"`).join(', ')})`
+  for (let i = 16; i < cols.length; i += 15) {
+    out = `json_insert(${out}, ${cols.slice(i, i + 15).map((c) => `'$."${c.name}"', ${alias}."${c.name}"`).join(', ')})`
+  }
+  return out
+}
 
 /** A column's value read from journal JSON (`src` is the SQL for the json_extract), as the column stores it. */
 function columnValue(c: Col, src: string): string {

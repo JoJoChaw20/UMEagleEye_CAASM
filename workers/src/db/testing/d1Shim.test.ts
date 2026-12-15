@@ -135,3 +135,18 @@ test('first(column) on a missing column throws, RETURNING reports its changes, e
     await assert.rejects(t.d1.exec('BEGIN'), /D1 limit: transaction statements/)
   } finally { t.close() }
 })
+
+// Cloudflare documents 32 arguments per SQL function on D1 (local workerd accepts 100, so this is checked from the SQL text).
+test('a variadic function call with more than 32 arguments is refused; 32 run', async () => {
+  const t = testDb()
+  const args = (n: number) => Array.from({ length: n }, (_, i) => (i % 2 ? `'v,${i}'` : `'k(${i}'`)).join(', ')
+  try {
+    assert.equal(Object.keys(JSON.parse((await t.d1.prepare(`SELECT json_object(${args(32)}) AS j`).first<{ j: string }>())!.j)).length, 16)
+    await assert.rejects(t.d1.prepare(`SELECT json_object(${args(34)}) AS j`).all(), /D1 limit: json_object called with 34 arguments \(max 32\)/)
+    await assert.rejects(t.d1.prepare(`SELECT json_array(1, json_object(${args(34)})) AS j`).all(), /json_object called with 34 arguments/)
+    await assert.rejects(t.d1.prepare(`SELECT COALESCE(${Array(33).fill('NULL').join(',')}) AS j`).all(), /COALESCE called with 33 arguments/)
+    // commas inside strings, nested calls and a 40-column insert's column list are not a function's arguments
+    assert.equal((await t.d1.prepare(`SELECT json_array(${args(16)}, json_array(${args(16)}), 'a,b,c,(') AS j`).all()).results.length, 1)
+    await t.d1.prepare(`SELECT 1 AS x FROM tenants WHERE name IN (${Array.from({ length: 40 }, (_, i) => `'n${i}'`).join(', ')})`).all()
+  } finally { t.close() }
+})

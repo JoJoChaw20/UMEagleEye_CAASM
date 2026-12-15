@@ -17,12 +17,55 @@ export const MAX_PROGRAM_OPS = 10_000
 /** SQLite's SQLITE_LIMIT_LIKE_PATTERN_LENGTH on D1: a pattern of 51 bytes or more fails ("LIKE or GLOB pattern too complex"). */
 export const MAX_LIKE_PATTERN_BYTES = 50
 
+/** Cloudflare's documented cap on the arguments of one SQL function call on D1 (local workerd accepts 100: not measurable here). */
+export const MAX_FUNCTION_ARGS = 32
+// The variadic functions a statement could call with many arguments; a column list or an IN list is not a call.
+const VARIADIC = /^(json_object|jsonb_object|json_array|jsonb_array|json_insert|jsonb_insert|json_replace|jsonb_replace|json_set|jsonb_set|json_remove|jsonb_remove|coalesce|max|min|printf|format|char|concat|concat_ws)$/i
+
+/** The first variadic call in `sql` with more than MAX_FUNCTION_ARGS arguments, as `name called with N arguments`. */
+export function wideCall(sql: string): string | null {
+  const frames: { name: string; commas: number; empty: boolean }[] = []
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]!
+    if (ch === "'" || ch === '"' || ch === '`') {                 // a string or quoted name: to its closing quote ('' doubles)
+      const end = sql.indexOf(ch, i + 1)
+      if (end < 0) break
+      i = end
+      while (sql[i + 1] === ch) { const next = sql.indexOf(ch, i + 2); if (next < 0) return null; i = next }
+      if (frames.length) frames[frames.length - 1]!.empty = false
+      continue
+    }
+    if (ch === '-' && sql[i + 1] === '-') { const end = sql.indexOf('\n', i); i = end < 0 ? sql.length : end; continue }
+    if (ch === '/' && sql[i + 1] === '*') { const end = sql.indexOf('*/', i + 2); i = end < 0 ? sql.length : end + 1; continue }
+    if (ch === '(') {
+      const m = /([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(sql.slice(Math.max(0, i - 40), i))
+      frames.push({ name: m?.[1] ?? '', commas: 0, empty: true })
+    } else if (ch === ')') {
+      const f = frames.pop()
+      if (f && VARIADIC.test(f.name)) {
+        const n = f.empty ? 0 : f.commas + 1
+        if (n > MAX_FUNCTION_ARGS) return `${f.name} called with ${n} arguments`
+      }
+      if (frames.length) frames[frames.length - 1]!.empty = false
+    } else if (frames.length) {
+      const f = frames[frames.length - 1]!
+      if (ch === ',') f.commas++
+      if (!/\s/.test(ch)) f.empty = false
+    }
+  }
+  return null
+}
+const wideCalls = new Map<string, string | null>()
+
 const programOps = new Map<string, number>()
 // The shim's own look-ups (EXPLAIN, changes()) use the prototype's prepare, so a test that wraps raw.prepare to see the
 // app's statements sees only those.
 const prepareOwn = (db: DatabaseSync, q: string) => DatabaseSync.prototype.prepare.call(db, q)
 
 function checkProgram(db: DatabaseSync, sql: string): void {
+  if (!wideCalls.has(sql)) wideCalls.set(sql, wideCall(sql))
+  const wide = wideCalls.get(sql)
+  if (wide) throw new Error(`D1 limit: ${wide} (max ${MAX_FUNCTION_ARGS})`)
   let n = programOps.get(sql)
   if (n === undefined) {
     try { n = prepareOwn(db, `EXPLAIN ${sql}`).all().length } catch { return }   // the statement's own prepare reports it
