@@ -974,9 +974,10 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
     const incomingKeyHash = await sha256Hex(incomingKey)
 
     const { agent_id, scan_id, scan_type, hosts: sentHosts, network } = c.req.valid('json')
-    // A host entry over 1 MB (long port lists) loses detail before it is used: it is stored in more than one cell (D1: 2 MB a value).
+    // A host entry over 1 MB loses detail before it is used (never its ports: fewer ports would close exposure alerts and
+    // change the port baseline, a false safe; if the ports alone are over, they stay and the entry is left to the later fits): it is stored in more than one cell (D1: 2 MB a value).
     let hosts = sentHosts.map(h => jsonBytes(h) > MAX_HOST_BYTES
-      ? shrinkObject(h, 'a host entry', { target: MAX_HOST_BYTES, keep: ['ip', 'mac', 'hostname', 'mac_vendor', 'snmp_sysname'], bestEffort: true }).value
+      ? shrinkObject(h, 'a host entry', { target: MAX_HOST_BYTES, keep: ['ip', 'mac', 'hostname', 'mac_vendor', 'snmp_sysname', 'ports'], bestEffort: true }).value
       : h)
     // Seen without a port scan (passive listening, or a network agent's crawl): no port facts.
     const isPassive = scan_type !== 'active'

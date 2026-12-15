@@ -307,6 +307,22 @@ test('an upload of 4,096 hosts with heavy facts (1,024 ports and 1,024 interface
   } finally { w.t.close() }
 })
 
+test('a host entry over 1 MB is cut by its other fields: its ports are never cut', async () => {
+  const w = await world()
+  try {
+    const s = await w.scan()
+    const h = host(1, { ports: Array.from({ length: 1000 }, (_, p) => ({ port: p + 1, protocol: 'tcp', service: 'svc', banner: 'b'.repeat(1100) })), os: { name: 'linux', notes: Array.from({ length: 1000 }, (_, i) => 'n'.repeat(300) + i) } })
+    assert.ok(Buffer.byteLength(JSON.stringify(h)) > 1_000_000)
+    const res = await ingest(w, { agent_id: w.agent.agentId, scan_id: s.scanId, network: { lan_subnet: '10.0.0.0/20' }, hosts: [h] })
+    assert.equal(res.status, 200)
+    const rec = w.t.raw.prepare('SELECT raw_results FROM scan_results WHERE scan_id = ?').get(s.scanId) as { raw_results: string }
+    const stored = JSON.parse(rec.raw_results)[0]
+    assert.equal(stored.ports.length, 1000)
+    assert.equal(stored.truncated_fields?.ports, undefined)
+    assert.equal(stored.truncated, true)
+  } finally { w.t.close() }
+})
+
 test('a normal upload keeps its Discovery record as sent: no trimming marker anywhere', async () => {
   const w = await world()
   try {
@@ -319,6 +335,9 @@ test('a normal upload keeps its Discovery record as sent: no trimming marker any
     assert.equal(stored.length, 300)
     for (let i = 0; i < 300; i++) { assert.deepEqual(stored[i]!.ports, hosts[i]!.ports); assert.equal(stored[i]!.truncated, undefined) }
     assert.equal(JSON.parse(rec.network_info).raw_results_truncated, undefined)
+    // the stored text is what the server sent on, byte for byte: the hosts, each with the description and suggestion it adds
+    assert.equal(rec.raw_results, JSON.stringify(stored))
+    assert.equal(rec.raw_results, JSON.stringify(hosts.map((h, i) => ({ ...h, description: stored[i]!.description, suggestion: stored[i]!.suggestion }))))
   } finally { w.t.close() }
 })
 void ({} as T)
