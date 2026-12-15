@@ -93,7 +93,8 @@ const SOURCES: Record<string, Source> = {
   },
   events: {
     prefix: 'event', pk: 'event_id', extract: extractEvent,
-    decode: { details: 'json', composite_risk_score: ['decimal', 2], timestamp: 'date', occurrences: 'int', indicators: 'json' },
+    // details in Neon's jsonb key order: extract.ts takes the first 8 evidence scalars, so the order decides which.
+    decode: { details: 'jsonb', composite_risk_score: ['decimal', 2], timestamp: 'date', occurrences: 'int', indicators: 'json' },
     // indicators is NULL, not [], for an event with no CTI indicators.
     sql: `SELECT t.event_id, t.asset_id, t.event_type, t.severity, t.details, t.composite_risk_score, t.timestamp, t.status, t.occurrences,
             a.tenant_id, a.hostname, a.ip_address,

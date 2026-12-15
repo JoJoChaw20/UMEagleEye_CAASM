@@ -1,6 +1,7 @@
 // SQLite/D1 counterparts of the Postgres SQL the app used (the port rules, plan 2b "Shared rules").
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 import type { DB } from './client'
+import { jsonbKeyOrder } from './jsonbOrder'
 
 const MAX_PARAMS = 100
 const ISO_FORMAT = '%Y-%m-%dT%H:%M:%fZ'
@@ -189,12 +190,14 @@ export function rawStatement(db: DB, q: SQL): ReturnType<DB['run']> {
   } as unknown as ReturnType<DB['run']>
 }
 
-export type Decode<T> = Partial<Record<keyof T, 'bool' | 'json' | 'date' | 'int' | 'string' | ['decimal', number]>>
+/** 'jsonb' is 'json' with every object's keys in Postgres jsonb order (length, then bytes), which Neon returned and D1 does not. */
+export type Decode<T> = Partial<Record<keyof T, 'bool' | 'json' | 'jsonb' | 'date' | 'int' | 'string' | ['decimal', number]>>
 
 function decodeValue(v: unknown, how: Decode<Record<string, unknown>>[string]): unknown {
   if (v === null || v === undefined) return v ?? null
   if (how === 'bool') return Number(v) !== 0
   if (how === 'json') return typeof v === 'string' ? JSON.parse(v) : v
+  if (how === 'jsonb') return jsonbKeyOrder(typeof v === 'string' ? JSON.parse(v) : v)
   if (how === 'date') return new Date(v as string)
   if (how === 'int') return Number(v)
   if (how === 'string') return String(v)
