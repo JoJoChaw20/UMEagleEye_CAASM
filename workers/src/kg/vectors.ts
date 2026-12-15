@@ -55,11 +55,37 @@ function parseEmbedding(text: unknown): number[] | null {
   } catch { return null }
 }
 
+/** Extra Vectorize calls one push may spend isolating a rejected vector (3 normal calls for 500 rows). */
+export const SPLIT_BUDGET = 24
+
+interface SplitState { extra: number; ok: boolean; outage: boolean; failedChunks: number }
+
+/**
+ * Sends one chunk. On an error it retries in halves, down to single items, so one rejected vector cannot hold back the
+ * others; the ids of what still failed go in `failed`. Nothing succeeding at all means an outage: stop splitting at once.
+ * The retry spends at most SPLIT_BUDGET extra calls; whatever it does not reach counts as failed and stays queued.
+ */
+async function sendSplit<T>(items: T[], send: (part: T[]) => Promise<unknown>, idOf: (item: T) => string, failed: Set<string>, st: SplitState): Promise<void> {
+  try { await send(items); st.ok = true; return } catch {
+    if (st.outage || items.length === 1 || st.extra + 2 > SPLIT_BUDGET) {
+      st.failedChunks++
+      for (const it of items) failed.add(idOf(it))
+      return
+    }
+    st.extra += 2
+    const mid = items.length >> 1
+    await sendSplit(items.slice(0, mid), send, idOf, failed, st)
+    await sendSplit(items.slice(mid), send, idOf, failed, st)
+    if (!st.ok) st.outage = true
+  }
+}
+
 /**
  * Sends up to `limit` queued vector changes to Vectorize: a node with a well-formed embedding is upserted, a node that is gone
- * or has no embedding is deleted from the index, a malformed embedding is dropped from the queue. D1 is read once and written
- * once (the delete of the pushed rows by (key, seq), plus a count). A Vectorize error leaves every row queued and returns
- * zero pushed; the caller must not treat that as progress. Logs counts only.
+ * or has no embedding is deleted from the index, and a malformed embedding is dropped from the queue and its id deleted from the
+ * index (so no older vector of it survives). D1 is read once and written once (the delete of the pushed rows by (key, seq),
+ * plus a count). A chunk Vectorize rejects is retried in halves (sendSplit), so one poison vector does not stall the rest; the
+ * rows of chunks that still fail stay queued. When nothing at all is pushed the caller must not treat it as progress. Logs counts only.
  */
 export async function pushVectors(q: Q, env: { VECTORIZE?: VectorizeIndex }, limit = PUSH_LIMIT): Promise<PushResult> {
   const index = env.VECTORIZE
@@ -71,33 +97,40 @@ export async function pushVectors(q: Q, env: { VECTORIZE?: VectorizeIndex }, lim
 
   const upserts: VectorizeVector[] = []
   const gone: string[] = []
-  let dropped = 0
+  const rowId: string[] = []          // the vector id of each queued row, same order as rows
+  const malformed = new Set<string>() // ids of rows whose embedding was malformed
   for (const r of rows) {
     const key = String(r.key)
-    if (r.type === null || r.type === undefined || r.embedding === null || r.embedding === undefined) { gone.push(await vectorId(key)); continue }
+    const id = await vectorId(key)
+    rowId.push(id)
+    if (r.type === null || r.type === undefined || r.embedding === null || r.embedding === undefined) { gone.push(id); continue }
     const values = parseEmbedding(r.embedding)
-    if (!values) { dropped++; continue }
+    if (!values) { malformed.add(id); gone.push(id); continue }
     upserts.push({
-      id: await vectorId(key), values,
+      id, values,
       metadata: vectorMeta({ key, tenant_id: (r.tenant_id as string | null) ?? null, visibility: String(r.visibility), role_group: String(r.role_group), type: String(r.type) }),
     })
   }
 
-  try {
-    for (let i = 0; i < upserts.length; i += UPSERT_CHUNK) await index.upsert(upserts.slice(i, i + UPSERT_CHUNK))
-    for (let i = 0; i < gone.length; i += DELETE_CHUNK) await index.deleteByIds(gone.slice(i, i + DELETE_CHUNK))
-  } catch (err) {
-    console.error(`[kg] vector push failed (${err instanceof Error ? err.name : 'error'}); ${rows.length} queued change(s) kept`)
-    return { upserted: 0, deleted: 0, dropped: 0, left: rows.length }
-  }
+  const failed = new Set<string>()
+  const st: SplitState = { extra: 0, ok: false, outage: false, failedChunks: 0 }
+  for (let i = 0; i < upserts.length; i += UPSERT_CHUNK) await sendSplit(upserts.slice(i, i + UPSERT_CHUNK), part => index.upsert(part), v => v.id, failed, st)
+  for (let i = 0; i < gone.length; i += DELETE_CHUNK) await sendSplit(gone.slice(i, i + DELETE_CHUNK), part => index.deleteByIds(part), id => id, failed, st)
 
-  const pushed = JSON.stringify(rows.map(r => [r.key, r.seq]))
+  const sent = rows.filter((_, i) => !failed.has(rowId[i]!))
+  if (st.failedChunks > 0) console.error(`[kg] vector push: ${st.failedChunks} chunk(s) failed after splitting, ${rows.length - sent.length} queued change(s) kept, ${st.extra} extra call(s)`)
+  if (sent.length === 0) return { upserted: 0, deleted: 0, dropped: 0, left: rows.length }
+
+  const pushed = JSON.stringify(sent.map(r => [r.key, r.seq]))
   const batch = q.batch ?? (async (stmts: Array<{ text: string; params?: unknown[] }>) => { const out = []; for (const s of stmts) out.push(await q(s.text, s.params ?? [])); return out })
   const done = await batch([
     { text: `DELETE FROM kg_vector_outbox WHERE (key, seq) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))`, params: [pushed] },
     { text: `SELECT count(*) AS n FROM kg_vector_outbox` },
   ])
   const left = Number(done[1]?.[0]?.n ?? 0)
-  console.log(`[kg] vectors pushed: ${upserts.length} upserted, ${gone.length} deleted, ${dropped} dropped, ${left} left`)
-  return { upserted: upserts.length, deleted: gone.length, dropped, left }
+  const upserted = upserts.filter(v => !failed.has(v.id)).length
+  const dropped = [...malformed].filter(id => !failed.has(id)).length
+  const deleted = gone.filter(id => !failed.has(id) && !malformed.has(id)).length
+  console.log(`[kg] vectors pushed: ${upserted} upserted, ${deleted} deleted, ${dropped} dropped, ${left} left`)
+  return { upserted, deleted, dropped, left }
 }

@@ -123,7 +123,8 @@ test('pushVectors upserts hashed ids with scope metadata, deletes gone nodes, an
   const r = await pushVectors(q, env)
   assert.deepEqual({ ...r }, { upserted: 2, deleted: 1, dropped: 1, left: 1 })
   assert.deepEqual(queue(t), { racy: 2 })
-  assert.equal(vz.size(), 4, 'gone removed, racy added')
+  assert.equal(vz.size(), 3, 'gone removed, the malformed node\'s old vector removed, racy added')
+  assert.equal((await vz.getByIds([await vectorId('bad')])).length, 0)
   const id = await vectorId('company:node')
   const got = await vz.getByIds([id])
   assert.deepEqual(got[0]!.metadata, { key: 'company:node', scope: A, type: 'asset', role_group: 'analyst' })
@@ -200,5 +201,69 @@ test('runKgSync with 6 companies, backfill and vector push stays within 400 stat
   assert.ok(q.stats!.statements <= 400, `${q.stats!.statements} statements`)
   console.log(`[measure] runKgSync + vector push: ${q.stats!.statements} statements, ${vz.size()} vectors`)
   assert.ok(vz.size() > 0, 'vectors were pushed')
+  t.close()
+})
+
+test('a malformed embedding is dropped from the queue and its old vector is deleted from the index', async () => {
+  const t = testDb()
+  const vz = fakeVectorize()
+  const env = testEnv(t, { VECTORIZE: vz })
+  addNode(t, 'bad')
+  vz.flush()
+  await pushVectors(kgQuery(env), env)
+  assert.equal((await vz.getByIds([await vectorId('bad')])).length, 1)
+  t.raw.prepare(`UPDATE kg_nodes SET embedding = '[1,2]' WHERE key = 'bad'`).run()
+  const r = await pushVectors(kgQuery(env), env)
+  assert.deepEqual({ ...r }, { upserted: 0, deleted: 0, dropped: 1, left: 0 })
+  assert.deepEqual(queue(t), {})
+  assert.equal((await vz.getByIds([await vectorId('bad')])).length, 0, 'no stale vector left')
+  t.close()
+})
+
+test('one vector Vectorize always rejects does not hold back the others: they are pushed, the poison row stays queued', async () => {
+  const t = testDb()
+  const vz = fakeVectorize()
+  const poison = await vectorId('doc:7')
+  const calls: number[] = []
+  const wrapped = {
+    upsert: async (vs: Array<{ id: string }>) => { calls.push(vs.length); if (vs.some(v => v.id === poison)) throw new Error('rejected'); return vz.upsert(vs as never) },
+    deleteByIds: (ids: string[]) => vz.deleteByIds(ids),
+  } as unknown as Env['VECTORIZE']
+  const env = testEnv(t, { VECTORIZE: wrapped })
+  const ins = t.raw.prepare(`INSERT INTO kg_nodes (key, visibility, role_group, type, title, body, embedding) VALUES (?, 'all_staff', 'all', 'doc', 't', 'b', ?)`)
+  for (let i = 0; i < 300; i++) ins.run(`doc:${i}`, EMB)
+  const logged: string[] = []
+  const origErr = console.error
+  console.error = (...a: unknown[]) => { logged.push(a.map(String).join(' ')) }
+  try {
+    const r = await pushVectors(kgQuery(env), env)
+    assert.deepEqual({ ...r }, { upserted: 299, deleted: 0, dropped: 0, left: 1 })
+  } finally { console.error = origErr }
+  assert.deepEqual(queue(t), { 'doc:7': 1 })
+  assert.equal(vz.size(), 299)
+  assert.ok(calls.length <= 3 + 24, `${calls.length} upsert calls`)
+  assert.equal(logged.length, 1)
+  assert.ok(/chunk\(s\) failed/.test(logged[0]!) && !logged[0]!.includes('doc:7'), 'a counter, no key')
+  // the poison alone is zero progress
+  const again = await pushVectors(kgQuery(env), env)
+  assert.deepEqual({ ...again }, { upserted: 0, deleted: 0, dropped: 0, left: 1 })
+  t.close()
+})
+
+test('an outage (every call rejected) spends few calls and leaves everything queued', async () => {
+  const t = testDb()
+  let calls = 0
+  const down = { upsert: async () => { calls++; throw new Error('down') }, deleteByIds: async () => { calls++; throw new Error('down') } } as unknown as Env['VECTORIZE']
+  const env = testEnv(t, { VECTORIZE: down })
+  const ins = t.raw.prepare(`INSERT INTO kg_nodes (key, visibility, role_group, type, title, body, embedding) VALUES (?, 'all_staff', 'all', 'doc', 't', 'b', ?)`)
+  for (let i = 0; i < 500; i++) ins.run(`doc:${i}`, EMB)
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    const r = await pushVectors(kgQuery(env), env)
+    assert.deepEqual({ ...r }, { upserted: 0, deleted: 0, dropped: 0, left: 500 })
+  } finally { console.error = origErr }
+  assert.ok(calls <= 30, `${calls} calls`)
+  assert.equal(Object.keys(queue(t)).length, 500)
   t.close()
 })
