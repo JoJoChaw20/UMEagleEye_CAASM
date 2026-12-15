@@ -1,3 +1,4 @@
+# On branch d1-migration never run raw `wrangler deploy`; use the guarded npm scripts (D1_SWITCH_APPROVED=1 is set only at the approved switch)
 # Production deploy config WITHOUT the Analytics Engine PERF binding.
 # The Cloudflare account has Analytics Engine disabled, so wrangler.toml fails with code 10089.
 # Deploy: npx wrangler deploy -c wrangler.prod-noperf.toml --env=""  (remove once Analytics Engine is enabled)

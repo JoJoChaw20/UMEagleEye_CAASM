@@ -1,3 +1,4 @@
+# On branch d1-migration never run raw `wrangler deploy`; use the guarded npm scripts (D1_SWITCH_APPROVED=1 is set only at the approved switch)
 name = "umeagleeye-api"
 main = "src/index.ts"
 account_id = "6952d86b33a173095e02adcf78bc6fe1"

@@ -190,8 +190,8 @@ interface RowDelta { table: string; id: string; nodes: GraphDelta['nodes']; edge
 /**
  * The requests one drain may use in all. A Worker run has 50 subrequests on the free plan (1,000 on Workers Paid, the
  * owner's plan), and the refreshes and backfill after a queue drain can take 26 of them. The vector push after them adds
- * about 4 D1 calls (a read, a write batch) and up to 3 upsert calls for 500 rows, plus at most SPLIT_BUDGET (24) retry
- * calls when Vectorize rejects a chunk, up to about 31 in all. A chat also pays for its model calls and tools, so it gets
+ * 2 D1 calls (a read, a write batch), up to 3 upsert calls and up to 5 delete calls for 500 rows, plus at most
+ * SPLIT_BUDGET (24) retry calls when Vectorize rejects a chunk: 34 in the worst case. A chat also pays for its model calls and tools, so it gets
  * less. Rows the budget does not reach wait for the next drain.
  */
 export const DRAIN_REQUESTS = 18
@@ -387,7 +387,7 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
   return { processed: done.length, remaining: Number(left?.n ?? 0), blocked, quarantined, tenants: [...tenants] }
 }
 
-// A refresh is about four requests; a drain about ten; the vector push up to about 31 more (see DRAIN_REQUESTS); the free plan
+// A refresh is about four requests; a drain about ten; the vector push up to 34 more (see DRAIN_REQUESTS); the free plan
 // has 50 subrequests in all, Workers Paid 1,000.
 const MAX_REFRESH_PER_JOB = 6
 

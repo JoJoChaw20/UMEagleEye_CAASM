@@ -263,7 +263,7 @@ test('an outage (every call rejected) spends few calls and leaves everything que
     const r = await pushVectors(kgQuery(env), env)
     assert.deepEqual({ ...r }, { upserted: 0, deleted: 0, dropped: 0, left: 500 })
   } finally { console.error = origErr }
-  assert.ok(calls <= 30, `${calls} calls`)
+  assert.ok(calls <= 20, `${calls} calls`)
   assert.equal(Object.keys(queue(t)).length, 500)
   t.close()
 })
