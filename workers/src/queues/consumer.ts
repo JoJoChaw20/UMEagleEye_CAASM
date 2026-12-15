@@ -16,6 +16,7 @@ import { langOf, type Lang } from '../lib/language'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { handleKgSyncMessages, signalKgSyncSafe } from '../kg/sync'
 import { recordJob } from '../kg/perf'
+import { runNightlyUnit, type NightlyJob } from '../cron/nightly'
 import { ACTIVE_ADVISORY_STATUSES, advisoryInTenant } from '../lib/advisoryScope'
 
 interface AdvisoryJob {
@@ -64,7 +65,7 @@ interface MaliciousPackagesJob {
   osv?: boolean
 }
 
-type Job = AdvisoryJob | ReportJob | CtiIngestJob | ServiceCveJob | KgSyncJob | MaliciousPackagesJob
+type Job = AdvisoryJob | ReportJob | CtiIngestJob | NightlyJob | ServiceCveJob | KgSyncJob | MaliciousPackagesJob
 
 // The same report as the dashboard's download: same data (services/reportData.ts), same
 // layout (frontend/src/utils/reportPdf.js). A queued report is always a tenant's (only tenant
@@ -190,6 +191,13 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
           await env.KV_CACHE.delete(CTI_INGEST_LOCK)
         }
         wrote = true
+        message.ack()
+      } else if (job.type === 'nightly') {
+        // One unit of the nightly job, then the next message (cron/nightly.ts). A unit's own failure is caught
+        // there: it must not reach message.retry(), whose max_retries would end the chain. Only a failed send
+        // of the next message lands in the catch below, and the unit is safe to run again.
+        const next = await runNightlyUnit(env, db, job)
+        if (next) await env.ADVISORY_QUEUE.send(next)
         message.ack()
       } else {
         message.ack()

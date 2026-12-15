@@ -1,5 +1,6 @@
 // cron/triggers.ts on D1: the nightly posture job. Postgres original (364f9c0) used getDb(env.DATABASE_URL); every step that
-// reads or writes through db is now D1. The scheduled steps themselves are unchanged (Task 10b restructures them).
+// reads or writes through db is now D1. The nightly steps run as a chain of queue messages (cron/nightly.ts, tested at scale in
+// nightly.d1.test.ts); this test sends the cron and feeds the chain to the consumer until it ends.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { testDb } from '../db/testing/sqliteDb'
@@ -7,6 +8,7 @@ import { testEnv } from '../db/testing/appEnv'
 import { catchErrors } from '../db/testing/pending'
 import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { handleCron } from './triggers'
+import { handleQueue } from '../queues/consumer'
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
@@ -25,6 +27,15 @@ test('the scheduled posture job writes one posture_metrics row with an ISO times
     const kv = (env as any).KV_CACHE
     t.stats.statements = 0
     await handleCron({ cron: '0 16 * * *' } as ScheduledController, env)
+    const queue = (env as any).ADVISORY_QUEUE.sent as { type?: string }[]
+    assert.deepEqual(queue.map((q) => q.type), ['nightly'], 'the cron only queues the night')
+    assert.equal(t.stats.statements, 0, 'and runs no step itself')
+    for (let guard = 0; queue.some((q) => q.type === 'nightly'); guard++) {
+      assert.ok(guard < 100, 'the chain ends')
+      const body = queue.splice(0).find((q) => q.type === 'nightly')
+      const m = { body, ack() {}, retry() { throw new Error('a nightly unit was retried') } }
+      await handleQueue({ messages: [m] } as unknown as MessageBatch<unknown>, env)
+    }
     const rows = t.raw.prepare('SELECT tenant_id, overall_score, open_critical_events, total_assets, timestamp FROM posture_metrics').all() as any[]
     assert.equal(rows.length, 3, 'one platform row and one per tenant')
     for (const r of rows) assert.match(r.timestamp, ISO)
