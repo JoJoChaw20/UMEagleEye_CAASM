@@ -1,0 +1,201 @@
+{
+ "note": "Generic questions only: no real data values. A question below 0.5 fused overlap needs a written \"explanation\" here.",
+ "questions": [
+  {
+   "id": "fx-01",
+   "text": "which servers are internet facing"
+  },
+  {
+   "id": "fx-02",
+   "text": "senarai pelayan yang terdedah"
+  },
+  {
+   "id": "fx-03",
+   "text": "show me critical assets without antivirus"
+  },
+  {
+   "id": "fx-04",
+   "text": "how many open critical alerts do we have"
+  },
+  {
+   "id": "fx-05",
+   "text": "apakah aset yang paling berisiko"
+  },
+  {
+   "id": "fx-06",
+   "text": "which computers run an outdated operating system"
+  },
+  {
+   "id": "fx-07",
+   "text": "list devices with open ports"
+  },
+  {
+   "id": "fx-08",
+   "text": "siapa pemilik pelayan pangkalan data"
+  },
+  {
+   "id": "fx-09",
+   "text": "what is our security score"
+  },
+  {
+   "id": "fx-10",
+   "text": "which vulnerabilities are being exploited"
+  },
+  {
+   "id": "fx-11",
+   "text": "berapa banyak amaran kritikal yang belum selesai"
+  },
+  {
+   "id": "fx-12",
+   "text": "which assets have no owner"
+  },
+  {
+   "id": "fx-13",
+   "text": "CVE-2024-1234"
+  },
+  {
+   "id": "fx-14",
+   "text": "CVE-2021-44228"
+  },
+  {
+   "id": "fx-15",
+   "text": "cve-2023-4863 affected software"
+  },
+  {
+   "id": "fx-16",
+   "text": "what does CVE-2019-0708 affect"
+  },
+  {
+   "id": "fx-17",
+   "text": "/api/v1/assets"
+  },
+  {
+   "id": "fx-18",
+   "text": "/api/v1/events/summary"
+  },
+  {
+   "id": "fx-19",
+   "text": "which route handles /api/auth/login"
+  },
+  {
+   "id": "fx-20",
+   "text": "/health"
+  },
+  {
+   "id": "fx-21",
+   "text": "web-server-01"
+  },
+  {
+   "id": "fx-22",
+   "text": "db-primary.example.internal"
+  },
+  {
+   "id": "fx-23",
+   "text": "fileserver"
+  },
+  {
+   "id": "fx-24",
+   "text": "10.0.0.1"
+  },
+  {
+   "id": "fx-25",
+   "text": "192.168.1.0/24 subnet devices"
+  },
+  {
+   "id": "fx-26",
+   "text": "mail gateway hostname"
+  },
+  {
+   "id": "fx-27",
+   "text": "how are devices identified"
+  },
+  {
+   "id": "fx-28",
+   "text": "what software is installed on the finance laptops"
+  },
+  {
+   "id": "fx-29",
+   "text": "recent security advisories"
+  },
+  {
+   "id": "fx-30",
+   "text": "which agents are offline"
+  },
+  {
+   "id": "fx-31",
+   "text": "ancaman keselamatan terkini"
+  },
+  {
+   "id": "fx-32",
+   "text": "which breach notifications are overdue"
+  },
+  {
+   "id": "fx-33",
+   "text": "foo\"bar"
+  },
+  {
+   "id": "fx-34",
+   "text": "-"
+  },
+  {
+   "id": "fx-35",
+   "text": "OR"
+  },
+  {
+   "id": "fx-36",
+   "text": "*"
+  },
+  {
+   "id": "fx-37",
+   "text": "NEAR(a b)"
+  },
+  {
+   "id": "fx-38",
+   "text": "title:x"
+  },
+  {
+   "id": "fx-39",
+   "text": "^x"
+  },
+  {
+   "id": "fx-40",
+   "text": "a AND"
+  },
+  {
+   "id": "fx-41",
+   "text": "\""
+  },
+  {
+   "id": "fx-42",
+   "text": "'"
+  },
+  {
+   "id": "fx-43",
+   "text": "\\"
+  },
+  {
+   "id": "fx-44",
+   "text": "()"
+  },
+  {
+   "id": "fx-45",
+   "text": "x*"
+  },
+  {
+   "id": "fx-46",
+   "text": "----"
+  },
+  {
+   "id": "fx-47",
+   "text": "__init__"
+  },
+  {
+   "id": "fx-48",
+   "text": "é"
+  },
+  {
+   "id": "fx-49",
+   "text": "tell me about T1059 command execution"
+  }
+ ]
+}

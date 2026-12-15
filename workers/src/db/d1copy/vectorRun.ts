@@ -21,7 +21,7 @@ export interface VecDeps {
   now(): Date
 }
 
-const INDEX = { staging: 'umeagleeye-kg-staging', production: 'umeagleeye-kg-prod' } as const
+export const INDEX = { staging: 'umeagleeye-kg-staging', production: 'umeagleeye-kg-prod' } as const
 const D1 = { staging: 'umeagleeye-staging', production: 'umeagleeye-prod' } as const
 const PAGE = 200
 const KEY_PAGE = 1000
