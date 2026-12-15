@@ -23,14 +23,19 @@ function setup(opts: { raw?: string | null; rows?: Array<Record<string, unknown>
   }
   const calls: Array<{ text: string; params: unknown[] }> = []
   let won = false
+  // closeAdvisory reads the target and the live check, then (only if it may close) runs UPDATE and the audit INSERT.
+  // `rows` stands for the target row (with still_detected as the live check); [] is no such advisory in this company.
+  const target = opts.rows === 'once' || opts.rows === undefined ? [{ advisory_id: ADV, summary: 'Old OpenSSH on web-01', prev_status: 'open', still_detected: false }] : opts.rows
   const q: Q = async (text, params = []) => {
     calls.push({ text, params })
-    if (opts.rows === 'once' || opts.rows === undefined) {
+    if (text.includes('UPDATE advisories')) {
       if (won) return []
       won = true
-      return [{ advisory_id: ADV, summary: 'Old OpenSSH on web-01', previous_status: 'open' }]
+      return [{ advisory_id: ADV, summary: 'Old OpenSSH on web-01' }]
     }
-    return opts.rows
+    if (text.includes('INSERT INTO audit_logs')) return [{ audited: 1 }]
+    if (text.includes('AS live')) return target[0]?.still_detected ? [{ live: 1 }] : []
+    return target.map(r => ({ prev_status: 'open', ...r }))
   }
   return { kv, q, calls, deleted, store }
 }
@@ -80,20 +85,21 @@ test('analystAccess is true for the viewer preset and false for the migrated bus
   assert.equal(analystAccess({ role: 'tenant_user', tenantId: T, actions: MIGRATION_ACTIONS.business_owner }), false)
 })
 
-test('success: one statement updates the advisory and writes the audit record', async () => {
+test('success: a read, then one batch that updates the advisory and writes the audit record', async () => {
   const s = setup()
   const r = await confirmAdvisory({ kv: s.kv, q: s.q, user: admin, token: TOKEN })
   assert.deepEqual(r, { ok: true, advisoryId: ADV, summary: 'Old OpenSSH on web-01' })
-  assert.equal(s.calls.length, 1)
-  const { text, params } = s.calls[0]
-  assert.match(text, /UPDATE advisories/)
-  assert.match(text, /status = 'resolved'/)
-  assert.match(text, /status::text = ANY/)
-  assert.match(text, /INSERT INTO audit_logs/)
-  assert.match(text, /advisory_status_update/)
-  assert.match(text, /'via', 'chatbot'/)
-  assert.deepEqual(params.slice(0, 3), [ADV, T, 'u1'])
-  assert.deepEqual(params[3], ['open', 'acknowledged', 'in_progress'])
+  assert.equal(s.calls.length, 4)
+  const upd = s.calls.find(c => c.text.includes('UPDATE advisories'))!
+  assert.match(upd.text, /status = 'resolved'/)
+  assert.match(upd.text, /status IN \(SELECT value FROM json_each\(\?5\)\)/)
+  assert.deepEqual(upd.params.slice(0, 3), [ADV, T, 'open'])
+  assert.deepEqual(upd.params[4], ['open', 'acknowledged', 'in_progress'])
+  const aud = s.calls.find(c => c.text.includes('INSERT INTO audit_logs'))!
+  assert.match(aud.text, /advisory_status_update/)
+  assert.match(aud.text, /'via', 'chatbot'/)
+  assert.deepEqual(aud.params.slice(0, 4), [ADV, T, 'u1', 'open'])
+  assert.equal(aud.params[4], upd.params[3], 'one stamp per call ties the audit row to this call\'s update')
   assert.deepEqual(s.deleted, [proposalKey(TOKEN)])
 })
 
@@ -101,7 +107,8 @@ test('an advisory already handled gives zero rows: refused, no audit, token dele
   const s = setup({ rows: [] })
   const r = await confirmAdvisory({ kv: s.kv, q: s.q, user: admin, token: TOKEN })
   assert.equal(r.ok, false)
-  assert.equal(s.calls.length, 1)
+  assert.equal(s.calls.length, 2, 'only the read: nothing to update, no audit')
+  assert.ok(!s.calls.some(c => /UPDATE|INSERT/.test(c.text)))
   assert.deepEqual(s.deleted, [proposalKey(TOKEN)])
 })
 
@@ -110,7 +117,7 @@ test('a used token cannot be replayed', async () => {
   assert.equal((await confirmAdvisory({ kv: s.kv, q: s.q, user: admin, token: TOKEN })).ok, true)
   const again = await confirmAdvisory({ kv: s.kv, q: s.q, user: admin, token: TOKEN })
   assert.equal(again.ok, false)
-  assert.equal(s.calls.length, 1)
+  assert.equal(s.calls.length, 4)
 })
 
 test('two concurrent requests with one token: only one wins', async () => {
@@ -120,7 +127,7 @@ test('two concurrent requests with one token: only one wins', async () => {
     confirmAdvisory({ kv: s.kv, q: s.q, user: admin, token: TOKEN }),
   ])
   assert.equal([a, b].filter(r => r.ok).length, 1)
-  assert.equal(s.calls.length, 2)
+  assert.equal(s.calls.filter(c => c.text.includes('UPDATE advisories')).length, 2)
 })
 
 test('a database failure refuses cleanly and keeps the token for a retry', async () => {
@@ -133,7 +140,7 @@ test('a database failure refuses cleanly and keeps the token for a retry', async
 
 // ── The latest scan decides: a problem still detected is not closed ──
 
-const detected = { advisory_id: null, summary: null, previous_status: null, audited: 0, still_detected: true, hostname: 'web-01', ip_address: '10.0.0.5', last_scanned: '2026-10-08T08:57:34.532Z', alert_type: 'port_opened', port: '445' }
+const detected = { still_detected: true, hostname: 'web-01', ip_address: '10.0.0.5', last_scanned: '2026-10-08T08:57:34.532Z', alert_type: 'port_opened', port: '445' }
 
 test('a problem the latest scan still detects is not closed, and says why', async () => {
   const s = setup({ rows: [detected] })
@@ -141,22 +148,23 @@ test('a problem the latest scan still detects is not closed, and says why', asyn
   assert.equal(r.ok, false)
   assert.equal(r.ok === false && r.status, 409)
   assert.match(r.ok === false ? r.error : '', /^Not closed: Port 445 is still detected on web-01\. .*2026-10-08 08:57 UTC/)
-  assert.equal(s.calls.length, 1)
+  assert.equal(s.calls.length, 2, 'only the read: nothing is closed while the problem is detected')
 })
 
 test('the close statement only updates when no alert for the same problem is open', async () => {
   const s = setup()
   await confirmAdvisory({ kv: s.kv, q: s.q, user: admin, token: TOKEN })
-  const { text } = s.calls[0]
-  assert.match(text, /NOT EXISTS \(SELECT 1 FROM live\)/)
-  assert.match(text, /o\.status::text IN \('open', 'in_progress'\)/)
-  assert.match(text, /\(o\.details->>'port'\) IS NOT DISTINCT FROM \(t\.details->>'port'\)/)
-  assert.match(text, /a\.tenant_id = \$2::uuid/)
-  assert.match(text, /'last_scanned'/)
+  const text = s.calls.find(c => c.text.includes('UPDATE advisories'))!.text
+  assert.match(text, /NOT EXISTS \(SELECT 1 FROM events o JOIN events e ON /)
+  assert.match(text, /o\.status IN \('open', 'in_progress'\)/)
+  assert.match(text, /CAST\(o\.details->>'port' AS TEXT\) IS CAST\(e\.details->>'port' AS TEXT\)/)
+  assert.match(text, /a\.tenant_id = \?2/)
+  assert.match(s.calls.find(c => c.text.includes('INSERT INTO audit_logs'))!.text, /'last_scanned'/)
+  assert.match(s.calls.find(c => c.text.includes('FROM advisories v') && !c.text.includes('AS live'))!.text, /a\.tenant_id = \?2/)
 })
 
 test('an advisory already handled, with nothing still detected, gives the plain refusal', async () => {
-  const s = setup({ rows: [{ ...detected, still_detected: false }] })
+  const s = setup({ rows: [{ ...detected, still_detected: false, prev_status: 'resolved' }] })
   const r = await confirmAdvisory({ kv: s.kv, q: s.q, user: admin, token: TOKEN })
   assert.equal(r.ok, false)
   assert.match(r.ok === false ? r.error : '', /already resolved or is no longer available/)

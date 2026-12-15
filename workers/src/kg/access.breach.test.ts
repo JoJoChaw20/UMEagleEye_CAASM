@@ -74,3 +74,14 @@ test('breachCountRefusal also refuses other spellings of breach, and says what a
   assert.doesNotMatch(message, /\d/) // says nothing about how many breaches there are
   for (const type of ['asset', 'event', 'advisory', 'breachx', 'nobreach', 'bre']) assert.equal(breachCountRefusal(type, a), null, type)
 })
+
+test('a picked company in upper case is lower-cased once in accessFor, so every caller sees the text id D1 stores', () => {
+  const upper = T.toUpperCase()
+  const a = accessFor({ role: 'superadmin', actions: [] }, upper)
+  assert.equal(a.tenantId, T)
+  const params: unknown[] = []
+  assert.match(accessSql(a, 'n', params), /n\.tenant_id = \?1/)
+  assert.deepEqual(params, [T])
+  assert.equal(accessFor({ role: 'superadmin', actions: [] }, 'not-a-uuid').tenantId, null)
+  assert.equal(accessFor({ role: 'tenant_user', tenantId: T, actions: ANALYST }, upper).tenantId, T, 'a company user keeps their own company, whatever is picked')
+})

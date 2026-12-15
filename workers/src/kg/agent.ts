@@ -29,7 +29,8 @@ import { lastSbomColumn, sameProblemOpen, stillDetectedMessage } from './detecti
 import { PERF_LIMITS_NOTE, askedTimeNote, gapRanges, refreshPerf } from './perf'
 import { PLATFORM_RULES } from './rules'
 import { countNodes, followLinks, getNode, searchGraph, type NodeView } from './retrieve'
-import type { Q } from './store'
+import { NODE_DECODE, type Q } from './store'
+import type { Decode } from '../db/d1Sql'
 import type { AdvisoryContext } from './advisoryContext'
 import { KNOWLEDGE, scoredKnowledge, searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
@@ -453,17 +454,20 @@ async function listProblems(args: z.infer<typeof ProblemArgs>, s: RunState): Pro
   let filter = ''
   if (args.severity) {
     params.push(args.severity)
-    filter = ` AND n.props ->> 'severity' = $${params.length}`
+    filter = ` AND n.props ->> 'severity' = ?${params.length}`
   }
   const condition = `n.type = 'problem' AND ${where}${filter}`
-  const [totalRow] = await s.ctx.query(`SELECT count(*)::int AS total FROM kg_nodes n WHERE ${condition}`, params)
+  const [totalRow] = await s.ctx.query(`SELECT count(*) AS total FROM kg_nodes n WHERE ${condition}`, params)
   // With no company only platform problems are visible, so zero says nothing about any company.
   if (!s.access.tenantId && Number(totalRow?.total ?? 0) === 0) return { error: 'No company is selected, so company problems cannot be listed.' }
   const limit = args.limit ?? PROBLEM_LIST_MAX
   const rows = await s.ctx.query(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n WHERE ${condition}
-    ORDER BY (n.props ->> 'rank')::numeric DESC NULLS LAST, n.title LIMIT ${limit}`, params)
+    ORDER BY CAST(n.props ->> 'rank' AS REAL) DESC NULLS LAST, n.title LIMIT ${limit}`, params, NODE_DECODE)
   return { total: Number(totalRow?.total ?? 0), shown: rows.length, problems: rows.map(r => withRef(s, nodeOf(r))) }
 }
+
+/** The JS types the Neon driver gave: the scan times as Dates, the check as a boolean. */
+const ADVISORY_DECODE: Decode<Row> = { last_scanned: 'date', last_sbom: 'date', still_detected: 'bool' }
 
 async function proposeResolve(args: z.infer<typeof ProposeArgs>, s: RunState): Promise<unknown> {
   const { ctx, access } = s
@@ -478,13 +482,13 @@ async function proposeResolve(args: z.infer<typeof ProposeArgs>, s: RunState): P
   // the latest scan, so a problem still detected gets no Confirm card (Confirm checks it again).
   const rows = await ctx.query(`
     SELECT adv.advisory_id, adv.summary, adv.status,
-           a.hostname, a.ip_address, a.last_scanned, ${lastSbomColumn('a')}, e.event_type::text AS alert_type, e.details->>'port' AS port,
+           a.hostname, a.ip_address, a.last_scanned, ${lastSbomColumn('a')}, e.event_type AS alert_type, CAST(e.details->>'port' AS TEXT) AS port,
            EXISTS (SELECT 1 FROM events o WHERE ${sameProblemOpen('o', 'e')}) AS still_detected
     FROM advisories adv
     JOIN events e ON e.event_id = adv.event_id
     JOIN assets a ON a.asset_id = e.asset_id
-    WHERE a.tenant_id = $1::uuid AND adv.advisory_id::text LIKE $2 AND adv.status::text = ANY($3::text[])
-    LIMIT 2`, [access.tenantId, `${prefix}%`, [...ACTIVE_ADVISORY_STATUSES]])
+    WHERE a.tenant_id = ?1 AND substr(adv.advisory_id, 1, length(?2)) = ?2 AND adv.status IN (SELECT value FROM json_each(?3))
+    LIMIT 2`, [access.tenantId, prefix, [...ACTIVE_ADVISORY_STATUSES]], ADVISORY_DECODE)
   if (rows.length > 1) return refuseClose(s, 'More than one advisory starts with that ID. Use the full ID.')
   const advisory = rows[0]
   if (!advisory) return refuseClose(s, 'Advisory not found in this company, or it is already resolved. Nothing was changed.')
@@ -861,7 +865,7 @@ function counted<T extends object>(binding: T, budget: Budget): T {
  */
 function metered(ctx: GraphCtx, budget: Budget, deadline: number): { ctx: GraphCtx; fetchFn: typeof fetch; dropProposal: (key: string) => Promise<void> } {
   const now = ctx.now ?? Date.now
-  const query: Q = async (text, params) => { budget.take(); return ctx.query(text, params) }
+  const query: Q = async (text, params, decode) => { budget.take(); return ctx.query(text, params, decode) }
   const batch = ctx.query.batch
   if (batch) query.batch = async stmts => { budget.take(); return batch(stmts) }
   const bindings = new Map<PropertyKey, unknown>()
@@ -872,14 +876,14 @@ function metered(ctx: GraphCtx, budget: Budget, deadline: number): { ctx: GraphC
   const env = new Proxy(ctx.env, { get: (target, p) => (bindings.has(p) ? bindings.get(p) : Reflect.get(target, p)) })
   // Every model call fits in the answer's time limit: none starts after it, each may use only the time left.
   const ai: ModelCall = async (messages, tools, opts) => {
-    const left = deadline - now()
+    const left = deadline - now() // d1-lint-ok: the injected clock, not SQL now()
     if (left < MIN_CALL_MS) throw new AnswerDeadline()
     budget.take(true)
     try {
       return await ctx.ai(messages, tools, { ...opts, timeoutMs: Math.min(opts?.timeoutMs ?? ROUND_TIMEOUT_MS, left) })
     } catch (err) {
       // A call cut short by the time left is the answer's time limit, not a model failure.
-      if (deadline - now() < MIN_CALL_MS) throw new AnswerDeadline()
+      if (deadline - now() < MIN_CALL_MS) throw new AnswerDeadline() // d1-lint-ok: the injected clock, not SQL now()
       throw err
     }
   }
@@ -1061,7 +1065,7 @@ async function performanceNotes(ctx: GraphCtx, access: Access, question: string,
   const now = new Date()
   let refreshed = false
   try {
-    const [last] = await ctx.query(`SELECT max(updated_at) AS at FROM kg_nodes WHERE tenant_id IS NULL AND type = 'performance_window'`)
+    const [last] = await ctx.query(`SELECT max(updated_at) AS at FROM kg_nodes WHERE tenant_id IS NULL AND type = 'performance_window'`, [], { at: 'date' })
     if (last?.at && now.getTime() - new Date(last.at).getTime() < PERF_REFRESH_MIN_AGE_MS) {
       refreshed = true
     } else {

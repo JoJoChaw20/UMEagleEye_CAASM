@@ -24,8 +24,9 @@ export function sameProblemOpen(o: string, e: string): string {
   return [
     `${o}.asset_id = ${e}.asset_id`,
     `${o}.event_type = ${e}.event_type`,
-    `${o}.status::text IN (${OPEN_ALERT_STATUSES.map(s => `'${s}'`).join(', ')})`,
-    ...IDENTITY_KEYS.map(k => `(${o}.details->>'${k}') IS NOT DISTINCT FROM (${e}.details->>'${k}')`),
+    `${o}.status IN (${OPEN_ALERT_STATUSES.map(s => `'${s}'`).join(', ')})`,
+    // CAST both sides: ->> gives a number for a JSON number, and Postgres compared 22 and '22' as text. IS is NULL-safe.
+    ...IDENTITY_KEYS.map(k => `CAST(${o}.details->>'${k}' AS TEXT) IS CAST(${e}.details->>'${k}' AS TEXT)`),
   ].join(' AND ')
 }
 

@@ -1012,7 +1012,8 @@ test('an advisory whose problem the latest scan still detects is not proposed, a
   assert.match(String(s.m.seen[1]?.messages.find(m => m.role === 'tool')?.content), /Not closed: Port 445 is still detected on web-01/)
   const lookup = s.calls.find(c => /FROM advisories/.test(c.text))
   assert.match(String(lookup?.text), /AS still_detected/)
-  assert.match(String(lookup?.text), /o\.status::text IN \('open', 'in_progress'\)/)
+  assert.match(String(lookup?.text), /o\.status IN \('open', 'in_progress'\)/)
+  assert.match(String(lookup?.text), /CAST\(o\.details->>'port' AS TEXT\) IS CAST\(e\.details->>'port' AS TEXT\)/)
 })
 
 test('an advisory whose problem is no longer detected is still proposed', async () => {

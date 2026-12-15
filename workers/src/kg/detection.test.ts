@@ -6,9 +6,9 @@ test('the same problem means same device, type, open status and identifying deta
   const sql = sameProblemOpen('o', 'e')
   assert.match(sql, /o\.asset_id = e\.asset_id/)
   assert.match(sql, /o\.event_type = e\.event_type/)
-  assert.match(sql, /o\.status::text IN \('open', 'in_progress'\)/)
+  assert.match(sql, /o\.status IN \('open', 'in_progress'\)/)
   for (const k of ['port', 'cve_id', 'rule', 'changed_attribute', 'package_name', 'indicator_value', 'key'])
-    assert.ok(sql.includes(`(o.details->>'${k}') IS NOT DISTINCT FROM (e.details->>'${k}')`), k)
+    assert.ok(sql.includes(`CAST(o.details->>'${k}' AS TEXT) IS CAST(e.details->>'${k}' AS TEXT)`), k)
 })
 
 test('a still-detected port names the port, the device and the last scan in UTC', () => {

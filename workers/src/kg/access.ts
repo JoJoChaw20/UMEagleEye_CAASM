@@ -31,9 +31,13 @@ export function breachAccess(user: AccessUser): boolean {
   return decide(user, 'breach.view').ok
 }
 
+/**
+ * The picked company is lower-cased once here: ids are lower-case text on D1 (Postgres compared uuids, so an upper-case pick matched too),
+ * and every caller of this Access (accessSql, the advisory lookup, syncCompany) gets the same id.
+ */
 export function accessFor(user: AccessUser, pickedTenant?: string | null): Access {
   if (user.role === 'superadmin') {
-    return { tenantId: pickedTenant && UUID.test(pickedTenant) ? pickedTenant : null, platform: true, analyst: true, none: false, breach: breachAccess(user) }
+    return { tenantId: pickedTenant && UUID.test(pickedTenant) ? pickedTenant.toLowerCase() : null, platform: true, analyst: true, none: false, breach: breachAccess(user) }
   }
   if (!user.tenantId) return { tenantId: null, platform: false, analyst: false, none: true, breach: false }
   // The chatbot shows breach nodes only to analysts who also hold breach.view (stricter than the breach page).
@@ -50,8 +54,7 @@ export function accessSql(a: Access, alias: string, params: unknown[]): string {
   const scopes = [`(${alias}.tenant_id IS NULL AND ${alias}.visibility = 'all_staff')`]
   if (a.platform) scopes.push(`(${alias}.tenant_id IS NULL AND ${alias}.visibility = 'platform')`)
   if (a.tenantId) {
-    // Company ids are lower-case text on D1; Postgres compared uuids, so a picked id in upper case matched too.
-    params.push(a.tenantId.toLowerCase())
+    params.push(a.tenantId)
     scopes.push(`${alias}.tenant_id = ?${params.length}`)
   }
   const breach = a.breach === true ? '' : ` AND ${alias}.type <> 'breach'`

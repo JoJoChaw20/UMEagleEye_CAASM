@@ -217,7 +217,7 @@ test('countNodes on D1 equals the hand count', async () => {
 
 test('accessSql keeps its parameter order and gives ?N without a cast', () => {
   const p: unknown[] = ['x']
-  const sql = accessSql(access('AAAAAAAA-1111-4111-8111-111111111111', { analyst: false, breach: true }), 'n', p)
+  const sql = accessSql(access('aaaaaaaa-1111-4111-8111-111111111111', { analyst: false, breach: true }), 'n', p)
   assert.deepEqual(p, ['x', 'aaaaaaaa-1111-4111-8111-111111111111'])
   assert.equal(sql, "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR n.tenant_id = ?2) AND n.role_group = 'all')")
 })
