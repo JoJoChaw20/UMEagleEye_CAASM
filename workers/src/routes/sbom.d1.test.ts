@@ -185,6 +185,8 @@ test('an upload replaces the asset\'s earlier SBOM, completes an unknown baselin
     assert.equal(rows[0]!.sbomId, r2.sbom_id)
     assert.equal(rows[0]!.r2Path, null)
     assert.equal(((rows[0]!.rawData as any).components as unknown[]).length, 3, 'the whole document is kept in the database')
+    const text = (w.t.raw.prepare('SELECT raw_data AS r FROM sboms WHERE sbom_id = ?').get(r2.sbom_id) as { r: string }).r
+    assert.equal(text, JSON.stringify(doc(comps(3))), 'stored byte for byte as sent')
     assert.equal((await w.t.db.select().from(dependencies).where(eq(dependencies.assetId, w.assetId))).length, 3)
     // the download serves the database copy
     const dl = await w.asUser('GET', `/${r2.sbom_id}/download`)
