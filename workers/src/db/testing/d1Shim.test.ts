@@ -175,3 +175,12 @@ test('a row of assets over 2,000,000 bytes in all is refused on INSERT and on UP
     assert.equal((t.raw.prepare('SELECT baseline_state AS b FROM assets').get() as { b: string | null }).b, null)
   } finally { t.close() }
 })
+
+test('bindArgs: pure ?N and pure ? unchanged, mixing throws, quoted and commented ? ignored', async () => {
+  const { bindArgs } = await import('./d1Shim')
+  assert.deepEqual(bindArgs('SELECT ?, ?', [1, 2]), [1, 2])
+  assert.deepEqual(bindArgs('SELECT ?2, ?1, ?1', [1, 2]), [{ '?1': 1, '?2': 2 }])
+  assert.throws(() => bindArgs('SELECT ?1 a, ? b', [1, 2]), /mixes bare \? and \?N/)
+  assert.deepEqual(bindArgs(`SELECT '?1', "a?1", \`b?2\`, ? -- ?3\n/* ?4 */`, [1]), [1])
+  assert.deepEqual(bindArgs(`SELECT ?1 -- ? here\n, ?1`, [1]), [{ '?1': 1 }])
+})

@@ -17,6 +17,7 @@ export function propsHas(alias: string, filter: Record<string, string | number |
   const parts: string[] = []
   for (const [k, v] of Object.entries(filter)) {
     if (!SAFE_KEY.test(k)) throw new Error(`propsHas: unsafe key ${JSON.stringify(k)}`)
+    if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') throw new Error(`propsHas: unsupported value for ${k}`)
     const type = `json_type(${alias}.props,'$.${k}')`
     if (typeof v === 'boolean') {
       parts.push(`${type} = '${v ? 'true' : 'false'}'`)

@@ -50,3 +50,7 @@ test('propsHas refuses an unsafe key', () => {
 test('inList reads a JSON parameter', () => {
   assert.equal(inList('x', 2), 'x IN (SELECT value FROM json_each(?2))')
 })
+
+test('propsHas refuses null, object and array values', () => {
+  for (const v of [null, { a: 1 }, [1]]) assert.throws(() => propsHas('n', { k: v as never }, []), /unsupported value/)
+})

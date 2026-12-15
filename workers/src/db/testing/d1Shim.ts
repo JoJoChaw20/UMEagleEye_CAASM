@@ -167,13 +167,21 @@ function checkRowCap(db: DatabaseSync, table: string): void {
 
 type Stats = { statements: number }
 
-const NUMBERED = /\?\d+/
+/** The SQL with string literals, quoted names and comments blanked, so a `?` inside them is not read as a parameter. */
+function blankQuoted(sql: string): string {
+  return sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
+}
 /**
  * D1 binds ?NNN by position (?1 may repeat); node:sqlite reads `?1` as a NAMED parameter. So a statement with numbered
  * parameters gets its values as one object keyed '?1', '?2', ... (a statement with bare ? keeps the positional list).
+ * Mixing bare ? and ?N in one statement is refused: node:sqlite and SQLite number the bare ones differently, and no code
+ * in this repo mixes them.
  */
 export function bindArgs(sql: string, args: SQLInputValue[]): SQLInputValue[] {
-  if (!NUMBERED.test(sql.replace(/'(?:[^']|'')*'/g, "''"))) return args
+  const code = blankQuoted(sql)
+  const numbered = /\?\d+/.test(code)
+  if (!numbered) return args
+  if (/\?(?!\d)/.test(code)) throw new Error('D1 shim: statement mixes bare ? and ?N parameters; use one style')
   return [Object.fromEntries(args.map((a, i) => [`?${i + 1}`, a])) as unknown as SQLInputValue]
 }
 

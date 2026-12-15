@@ -62,3 +62,11 @@ test('kgBind turns booleans into 1/0 and arrays into JSON text', () => {
   assert.equal(kgBind('s'), 's')
   assert.throws(() => kgBind(new Date()), /Date parameter/)
 })
+
+test('q.batch([]) returns []', async () => {
+  const t = testDb()
+  const q = kgQuery(testEnv(t))
+  assert.deepEqual(await q.batch!([]), [])
+  assert.equal(q.stats!.statements, 0)
+  t.close()
+})

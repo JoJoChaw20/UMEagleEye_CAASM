@@ -42,6 +42,7 @@ export function kgQuery(env: { DB: D1Database }): Q {
   }
   q.stats = stats
   q.batch = async (stmts) => {
+    if (stmts.length === 0) return []
     // The statements count even when the batch fails: D1 charges each one toward the invocation's 1000.
     try {
       const res = await db.batch(stmts.map((s) => prep(s.text, s.params))) as D1Result[]
