@@ -38,7 +38,7 @@ import { reportKey, type HubCheck } from '../lib/agentHub'
 import { hubOf } from '../services/agentHub'
 import {
   bindMachine, deviceTypeFor, diffSoftware, identityMacs, inventoryHostKey, inventoryIps, planAgentAddress, primaryMac,
-  resolveAgentDeviceType, storedInventory, type BindingCandidate, type InventoryPayload,
+  resolveAgentDeviceType, fitInventory, storedInventoryFull, type BindingCandidate, type InventoryPayload,
 } from '../lib/endpointInventory'
 import { cloudMacs, hardwareUuidForms, machineIdentifiers } from '../lib/machineIdentity'
 import { originPatch, trustedUpdate } from '../lib/fieldTrust'
@@ -953,14 +953,15 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       version: assetSoftware.version, publisher: assetSoftware.publisher,
     }).from(assetSoftware).where(eq(assetSoftware.assetId, assetId))
     const diff = diffSoftware(existingSoftware, inv.software)
-    const stored = storedInventory(inv)
+    const full = storedInventoryFull(inv)
+    const stored = fitInventory(full)
 
     statements.push(
       db.update(assets).set({
         endpointInventory: stored,
         inventoryCollectedAt: collectedAt,
-        ...postureColumns(stored, collectedAt),
-        ...baselineColumns(stored, collectedAt, now),
+        ...postureColumns(full, collectedAt),         // from the full inventory: a list cut to fit must not read as "all good"
+        ...baselineColumns(full, collectedAt, now),
         lastScanned: now,
         updatedAt: now,
         hostname: sql`COALESCE(NULLIF(${assets.hostname}, ''), ${hostname})`,

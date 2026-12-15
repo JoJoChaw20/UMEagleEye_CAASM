@@ -318,7 +318,7 @@ const LIMITS = { listening: 500, interfaces: 64, hotfixes: 200, localAdmins: 100
 
 /** The inventory blob stored in assets.endpoint_inventory: everything except the
  *  software list (which has its own table), with list sizes capped. */
-export function storedInventory(inv: InventoryPayload): Record<string, unknown> {
+export function storedInventoryFull(inv: InventoryPayload): Record<string, unknown> {
   const { software: _software, ...rest } = inv
   const network = { ...inv.network,
     interfaces: (inv.network.interfaces ?? []).slice(0, LIMITS.interfaces),
@@ -326,7 +326,7 @@ export function storedInventory(inv: InventoryPayload): Record<string, unknown> 
   }
   const patches = inv['patches'] as Record<string, unknown> | undefined
   const security = inv['security'] as Record<string, unknown> | undefined
-  const stored = {
+  return {
     ...rest,
     network,
     ...(patches ? { patches: { ...patches, hotfixes: ((patches['hotfixes'] as unknown[]) ?? []).slice(0, LIMITS.hotfixes) } } : {}),
@@ -336,9 +336,18 @@ export function storedInventory(inv: InventoryPayload): Record<string, unknown> 
     // software list itself is in its own table
     software_roles: softwareRoles(inv.software),
   }
-  // one D1 value, 2 MB at most: a bigger one loses its longest lists, marked truncated (lib/valueSize.ts); throws ValueTooLarge
-  // (the route answers 413) when what identifies the machine is itself too big
-  return shrinkObject(stored, 'the endpoint inventory', { keep: INVENTORY_KEEP }).value
 }
+
+/**
+ * What is stored: one D1 value, 2 MB at most. A bigger inventory loses its longest lists, marked truncated (lib/valueSize.ts);
+ * throws ValueTooLarge (the route answers 413) when what identifies the machine is itself too big. Posture and baseline are
+ * computed from the full one (storedInventoryFull), never from this: a check that reads "every volume protected" must not
+ * see a list cut short.
+ */
+export function fitInventory(full: Record<string, unknown>): Record<string, unknown> {
+  return shrinkObject(full, 'the endpoint inventory', { keep: INVENTORY_KEEP }).value
+}
+
+export const storedInventory = (inv: InventoryPayload): Record<string, unknown> => fitInventory(storedInventoryFull(inv))
 
 const INVENTORY_KEEP = ['schema', 'platform', 'collected_at', 'identity', 'software_count', 'software_roles'] as const

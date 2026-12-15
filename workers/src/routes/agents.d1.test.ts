@@ -9,6 +9,7 @@ import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { catchErrors } from '../db/testing/pending'
 import { seedAsset, seedTenant, seedUser } from '../db/testing/seed'
 import { agents, assetAddresses, assetDrift, assetIdentifiers, assetSoftware, assets, auditLogs, events, scanResults, tenants } from '../db/schema.d1'
+import { storedInventory } from '../lib/endpointInventory'
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const json = async (r: Response) => (await r.json()) as Record<string, any>
@@ -281,6 +282,9 @@ test('an inventory over 1.5 MB keeps its identity and loses its longest lists, m
     const [n] = await w.t.db.select().from(assets).where(eq(assets.assetId, (await json(r0)).asset_id))
     const nInv = n!.endpointInventory as any
     assert.equal(nInv.truncated, undefined); assert.deepEqual(nInv.security, { local_admins: ['alice'] }); assert.deepEqual(nInv.patches, { hotfixes: ['KB1'] })
+    // a normal inventory is stored as the server builds it, byte for byte (no key added, none reordered)
+    const raw = (w.t.raw.prepare('SELECT endpoint_inventory AS e FROM assets WHERE asset_id = ?').get(n!.assetId) as { e: string }).e
+    assert.equal(raw, JSON.stringify(storedInventory(normal as any)))
     const b = await w.mk()
     const huge = inventory({ network: { primary_ip: '10.0.0.6', interfaces: [{ name: 'eth0', mac: 'a4:bb:cc:dd:ee:02', physical: true, ipv4: ['10.0.0.6'] }],
       listening: Array.from({ length: 5000 }, (_, i) => ({ port: i, process: 'p'.repeat(300) })) },
@@ -295,6 +299,22 @@ test('an inventory over 1.5 MB keeps its identity and loses its longest lists, m
     assert.equal(inv.truncated, true)
     assert.equal(inv.identity.hostname, 'pc-02'); assert.equal(inv.network.interfaces.length, 1); assert.equal(inv.network.primary_ip, '10.0.0.6')
     assert.ok(inv.truncated_fields.extra.original === 4500)
+  } finally { w.t.close() }
+})
+
+test('posture is judged on the whole inventory: a volume list cut to fit does not read as all protected', async () => {
+  const w = await world()
+  try {
+    const a = await w.mk()
+    const volumes = Array.from({ length: 5000 }, (_, i) => ({ drive: `V${i}:`, protection: i === 4999 ? 'off' : 'on', pad: 'p'.repeat(400) }))
+    const r = await upload(w, a.agentId, inventory({ security: { disk_encryption: volumes } }))
+    assert.equal(r.status, 200)
+    const [row] = await w.t.db.select().from(assets).where(eq(assets.assetId, (await json(r)).asset_id))
+    const inv = row!.endpointInventory as any
+    assert.equal(inv.truncated, true)
+    assert.ok(inv.security.disk_encryption.length < 4999, 'the stored list lost its last, unprotected volume')
+    const checks = ((row as any).postureChecks ?? []) as { id: string; state: string }[]
+    assert.equal(checks.find((c) => c.id === 'disk_encryption')?.state, 'bad')
   } finally { w.t.close() }
 })
 
