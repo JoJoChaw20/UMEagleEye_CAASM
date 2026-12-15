@@ -19,6 +19,7 @@ import type { Env } from '../types'
 import { authMiddleware, hasAction, requireAction, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { descPg, inJson, isoShift, jsonChunks, jsonMerge, jx, rawStatement } from '../db/d1Sql'
+import { jsonChunksByBytes, shrinkObject } from '../lib/valueSize'
 import { agents, assetAddresses, assetIdentifiers, assets, auditLogs, networkLinks, publicAddresses, scanResults, tenants } from '../db/schema.d1'
 import { audit } from '../services/audit'
 import { PUBLIC_ADDRESS_STATUSES, publicIpOf } from '../lib/publicAddress'
@@ -122,6 +123,9 @@ async function bindOwnMachine(db: Db, agent: typeof agents.$inferSelect, tenantI
   }
 }
 
+/** One polled device's record (assets.network_device), at most: it is escaped inside a chunk of at most 2 MB. */
+const MAX_DEVICE_RECORD_BYTES = 1_000_000
+
 // ── POST /topology ── the network agent's devices, cables and locations ───────
 app.post('/topology', zValidator('json', topologySchema, (result, c) => {
   if (!result.success) return c.json({ detail: result.error.issues[0]?.message ?? 'Invalid topology' }, 400)
@@ -155,18 +159,20 @@ app.post('/topology', zValidator('json', topologySchema, (result, c) => {
     for (const d of body.devices) {
       const assetId = deviceAsset.get(d.label)
       if (!assetId) continue
-      deviceRecords.set(assetId, JSON.stringify({
+      // a record is one D1 value and travels inside a chunk (escaped): one over 1 MB (2,000 interfaces with long aliases) loses
+      // its longest lists, marked truncated
+      deviceRecords.set(assetId, JSON.stringify(shrinkObject({
         name: d.name, label: d.label, descr: d.descr ?? null, os: d.os ?? null, version: d.version ?? null,
         vendor: d.vendor ?? null, object_id: d.object_id ?? null, uptime_seconds: d.uptime_seconds ?? null,
         found_via: d.found_via ?? null, bridge_mac: d.bridge_mac ?? null, interfaces: d.interfaces,
         addresses: d.addresses, vlans: d.vlans ?? [], notes: d.notes ?? [], errors: d.errors ?? [],
         agent_id: agent.agentId, seen_at: seenAt.toISOString(),
-      }))
+      }, 'a network device record', { target: MAX_DEVICE_RECORD_BYTES, keep: ['name', 'label', 'os', 'vendor', 'version', 'object_id', 'agent_id', 'seen_at'], bestEffort: true }).value))
     }
     // a device record can be 300 KB (2,000 interfaces): chunks up to 1 MB, under D1's 2 MB a value
     // (MATERIALIZED: without table statistics the planner may drive from the tenant index and scan json_each once per asset row,
     // seconds for 50,000 assets; materialized, it drives from the JSON rows and finds each asset by its key. db/jsonJoinPlan.d1.test.ts)
-    const deviceStatements = jsonChunks([...deviceRecords].map(([assetId, record]) => ({ assetId, record })), 1_000_000).map((chunk) => rawStatement(db, sql`
+    const deviceStatements = jsonChunksByBytes([...deviceRecords].map(([assetId, record]) => ({ assetId, record })), 1_000_000).map((chunk) => rawStatement(db, sql`
       WITH j AS MATERIALIZED (SELECT ${jx('assetId')} AS id, ${jx('record')} AS record FROM json_each(${chunk}) j)
       UPDATE assets SET network_device = j.record, updated_at = ${seenAt.toISOString()}
       FROM j

@@ -186,6 +186,24 @@ test('a crawl of the largest size (500 devices, 5,000 cables, 50,000 hosts, 25,0
   } finally { w.t.close() }
 })
 
+test('a polled device with 2,000 interfaces of non-ASCII names (a 2 MB record) is stored cut to 1 MB and marked, not refused', async () => {
+  const w = await world()
+  try {
+    const big = device('big', '10.0.0.1', { interfaces: Array.from({ length: 2000 }, (_, k) => ({ index: k, name: '日'.repeat(64), alias: '日'.repeat(255), mac: 'a4:bb:cc:00:00:01', up: true })) })
+    const small = device('small', '10.0.0.2', {})
+    w.t.raw.prepare("INSERT INTO assets (tenant_id, hostname, ip_address) VALUES (?, 'big', '10.0.0.1'), (?, 'small', '10.0.0.2')").run(w.tenantId, w.tenantId)
+    const res = await post(w, { devices: [big, small], links: [], hosts: [] })
+    assert.equal(res.status, 200)
+    const rows = w.t.raw.prepare("SELECT hostname, network_device FROM assets WHERE network_device IS NOT NULL ORDER BY hostname").all() as { hostname: string; network_device: string }[]
+    assert.deepEqual(rows.map((r) => r.hostname), ['big', 'small'])
+    const b = JSON.parse(rows[0]!.network_device)
+    assert.ok(Buffer.byteLength(rows[0]!.network_device) <= 1_000_000)
+    assert.equal(b.truncated, true); assert.equal(b.truncated_fields.interfaces.original, 2000); assert.ok(b.interfaces.length > 0 && b.interfaces.length < 2000)
+    assert.equal(b.label, 'big')
+    assert.equal(JSON.parse(rows[1]!.network_device).truncated, undefined)
+  } finally { w.t.close() }
+})
+
 test('GET /links lists the cables of the last 30 days by device and port, with ISO dates', async () => {
   const w = await world()
   try {
