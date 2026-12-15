@@ -19,7 +19,7 @@ import type { Env } from '../types'
 import { authMiddleware, hasAction, requireAction, requireTenantSuperadmin } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { descPg, inJson, isoShift, jsonChunks, jsonMerge, jx, rawStatement } from '../db/d1Sql'
-import { jsonChunksByBytes, shrinkObject } from '../lib/valueSize'
+import { jsonChunksByBytes, shrinkObject, utf8Bytes } from '../lib/valueSize'
 import { agents, assetAddresses, assetIdentifiers, assets, auditLogs, networkLinks, publicAddresses, scanResults, tenants } from '../db/schema.d1'
 import { audit } from '../services/audit'
 import { PUBLIC_ADDRESS_STATUSES, publicIpOf } from '../lib/publicAddress'
@@ -123,8 +123,21 @@ async function bindOwnMachine(db: Db, agent: typeof agents.$inferSelect, tenantI
   }
 }
 
-/** One polled device's record (assets.network_device), at most: it is escaped inside a chunk of at most 2 MB. */
+/** One polled device's record (assets.network_device) as it travels, ESCAPED inside a chunk (quotes and backslashes double), at most. */
 const MAX_DEVICE_RECORD_BYTES = 1_000_000
+/** The record's JSON text; one whose escaped form passes the cap loses its longest lists (marked truncated), by a smaller target each round. */
+function fitDeviceRecord(record: Record<string, unknown>): string {
+  let target = MAX_DEVICE_RECORD_BYTES
+  let text = ''
+  for (let round = 0; round < 6; round++) {
+    text = JSON.stringify(shrinkObject(record, 'a network device record', { target, bestEffort: true,
+      keep: ['name', 'label', 'os', 'vendor', 'version', 'object_id', 'agent_id', 'seen_at'] }).value)
+    const escaped = utf8Bytes(JSON.stringify(text))
+    if (escaped <= MAX_DEVICE_RECORD_BYTES) return text
+    target = Math.floor(target * (MAX_DEVICE_RECORD_BYTES / escaped) * 0.95)
+  }
+  return text
+}
 
 // ── POST /topology ── the network agent's devices, cables and locations ───────
 app.post('/topology', zValidator('json', topologySchema, (result, c) => {
@@ -161,13 +174,13 @@ app.post('/topology', zValidator('json', topologySchema, (result, c) => {
       if (!assetId) continue
       // a record is one D1 value and travels inside a chunk (escaped): one over 1 MB (2,000 interfaces with long aliases) loses
       // its longest lists, marked truncated
-      deviceRecords.set(assetId, JSON.stringify(shrinkObject({
+      deviceRecords.set(assetId, fitDeviceRecord({
         name: d.name, label: d.label, descr: d.descr ?? null, os: d.os ?? null, version: d.version ?? null,
         vendor: d.vendor ?? null, object_id: d.object_id ?? null, uptime_seconds: d.uptime_seconds ?? null,
         found_via: d.found_via ?? null, bridge_mac: d.bridge_mac ?? null, interfaces: d.interfaces,
         addresses: d.addresses, vlans: d.vlans ?? [], notes: d.notes ?? [], errors: d.errors ?? [],
         agent_id: agent.agentId, seen_at: seenAt.toISOString(),
-      }, 'a network device record', { target: MAX_DEVICE_RECORD_BYTES, keep: ['name', 'label', 'os', 'vendor', 'version', 'object_id', 'agent_id', 'seen_at'], bestEffort: true }).value))
+      }))
     }
     // a device record can be 300 KB (2,000 interfaces): chunks up to 1 MB, under D1's 2 MB a value
     // (MATERIALIZED: without table statistics the planner may drive from the tenant index and scan json_each once per asset row,

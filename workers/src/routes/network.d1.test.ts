@@ -204,6 +204,20 @@ test('a polled device with 2,000 interfaces of non-ASCII names (a 2 MB record) i
   } finally { w.t.close() }
 })
 
+test('a device record full of quotes and backslashes is measured escaped: it is cut so its chunk stays under 2 MB', async () => {
+  const w = await world()
+  try {
+    const big = device('big', '10.0.0.1', { interfaces: Array.from({ length: 2000 }, (_, k) => ({ index: k, name: 'g' + k, alias: '"'.repeat(255), mac: 'a4:bb:cc:00:00:01', up: true })) })
+    w.t.raw.prepare("INSERT INTO assets (tenant_id, hostname, ip_address) VALUES (?, 'big', '10.0.0.1')").run(w.tenantId)
+    assert.ok(Buffer.byteLength(JSON.stringify(JSON.stringify(big))) > 2_000_000)
+    const res = await post(w, { devices: [big], links: [], hosts: [] })
+    assert.equal(res.status, 200)
+    const row = w.t.raw.prepare('SELECT network_device FROM assets WHERE hostname = ?').get('big') as { network_device: string }
+    assert.ok(Buffer.byteLength(JSON.stringify(row.network_device)) <= 1_000_000, 'escaped size')
+    assert.equal(JSON.parse(row.network_device).truncated, true)
+  } finally { w.t.close() }
+})
+
 test('GET /links lists the cables of the last 30 days by device and port, with ISO dates', async () => {
   const w = await world()
   try {
