@@ -5,7 +5,8 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { and, desc, eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
+import { descPg } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
@@ -52,7 +53,7 @@ async function listRows(db: DB, tenantId: string | undefined) {
     .leftJoin(assets, eq(assets.assetId, breachRegister.assetId))
     .leftJoin(events, eq(events.eventId, breachRegister.eventId))
     .where(tenantId ? eq(breachRegister.tenantId, tenantId) : undefined)
-    .orderBy(desc(breachRegister.awareAt))
+    .orderBy(descPg(breachRegister.awareAt))
     .limit(1000)
 }
 
@@ -110,7 +111,7 @@ router.get('/prefill', requireAction('breach.edit'), zValidator('query', z.objec
   })
 })
 
-const date = z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/))
+const date = z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/))   // d1-lint-ok: a zod validator, not SQL
 const text = (max = 4000) => z.string().trim().max(max).nullable().optional()
 const entrySchema = z.object({
   event_id: z.string().uuid().nullable().optional(),

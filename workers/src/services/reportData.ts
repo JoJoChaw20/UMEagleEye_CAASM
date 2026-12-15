@@ -4,7 +4,8 @@
  * the PDF) and by the report queue (the Worker builds it), so both PDFs are the same.
  * The layout is frontend/src/utils/reportPdf.js, shared by both.
  */
-import { eq, and, sql, or, desc, inArray, isNull } from 'drizzle-orm'
+import { eq, and, sql, or, isNull } from 'drizzle-orm'
+import { descPg, inJson } from '../db/d1Sql'
 import { ACTIVE_ADVISORY_STATUSES } from '../lib/advisoryScope'
 import type { DB } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
@@ -46,29 +47,29 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
     lastScanRows,
   ] = await Promise.all([
     // Posture: latest + previous for trend
-    db.select().from(postureMetrics).where(pmf).orderBy(desc(postureMetrics.timestamp)).limit(1),
-    db.select().from(postureMetrics).where(pmf).orderBy(desc(postureMetrics.timestamp)).limit(2),
+    db.select().from(postureMetrics).where(pmf).orderBy(descPg(postureMetrics.timestamp)).limit(1),
+    db.select().from(postureMetrics).where(pmf).orderBy(descPg(postureMetrics.timestamp)).limit(2),
     // Asset counts
-    db.select({ count: sql<number>`count(*)::int` }).from(assets).where(inUse),
-    db.select({ deviceType: assets.deviceType, count: sql<number>`count(*)::int` })
+    db.select({ count: sql<number>`count(*)` }).from(assets).where(inUse),
+    db.select({ deviceType: assets.deviceType, count: sql<number>`count(*)` })
       .from(assets).where(inUse).groupBy(assets.deviceType),
-    db.select({ count: sql<number>`count(*)::int` })
+    db.select({ count: sql<number>`count(*)` })
       .from(assets).where(and(inUse, eq(assets.isInternetFacing, true))),
     // Event severity counts (join assets for tenant isolation)
-    db.select({ count: sql<number>`count(*)::int` }).from(events)
+    db.select({ count: sql<number>`count(*)` }).from(events)
       .innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(af ? and(af, isOpenEvent(), eq(events.severity, 'critical')) : and(isOpenEvent(), eq(events.severity, 'critical'))),
-    db.select({ count: sql<number>`count(*)::int` }).from(events)
+    db.select({ count: sql<number>`count(*)` }).from(events)
       .innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(af ? and(af, isOpenEvent(), eq(events.severity, 'high')) : and(isOpenEvent(), eq(events.severity, 'high'))),
-    db.select({ count: sql<number>`count(*)::int` }).from(events)
+    db.select({ count: sql<number>`count(*)` }).from(events)
       .innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(af ? and(af, isOpenEvent(), eq(events.severity, 'medium')) : and(isOpenEvent(), eq(events.severity, 'medium'))),
     // Event type breakdown (top 6, tenant-scoped)
-    db.select({ eventType: events.eventType, count: sql<number>`count(*)::int` })
+    db.select({ eventType: events.eventType, count: sql<number>`count(*)` })
       .from(events)
       .innerJoin(assets, eq(events.assetId, assets.assetId))
-      .where(af).groupBy(events.eventType).orderBy(desc(sql`count(*)`)).limit(6),
+      .where(af).groupBy(events.eventType).orderBy(descPg(sql`count(*)`)).limit(6),
     // Advisories (tenant-scoped via advisories→events→assets join)
     db.select({ advisoryId: advisories.advisoryId, summary: advisories.summary,
       recommendedAction: advisories.recommendedAction, status: advisories.status, createdAt: advisories.createdAt })
@@ -76,39 +77,39 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
       .innerJoin(events, eq(advisories.eventId, events.eventId))
       .innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(af
-        ? and(af, inArray(advisories.status, [...ACTIVE_ADVISORY_STATUSES]))
-        : inArray(advisories.status, [...ACTIVE_ADVISORY_STATUSES]))
-      .orderBy(desc(advisories.createdAt)).limit(15),
+        ? and(af, inJson(advisories.status, [...ACTIVE_ADVISORY_STATUSES]))
+        : inJson(advisories.status, [...ACTIVE_ADVISORY_STATUSES]))
+      .orderBy(descPg(advisories.createdAt)).limit(15),
     // SLA breaches (open > 72h, tenant-scoped via join)
-    db.select({ count: sql<number>`count(*)::int` }).from(advisories)
+    db.select({ count: sql<number>`count(*)` }).from(advisories)
       .innerJoin(events, eq(advisories.eventId, events.eventId))
       .innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(af
-        ? and(af, eq(advisories.status, 'open'), sql`${advisories.createdAt} < ${slaThreshold}`)
-        : and(eq(advisories.status, 'open'), sql`${advisories.createdAt} < ${slaThreshold}`)),
+        ? and(af, eq(advisories.status, 'open'), sql`${advisories.createdAt} < ${slaThreshold.toISOString()}`)
+        : and(eq(advisories.status, 'open'), sql`${advisories.createdAt} < ${slaThreshold.toISOString()}`)),
     // Top assets by criticality
     db.select({ hostname: assets.hostname, ipAddress: assets.ipAddress,
       deviceType: assets.deviceType, criticalityScore: assets.criticalityScore,
       isInternetFacing: assets.isInternetFacing, owner: assets.owner })
-      .from(assets).where(inUse).orderBy(desc(assets.criticalityScore)).limit(10),
+      .from(assets).where(inUse).orderBy(descPg(assets.criticalityScore)).limit(10),
     // Top CVE events by risk score (tenant-scoped via asset join)
     db.select({ eventId: events.eventId, details: events.details,
       compositeRiskScore: events.compositeRiskScore, timestamp: events.timestamp })
       .from(events)
       .innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(af ? and(af, isOpenEvent(), eq(events.eventType, 'cve_detected')) : and(isOpenEvent(), eq(events.eventType, 'cve_detected')))
-      .orderBy(desc(events.compositeRiskScore)).limit(8),
+      .orderBy(descPg(events.compositeRiskScore)).limit(8),
     // CTI summary (global — intentional)
-    db.select({ source: ctiIndicators.source, count: sql<number>`count(*)::int` })
+    db.select({ source: ctiIndicators.source, count: sql<number>`count(*)` })
       .from(ctiIndicators).groupBy(ctiIndicators.source),
     // SBOM count (tenant-scoped via asset join)
-    db.select({ count: sql<number>`count(*)::int` }).from(sboms)
+    db.select({ count: sql<number>`count(*)` }).from(sboms)
       .innerJoin(assets, eq(sboms.assetId, assets.assetId))
       .where(af),
     // Last scan
     db.select({ startedAt: scanResults.startedAt, scanType: scanResults.scanType,
       hostsDiscovered: scanResults.hostsDiscovered })
-      .from(scanResults).where(sf).orderBy(desc(scanResults.startedAt)).limit(1),
+      .from(scanResults).where(sf).orderBy(descPg(scanResults.startedAt)).limit(1),
   ])
 
   // The report's storyline (verdict, first actions, hotspots, changes, progress, coverage), and the

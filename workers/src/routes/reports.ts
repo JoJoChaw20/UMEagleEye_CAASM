@@ -258,24 +258,25 @@ app.post('/snapshot', authMiddleware, requireAction('report.snapshot'), async (c
     const total_critical_assets = assetRows.filter((a) => (a.criticalityScore ?? 0) >= 8).length
     const highCriticalityPercent = total_assets > 0 ? total_critical_assets / total_assets : 0
 
-    const assetIds = assetRows.map((a) => a.assetId)
-
     let criticalCount = 0
     let highCount = 0
     let topRisks: unknown[] = []
 
-    if (assetIds.length > 0) {
-      const assetFilter = sql`${events.assetId} = ANY(ARRAY[${sql.join(assetIds.map(id => sql`${id}::uuid`), sql`, `)}])`
+    if (total_assets > 0) {
+      // the in-service assets of the tenant, as a join (a list of their ids would be one parameter per asset: D1 allows 100)
+      const scoped = and(tenantCondition, inService())
 
       const [critResult, highResult, topRiskRows] = await Promise.all([
         db
-          .select({ count: sql<number>`count(*)::int` })
+          .select({ count: sql<number>`count(*)` })
           .from(events)
-          .where(and(assetFilter, isOpenEvent(), eq(events.severity, 'critical'))),
+          .innerJoin(assets, eq(events.assetId, assets.assetId))
+          .where(and(scoped, isOpenEvent(), eq(events.severity, 'critical'))),
         db
-          .select({ count: sql<number>`count(*)::int` })
+          .select({ count: sql<number>`count(*)` })
           .from(events)
-          .where(and(assetFilter, isOpenEvent(), eq(events.severity, 'high'))),
+          .innerJoin(assets, eq(events.assetId, assets.assetId))
+          .where(and(scoped, isOpenEvent(), eq(events.severity, 'high'))),
         db
           .select({
             eventId: events.eventId,
@@ -284,7 +285,8 @@ app.post('/snapshot', authMiddleware, requireAction('report.snapshot'), async (c
             assetId: events.assetId,
           })
           .from(events)
-          .where(and(assetFilter, isOpenEvent(), eq(events.severity, 'critical')))
+          .innerJoin(assets, eq(events.assetId, assets.assetId))
+          .where(and(scoped, isOpenEvent(), eq(events.severity, 'critical')))
           .limit(5),
       ])
 

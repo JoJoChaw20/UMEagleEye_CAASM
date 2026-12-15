@@ -121,16 +121,6 @@ const PENDING: string[] = [
   'kg/sections.ts',
   'mcp/intel.ts',
   'mcp/tools.ts',
-  'routes/breaches.ts',
-  'routes/dashboard.ts',
-  'routes/posture.ts',
-  'routes/reports.ts',
-  'services/frameworkMeasures.ts',
-  'services/posture.ts',
-  'services/reportData.ts',
-  'services/reportStory.ts',
-  'services/retention.ts',
-  'services/weekly.ts',
 ]
 
 test('no file outside PENDING uses Postgres-only SQL', () => {

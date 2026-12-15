@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
+import { isoShift, rows } from '../db/d1Sql'
 import { pruneUnusedPublicAddresses } from './publicAddresses'
 import { MERGE_UNDO_DAYS } from '../lib/mergeUndo'
 import { RETIRED_SOURCES, freshSql } from './threatIntel'
@@ -28,121 +29,121 @@ const MAX_BATCHES = 6   // per table, per run
  * published them (its reference-only values are part of the advisory), and they go only with their event.
  */
 export async function purgeStaleCti(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM cti_indicators
     WHERE indicator_id IN (
       SELECT c.indicator_id FROM cti_indicators c
       WHERE c.ti_event_id IS NULL
-        AND (c.last_seen < now() - make_interval(days => ${CTI_MAX_AGE_DAYS}) OR c.source IN (${RETIRED})
+        AND (c.last_seen < ${isoShift(`-${CTI_MAX_AGE_DAYS} days`)} OR c.source IN (${RETIRED})
              OR c.warning IS NOT NULL OR NOT ${freshSql('c')})
         AND NOT EXISTS (SELECT 1 FROM event_cti_indicators e WHERE e.indicator_id = c.indicator_id)
       LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Delete closed events (resolved / false positive) older than EVENT_MAX_AGE_DAYS. Open ones are never touched. */
 async function purgeClosedEvents(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM events
     WHERE event_id IN (
       SELECT event_id FROM events
       WHERE status IN ('resolved', 'false_positive')
-        AND updated_at < now() - make_interval(days => ${EVENT_MAX_AGE_DAYS})
+        AND updated_at < ${isoShift(`-${EVENT_MAX_AGE_DAYS} days`)}
       LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Delete CVE findings fixed more than EVENT_MAX_AGE_DAYS ago (an open package alert keeps its
  *  present ones; a deleted alert takes its findings with it). */
 async function purgeFixedFindings(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM cve_findings
     WHERE finding_id IN (
       SELECT finding_id FROM cve_findings
-      WHERE fixed_at < now() - make_interval(days => ${EVENT_MAX_AGE_DAYS})
+      WHERE fixed_at < ${isoShift(`-${EVENT_MAX_AGE_DAYS} days`)}
       LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Delete finished scan records (Discovery log, SBOM and inventory jobs) older than
  *  SCAN_MAX_AGE_DAYS. They were kept forever: each passive upload rewrites its hour's record, so
  *  the table grew without bound. Waiting and running jobs are never touched. */
 async function purgeOldScans(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM scan_results
     WHERE scan_id IN (
       SELECT scan_id FROM scan_results
       WHERE status NOT IN ('pending', 'running')
-        AND started_at < now() - make_interval(days => ${SCAN_MAX_AGE_DAYS})
+        AND started_at < ${isoShift(`-${SCAN_MAX_AGE_DAYS} days`)}
       LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Delete an asset's address history rows that ended more than HISTORY_MAX_AGE_DAYS ago. Current
  *  addresses are never touched; the history only explains where a device was. */
 async function purgeOldAddresses(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM asset_addresses
     WHERE address_id IN (
       SELECT address_id FROM asset_addresses
-      WHERE ended_at IS NOT NULL AND ended_at < now() - make_interval(days => ${HISTORY_MAX_AGE_DAYS})
+      WHERE ended_at IS NOT NULL AND ended_at < ${isoShift(`-${HISTORY_MAX_AGE_DAYS} days`)}
       LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Delete machine identifiers (an old MAC, a previous OS installation) no agent has reported for
  *  HISTORY_MAX_AGE_DAYS. An asset keeps at least its newest identifier of each kind, so an agent that
  *  stopped reporting can still be recognised when it comes back. */
 async function purgeOldIdentifiers(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM asset_identifiers
     WHERE identifier_id IN (
       SELECT i.identifier_id FROM asset_identifiers i
-      WHERE i.last_seen < now() - make_interval(days => ${HISTORY_MAX_AGE_DAYS})
+      WHERE i.last_seen < ${isoShift(`-${HISTORY_MAX_AGE_DAYS} days`)}
         AND EXISTS (SELECT 1 FROM asset_identifiers n WHERE n.asset_id = i.asset_id AND n.kind = i.kind AND n.last_seen > i.last_seen)
       LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Delete merge journals past MERGE_UNDO_DAYS (lib/mergeUndo.ts): the merge can no longer be undone; the
  *  audit log keeps who merged what. */
 async function purgeOldMerges(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM asset_merges WHERE merge_id IN (
-      SELECT merge_id FROM asset_merges WHERE merged_at < now() - make_interval(days => ${MERGE_UNDO_DAYS}) LIMIT ${BATCH_SIZE}
+      SELECT merge_id FROM asset_merges WHERE merged_at < ${isoShift(`-${MERGE_UNDO_DAYS} days`)} LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Delete drift history (asset_drift) older than HISTORY_MAX_AGE_DAYS, like the address history. */
 async function purgeOldDrift(db: DB): Promise<number> {
-  const res = await db.execute(sql`
+  const res = await rows(db, sql`
     DELETE FROM asset_drift WHERE drift_id IN (
-      SELECT drift_id FROM asset_drift WHERE at < now() - make_interval(days => ${HISTORY_MAX_AGE_DAYS}) LIMIT ${BATCH_SIZE}
+      SELECT drift_id FROM asset_drift WHERE at < ${isoShift(`-${HISTORY_MAX_AGE_DAYS} days`)} LIMIT ${BATCH_SIZE}
     )
     RETURNING 1
   `)
-  return res.rows.length
+  return res.length
 }
 
 /** Run a batched purge until a batch comes back short or MAX_BATCHES is reached. */

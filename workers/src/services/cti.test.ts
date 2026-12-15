@@ -1,7 +1,5 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import type { SQL } from 'drizzle-orm'
 import { ACTIVE_FEEDS, CTI_STEPS, FEED_UNITS, batchUpsert, feedRefresh, nextCtiStep, otxPulseAttack, threatFoxAttack } from './cti'
 import { RETIRED_SOURCES } from './threatIntel'
 import { purgeStaleCti } from './retention'
@@ -59,13 +57,6 @@ test('a family ATT&CK does not describe gets the techniques of its kind and role
   assert.equal(threatFoxAttack({ malware: 'win.cobalt_strike', malware_printable: 'Cobalt Strike', threat_type: 'botnet_cc' }).attackTechniques?.join(), 'T1071')
 })
 
-// a database that records the statement instead of running it
-function recordingDb() {
-  const seen: { sql: string; params: unknown[] }[] = []
-  const db = { execute: async (q: SQL) => { const r = new PgDialect().sqlToQuery(q); seen.push({ sql: r.sql, params: r.params }); return { rows: [] } } }
-  return { db: db as unknown as Parameters<typeof batchUpsert>[0], seen }
-}
-
 test('a value a retired feed stored first becomes the listing feed\'s (source and confidence), instead of never matching', async () => {
   const t = testDb()
   try {
@@ -77,13 +68,19 @@ test('a value a retired feed stored first becomes the listing feed\'s (source an
 })
 
 test('retention deletes feed rows that can no longer alert (retired, safe-listed, expired), unless an alert references them', async () => {
-  const { db, seen } = recordingDb()
-  await purgeStaleCti(db)
-  const q = seen[0]!
-  assert.match(q.sql, /c\.ti_event_id IS NULL\s+AND \(c\.last_seen < now\(\) - make_interval\(days => \$\d+\) OR c\.source IN \(\$\d+, \$\d+, \$\d+\)\s+OR c\.warning IS NOT NULL OR NOT \(\(c\.ti_event_id IS NOT NULL AND c\.source <> 'MyCERT'\)/)
-  assert.match(q.sql, /c\.last_seen > \(CASE WHEN c\.indicator_type = 'ip' THEN strftime\('%Y-%m-%dT%H:%M:%fZ','now','-30 days'\)\s+ELSE strftime\('%Y-%m-%dT%H:%M:%fZ','now','-90 days'\) END\)/)
-  assert.match(q.sql, /NOT EXISTS \(SELECT 1 FROM event_cti_indicators e WHERE e\.indicator_id = c\.indicator_id\)/)
-  for (const s of RETIRED_SOURCES) assert.ok(q.params.includes(s))
+  const t = testDb()
+  try {
+    const day = 86_400_000
+    const add = (value: string, over: Record<string, unknown>) => t.db.insert(ctiIndicators).values({ source: 'ThreatFox', indicatorType: 'hash', value, ...over } as never)
+    await add('fresh', {})
+    await add('retired', { source: RETIRED_SOURCES[0] })
+    await add('safe-listed', { warning: 'cdn' })
+    await add('expired-ip', { indicatorType: 'ip', lastSeen: new Date(Date.now() - 31 * day) })
+    await add('ip-in-window', { indicatorType: 'ip', lastSeen: new Date(Date.now() - 29 * day) })
+    assert.equal(await purgeStaleCti(t.db), 3)
+    const left = (await t.db.select().from(ctiIndicators)).map((r) => r.value).sort()
+    assert.deepEqual(left, ['fresh', 'ip-in-window'])
+  } finally { t.close() }
 })
 
 test('the nightly chain: MyCERT first, then CVE data, bulk indicators and the rest; URLhaus, Feodo and DROP gone', () => {

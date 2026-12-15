@@ -7,8 +7,9 @@
 // Kept for a few minutes in the Worker's memory, not in KV: KV allows 1,000 writes a day for the whole account
 // (the MyCERT lock once used up its deletes), and opening the page wakes the database anyway, as any page does.
 
-import { and, eq, gte, isNull, notInArray, sql } from 'drizzle-orm'
+import { and, eq, gte, isNull, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { NOW_ISO, notInJson, rows } from '../db/d1Sql'
 import { agents, assets, breachRegister, events, scanResults, tenants } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
 import { KEV_ALERT } from '../lib/alertSignals'
@@ -28,6 +29,8 @@ import { sourceCheckSql, sourceSummary } from './sourceChecks'
 import { ACTIVE_FEEDS, LAST_INGEST_KEY, type LastIngest } from './cti'
 import { policyOf, tenantPolicies } from './agentPolicy'
 
+// SQLite's -> gives JSON text where Postgres gave the value: read it back
+const parseJson = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v)
 const CACHE_MS = 5 * 60_000
 const cache = new Map<string, { at: number; m: Measures }>()
 const DAY = 86400_000
@@ -47,31 +50,31 @@ export async function frameworkMeasures(kv: KVNamespace | null, db: DB, tenantId
 
 export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefined, now: Date): Promise<Measures> {
   const inTenant = tenantId ? eq(assets.tenantId, tenantId) : undefined
-  const tenantSql = tenantId ? sql`a.tenant_id = ${tenantId}::uuid` : sql`true`
+  const tenantSql = tenantId ? sql`a.tenant_id = ${tenantId}` : sql`true`
   const since = new Date(now.getTime() - ASSESSMENT_DAYS * DAY)
 
   const [
     [assetRow], [alertRow], fix, baseline, target, sources, sbomRows, records, hostAgents, lastIngest, monthlyAt, [retiredRow],
   ] = await Promise.all([
     db.select({
-      total: sql<number>`count(*)::int`,
-      computers: sql<number>`count(*) filter (where ${assets.deviceType} in ('server', 'workstation'))::int`,
+      total: sql<number>`count(*)`,
+      computers: sql<number>`count(*) filter (where ${assets.deviceType} in ('server', 'workstation'))`,
       // the Inventory gap no_agent: servers and PCs no agent reports for
-      computersWithAgent: sql<number>`count(*) filter (where ${assets.deviceType} in ('server', 'workstation') and ${assets.endpointInventory} is not null)::int`,
-      myAssets: sql<number>`count(*) filter (where ${assets.inMyAssets})::int`,
+      computersWithAgent: sql<number>`count(*) filter (where ${assets.deviceType} in ('server', 'workstation') and ${assets.endpointInventory} is not null)`,
+      myAssets: sql<number>`count(*) filter (where ${assets.inMyAssets})`,
       // the Inventory gap owner, inside My Assets
-      myAssetsNoOwner: sql<number>`count(*) filter (where ${assets.inMyAssets} and nullif(btrim(${assets.owner}), '') is null)::int`,
+      myAssetsNoOwner: sql<number>`count(*) filter (where ${assets.inMyAssets} and nullif(trim(${assets.owner}), '') is null)`,
       // a computer whose stored baseline fails "OS still supported" (win/linux/mac.os_supported)
       unsupportedOs: sql<number>`count(*) filter (where exists (
-        select 1 from jsonb_array_elements(case when jsonb_typeof(${assets.securityBaseline}->'checks') = 'array'
-          then ${assets.securityBaseline}->'checks' else '[]'::jsonb end) c
-        where c->>'id' like '%.os_supported' and c->>'state' = 'fail'))::int`,
+        select 1 from json_each(case when json_type(${assets.securityBaseline}, '$.checks') = 'array'
+          then ${assets.securityBaseline}->'checks' else '[]' end) c
+        where json_extract(c.value, '$.id') GLOB '*.os_supported' and json_extract(c.value, '$.state') = 'fail'))`,
     }).from(assets).where(and(inTenant, inService())),   // retired, lost and disposed assets do not count
     db.select({
-      newDevices: sql<number>`count(*) filter (where ${events.eventType} = 'new_device')::int`,
-      exploited: sql<number>`count(*) filter (where ${KEV_ALERT})::int`,
-      cve: sql<number>`count(*) filter (where ${events.eventType} = 'cve_detected')::int`,
-      sightings: sql<number>`count(*) filter (where ${events.eventType} = 'cti_match' and ${events.details}->>'match_kind' = 'sighting')::int`,
+      newDevices: sql<number>`count(*) filter (where ${events.eventType} = 'new_device')`,
+      exploited: sql<number>`count(*) filter (where ${KEV_ALERT})`,
+      cve: sql<number>`count(*) filter (where ${events.eventType} = 'cve_detected')`,
+      sightings: sql<number>`count(*) filter (where ${events.eventType} = 'cti_match' and ${events.details}->>'match_kind' = 'sighting')`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(inTenant, isOpenEvent())),
     fixTimeSummary(db, tenantId),
     baselineSummary(db, tenantId),
@@ -79,7 +82,7 @@ export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | 
     sourceSummary(db, tenantId),
     // The SBOM page's computers (routes/sbom.ts GET /computers): an agent's host or an asset with an SBOM,
     // with the newest SBOM and the newest SBOM job
-    db.execute(sql`
+    rows<{ generated_at: string | null; job_status: string | null; job_started_at: string | null }>(db, sql`
       WITH comp AS (
         SELECT g.host_asset_id AS asset_id FROM agents g JOIN assets a ON a.asset_id = g.host_asset_id
           WHERE g.retired_at IS NULL AND g.kind = 'host' AND ${tenantSql}
@@ -89,28 +92,28 @@ export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | 
       SELECT (SELECT max(s.generated_at) FROM sboms s WHERE s.asset_id = comp.asset_id) AS generated_at,
              job.status AS job_status, job.started_at AS job_started_at
       FROM comp
-      LEFT JOIN LATERAL (
-        SELECT r.status, r.started_at FROM scan_results r
-        WHERE r.scan_type = 'sbom' AND r.subnet = comp.asset_id::text
-        ORDER BY r.started_at DESC LIMIT 1
-      ) job ON true`),
+      LEFT JOIN (
+        SELECT r.subnet AS asset_id, r.status, r.started_at,
+               row_number() OVER (PARTITION BY r.subnet ORDER BY r.started_at DESC) AS rn
+        FROM scan_results r WHERE r.scan_type = 'sbom' AND r.subnet IN (SELECT asset_id FROM comp)
+      ) job ON job.asset_id = comp.asset_id AND job.rn = 1`),
     // Discovery records of the assessment window: the networks, and their last full scan
     db.select({
       scanId: scanResults.scanId, agentId: scanResults.agentId, scanType: scanResults.scanType,
       subnet: scanResults.subnet, status: scanResults.status, hostsDiscovered: scanResults.hostsDiscovered,
       networkInfo: scanResults.networkInfo, startedAt: scanResults.startedAt, completedAt: scanResults.completedAt,
     }).from(scanResults)
-      .where(and(notInArray(scanResults.scanType, ['sbom', 'inventory']), gte(scanResults.startedAt, since),
+      .where(and(notInJson(scanResults.scanType, ['sbom', 'inventory']), gte(scanResults.startedAt, since),
         tenantId ? eq(scanResults.tenantId, tenantId) : undefined))
       .limit(5000),
     db.select({ kind: agents.kind, policy: agents.policy, reported: agents.reported, tenantId: agents.tenantId })
       .from(agents).where(and(eq(agents.kind, 'host'), isNull(agents.retiredAt), tenantId ? eq(agents.tenantId, tenantId) : undefined)),
     kv ? kv.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null) : Promise.resolve(null),
     kv ? lastMonthlyReport(kv, tenantId) : Promise.resolve(null),
-    db.select({ n: sql<number>`count(*)::int` }).from(assets).where(and(inTenant, sourceCheckSql('retired_active'))),
+    db.select({ n: sql<number>`count(*)` }).from(assets).where(and(inTenant, sourceCheckSql('retired_active'))),
   ])
 
-  const sbomStates = (sbomRows.rows as { generated_at: string | null; job_status: string | null; job_started_at: string | null }[])
+  const sbomStates = sbomRows
     .map((r) => computerState({ generatedAt: r.generated_at, job: r.job_status ? { status: r.job_status, startedAt: r.job_started_at } : null }, now))
 
   const activeSince = now.getTime() - ACTIVE_NETWORK_DAYS * DAY
@@ -183,25 +186,25 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
   const [assetRows, [alertRow], breaches, dpoRows] = await Promise.all([
     db.select({
       hostname: assets.hostname, deviceType: assets.deviceType, vendor: assets.hardwareVendor,
-      ports: sql<unknown>`${assets.osInfo}->'ports'`, personalData: assets.personalData,
+      ports: sql<unknown>`${assets.osInfo}->'ports'`.mapWith(parseJson), personalData: assets.personalData,
       internetFacing: assets.isInternetFacing, lastScanned: assets.lastScanned, inventoryAt: assets.inventoryCollectedAt,
       baselinePercent: assets.securityBaselinePercent,
       // marked retired by a person counts without a register too
-      retiredActive: sql<boolean>`(${sourceCheckSql('retired_active')})`,
+      retiredActive: sql<boolean>`(${sourceCheckSql('retired_active')})`.mapWith(Boolean),
       // only the USB storage facts of the agent's inventory, not the whole document
-      hasInventory: sql<boolean>`${assets.endpointInventory} is not null`,
-      removable: sql<unknown>`${assets.endpointInventory}->'baseline'->'removable_media'`,
+      hasInventory: sql<boolean>`${assets.endpointInventory} is not null`.mapWith(Boolean),
+      removable: sql<unknown>`${assets.endpointInventory}->'baseline'->'removable_media'`.mapWith(parseJson),
       lifecycle: assets.lifecycle,
     }).from(assets).where(inTenant),
     db.select({
-      exploited: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${KEV_ALERT})::int`,
-      critical: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${events.severity} = 'critical')::int`,
-      overdue: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and now() > ${dueAtExpr})::int`,
-      exposure: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${events.eventType} = 'exposure')::int`,
-      compromise: sql<number>`count(*) filter (where ${tier1})::int`,
-      compromiseMarked: sql<number>`count(*) filter (where ${tier1} and ${MARKED_PERSONAL})::int`,
+      exploited: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${KEV_ALERT})`,
+      critical: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${events.severity} = 'critical')`,
+      overdue: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${NOW_ISO} > ${dueAtExpr})`,
+      exposure: sql<number>`count(*) filter (where ${MARKED_PERSONAL} and ${events.eventType} = 'exposure')`,
+      compromise: sql<number>`count(*) filter (where ${tier1})`,
+      compromiseMarked: sql<number>`count(*) filter (where ${tier1} and ${MARKED_PERSONAL})`,
       unassessed: sql<number>`count(*) filter (where ${tier1} and not exists (
-        select 1 from breach_register b where b.event_id = ${events.eventId}))::int`,
+        select 1 from breach_register b where b.event_id = ${events.eventId}))`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(inTenant, isOpenEvent())),
     db.select({
       awareAt: breachRegister.awareAt, occurredAt: breachRegister.occurredAt, sensitive: breachRegister.sensitive,

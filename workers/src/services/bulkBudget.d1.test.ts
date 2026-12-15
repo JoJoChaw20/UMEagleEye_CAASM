@@ -100,9 +100,9 @@ test('the nightly finish step on 3,000 assets and 3,000 CVE findings stays far u
     assert.equal((await t.db.select().from(events).where(eq(events.eventType, 'cti_match'))).length, 3000)
     assert.equal((await t.db.select().from(cveFindings).where(eq(cveFindings.kev, true))).length, 2000)
     const flagged = await t.db.select().from(ctiIndicators).where(eq(ctiIndicators.value, 'google.com'))
-    assert.equal(flagged[0]!.warning, 'top-domain')
-    // services/retention.ts (another area, still Neon) logs its failed stale-indicator delete; nothing else may be logged
-    assert.deepEqual(errors.unexpected([/Deleting stale indicators failed/]), [])
+    // marked safe-listed by the re-check, then purged by the retention step that follows it (services/retention.ts)
+    assert.equal(flagged.length, 0)
+    assert.deepEqual(errors.messages, [])
   } finally { globalThis.fetch = real; errors.restore(); t.close() }
 })
 

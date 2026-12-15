@@ -42,7 +42,8 @@ router.get('/pdpa/systems', requireAction('asset.view'), async (c) => {
   const tenantId = scopeOf(c)
   const rows = await db.select({
     asset_id: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, device_type: assets.deviceType,
-    vendor: assets.hardwareVendor, ports: sql<unknown>`${assets.osInfo}->'ports'`, personal_data: assets.personalData,
+    vendor: assets.hardwareVendor, // SQLite's -> gives JSON text where Postgres gave the value
+    ports: sql<unknown>`${assets.osInfo}->'ports'`.mapWith((v) => (typeof v === 'string' ? JSON.parse(v) : v)), personal_data: assets.personalData,
     personal_data_at: assets.personalDataAt,
   }).from(assets).where(and(tenantId ? eq(assets.tenantId, tenantId) : undefined, inService())).limit(5000)
   const withReasons = rows.map(({ ports, ...r }) => ({

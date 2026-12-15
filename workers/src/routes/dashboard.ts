@@ -7,7 +7,8 @@
  */
 
 import { Hono } from 'hono'
-import { eq, and, desc, sql, inArray, isNull } from 'drizzle-orm'
+import { eq, and, sql, isNull } from 'drizzle-orm'
+import { NOW_ISO, inJson, isoShift, rows, descPg } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
@@ -31,6 +32,8 @@ const DAY = 86400000
 const ASSET_STALE_DAYS = 7
 const SEV_RANK: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 }
 const PATCH_TOP = 6
+/** A json_group_array text as the non-empty strings in it. */
+const jsonStrings = (v: unknown): string[] => (JSON.parse(String(v ?? '[]')) as unknown[]).filter((x) => x != null && x !== '').map(String)
 
 app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) => {
   try {
@@ -40,20 +43,20 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
     const tenantId = user.role === 'superadmin' ? (tenantIdParam || undefined) : (user.tenantId ?? undefined)
     const assetScope = tenantId ? eq(assets.tenantId, tenantId) : undefined
     const now = Date.now()
-    const sevenDaysAgo = new Date(now - 7 * DAY)
+    const sevenDaysAgo = new Date(now - 7 * DAY).toISOString()     // a raw sql parameter is never a Date
 
     const openScope = and(assetScope, isOpenEvent())
-    const sevCount = (sev: string) => sql<number>`count(*) filter (where ${events.severity} = ${sev})::int`
+    const sevCount = (sev: string) => sql<number>`count(*) filter (where ${events.severity} = ${sev})`
     const isCve = eq(events.eventType, 'cve_detected')
     const pkgName = sql<string>`${events.details}->>'package_name'`
 
     // SBOM alerts are one per vulnerable package (lib/packageAlerts.ts); older ones one per CVE
-    const cveCount = sql<number>`COALESCE((${events.details}->>'cve_count')::int, 1)`
+    const cveCount = sql<number>`COALESCE(CAST(${events.details}->>'cve_count' AS INTEGER), 1)`
     const isFixable = sql`(CASE WHEN ${events.details}->>'shape' = 'package'
-      THEN COALESCE((${events.details}->>'fixable_count')::int, 0) > 0
-      ELSE jsonb_typeof(${events.details}->'fix_versions') = 'array' AND jsonb_array_length(${events.details}->'fix_versions') > 0 END)`
-    const alertEpss = sql`CASE WHEN jsonb_typeof(${events.details}->'max_epss') = 'number' THEN (${events.details}->>'max_epss')::float
-      WHEN jsonb_typeof(${events.details}->'epss_score') = 'number' THEN (${events.details}->>'epss_score')::float ELSE 0 END`
+      THEN COALESCE(CAST(${events.details}->>'fixable_count' AS INTEGER), 0) > 0
+      ELSE json_type(${events.details}, '$.fix_versions') = 'array' AND json_array_length(${events.details}, '$.fix_versions') > 0 END)`
+    const alertEpss = sql`CASE WHEN json_type(${events.details}, '$.max_epss') IN ('integer', 'real') THEN CAST(${events.details}->>'max_epss' AS REAL)
+      WHEN json_type(${events.details}, '$.epss_score') IN ('integer', 'real') THEN CAST(${events.details}->>'epss_score' AS REAL) ELSE 0 END`
 
     const [agentRows, scanRows, assetRows, sbomRows, openBySevAsset, topRows, identityRows,
            concernCounts, concernTops, cveTotals, pkgRows, riskyAssetRows, priorityMetrics, advisoryMetrics, kevRows,
@@ -66,7 +69,7 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
           failureReason: scanResults.failureReason, startedAt: scanResults.startedAt, completedAt: scanResults.completedAt,
         })
         .from(scanResults).where(tenantId ? eq(scanResults.tenantId, tenantId) : undefined)
-        .orderBy(desc(scanResults.startedAt)).limit(20),
+        .orderBy(descPg(scanResults.startedAt)).limit(20),
       db.select({
           assetId: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, mac: assets.macAddress,
           vendor: assets.hardwareVendor, owner: assets.owner, deviceType: assets.deviceType, osInfo: assets.osInfo,
@@ -82,7 +85,7 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
         .from(assets).where(and(assetScope, inService())),
       db.selectDistinct({ assetId: sboms.assetId })
         .from(sboms).innerJoin(assets, eq(sboms.assetId, assets.assetId)).where(assetScope),
-      db.select({ assetId: events.assetId, severity: events.severity, count: sql<number>`count(*)::int` })
+      db.select({ assetId: events.assetId, severity: events.severity, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(assetScope, isOpenEvent()))
         .groupBy(events.assetId, events.severity),
@@ -97,8 +100,8 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .leftJoin(users, eq(events.assignedTo, users.userId))
         .where(and(assetScope, isOpenEvent()))
-        .orderBy(desc(priorityExpr), desc(events.lastSeen)).limit(30),
-      db.select({ count: sql<number>`count(*)::int` })
+        .orderBy(descPg(priorityExpr), descPg(events.lastSeen)).limit(30),
+      db.select({ count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(assetScope, isOpenEvent(), eq(events.eventType, 'config_change'),
           sql`${events.details}->>'changed_attribute' IN ('mac_address','hostname')`)),
@@ -112,92 +115,95 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(openScope, concernCondition(id)))
-        .orderBy(desc(priorityExpr), desc(events.lastSeen)).limit(3))),
+        .orderBy(descPg(priorityExpr), descPg(events.lastSeen)).limit(3))),
       // CVE backlog shape: vulnerable packages to fix, and the distinct CVEs on each device
       // (summed over devices: one CVE on two computers is two things to fix)
       db.select({
-          total: sql<number>`count(*)::int`,
-          cves: sql<number>`(SELECT count(DISTINCT (f.asset_id, f.cve_id)) FROM cve_findings f
-            WHERE f.event_id = ANY(array_agg(${events.eventId})) AND f.fixed_at IS NULL AND NOT f.dismissed)::int`,
-          fixable: sql<number>`count(*) filter (where ${isFixable})::int`,
+          total: sql<number>`count(*)`,
+          // distinct (asset, CVE) pairs of the open package alerts' present findings
+          cves: sql<number>`(SELECT count(DISTINCT json_array(f.asset_id, f.cve_id)) FROM cve_findings f
+            JOIN events ce ON ce.event_id = f.event_id JOIN assets ca ON ca.asset_id = ce.asset_id
+            WHERE ce.status IN ('open', 'in_progress') AND ce.event_type = 'cve_detected' AND ${tenantId ? sql`ca.tenant_id = ${tenantId}` : sql`true`}
+              AND f.fixed_at IS NULL AND NOT f.dismissed)`,
+          fixable: sql<number>`count(*) filter (where ${isFixable})`,
           critical: sevCount('critical'), high: sevCount('high'), medium: sevCount('medium'), low: sevCount('low'),
-          hosts: sql<number>`count(distinct ${events.assetId})::int`,
+          hosts: sql<number>`count(distinct ${events.assetId})`,
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(openScope, isCve)),
       // Packages behind the most open CVEs
       db.select({
           pkg: pkgName,
-          alerts: sql<number>`count(*)::int`,
-          cves: sql<number>`COALESCE(sum(${cveCount}), 0)::int`,
-          hosts: sql<number>`count(distinct ${events.assetId})::int`,
+          alerts: sql<number>`count(*)`,
+          cves: sql<number>`COALESCE(sum(${cveCount}), 0)`,
+          hosts: sql<number>`count(distinct ${events.assetId})`,
           critical: sevCount('critical'), high: sevCount('high'),
           maxEpss: sql<number>`max(${alertEpss})`,
-          installed: sql<string[]>`(array_agg(distinct ${events.details}->>'package_version'))[1:4]`,
-          fixes: sql<string[]>`array_remove(array_agg(distinct CASE
+          // the distinct values as JSON text; sorted, cut and cleaned below (a Postgres array_agg(distinct) came sorted)
+          installed: sql<string>`json_group_array(distinct ${events.details}->>'package_version')`,
+          fixes: sql<string>`json_group_array(distinct CASE
             WHEN ${events.details}->>'shape' = 'package' THEN ${events.details}->>'fix_to'
-            WHEN jsonb_typeof(${events.details}->'fix_versions') = 'array'
-            THEN ${events.details}->'fix_versions'->>(jsonb_array_length(${events.details}->'fix_versions') - 1) END), NULL)`,
+            WHEN json_type(${events.details}, '$.fix_versions') = 'array'
+            THEN json_extract(${events.details}, '$.fix_versions[' || (json_array_length(${events.details}, '$.fix_versions') - 1) || ']') END)`,
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(openScope, isCve, sql`${pkgName} IS NOT NULL`))
         .groupBy(pkgName)
-        .orderBy(desc(sql`sum(${cveCount})`)).limit(PATCH_TOP),
+        .orderBy(descPg(sql`sum(${cveCount})`)).limit(PATCH_TOP),
       // Assets carrying the most risk: worst single alert, plus a dampened
       // bonus for volume so a host with dozens of criticals still ranks
       db.select({
           assetId: assets.assetId, hostname: assets.hostname, ip: assets.ipAddress, deviceType: assets.deviceType,
           internetFacing: assets.isInternetFacing, criticality: assets.criticalityScore,
-          open: sql<number>`count(*)::int`,
+          open: sql<number>`count(*)`,
           critical: sevCount('critical'), high: sevCount('high'), medium: sevCount('medium'), low: sevCount('low'),
           topPriority: sql<number>`max(${priorityExpr})`,
-          nonCve: sql<number>`count(*) filter (where ${events.eventType} <> 'cve_detected')::int`,
+          nonCve: sql<number>`count(*) filter (where ${events.eventType} <> 'cve_detected')`,
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(openScope)
         .groupBy(assets.assetId)
-        .orderBy(desc(sql`max(${priorityExpr}) + 10 * ln(1 + ${sevCount('critical')}) + 3 * ln(1 + ${sevCount('high')})`))
-        .limit(6),
+        ,   // ranked and cut in TypeScript below: ln() is not known to be on D1
       // Dashboard-only aggregate signals use the same open-event and priority rules as the queue.
       db.select({
           // urgent: tier 1 (possible compromise) and tier 2 (exploited), lib/alertRank.ts
-          urgent: sql<number>`count(*) filter (where ${tierExpr} <= 2)::int`,
-          urgentNew7d: sql<number>`count(*) filter (where ${tierExpr} <= 2 and ${events.firstSeen} >= ${sevenDaysAgo})::int`,
-          overdue: sql<number>`count(*) filter (where now() > ${dueAtExpr})::int`,
+          urgent: sql<number>`count(*) filter (where ${tierExpr} <= 2)`,
+          urgentNew7d: sql<number>`count(*) filter (where ${tierExpr} <= 2 and ${events.firstSeen} >= ${sevenDaysAgo})`,
+          overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
           highRiskExposureAssets: sql<number>`count(distinct ${assets.assetId}) filter (
-            where ${assets.isInternetFacing} = true and ${events.severity} in ('critical','high'))::int`,
+            where ${assets.isInternetFacing} = true and ${events.severity} in ('critical','high'))`,
           // exploited: SBOM packages and vulnerable services (scan banners) alike
-          kevAssets: sql<number>`count(distinct ${assets.assetId}) filter (where ${KEV_ALERT})::int`,
-          threatIntelMatches: sql<number>`count(*) filter (where ${DIRECT_INTEL})::int`,
-          threatIntelAssets: sql<number>`count(distinct ${assets.assetId}) filter (where ${DIRECT_INTEL})::int`,
+          kevAssets: sql<number>`count(distinct ${assets.assetId}) filter (where ${KEV_ALERT})`,
+          threatIntelMatches: sql<number>`count(*) filter (where ${DIRECT_INTEL})`,
+          threatIntelAssets: sql<number>`count(distinct ${assets.assetId}) filter (where ${DIRECT_INTEL})`,
           // vulnerable packages (one SBOM alert each) that rank high: exploited, or a fix scoring 60+
-          highPriorityFixGroups: sql<number>`count(distinct (${events.assetId},
+          highPriorityFixGroups: sql<number>`count(distinct json_array(${events.assetId},
             COALESCE(${events.details}->>'package_name', ''), COALESCE(${events.details}->>'package_version', '')))
-            filter (where ${events.eventType} = 'cve_detected' and (${tierExpr} <= 2 or ${rankScoreExpr} >= 60))::int`,
+            filter (where ${events.eventType} = 'cve_detected' and (${tierExpr} <= 2 or ${rankScoreExpr} >= 60))`,
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(openScope),
       db.select({
           status: advisories.status,
-          count: sql<number>`count(*)::int`,
-          unassigned: sql<number>`count(*) filter (where ${advisories.assignedTo} is null)::int`,
+          count: sql<number>`count(*)`,
+          unassigned: sql<number>`count(*) filter (where ${advisories.assignedTo} is null)`,
           slaBreaches: sql<number>`count(*) filter (where ${advisories.status} = 'open' and
-            ${advisories.createdAt} < ${new Date(now - 72 * 60 * 60 * 1000)})::int`,
+            ${advisories.createdAt} < ${new Date(now - 72 * 60 * 60 * 1000).toISOString()})`,
         })
         .from(advisories).innerJoin(events, eq(advisories.eventId, events.eventId))
         .innerJoin(assets, eq(events.assetId, assets.assetId)).where(assetScope).groupBy(advisories.status),
       // Distinct CVEs on CISA KEV among the open SBOM alerts' present findings
-      db.select({ n: sql<number>`count(distinct ${cveFindings.cveId})::int` })
+      db.select({ n: sql<number>`count(distinct ${cveFindings.cveId})` })
         .from(cveFindings).innerJoin(events, eq(cveFindings.eventId, events.eventId))
         .innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(openScope, eq(cveFindings.kev, true), isNull(cveFindings.fixedAt), eq(cveFindings.dismissed, false))),
       // The organisation's public addresses (D4): how many, and how many are on a blocklist
-      db.execute(sql`
-        SELECT count(*)::int AS total,
-               count(*) FILTER (WHERE status = 'ours')::int AS ours,
-               count(*) FILTER (WHERE status = 'unconfirmed')::int AS unconfirmed,
-               count(*) FILTER (WHERE status <> 'not_ours' AND jsonb_array_length(COALESCE(blocklists->'listings', '[]'::jsonb)) > 0)::int AS listed
+      rows<{ total: number; ours: number; unconfirmed: number; listed: number }>(db, sql`
+        SELECT count(*) AS total,
+               count(*) FILTER (WHERE status = 'ours') AS ours,
+               count(*) FILTER (WHERE status = 'unconfirmed') AS unconfirmed,
+               count(*) FILTER (WHERE status <> 'not_ours' AND COALESCE(json_array_length(blocklists, '$.listings'), 0) > 0) AS listed
         FROM public_addresses
-        WHERE ${tenantId ? sql`tenant_id = ${tenantId}::uuid` : sql`true`}
-          AND (status = 'ours' OR source = 'manual' OR last_seen > now() - make_interval(days => ${LIST_DAYS}))`),
+        WHERE ${tenantId ? sql`tenant_id = ${tenantId}` : sql`true`}
+          AND (status = 'ours' OR source = 'manual' OR last_seen > ${isoShift(`-${LIST_DAYS} days`)})`),
     ])
 
     // ── Collection health ──────────────────────────────────────────
@@ -218,7 +224,7 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
     const advByEvent = new Map<string, { recommendedAction: string; advisoryId: string }>()
     if (topIds.length > 0) {
       const advRows = await db.select({ eventId: advisories.eventId, advisoryId: advisories.advisoryId, recommendedAction: advisories.recommendedAction })
-        .from(advisories).where(inArray(advisories.eventId, topIds)).orderBy(desc(advisories.createdAt))
+        .from(advisories).where(inJson(advisories.eventId, topIds)).orderBy(descPg(advisories.createdAt))
       for (const a of advRows) if (!advByEvent.has(a.eventId)) advByEvent.set(a.eventId, a)
     }
     const priority_actions = topRows.map(r => {
@@ -332,11 +338,13 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
       by_severity: { critical: cve?.critical ?? 0, high: cve?.high ?? 0, medium: cve?.medium ?? 0, low: cve?.low ?? 0 },
       packages: pkgRows.map(p => ({
         package: p.pkg, alerts: p.alerts, cves: p.cves, hosts: p.hosts, critical: p.critical, high: p.high,
-        max_epss: p.maxEpss, installed: (p.installed ?? []).filter(Boolean), upgrade_to: highest(p.fixes ?? []),
+        max_epss: p.maxEpss, installed: jsonStrings(p.installed).sort().slice(0, 4), upgrade_to: highest(jsonStrings(p.fixes)),
       })),
     }
 
-    const risky_assets = riskyAssetRows.map(a => ({
+    // worst single alert, plus a dampened bonus for volume (Postgres ordered by this in SQL)
+    const riskScore = (a: typeof riskyAssetRows[number]) => Number(a.topPriority) + 10 * Math.log(1 + a.critical) + 3 * Math.log(1 + a.high)
+    const risky_assets = [...riskyAssetRows].sort((x, y) => riskScore(y) - riskScore(x)).slice(0, 6).map(a => ({
       asset_id: a.assetId, hostname: a.hostname, ip: a.ip, device_type: a.deviceType,
       internet_facing: a.internetFacing, criticality: a.criticality, open: a.open,
       by_severity: { critical: a.critical, high: a.high, medium: a.medium, low: a.low },
@@ -375,8 +383,7 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
         network_devices: networkDevices.slice(0, 12),
         network_devices_total: networkDevices.length,
         network_devices_unmanaged: networkDevices.filter(n => !n.snmp_managed).length,
-        public_addresses: (publicRows.rows[0] ?? { total: 0, ours: 0, unconfirmed: 0, listed: 0 }) as
-          { total: number; ours: number; unconfirmed: number; listed: number },
+        public_addresses: (publicRows[0] ?? { total: 0, ours: 0, unconfirmed: 0, listed: 0 }),
       },
       hygiene: {
         new_devices_7d: listOf(newDevices, a => ({ ...brief(a), vendor: a.vendor, mac: a.mac, first_seen: a.createdAt })),

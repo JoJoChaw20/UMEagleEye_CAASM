@@ -12,8 +12,9 @@
  *
  * Every query is scoped to one tenant (or none for the platform superadmin's all-tenant view).
  */
-import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, gte, or, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { NOW_ISO, descPg } from '../db/d1Sql'
 import { advisories, assets, events } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
 import { dueAtExpr, dueStatusExpr, priorityExpr, tierExpr } from '../lib/priority'
@@ -105,6 +106,7 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
   const days = PERIOD_DAYS[reportType] ?? 30
   const now = new Date()
   const since = new Date(now.getTime() - days * 86400_000)
+  const sinceIso = since.toISOString()     // a raw sql parameter is never a Date
   const af: SQL | undefined = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const advTenant = tenantId ? advisoryInTenant(db, tenantId) : undefined
   const open = isOpenEvent()
@@ -117,69 +119,69 @@ export async function buildReportStory(db: DB, tenantId: string | undefined, rep
       isInternetFacing: assets.isInternetFacing, criticalityScore: assets.criticalityScore,
       dueAt: dueAtExpr, dueStatus: dueStatusExpr, tier: tierExpr,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-      .where(and(af, open)).orderBy(desc(priorityExpr), desc(events.firstSeen)).limit(400),
+      .where(and(af, open)).orderBy(descPg(priorityExpr), descPg(events.firstSeen)).limit(400),
     // how bad: one row of counts over the open alerts
     db.select({
-      critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical')::int`,
-      high: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'high')::int`,
-      medium: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'medium')::int`,
-      low: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'low')::int`,
+      critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical')`,
+      high: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'high')`,
+      medium: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'medium')`,
+      low: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'low')`,
       // Exploited: a package alert's kev flag, or a vulnerable service with a KEV CVE (kev_count)
-      kev: sql<number>`count(*) FILTER (WHERE ${KEV_ALERT})::int`,
+      kev: sql<number>`count(*) FILTER (WHERE ${KEV_ALERT})`,
       // Threat intel seen on a host (an indicator match or sighting). A watchlist hit (software a
       // threat event watches is installed) is not evidence of a threat, so it is not counted here.
-      threat_intel: sql<number>`count(*) FILTER (WHERE ${DIRECT_INTEL})::int`,
+      threat_intel: sql<number>`count(*) FILTER (WHERE ${DIRECT_INTEL})`,
       // Each alert once, however many of the two it is (a KEV CVE is also named by the KEV feed)
-      exploited_or_intel: sql<number>`count(*) FILTER (WHERE ${KEV_ALERT} OR ${DIRECT_INTEL})::int`,
-      exposed_assets: sql<number>`count(DISTINCT ${assets.assetId}) FILTER (WHERE ${assets.isInternetFacing} AND ${events.severity} IN ('critical', 'high'))::int`,
-      affected_assets: sql<number>`count(DISTINCT ${assets.assetId}) FILTER (WHERE ${events.severity} IN ('critical', 'high'))::int`,
-      unassigned_critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical' AND ${events.assignedTo} IS NULL)::int`,
+      exploited_or_intel: sql<number>`count(*) FILTER (WHERE ${KEV_ALERT} OR ${DIRECT_INTEL})`,
+      exposed_assets: sql<number>`count(DISTINCT ${assets.assetId}) FILTER (WHERE ${assets.isInternetFacing} AND ${events.severity} IN ('critical', 'high'))`,
+      affected_assets: sql<number>`count(DISTINCT ${assets.assetId}) FILTER (WHERE ${events.severity} IN ('critical', 'high'))`,
+      unassigned_critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical' AND ${events.assignedTo} IS NULL)`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(af, open)),
     // what changed in the period
     db.select({
-      opened: sql<number>`count(*) FILTER (WHERE ${events.firstSeen} >= ${since})::int`,
-      closed: sql<number>`count(*) FILTER (WHERE ${events.resolvedAt} >= ${since} AND ${events.status} IN ('resolved', 'false_positive', 'accepted_risk'))::int`,
-      new_devices: sql<number>`count(*) FILTER (WHERE ${events.eventType} = 'new_device' AND ${events.firstSeen} >= ${since})::int`,
-      new_ports: sql<number>`count(*) FILTER (WHERE ${events.eventType} = 'port_opened' AND ${events.firstSeen} >= ${since})::int`,
-      new_critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical' AND ${events.firstSeen} >= ${since})::int`,
+      opened: sql<number>`count(*) FILTER (WHERE ${events.firstSeen} >= ${sinceIso})`,
+      closed: sql<number>`count(*) FILTER (WHERE ${events.resolvedAt} >= ${sinceIso} AND ${events.status} IN ('resolved', 'false_positive', 'accepted_risk'))`,
+      new_devices: sql<number>`count(*) FILTER (WHERE ${events.eventType} = 'new_device' AND ${events.firstSeen} >= ${sinceIso})`,
+      new_ports: sql<number>`count(*) FILTER (WHERE ${events.eventType} = 'port_opened' AND ${events.firstSeen} >= ${sinceIso})`,
+      new_critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical' AND ${events.firstSeen} >= ${sinceIso})`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(af, or(gte(events.firstSeen, since), gte(events.resolvedAt, since)))),
     // where the risk sits
     db.select({
       hostname: assets.hostname, ipAddress: assets.ipAddress, deviceType: assets.deviceType, owner: assets.owner,
       isInternetFacing: assets.isInternetFacing, criticalityScore: assets.criticalityScore,
-      critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical')::int`,
-      high: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'high')::int`,
-      total: sql<number>`count(*)::int`,
-      kev: sql<number>`count(*) FILTER (WHERE ${KEV_ALERT})::int`,
+      critical: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'critical')`,
+      high: sql<number>`count(*) FILTER (WHERE ${events.severity} = 'high')`,
+      total: sql<number>`count(*)`,
+      kev: sql<number>`count(*) FILTER (WHERE ${KEV_ALERT})`,
       cveChecked: sql<boolean>`EXISTS (SELECT 1 FROM sboms s WHERE s.asset_id = assets.asset_id)`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(af, open))
       .groupBy(assets.assetId)
-      .orderBy(desc(sql`count(*) FILTER (WHERE ${KEV_ALERT})`),
-        desc(sql`count(*) FILTER (WHERE ${events.severity} = 'critical')`),
-        desc(sql`count(*) FILTER (WHERE ${events.severity} = 'high')`), desc(assets.criticalityScore))
+      .orderBy(descPg(sql`count(*) FILTER (WHERE ${KEV_ALERT})`),
+        descPg(sql`count(*) FILTER (WHERE ${events.severity} = 'critical')`),
+        descPg(sql`count(*) FILTER (WHERE ${events.severity} = 'high')`), descPg(assets.criticalityScore))
       .limit(8),
     // what the report cannot see
     db.select({
-      total: sql<number>`count(*)::int`,
-      cve_checked: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM sboms s WHERE s.asset_id = assets.asset_id))::int`,
-      with_agent: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = assets.asset_id))::int`,
+      total: sql<number>`count(*)`,
+      cve_checked: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM sboms s WHERE s.asset_id = assets.asset_id))`,
+      with_agent: sql<number>`count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agents g WHERE g.host_asset_id = assets.asset_id))`,
     }).from(assets).where(and(af, inService())),   // retired, lost and disposed assets do not count
     // remediation progress
-    db.select({ status: advisories.status, n: sql<number>`count(*)::int` }).from(advisories)
+    db.select({ status: advisories.status, n: sql<number>`count(*)` }).from(advisories)
       .where(advTenant).groupBy(advisories.status),
-    db.select({ n: sql<number>`count(*)::int` }).from(advisories)
+    db.select({ n: sql<number>`count(*)` }).from(advisories)
       .where(and(advTenant, eq(advisories.status, 'resolved'), gte(advisories.resolvedAt, since))),
     // open alerts past their fix-time target (lib/alertRank.ts), the longest overdue first
     db.select({
       type: events.eventType, details: events.details, assignedTo: events.assignedTo, dueAt: dueAtExpr,
       hostname: assets.hostname, ipAddress: assets.ipAddress,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-      .where(and(af, open, sql`now() > ${dueAtExpr}`))
+      .where(and(af, open, sql`${NOW_ISO} > ${dueAtExpr}`))
       .orderBy(sql`${dueAtExpr}`).limit(5),
-    db.select({ n: sql<number>`count(*)::int` }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-      .where(and(af, open, sql`now() > ${dueAtExpr}`)),
+    db.select({ n: sql<number>`count(*)` }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+      .where(and(af, open, sql`${NOW_ISO} > ${dueAtExpr}`)),
   ])
   // the coverage findings (services/coverageFindings.ts): the same numbers as the dashboard and Inventory
   const findings = await coverageFindings(db, tenantId, now)

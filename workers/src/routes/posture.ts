@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
-import { eq, and, desc, gte, sql, isNull, or, ne, inArray } from 'drizzle-orm'
+import { eq, and, gte, sql, isNull, or, ne } from 'drizzle-orm'
+import { inJson, descPg } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
@@ -46,10 +47,10 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
 
       const [sevRows, topRiskRows] = await Promise.all([
         db
-          .select({ severity: events.severity, count: sql<number>`count(*)::int` })
+          .select({ severity: events.severity, count: sql<number>`count(*)` })
           .from(events)
           .innerJoin(assets, eq(events.assetId, assets.assetId))
-          .where(and(scoped, inArray(events.severity, ['critical', 'high'])))
+          .where(and(scoped, inJson(events.severity, ['critical', 'high'])))
           .groupBy(events.severity),
         db
           .select({
@@ -61,7 +62,7 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
           .from(events)
           .innerJoin(assets, eq(events.assetId, assets.assetId))
           .where(and(scoped, eq(events.severity, 'critical')))
-          .orderBy(desc(events.lastSeen))
+          .orderBy(descPg(events.lastSeen))
           .limit(5),
       ])
 
@@ -129,7 +130,7 @@ app.get('/history', authMiddleware, requireAction('dashboard.view'), async (c) =
         .innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(
           tenantCondition,
-          inArray(events.severity, ['critical', 'high']),
+          inJson(events.severity, ['critical', 'high']),
           ne(events.status, 'false_positive'),
           or(isNull(events.resolvedAt), gte(events.resolvedAt, since)),
         )),

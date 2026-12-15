@@ -11,8 +11,10 @@
  * counts each alert with its severity, tier and due date of today, and cannot know devices removed
  * since; a week recorded when it ends has the numbers of that moment.
  */
-import { desc, eq, gte, sql } from 'drizzle-orm'
+import { eq, gte, sql } from 'drizzle-orm'
 import type { getDb } from '../db/client'
+import { rows, descPg } from '../db/d1Sql'
+import { percentileAt } from './fixTime'
 import { tenants, weeklySnapshots } from '../db/schema.d1'
 import { clockStartExpr, dueAtExpr, tierExpr } from '../lib/priority'
 import { KEV_ALERT } from '../lib/alertSignals'
@@ -33,10 +35,12 @@ export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[
   const out = new Map<string, WeekMetrics>()
   if (!weekStarts.length) return out
   const weeks = weekStarts.map((w) => { const b = weekBounds(w); return { week_start: w, s: b.start.toISOString(), e: b.end.toISOString() } })
-  const res = await db.execute(sql`
-    WITH w AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(weeks)}::jsonb) AS w(week_start text, s timestamptz, e timestamptz))
+  // D1 has no percentile_cont: each week returns the one or two resolve times a median needs (ranked in SQL), interpolated below.
+  const hours = sql`(unixepoch("events"."resolved_at", 'subsec') - unixepoch(${clockStartExpr}, 'subsec')) / 3600.0`
+  const res = await rows<{ week_start: string; ev: Record<string, number | null>; med: Array<[number, number, number]> | null; by_type: Record<string, number>; assets_total: number; assets_added: number; posture_score: number | null; mycert_new: number; mycert_touching: number }>(db, sql`
+    WITH w AS (SELECT json_extract(j.value, '$.week_start') AS week_start, json_extract(j.value, '$.s') AS s, json_extract(j.value, '$.e') AS e FROM json_each(${JSON.stringify(weeks)}) j)
     SELECT w.week_start,
-      (SELECT jsonb_build_object(
+      (SELECT json_object(
           'open_end', count(*) FILTER (WHERE ${OPEN_AT_END}),
           't1', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${tierExpr} = 1),
           't2', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${tierExpr} = 2),
@@ -52,40 +56,47 @@ export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[
           'resolved', count(*) FILTER (WHERE "events"."status" = 'resolved' AND ${IN_WEEK('"events"."resolved_at"')}),
           'closed_other', count(*) FILTER (WHERE "events"."status" IN ('false_positive', 'accepted_risk') AND ${IN_WEEK('"events"."resolved_at"')}),
           'on_time', count(*) FILTER (WHERE "events"."status" = 'resolved' AND ${IN_WEEK('"events"."resolved_at"')} AND "events"."resolved_at" <= ${dueAtExpr}),
-          'median_resolve_hours', percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch from ("events"."resolved_at" - ${clockStartExpr})) / 3600)
-              FILTER (WHERE "events"."status" = 'resolved' AND ${IN_WEEK('"events"."resolved_at"')} AND "events"."resolved_at" >= ${clockStartExpr}),
           'sightings_new', count(*) FILTER (WHERE "events"."event_type" = 'cti_match' AND "events"."details"->>'match_kind' = 'sighting' AND ${IN_WEEK('"events"."first_seen"')})
         )
         FROM "events" JOIN "assets" ON "assets"."asset_id" = "events"."asset_id"
-        WHERE "assets"."tenant_id" = ${tenantId}::uuid AND "events"."first_seen" < w.e) AS ev,
-      (SELECT COALESCE(jsonb_object_agg(t, n), '{}'::jsonb) FROM (
-          SELECT "events"."event_type"::text AS t, count(*) AS n
+        WHERE "assets"."tenant_id" = ${tenantId} AND "events"."first_seen" < w.e) AS ev,
+      (SELECT json_group_array(json_array(r.rnk, r.hrs, r.n)) FROM (
+          SELECT ${hours} AS hrs, row_number() OVER (ORDER BY ${hours}) AS rnk, count(*) OVER () AS n
           FROM "events" JOIN "assets" ON "assets"."asset_id" = "events"."asset_id"
-          WHERE "assets"."tenant_id" = ${tenantId}::uuid AND "events"."first_seen" < w.e AND ${OPEN_AT_END}
+          WHERE "assets"."tenant_id" = ${tenantId} AND "events"."first_seen" < w.e AND "events"."status" = 'resolved'
+            AND ${IN_WEEK('"events"."resolved_at"')} AND "events"."resolved_at" >= ${clockStartExpr}) r
+        WHERE r.rnk - 1 IN ((r.n - 1) / 2, r.n / 2)) AS med,
+      (SELECT json_group_object(t, n) FROM (
+          SELECT "events"."event_type" AS t, count(*) AS n
+          FROM "events" JOIN "assets" ON "assets"."asset_id" = "events"."asset_id"
+          WHERE "assets"."tenant_id" = ${tenantId} AND "events"."first_seen" < w.e AND ${OPEN_AT_END}
           GROUP BY 1) x) AS by_type,
-      (SELECT count(*) FROM "assets" a WHERE a.tenant_id = ${tenantId}::uuid AND a.created_at < w.e
+      (SELECT count(*) FROM "assets" a WHERE a.tenant_id = ${tenantId} AND a.created_at < w.e
         -- an asset retired, lost or disposed before that week ended no longer counts (lib/assetLifecycle.ts)
         AND NOT (a.lifecycle IN ('retired', 'lost', 'disposed') AND COALESCE(a.lifecycle_at, a.updated_at) < w.e)
-        -- nor one archived before then and not seen since
+        -- nor one archived before then and not seen since (scalar max() is NULL when an argument is: each side falls back to the other)
         AND NOT (a.archived_at IS NOT NULL AND a.archived_at < w.e
-          AND COALESCE(GREATEST(a.last_scanned, a.inventory_collected_at), '-infinity'::timestamptz) <= a.archived_at))::int AS assets_total,
-      (SELECT count(*) FROM "assets" a WHERE a.tenant_id = ${tenantId}::uuid AND a.created_at >= w.s AND a.created_at < w.e)::int AS assets_added,
-      (SELECT p.overall_score FROM posture_metrics p WHERE p.tenant_id = ${tenantId}::uuid AND p.timestamp >= w.s AND p.timestamp < w.e
+          AND COALESCE(max(COALESCE(a.last_scanned, a.inventory_collected_at), COALESCE(a.inventory_collected_at, a.last_scanned)), '') <= a.archived_at)) AS assets_total,
+      (SELECT count(*) FROM "assets" a WHERE a.tenant_id = ${tenantId} AND a.created_at >= w.s AND a.created_at < w.e) AS assets_added,
+      (SELECT p.overall_score FROM posture_metrics p WHERE p.tenant_id = ${tenantId} AND p.timestamp >= w.s AND p.timestamp < w.e
         ORDER BY p.timestamp DESC LIMIT 1) AS posture_score,
-      (SELECT count(*) FROM ti_events te WHERE te.origin = ${MYCERT_ORIGIN} AND te.published_at >= w.s AND te.published_at < w.e)::int AS mycert_new,
+      (SELECT count(*) FROM ti_events te WHERE te.origin = ${MYCERT_ORIGIN} AND te.published_at >= w.s AND te.published_at < w.e) AS mycert_new,
       (SELECT count(DISTINCT c.ti_event_id)
          FROM "events" JOIN "assets" ON "assets"."asset_id" = "events"."asset_id"
          JOIN event_cti_indicators l ON l.event_id = "events"."event_id"
          JOIN cti_indicators c ON c.indicator_id = l.indicator_id
          JOIN ti_events te ON te.ti_event_id = c.ti_event_id AND te.origin = ${MYCERT_ORIGIN}
-         WHERE "assets"."tenant_id" = ${tenantId}::uuid AND "events"."first_seen" < w.e AND ${OPEN_AT_END})::int AS mycert_touching
-    FROM w`)
-  for (const r of res.rows as Array<{ week_start: string; ev: Record<string, number | null>; by_type: Record<string, number>; assets_total: number; assets_added: number; posture_score: number | null; mycert_new: number; mycert_touching: number }>) {
+         WHERE "assets"."tenant_id" = ${tenantId} AND "events"."first_seen" < w.e AND ${OPEN_AT_END}) AS mycert_touching
+    FROM w`, { ev: 'json', med: 'json', by_type: 'json' })
+  for (const r of res) {
     const e = r.ev ?? {}
     const n = (k: string) => Number(e[k] ?? 0)
     const resolved = n('resolved')
     const prev = prevTotals.get(addWeeks(r.week_start, -1))
-    const median = e.median_resolve_hours == null ? null : Math.round(Number(e.median_resolve_hours) * 10) / 10
+    const at = new Map((r.med ?? []).map(([rank, h]) => [Number(rank) - 1, Number(h)]))
+    const nMed = r.med?.length ? Number(r.med[0]![2]) : 0
+    const mid = percentileAt(nMed, 0.5, (i) => at.get(i)!)
+    const median = mid == null ? null : Math.round(mid * 10) / 10
     out.set(r.week_start, {
       assets_total: Number(r.assets_total), assets_added: Number(r.assets_added),
       assets_removed: prev == null ? null : Math.max(0, prev + Number(r.assets_added) - Number(r.assets_total)),
@@ -148,7 +159,7 @@ export interface WeeklyView {
 export async function weeklyView(db: DB, tenantId: string, limit = 12): Promise<WeeklyView> {
   const cw = weekStartOf(new Date())
   const [rows, current] = await Promise.all([
-    db.select().from(weeklySnapshots).where(eq(weeklySnapshots.tenantId, tenantId)).orderBy(desc(weeklySnapshots.weekStart)).limit(limit),
+    db.select().from(weeklySnapshots).where(eq(weeklySnapshots.tenantId, tenantId)).orderBy(descPg(weeklySnapshots.weekStart)).limit(limit),
     computeWeeks(db, tenantId, [cw]),
   ])
   return {

@@ -1,6 +1,7 @@
 import type { DB } from '../db/client'
 import { assets, events, advisories, postureMetrics } from '../db/schema.d1'
-import { eq, and, inArray, sql } from 'drizzle-orm'
+import { eq, and, sql } from 'drizzle-orm'
+import { inJson } from '../db/d1Sql'
 import { isOpenEvent, postureScore } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
 
@@ -27,10 +28,10 @@ export async function computePosture(db: DB, tenantId?: string): Promise<Posture
 
   // Open critical/high alerts — same definition as /posture/current
   const sevRows = await db
-    .select({ severity: events.severity, count: sql<number>`count(*)::int` })
+    .select({ severity: events.severity, count: sql<number>`count(*)` })
     .from(events)
     .innerJoin(assets, eq(events.assetId, assets.assetId))
-    .where(and(assetFilter, isOpenEvent(), inArray(events.severity, ['critical', 'high'])))
+    .where(and(assetFilter, isOpenEvent(), inJson(events.severity, ['critical', 'high'])))
     .groupBy(events.severity)
   const openCriticalEvents = sevRows.find(r => r.severity === 'critical')?.count ?? 0
   const openHighEvents     = sevRows.find(r => r.severity === 'high')?.count ?? 0
