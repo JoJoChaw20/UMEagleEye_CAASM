@@ -15,6 +15,7 @@ import {
   assetIdentifiers, assetMerges, assetRelationships, assetSources, assets, auditLogs, cveFindings, duplicateDismissals, events, topologyNodes,
 } from '../db/schema.d1'
 import { canonByKind, instantOf, survivorRevert } from '../lib/mergeUndo'
+import { D1_VALUE_TARGET, ValueTooLarge, isTooBigError, jsonBytes } from '../lib/valueSize'
 
 type Db = DB
 type Pair = [string, string]          // [row id, the asset it belonged to]
@@ -121,6 +122,8 @@ export async function readJournal(db: Db, survivorId: string, loserIds: string[]
     AND b.identifier_id <> t.identifier_id AND (b.asset_id = ${S} OR (b.asset_id IN ${L} AND b.identifier_id < t.identifier_id)))`
   const loserNodes = sql`(SELECT n.node_id FROM topology_nodes n WHERE n.asset_id IN ${L})`
   const m = (k: MovedTable, where: SQL) => pairs(MOVED[k][0], MOVED[k][1], MOVED[k][2], where)
+  // The journal is one D1 value (2 MB), and the survivor as the merge leaves it is another, made of the survivor and the copies
+  // (so no bigger than this journal). One too big is refused here, before the merge writes anything (the route answers 413).
   const r = (await row<Record<string, unknown>>(db, sql`SELECT
     (SELECT ${sql.raw(rowJson('assets', 't'))} FROM assets t WHERE t.asset_id = ${S}) AS survivor,
     ${rowsOf('assets', sql`t.asset_id IN ${L}`)} AS losers,
@@ -147,9 +150,9 @@ export async function readJournal(db: Db, survivorId: string, loserIds: string[]
     ${rowsOf('asset_sources', sql`t.asset_id = ${S}`)} AS survivor_sources,
     ${agg('json_array(t.node_id, t.parent_node_id)', 'topology_nodes', sql`t.parent_node_id IN ${loserNodes}`)} AS children,
     ${agg('t.event_id', 'events', sql`t.asset_id IN ${A} AND t.event_type = 'new_device' AND t.status IN ('open', 'in_progress')`)} AS new_devices`,
-    JOURNAL_DECODE))!
+    JOURNAL_DECODE).catch((e: unknown) => { throw isTooBigError(e) ? new ValueTooLarge('The journal of this merge', D1_VALUE_TARGET + 1) : e }))!
   const list = <T>(k: string) => (r[k] ?? []) as T[]
-  return {
+  const journal: MergeJournal = {
     survivor: r.survivor as Row,
     losers: list<Row>('losers'),
     moved: Object.fromEntries((Object.keys(MOVED) as MovedTable[]).map((k) => [k, list<Pair>(k)])) as Record<MovedTable, Pair[]>,
@@ -162,6 +165,9 @@ export async function readJournal(db: Db, survivorId: string, loserIds: string[]
     topologyChildren: list<Pair>('children'),
     newDevicesOpen: list<string>('new_devices'),
   }
+  const bytes = jsonBytes(journal)
+  if (bytes > D1_VALUE_TARGET) throw new ValueTooLarge('The journal of this merge', bytes)
+  return journal
 }
 
 /** The merge's first and last statements: the journal, then the survivor as the merge left it. */

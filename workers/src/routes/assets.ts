@@ -47,6 +47,7 @@ import { RMIT_GROUPS, RMIT_ISSUE } from '../lib/rmitMap'
 import { sourceCheckSql, sourceChips, syncRetiredAlerts } from '../services/sourceChecks'
 import { coverageFindings, findingSql } from '../services/coverageFindings'
 import { journalStatements, readJournal, undoMerge } from '../services/mergeJournal'
+import { ValueTooLarge } from '../lib/valueSize'
 import { MERGE_UNDO_DAYS, reasonOk, undoRefusal } from '../lib/mergeUndo'
 import { LEVEL_SCORE, importanceLevel, isImportanceLevel } from '../lib/importance'
 import { isAssetFinding } from '../lib/coverageFindings'
@@ -692,6 +693,7 @@ app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('jso
     refreshRelationshipsLater(c, tenantId)                 // the relationships, in the background
     return c.json({ merged: true, merge_id: mergeId, survivor_id, removed: uniqueLosers, counts: plan.counts, undo_days: MERGE_UNDO_DAYS })
   } catch (err) {
+    if (err instanceof ValueTooLarge) return c.json({ detail: 'These assets hold too much data to merge in one step (the merge could not be undone); merge fewer of them at a time. Nothing was changed.' }, 413)
     console.error('assets POST /merge error:', err)
     return c.json({ detail: 'Failed to merge assets' }, 500)
   }

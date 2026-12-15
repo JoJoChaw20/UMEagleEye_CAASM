@@ -319,6 +319,26 @@ test('POST /assets/merge, then POST /assets/merges/:id/undo, over the routes', a
   } finally { errors.restore(); w.t.close() }
 })
 
+test('a merge whose journal would pass 1.5 MB is refused with a 413 before it writes anything', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    const x = await seedDevice(w.t.db, w.tenantId, w.userId)
+    const inv = JSON.stringify({ schema: 1, junk: 'x'.repeat(1_400_000) })           // two copies of 1.4 MB: a 2.8 MB journal
+    for (const id of [x.L1, x.L2]) w.t.raw.prepare('UPDATE assets SET endpoint_inventory = ? WHERE asset_id = ?').run(inv, id)
+    const before = snapshot(w.t.raw)
+    const res = await w.send('POST', '/merge', { survivor_id: x.S, loser_ids: [x.L1, x.L2], reason: 'one machine, two scans' })
+    assert.equal(res.status, 413)
+    assert.match((await json(res)).detail, /too much data to merge/)
+    assert.deepEqual(snapshot(w.t.raw), before, 'nothing was changed')
+    assert.equal((await w.t.db.select().from(assetMerges)).length, 0)
+    // one copy at a time fits
+    const one = await w.send('POST', '/merge', { survivor_id: x.S, loser_ids: [x.L1], reason: 'one machine, two scans' })
+    assert.equal(one.status, 200)
+    assert.deepEqual(errors.unexpected([/TOOBIG|too big/]), [])
+  } finally { errors.restore(); w.t.close() }
+})
+
 test('POST /assets/duplicates/merge-safe merges a safe group and the merge is undoable', async () => {
   const w = await world()
   const errors = catchErrors()
