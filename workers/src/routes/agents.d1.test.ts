@@ -271,6 +271,45 @@ const upload = (w: W, agentId: string, body: unknown, headers: Record<string, st
 const bulkSoftware = (n: number, prefix: string): Soft[] => Array.from({ length: n }, (_, i) => ({ name: `${prefix}-${i}`, version: '1.0', publisher: 'Pub' }))
 const softCount = (w: W, assetId: string) => (w.t.raw.prepare('SELECT count(*) AS n FROM asset_software WHERE asset_id = ?').get(assetId) as { n: number }).n
 
+test('an inventory over 1.5 MB keeps its identity and loses its longest lists, marked; a normal one is stored as sent', async () => {
+  const w = await world()
+  try {
+    const a = await w.mk()
+    const normal = inventory({ security: { local_admins: ['alice'] }, patches: { hotfixes: ['KB1'] } })
+    const r0 = await upload(w, a.agentId, normal)
+    assert.equal(r0.status, 200)
+    const [n] = await w.t.db.select().from(assets).where(eq(assets.assetId, (await json(r0)).asset_id))
+    const nInv = n!.endpointInventory as any
+    assert.equal(nInv.truncated, undefined); assert.deepEqual(nInv.security, { local_admins: ['alice'] }); assert.deepEqual(nInv.patches, { hotfixes: ['KB1'] })
+    const b = await w.mk()
+    const huge = inventory({ network: { primary_ip: '10.0.0.6', interfaces: [{ name: 'eth0', mac: 'a4:bb:cc:dd:ee:02', physical: true, ipv4: ['10.0.0.6'] }],
+      listening: Array.from({ length: 5000 }, (_, i) => ({ port: i, process: 'p'.repeat(300) })) },
+      identity: { hostname: 'pc-02', machine_id: 'fedcba9876543210fedcba9876543210' },
+      extra: Array.from({ length: 4500 }, (_, i) => ({ k: i, v: 'x'.repeat(400) })) })
+    assert.ok(Buffer.byteLength(JSON.stringify(huge)) > 2_500_000)
+    const r = await upload(w, b.agentId, huge)
+    assert.equal(r.status, 200)
+    const [row] = await w.t.db.select().from(assets).where(eq(assets.assetId, (await json(r)).asset_id))
+    const inv = row!.endpointInventory as any
+    assert.ok(Buffer.byteLength(JSON.stringify(inv)) <= 1_500_000)
+    assert.equal(inv.truncated, true)
+    assert.equal(inv.identity.hostname, 'pc-02'); assert.equal(inv.network.interfaces.length, 1); assert.equal(inv.network.primary_ip, '10.0.0.6')
+    assert.ok(inv.truncated_fields.extra.original === 4500)
+  } finally { w.t.close() }
+})
+
+test('an inventory whose identity fields alone pass 1.5 MB is refused with a 413 and changes nothing', async () => {
+  const w = await world()
+  try {
+    const a = await w.mk()
+    const r = await upload(w, a.agentId, inventory({ identity: { hostname: 'pc-03', blob: 'x'.repeat(1_800_000) } }))
+    assert.equal(r.status, 413)
+    assert.match((await json(r)).detail, /too large/)
+    assert.equal((w.t.raw.prepare('SELECT count(*) AS n FROM assets').get() as { n: number }).n, 0)
+    assert.equal(softCount(w, '00000000-0000-0000-0000-000000000000'), 0)
+  } finally { w.t.close() }
+})
+
 test('an inventory creates the asset, stores the facts, and the next one matches it and syncs the software by diff', async () => {
   const w = await world()
   try {

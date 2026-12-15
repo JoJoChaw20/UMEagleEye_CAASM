@@ -43,6 +43,7 @@ import {
 import { cloudMacs, hardwareUuidForms, machineIdentifiers } from '../lib/machineIdentity'
 import { originPatch, trustedUpdate } from '../lib/fieldTrust'
 import { sourcesStatement } from '../services/assetSources'
+import { ValueTooLarge } from '../lib/valueSize'
 import {
   INSTALL_KINDS, cleanBuildReport, cleanManifest, updateState, type InstallKind, type PackageManifest, type UpdateState,
 } from '../lib/agentUpdate'
@@ -1045,6 +1046,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
       software: { added: diff.insert.length, removed: diff.deleteIds.length, unchanged: diff.unchanged },
     })
   } catch (err) {
+    if (err instanceof ValueTooLarge) return c.json({ detail: `The inventory is too large to store (${err.bytes} bytes; at most ${err.limit}); nothing was changed` }, 413)
     console.error('agents POST /:agentId/inventory error:', err)
     return c.json({ detail: 'Failed to store inventory' }, 500)
   }

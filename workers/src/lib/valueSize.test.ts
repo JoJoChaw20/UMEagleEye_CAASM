@@ -76,3 +76,14 @@ test('shrinkObject throws ValueTooLarge when the kept fields alone do not fit, a
   assert.equal((r.value as any).id.length, 10_000)
   assert.equal((r.value as any).truncated, true)
 })
+
+test('shrinkObject cuts inside a big nested object, so one big list does not null the whole object', () => {
+  const o = { id: 'k', network: { primary_ip: '10.0.0.5', listening: Array.from({ length: 5000 }, (_, i) => ({ port: i, p: 'x'.repeat(100) })) } }
+  const r = shrinkObject(o, 'o', { target: 100_000, keep: ['id'] })
+  const v = r.value as any
+  assert.ok(jsonBytes(v) <= 100_000)
+  assert.equal(v.network.primary_ip, '10.0.0.5')
+  assert.ok(v.network.listening.length > 0 && v.network.listening.length < 5000)
+  assert.equal(v.network.truncated, true)
+  assert.equal(v.network.truncated_fields.listening.original, 5000)
+})

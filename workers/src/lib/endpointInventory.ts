@@ -8,6 +8,7 @@
 import { addressesToEnd, classifyMac, identityMac, sanitizeHostKey } from './identity'
 import { physicalMacs } from './machineIdentity'
 import { softwareRoles } from './assetRoles'
+import { shrinkObject } from './valueSize'
 import { identityConflict, mayOverride, type IdentityFacts, type Strength } from './identityEvidence'
 
 // ── Payload (validated by the route's zod schema) ────────────────
@@ -325,7 +326,7 @@ export function storedInventory(inv: InventoryPayload): Record<string, unknown> 
   }
   const patches = inv['patches'] as Record<string, unknown> | undefined
   const security = inv['security'] as Record<string, unknown> | undefined
-  return {
+  const stored = {
     ...rest,
     network,
     ...(patches ? { patches: { ...patches, hotfixes: ((patches['hotfixes'] as unknown[]) ?? []).slice(0, LIMITS.hotfixes) } } : {}),
@@ -335,4 +336,9 @@ export function storedInventory(inv: InventoryPayload): Record<string, unknown> 
     // software list itself is in its own table
     software_roles: softwareRoles(inv.software),
   }
+  // one D1 value, 2 MB at most: a bigger one loses its longest lists, marked truncated (lib/valueSize.ts); throws ValueTooLarge
+  // (the route answers 413) when what identifies the machine is itself too big
+  return shrinkObject(stored, 'the endpoint inventory', { keep: INVENTORY_KEEP }).value
 }
+
+const INVENTORY_KEEP = ['schema', 'platform', 'collected_at', 'identity', 'software_count', 'software_roles'] as const

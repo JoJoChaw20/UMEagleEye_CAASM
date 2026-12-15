@@ -89,12 +89,17 @@ function cut(v: unknown, budget: number): { value: unknown; original: number; ke
     }
     return { value: v.slice(0, lo), original: v.length, kept: lo }
   }
+  if (v !== null && typeof v === 'object') {              // an object: its own largest fields are cut in turn
+    const inner = shrinkObject(v as Record<string, unknown>, 'a field', { target: budget, bestEffort: true })
+    const n = Object.keys(v as object).length
+    return { value: inner.value, original: n, kept: n }
+  }
   return { value: null, original: 1, kept: 0 }
 }
 
 /**
  * An object cut down to `target` bytes of JSON, deterministically: the largest top-level field first, an array to its first
- * items, a string to its first characters, anything else to null, until it fits. `keep` names the fields never cut (the
+ * items, a string to its first characters, an object by the same rule inside, anything else to null, until it fits. `keep` names the fields never cut (the
  * identifying ones). A cut object carries `truncated: true` and `truncated_fields` ({field: {original, kept}}), so a reader
  * can tell. An object that fits is returned as it is (same reference). When the kept fields alone pass the target it throws
  * ValueTooLarge, or with `bestEffort` returns what it has.
