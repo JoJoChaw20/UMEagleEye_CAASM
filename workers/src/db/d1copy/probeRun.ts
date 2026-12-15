@@ -170,6 +170,8 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
   deps.log(`${scopes.length} scope(s): platform, ${companies.length} compan${companies.length === 1 ? 'y' : 'ies'} as analyst, ${companies.length ? 'the largest as non-analyst' : 'no non-analyst (no companies)'}; breach hidden`)
 
   const probes: ProbeRow[] = []
+  const coverage: NonNullable<ProbeReport['coverage']> = []
+  let recheckSkipped = 0
   const seen = new Map<string, string[]>()   // scope -> every key D1 returned, for the leak check
   const note = (scope: string, keys: string[]) => seen.set(scope, [...(seen.get(scope) ?? []), ...keys])
 
@@ -190,10 +192,12 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
       skipped.noKeywords++
       return false
     })
+    const kwCov = { scope: scope.name, metric: 'keyword' as const, planned: live.length, skipped: 0 }
+    coverage.push(kwCov)
     for (const x of live) {
       const nk = x.pgq ? await neonKeys(pg.keywordSql(a, x.pgq, null)) : []
       const dk = x.fts ? d1Keys(renderStatement(d1KeywordStmt(a, x.fts)), 'D1 keyword read') : []
-      if (!dk) continue                                    // over the command length cap: counted in skipped.tooLong
+      if (!dk) { kwCov.skipped++; continue }               // over the command length cap: counted in skipped.tooLong
       note(scope.name, dk)
       const empty = nk.length === 0 && dk.length === 0
       if (empty) bothEmpty.keyword++
@@ -218,11 +222,14 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
     const filter = vectorFilter(a)
     if (!filter) skipped.noFilter += sample.length
     let attempted = 0, failed = 0
+    const semCov = { scope: scope.name, metric: 'semantic' as const, planned: 0, skipped: 0 }
+    coverage.push(semCov)
     for (const row of filter ? sample : []) {
       const key = String(row.key)
       const title = String(row.title)
       const neon = await neonKeys(pg.semanticSql(a, key, null))
       attempted++
+      semCov.planned++
       const r = deps.run(['vectorize', 'query', index, '--vector-id', await vectorId(key), '--top-k', String(VECTOR_TOPK),
         '--return-metadata', 'all', '--filter', JSON.stringify(filter)])
       if (!r.ok) { failed++; missingVectors++; continue }  // a vector the index does not hold (sync lag): counted, not an abort
@@ -232,14 +239,14 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
       let d1: string[] = []
       if (hits.length) {
         const ok = d1Keys(renderStatement(d1RecheckStmt(a, hits)), 'D1 access re-check')
-        if (!ok) continue
+        if (!ok) { semCov.skipped++; recheckSkipped++; continue }
         const okSet = new Set(ok)
         d1 = hits.filter(k => okSet.has(k))                // Vectorize order kept
       }
       // The fused list: the node's title as keyword text, plus the vector list.
       const fts = ftsQuery(title)
       const dk = fts ? d1Keys(renderStatement(d1KeywordStmt(a, fts)), 'D1 keyword read') : []
-      if (!dk) continue
+      if (!dk) { semCov.skipped++; continue }
       const pgq = pg.keywordQuery(title)
       const nk = pgq ? await neonKeys(pg.keywordSql(a, pgq, null)) : []
       note(scope.name, [...d1, ...dk])
@@ -290,6 +297,7 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
     semantic: { selfHit: { hit: selfEligible.filter(p => p.semantic!.d1Self).length, total: selfEligible.length }, overlap40: semScored.map(p => p.semantic!.overlap40) },
     keyword: { overlap40: kwProbes.map(p => p.keyword!.overlap40) },
     fused: { overlap12: probes.flatMap(p => (p.fused && !p.fused.bothEmpty ? [p.fused.overlap12] : [])), fixture },
+    coverage, recheckSkipped,
   }
   const g = gate(report)
   const out: ProbeResult = { report, gate: g, parity: 'not evaluated', probes, unknownToNeon, missingVectors, bothEmpty, skipped, scopes: scopes.map(s => s.name), notes: PROBE_NOTES }

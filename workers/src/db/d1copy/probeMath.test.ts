@@ -84,3 +84,17 @@ test('gate says when kg-parity was not evaluated', () => {
   assert.equal(g.parity, 'not evaluated')
   assert.equal(gate(passing()).parity, 'evaluated')
 })
+
+test('gate: skipped probes above 10% in a scope, or every probe of a metric skipped, or any skipped re-check, fails', () => {
+  const ok = { ...passing(), coverage: [{ scope: 'platform', metric: 'keyword' as const, planned: 40, skipped: 4 }] }
+  assert.equal(gate(ok).pass, true, 'exactly 10% is allowed')
+  const mostly = gate({ ...passing(), coverage: [{ scope: 'platform', metric: 'keyword', planned: 40, skipped: 5 }] })
+  assert.equal(mostly.pass, false)
+  assert.match(mostly.failures.join('\n'), /5\/40 skipped/)
+  const all = gate({ ...passing(), coverage: [{ scope: 'co1', metric: 'semantic', planned: 3, skipped: 3 }] })
+  assert.equal(all.pass, false)
+  assert.match(all.failures.join('\n'), /all 3 skipped/)
+  const re = gate({ ...passing(), recheckSkipped: 1 })
+  assert.equal(re.pass, false)
+  assert.match(re.failures.join('\n'), /re-check/)
+})

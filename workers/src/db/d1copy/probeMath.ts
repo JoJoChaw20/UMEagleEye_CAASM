@@ -29,9 +29,16 @@ export interface ProbeReport {
   semantic: { selfHit: { hit: number; total: number }; overlap40: number[] }
   keyword: { overlap40: number[] }
   fused: { overlap12: number[]; fixture: Array<{ id: string; overlap12: number; explanation?: string }> }
+  /** Probes planned and skipped (statement over the command cap) per scope and metric. Absent: no coverage check. */
+  coverage?: Array<{ scope: string; metric: 'keyword' | 'semantic'; planned: number; skipped: number }>
+  /** Access or leak re-checks that were skipped (too long to send). Any is a failure: that probe's access rule was not measured. */
+  recheckSkipped?: number
 }
 
 /** The proposed gates (the owner confirms them). */
+/** Largest share of planned probes that may be skipped as too long, per scope and metric. */
+export const MAX_SKIPPED_SHARE = 0.1
+
 export const GATES = { semanticOverlap: 0.95, keywordOverlap: 0.8, fusedOverlap: 0.8, fixtureFloor: 0.5 } as const
 
 const mean = (xs: number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length
@@ -43,6 +50,12 @@ export function gate(r: ProbeReport): { pass: boolean; failures: string[]; parit
   if (r.leaks > 0) failures.push(`${r.leaks} leak(s): D1 returned keys the access rules refuse (hard gate, must be 0)`)
   if (r.parity && r.parity.differing - r.parity.accepted > 0) {
     failures.push(`kg-parity: ${r.parity.differing - r.parity.accepted} differing node(s) not accepted in the ledger`)
+  }
+  if ((r.recheckSkipped ?? 0) > 0) failures.push(`${r.recheckSkipped} access re-check(s) skipped as too long: a skipped re-check is an unmeasured leak path (must be 0)`)
+  for (const c of r.coverage ?? []) {
+    if (c.planned === 0) continue
+    if (c.skipped >= c.planned) failures.push(`${c.metric} probes (${c.scope}): all ${c.planned} skipped as too long`)
+    else if (c.skipped / c.planned > MAX_SKIPPED_SHARE) failures.push(`${c.metric} probes (${c.scope}): ${c.skipped}/${c.planned} skipped as too long, above ${MAX_SKIPPED_SHARE * 100}%`)
   }
   const { hit, total } = r.semantic.selfHit
   if (total === 0) failures.push('semantic self-hit: no probes ran')

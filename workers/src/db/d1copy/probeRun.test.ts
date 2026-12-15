@@ -220,3 +220,24 @@ test('a statement over the command length cap is skipped and counted, never sent
   assert.ok(r.skipped.tooLong > 0)
   assert.ok(f.sqls.every(s => s.length <= 6000))
 })
+
+test('gate: a scope where every probe is too long to send fails, and so does a mostly skipped scope', async () => {
+  const f = await fake()
+  const long = Array.from({ length: 24 }, (_, i) => `word${'x'.repeat(280)}${i}`).join(' ')
+  const realQuery = f.deps.neon.query
+  f.deps.neon.query = async (text, params) => {
+    const res = await realQuery(text, params)
+    return text.includes('ORDER BY md5(n.key)') || text.includes('row_number()') ? { rows: res.rows.map(r => ({ ...r, title: long })) } : res
+  }
+  f.deps.fixture = [{ id: 'fx-a', text: long }]
+  const r = (await runProbeSafe(f.deps))!
+  assert.equal(r.gate.pass, false)
+  assert.ok(r.gate.failures.some(x => /all \d+ skipped as too long/.test(x)), r.gate.failures.join('|'))
+})
+
+test('gate: one too-long fixture among six keyword probes (above 10%) fails the run', async () => {
+  const f = await fake()
+  f.deps.fixture = [{ id: 'fx-long', text: Array.from({ length: 24 }, (_, i) => `word${'x'.repeat(280)}${i}`).join(' ') }]
+  const r = (await runProbeSafe(f.deps))!
+  assert.ok(r.gate.failures.some(x => /skipped as too long, above 10%/.test(x)), r.gate.failures.join('|'))
+})
