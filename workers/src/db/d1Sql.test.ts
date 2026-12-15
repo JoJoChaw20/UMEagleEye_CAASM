@@ -247,7 +247,7 @@ test('a pattern whose wildcards are all escaped answers as LIKE ESCAPE does, at 
   } finally { t.close(); ref.close() }
 })
 
-test('a data-built wildcard in the middle still matches by the walk, behind an instr prefilter per literal run', async () => {
+test('a data-built wildcard in the middle still matches by the walk, behind an instr prefilter on the longest literal run', async () => {
   const t = testDb()
   try {
     t.raw.exec('CREATE TABLE names (id INTEGER PRIMARY KEY, s)')
@@ -258,7 +258,7 @@ test('a data-built wildcard in the middle still matches by the walk, behind an i
     const cond = ciLike(sql`s`, pattern)
     const q = sqlText(cond)
     assert.match(q, /RECURSIVE/i)
-    assert.equal((q.match(/instr\(/gi) ?? []).length, 2, q)       // one prefilter per literal run
+    assert.equal((q.match(/instr\(/gi) ?? []).length, 1, q)       // one prefilter: the longest literal run
     assert.ok(q.indexOf('instr(') < q.indexOf('RECURSIVE'))
     const got = await t.db.all<{ id: number }>(sql`SELECT id FROM names WHERE ${cond} ORDER BY id`)
     assert.deepEqual(got.map((r) => r.id), [0, 1])
@@ -280,6 +280,33 @@ test('the long-pattern walk cannot capture a caller column named like a CTE inte
       assert.match(sqlText(cond), /RECURSIVE/i)
       const got = await t.db.all<{ id: number }>(sql`SELECT id FROM cap WHERE ${cond} ORDER BY id`)
       assert.deepEqual(got.map((r) => r.id), [0, 1], `column ${name} (${n})`)
+    }
+  } finally { t.close() }
+})
+
+const paramCount = (q: SQLWrapper) => new SQLiteSyncDialect().sqlToQuery(q.getSQL()).params.length
+
+test('ciLike and csLike bind a fixed small number of parameters whatever the pattern shape', () => {
+  const shapes = [
+    '%' + 'ab_cd%ef_gh'.repeat(6) + '%', `${'a_'.repeat(40)}`, `%${'x%y_z'.repeat(15)}%`, '%' + '%a'.repeat(40), 'Microsoft_Visual_C++_2015-2022_Redistributable_x64',
+    'srv_prod_db_01_eu_west_1_backup_cluster_node_a_primary', 'short_%', `${'q'.repeat(60)}`, `%${'q'.repeat(60)}%`, '%%%%' + 'k'.repeat(60),
+  ]
+  for (const p of shapes) for (const build of [ciLike, csLike]) assert.ok(paramCount(build(sql`s`, p)) <= 3, `${paramCount(build(sql`s`, p))} params for ${p.slice(0, 20)}`)
+})
+
+test('the walk never starts on rows the instr gate rejects: 200 rows x 4 KB with an absent literal run is fast', async () => {
+  const t = testDb()
+  try {
+    t.raw.exec('CREATE TABLE wide2 (id INTEGER PRIMARY KEY, data)')
+    const ins = t.raw.prepare('INSERT INTO wide2 (id, data) VALUES (?, ?)')
+    const body = JSON.stringify({ k: 'x'.repeat(4000) })
+    for (let i = 0; i < 200; i++) ins.run(i, body)
+    for (const [build, p] of [[ciLike, `%x%${'q'.repeat(55)}%x%`], [csLike, `%x%${'q'.repeat(55)}%x%`], [ciLike, `x${'q'.repeat(55)}%x_x`]] as const) {
+      const cond = build(sql`CAST(data AS TEXT)`, p)
+      const t0 = Date.now()
+      const got = await t.db.all<{ n: number }>(sql`SELECT count(*) AS n FROM wide2 WHERE ${cond}`)
+      assert.equal(got[0]!.n, 0)
+      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`)
     }
   } finally { t.close() }
 })

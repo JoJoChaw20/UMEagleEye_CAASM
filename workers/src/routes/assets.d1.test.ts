@@ -707,3 +707,20 @@ test('tenant isolation: another tenant sees none of these assets', async () => {
   } finally { w.t.close() }
 })
 
+
+test('GET assets search with a long term holding _ stays within D1\'s 100 parameters and finds the row', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const a = 'Microsoft_Visual_C++_2015-2022_Redistributable_x64'
+    const b = 'srv_prod_db_01_eu_west_1_backup_cluster_node_a_primary'
+    await seedAsset(d, { tenantId: w.tenantId, hostname: 'plain', lastScanned: ago(1) })
+    await seedAsset(d, { tenantId: w.tenantId, hostname: b, lastScanned: ago(1) })
+    await seedAsset(d, { tenantId: w.tenantId, hostname: 'srv-other', model: a, lastScanned: ago(1) })
+    for (const [term, want] of [[a, ['srv-other']], [b, [b]], [b.toUpperCase(), [b]]] as const) {
+      const res = await w.get(`?search=${encodeURIComponent(term)}`)
+      assert.equal(res.status, 200, term)
+      assert.deepEqual(names(await json(res)), want, term)
+    }
+  } finally { w.t.close() }
+})

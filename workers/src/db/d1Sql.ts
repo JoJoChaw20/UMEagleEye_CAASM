@@ -120,11 +120,14 @@ function likeWithoutLike(col: SQLWrapper, pattern: string, fold: boolean): SQL {
   if (shape === '20') return sql`(substr(${s}, -${chars(1)}) = ${text(1)})`
   if (shape === '202') return sql`(instr(${s}, ${text(1)}) > 0)`
   if (shape === '2') return sql`(CASE WHEN ${s} IS NULL THEN NULL ELSE 1 END)`
-  // Cheap reject first: every literal run must occur somewhere (instr is linear), so rows that cannot match never reach the walk.
-  const prefilter = runs.filter((r): r is [0, string] => r[0] === 0 && r[1] !== '').map((r) => sql`instr(${s}, ${r[1]}) > 0`)
-  const gate = prefilter.length ? sql`${sql.join(prefilter, sql` AND `)} AND ` : sql``
+  // Cheap reject first: the longest literal run must occur somewhere (instr is linear), so rows that cannot match never reach the
+  // walk. One run only, so the statement binds a fixed number of parameters whatever the pattern (D1 allows 100 per statement).
+  const lits = runs.filter((r): r is [0, string] => r[0] === 0 && r[1] !== '').map((r) => r[1])
+  const longest = lits.reduce<string | null>((m, x) => (m === null || [...x].length > [...m].length ? x : m), null)
   // The walk's names are prefixed (__lk_*) so they cannot capture a column of the caller's `col` fragment.
-  return sql`(CASE WHEN ${s} IS NULL THEN NULL ELSE (${gate}EXISTS (
+  const reject = longest === null ? sql`` : sql`WHEN instr(${s}, ${longest}) = 0 THEN 0 `
+  // WHEN arms short-circuit (AND does not): a row the gate rejects never starts the walk.
+  return sql`(CASE WHEN ${s} IS NULL THEN NULL ${reject}ELSE EXISTS (
     WITH RECURSIVE __lk_p(__lk_i, __lk_k, __lk_v) AS (SELECT CAST(__lk_r.key AS INTEGER), json_extract(__lk_r.value, '$[0]'), json_extract(__lk_r.value, '$[1]') FROM json_each(${JSON.stringify(runs)}) AS __lk_r),
     __lk_m(__lk_i, __lk_j) AS (
       SELECT 0, 0
@@ -135,7 +138,7 @@ function likeWithoutLike(col: SQLWrapper, pattern: string, fold: boolean): SQL {
       WHERE CASE __lk_p.__lk_k WHEN 0 THEN substr(${s}, __lk_m.__lk_j + 1, length(__lk_p.__lk_v)) = __lk_p.__lk_v
                      WHEN 1 THEN __lk_m.__lk_j + __lk_p.__lk_v <= length(${s})
                      ELSE __lk_x.__lk_x = 0 OR __lk_m.__lk_j < length(${s}) END)
-    SELECT 1 FROM __lk_m WHERE __lk_m.__lk_i = ${sql.raw(String(runs.length))} AND __lk_m.__lk_j = length(${s}))) END)`
+    SELECT 1 FROM __lk_m WHERE __lk_m.__lk_i = ${sql.raw(String(runs.length))} AND __lk_m.__lk_j = length(${s})) END)`
 }
 
 /** Escapes % _ and \ so a user-typed term is a literal inside a LIKE pattern (ciLike/csLike, backslash escape). */
