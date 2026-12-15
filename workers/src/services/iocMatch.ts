@@ -22,7 +22,7 @@
  */
 import { sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { jsonChunks, jsonList, jx, rawStatement, rows, type Decode } from '../db/d1Sql'
+import { MAX_LIKE_PATTERN_BYTES, jsonChunks, jsonList, jx, rawStatement, rows, type Decode } from '../db/d1Sql'
 import { matchableSql, refreshCveIntel, sharedBySql, type IntelScope } from './threatIntel'
 import { CONFIDENCE_LEVEL_SQL } from '../lib/confidence'
 import { checkPublicAddresses } from './publicAddresses'
@@ -99,8 +99,12 @@ export async function matchIocs(db: DB, scope: MatchScope): Promise<MatchResult>
   const visibleTo = (alias: string) => matchableSql(sql.raw(`${alias}.tenant_id`))
   const sharedBy = (alias: string) => sharedBySql(sql.raw(`${alias}.tenant_id`))
 
-  // the name followed by a space and more ("MOVEit Transfer 2023"): a pattern made of the indicator's own value, with the escape Postgres read it with
-  const nameThenMore = sql`lower(so.name) LIKE lower(c.sw_name) || ' %' ESCAPE '\\'` // d1-lint-ok: the pattern is the indicator's value, not a column
+  // the name followed by a space and more ("MOVEit Transfer 2023"): a pattern made of the indicator's own value, with the escape Postgres read it with.
+  // D1 refuses a LIKE pattern over 50 bytes (and the whole statement with it), so a longer name is compared as plain text: the
+  // name and a space, any case (a _ or % in such a name is then a literal). CASE evaluates only the branch it picks.
+  const likeThenMore = sql`lower(so.name) LIKE lower(c.sw_name) || ' %' ESCAPE '\\'` // d1-lint-ok: the pattern is the indicator's value, not a column
+  const nameThenMore = sql`(CASE WHEN length(CAST(lower(c.sw_name) || ' %' AS BLOB)) <= ${sql.raw(String(MAX_LIKE_PATTERN_BYTES))} THEN ${likeThenMore}
+    ELSE substr(lower(so.name), 1, length(c.sw_name) + 1) = lower(c.sw_name) || ' ' END)`
   // What matches now. Public IPv4 is checked on the result (isPublicIpv4): an `ip` match's value is the address itself.
   const found = await rows<Matched>(db, sql`
     WITH RECURSIVE s AS (

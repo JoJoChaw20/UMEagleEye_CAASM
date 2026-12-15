@@ -253,3 +253,28 @@ test('refreshIntelAlerts runs the CVE refresh, the matching and the public addre
     assert.equal(one.total, 0)
   } finally { w.t.close() }
 })
+
+// D1 refuses a LIKE pattern over 50 bytes: one long software indicator name made the single matchIocs statement throw, so no
+// IP, domain, URL or software match ran for any tenant. Over 50 bytes the name is matched as plain text (a prefix and a space).
+test('software: a name longer than D1\'s LIKE pattern limit still matches, and every other match still runs', async () => {
+  const w = await world()
+  try {
+    const d = w.d
+    const long = 'Microsoft Visual C++ 2015-2022 Redistributable (x64) - Extended Runtime'      // 72 bytes
+    await d.insert(assetSoftware).values([
+      { assetId: w.web, name: `${long.toUpperCase()} 14.38.33130`, version: '14.38' },             // the name and a space, any case
+      { assetId: w.lab, name: `${long}X 1`, version: '2' },                                       // not the name and a space
+      { assetId: w.lab, name: 'leftXpad tools', version: '3' },
+    ])
+    await watched(w, 'Long names', [long, 'left_pad'])
+    const result = await matchIocs(d, { tenantId: w.tenantA })
+    assert.ok(result)
+    const found = (await matches(w.t)).map((e) => `${detail(e).indicator_value} -> ${detail(e).observed}`).sort()
+    assert.ok(found.includes(`${long} -> ${long.toUpperCase()} 14.38.33130 14.38`), found.join('\n'))
+    assert.ok(!found.some((f) => f.includes(`${long}X`)), found.join('\n'))
+    assert.ok(found.includes('left_pad -> leftXpad tools 3'), 'a short name keeps LIKE, and its _ wildcard, as on Neon')
+    for (const v of ['45.33.32.156', 'corp.example', 'http://mail.corp.example/payload']) {
+      assert.ok(found.some((f) => f.startsWith(`${v} -> `)), `${v} still matches: ${found.join('\n')}`)
+    }
+  } finally { w.t.close() }
+})

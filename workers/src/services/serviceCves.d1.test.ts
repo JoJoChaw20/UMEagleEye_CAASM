@@ -8,7 +8,7 @@ import { catchErrors } from '../db/testing/pending'
 import { seedAsset, seedTenant } from '../db/testing/seed'
 import { assets, ctiIndicators, dependencies, events, sboms, tiEvents } from '../db/schema.d1'
 import { identifyServices } from '../lib/serviceIdentity'
-import { runServiceCves } from './serviceCves'
+import { packagesNamed, runServiceCves } from './serviceCves'
 
 const PENDING_AREAS = [/NVD does not know/, /NVD lookup failed/]
 const SSH = { port: 22, protocol: 'tcp', service: 'ssh', banner: 'SSH-2.0-OpenSSH_7.4' }
@@ -171,4 +171,25 @@ test('a 500-asset job stays far under D1\'s 1000 queries per invocation and writ
     assert.deepEqual([b.n, b.c, b.r], [500, 1, 0], 'reopened by the trigger, note cleared')
     assert.deepEqual(errors.unexpected(PENDING_AREAS), [])
   } finally { errors.restore(); t.close() }
+})
+
+// D1 refuses a LIKE pattern over 50 bytes: one long product token made the service-CVE job's package look-up throw.
+test('the SBOM package look-up finds a product token longer than D1\'s LIKE pattern limit, and short tokens keep LIKE', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const a = await seedAsset(t.db, { tenantId, hostname: 'h3' })
+    const [sb] = await t.db.insert(sboms).values({ assetId: a }).returning()
+    const long = 'superlongproductnamethatgoesonandonforsixtyfourcharactersintotal'       // 64 characters: '%...%' is 66 bytes
+    await t.db.insert(dependencies).values([
+      { assetId: a, sbomId: sb!.sbomId, name: `lib${long.toUpperCase()}-bin`, version: '1' },
+      { assetId: a, sbomId: sb!.sbomId, name: 'openssh-server', version: '1:7.4p1-1' },
+      { assetId: a, sbomId: sb!.sbomId, name: 'nginxXcore', version: '2' },
+      { assetId: a, sbomId: sb!.sbomId, name: 'libc6', version: '2.31' },
+    ])
+    const names = async (list: string[]) => (await packagesNamed(t.db, [a], list)).map((r) => r.name).sort()
+    assert.deepEqual(await names([long, 'openssh']), [`lib${long.toUpperCase()}-bin`, 'openssh-server'])
+    assert.deepEqual(await names([long.slice(0, 63) + 'x']), [])
+    assert.deepEqual(await names(['nginx_core']), ['nginxXcore'], 'a short token keeps LIKE, and its _ wildcard, as on Neon')
+  } finally { t.close() }
 })

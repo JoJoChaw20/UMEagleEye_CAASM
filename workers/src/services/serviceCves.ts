@@ -7,7 +7,7 @@
 // devices still waiting go into a follow-up job.
 import { and, eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { inJson, rows } from '../db/d1Sql'
+import { MAX_LIKE_PATTERN_BYTES, inJson, rows } from '../db/d1Sql'
 import { assets, dependencies, events, sboms } from '../db/schema.d1'
 import { identifyServices, inSbom, isBuildStamp, planServices, productKey, sbomNames, serviceFinding, type CveRef, type OpenServiceAlert,
   type SbomPackage, type ServiceFinding } from '../lib/serviceIdentity'
@@ -58,6 +58,21 @@ async function cvesFor(cpe: string, kv: KVNamespace, nvdKey: string | undefined,
   }
 }
 
+/**
+ * The packages of these assets whose name holds one of `names`, any case: one bound list of names (a case-insensitive
+ * substring match each, as ILIKE '%name%' was). D1 refuses a LIKE pattern over 50 bytes (and the statement with it), so a
+ * longer name is found as plain text (instr; a _ or % in it is then a literal). CASE evaluates only the branch it picks.
+ */
+export function packagesNamed(db: DB, assetIds: string[], names: string[]) {
+  const like = sql`${dependencies.name} LIKE '%' || j.value || '%' ESCAPE '\\'` // d1-lint-ok: Postgres ILIKE ported (SQLite LIKE folds ASCII case)
+  return db.selectDistinct({ assetId: dependencies.assetId, name: dependencies.name, version: dependencies.version })
+    .from(dependencies)
+    .where(and(inJson(dependencies.assetId, assetIds),
+      sql`EXISTS (SELECT 1 FROM json_each(${JSON.stringify(names)}) j WHERE CASE
+        WHEN length(CAST('%' || j.value || '%' AS BLOB)) <= ${sql.raw(String(MAX_LIKE_PATTERN_BYTES))} THEN ${like}
+        ELSE instr(lower(${dependencies.name}), lower(j.value)) > 0 END)`))
+}
+
 export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | undefined, job: ServiceCveJob,
   now = new Date()): Promise<ServiceCveResult> {
   const result: ServiceCveResult = { devices: 0, created: 0, refreshed: 0, resolved: 0, nvdCalls: 0, failed: 0, deferred: [] }
@@ -82,12 +97,7 @@ export async function runServiceCves(db: DB, kv: KVNamespace, nvdKey: string | u
   const packagesOf = new Map<string, SbomPackage[]>()
   const names = [...new Set([...identifiedOf].filter(([id]) => sbomSet.has(id)).flatMap(([, list]) => list.flatMap(sbomNames)))]
   if (names.length) {
-    const rows = await db.selectDistinct({ assetId: dependencies.assetId, name: dependencies.name, version: dependencies.version })
-      .from(dependencies)
-      // one bound list of names (a case-insensitive substring match each, as ILIKE '%name%' was)
-      .where(and(inJson(dependencies.assetId, [...sbomSet]),
-        sql`EXISTS (SELECT 1 FROM json_each(${JSON.stringify(names)}) j WHERE ${dependencies.name} LIKE '%' || j.value || '%' ESCAPE '\\')`)) // d1-lint-ok: Postgres ILIKE ported (SQLite LIKE folds ASCII case)
-    for (const r of rows) packagesOf.set(r.assetId, [...(packagesOf.get(r.assetId) ?? []), { name: r.name, version: r.version }])
+    for (const r of await packagesNamed(db, [...sbomSet], names)) packagesOf.set(r.assetId, [...(packagesOf.get(r.assetId) ?? []), { name: r.name, version: r.version }])
   }
   const coveredOf = new Map<string, Set<string>>()          // "key@port" the device's SBOM lists
 

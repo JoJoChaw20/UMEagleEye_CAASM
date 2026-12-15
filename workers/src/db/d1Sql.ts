@@ -49,14 +49,88 @@ export function descPg(col: SQLWrapper): SQL {
   return sql`${col} DESC NULLS FIRST`
 }
 
-/** Postgres ILIKE: SQLite's LIKE folds ASCII case; backslash escapes, as in Postgres. */
+/** D1 refuses a LIKE or GLOB pattern over 50 bytes ("LIKE or GLOB pattern too complex"; SQLITE_LIMIT_LIKE_PATTERN_LENGTH). */
+export const MAX_LIKE_PATTERN_BYTES = 50
+
+/**
+ * Postgres ILIKE: SQLite's LIKE folds ASCII case; backslash escapes, as in Postgres. A pattern over D1's 50 bytes is
+ * matched without LIKE (likeWithoutLike), with the same answer.
+ */
 export function ciLike(col: SQLWrapper, pattern: string): SQL {
+  if (Buffer.byteLength(pattern, 'utf8') > MAX_LIKE_PATTERN_BYTES) return likeWithoutLike(col, pattern, true)
   return sql`${col} LIKE ${pattern} ESCAPE '\\'`
 }
 
-/** Postgres LIKE (case-sensitive): GLOB on the translated pattern. */
+/** Postgres LIKE (case-sensitive): GLOB on the translated pattern; over D1's 50 bytes, matched without GLOB. */
 export function csLike(col: SQLWrapper, pattern: string): SQL {
-  return sql`${col} GLOB ${likeToGlob(pattern)}`
+  const glob = likeToGlob(pattern)
+  if (Buffer.byteLength(glob, 'utf8') > MAX_LIKE_PATTERN_BYTES) return likeWithoutLike(col, pattern, false)
+  return sql`${col} GLOB ${glob}`
+}
+
+/** A LIKE pattern as runs: [0, literal text], [1, n] (n characters, any), [2, 0] (any run of characters). */
+type LikeRun = [0, string] | [1, number] | [2, 0]
+
+/**
+ * The runs of a LIKE pattern with backslash as the escape. A trailing lone backslash is a literal one for csLike (as
+ * likeToGlob reads it) and makes the pattern match nothing for ciLike (as SQLite's LIKE ... ESCAPE does): null then.
+ * `fold` lowers ASCII letters only, as SQLite's LIKE and lower() do.
+ */
+function likeRuns(pattern: string, fold: boolean): LikeRun[] | null {
+  const runs: LikeRun[] = []
+  const chars = [...pattern]
+  const lit = (ch: string) => {
+    const c = fold ? ch.replace(/[A-Z]/g, (m) => m.toLowerCase()) : ch
+    const last = runs[runs.length - 1]
+    if (last?.[0] === 0) last[1] += c
+    else runs.push([0, c])
+  }
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!
+    if (ch === '\\') {
+      if (i + 1 < chars.length) lit(chars[++i]!)
+      else if (fold) return null
+      else lit(ch)
+    } else if (ch === '_') {
+      const last = runs[runs.length - 1]
+      if (last?.[0] === 1) last[1]++
+      else runs.push([1, 1])
+    } else if (ch === '%') {
+      if (runs[runs.length - 1]?.[0] !== 2) runs.push([2, 0])
+    } else lit(ch)
+  }
+  return runs
+}
+
+/**
+ * `col LIKE pattern` (fold: ASCII case-insensitive, as SQLite's LIKE) or Postgres' case-sensitive LIKE, without LIKE or
+ * GLOB, for a pattern too long for D1. A literal with % only at its ends is a plain text test (=, a prefix, a suffix,
+ * instr); any other pattern is matched by a recursive walk over (pattern run, characters read) that keeps every state
+ * reachable, so it answers as LIKE does for any pattern. NULL in, NULL out. One bound parameter, like LIKE ?.
+ */
+function likeWithoutLike(col: SQLWrapper, pattern: string, fold: boolean): SQL {
+  const s = fold ? sql`lower(${col})` : sql`CAST(${col} AS TEXT)`
+  const runs = likeRuns(pattern, fold)
+  if (runs === null) return sql`(CASE WHEN ${s} IS NULL THEN NULL ELSE 0 END)`
+  const shape = runs.map((r) => r[0]).join('')
+  const text = (i: number) => runs[i]![1] as string
+  const chars = (i: number) => sql.raw(String([...text(i)].length))
+  if (shape === '0') return sql`(${s} = ${text(0)})`
+  if (shape === '02') return sql`(substr(${s}, 1, ${chars(0)}) = ${text(0)})`
+  if (shape === '20') return sql`(substr(${s}, -${chars(1)}) = ${text(1)})`
+  if (shape === '202') return sql`(instr(${s}, ${text(1)}) > 0)`
+  return sql`(CASE WHEN ${s} IS NULL THEN NULL ELSE EXISTS (
+    WITH RECURSIVE p(i, k, v) AS (SELECT CAST(key AS INTEGER), json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(${JSON.stringify(runs)})),
+    m(i, j) AS (
+      SELECT 0, 0
+      UNION
+      SELECT CASE WHEN p.k = 2 AND x.value = 1 THEN m.i ELSE m.i + 1 END,
+             m.j + CASE p.k WHEN 0 THEN length(p.v) WHEN 1 THEN p.v ELSE x.value END
+      FROM m JOIN p ON p.i = m.i JOIN json_each('[0,1]') x ON x.value = 0 OR p.k = 2
+      WHERE CASE p.k WHEN 0 THEN substr(${s}, m.j + 1, length(p.v)) = p.v
+                     WHEN 1 THEN m.j + p.v <= length(${s})
+                     ELSE x.value = 0 OR m.j < length(${s}) END)
+    SELECT 1 FROM m WHERE m.i = ${sql.raw(String(runs.length))} AND m.j = length(${s})) END)`
 }
 
 /** Translates a LIKE pattern to GLOB: % -> *, _ -> ?, and literal GLOB specials are bracketed. */

@@ -107,3 +107,88 @@ test('rawStatement runs inside db.batch with parameters', async () => {
     assert.deepEqual((await t.db.select({ h: assets.hostname }).from(assets)).map((r) => r.h), ['renamed'])
   } finally { t.close() }
 })
+
+// D1 refuses a LIKE/GLOB pattern over 50 bytes; ciLike/csLike must give LIKE's answer for any pattern. The reference is
+// SQLite's own LIKE (ESCAPE '\') / GLOB on likeToGlob, in a plain node:sqlite database that has no pattern limit.
+const SUBJECTS: (string | number | null)[] = [
+  null, 42, 4242, '', 'a', 'A_b%c\\d', 'é', 'É', 'host-01.example.com', 'HOST-01.EXAMPLE.COM',
+  'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855',
+  'Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.38.33130', 'microsoft visual c++ 2015-2022 redistributable (x64)',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'abababababababababababababababababababababababababababab',
+  'café_crème%latte\\mocha-éclair-ÉCLAIR-straße-strasse-ﬁ-12345678901234567890',
+]
+
+function rng(seed: number) {
+  return () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
+}
+
+/** Patterns of 51 bytes and more: taken from a subject (some characters turned to _ or %, some case flipped, specials escaped) or random. */
+function longPatterns(n: number): string[] {
+  const r = rng(7)
+  const alphabet = ['a', 'A', 'b', 'B', '_', '%', '\\', 'é', 'É', '-', '.', 'c', '+', '(', ')', ' ']
+  const textual = SUBJECTS.filter((s): s is string => typeof s === 'string' && s.length > 10)
+  const out: string[] = []
+  while (out.length < n) {
+    let p = ''
+    if (r() < 0.7) {
+      const s = textual[Math.floor(r() * textual.length)]!
+      for (const ch of s) {
+        const x = r()
+        if (x < 0.08) p += '_'
+        else if (x < 0.12) p += '%'
+        else if (x < 0.14) continue
+        else if (ch === '%' || ch === '_' || ch === '\\') p += r() < 0.7 ? '\\' + ch : ch
+        else p += r() < 0.2 ? (ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase()) : ch
+      }
+      const w = r()
+      if (w < 0.25) p = '%' + p + '%'
+      else if (w < 0.4) p = '%' + p
+      else if (w < 0.55) p = p + '%'
+      if (r() < 0.05) p += '\\'                                         // ends with the escape character
+    } else {
+      const len = 30 + Math.floor(r() * 50)
+      for (let i = 0; i < len; i++) p += alphabet[Math.floor(r() * alphabet.length)]
+    }
+    if (Buffer.byteLength(p) > 50) out.push(p)
+  }
+  return out
+}
+
+test('ciLike and csLike give LIKE\'s answer for patterns over D1\'s 50-byte limit', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const ref = new DatabaseSync(':memory:')
+  const t = testDb()
+  try {
+    t.raw.exec('CREATE TABLE likes (id INTEGER PRIMARY KEY, s)')
+    const ins = t.raw.prepare('INSERT INTO likes (id, s) VALUES (?, ?)')
+    SUBJECTS.forEach((s, i) => ins.run(i, s))
+    const sha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+    const fixed = [
+      `%${sha}%`, `%${sha.toUpperCase()}%`, `${sha}%`, `%${sha}`, sha, `%${sha.slice(1)}`, `${sha.slice(0, 60)}%`,
+      `%${sha.slice(0, 30)}%${sha.slice(40)}%`, `%${sha.slice(0, 30)}_${sha.slice(31)}`, `${'_'.repeat(64)}`, `${'_'.repeat(63)}%`,
+      `%microsoft visual c++ 2015-2022 redistributable (x64)%`, `MICROSOFT VISUAL C++ 2015-2022 REDISTRIBUTABLE (X64)%`,
+      `%${'%'.repeat(60)}%`, `${'%_'.repeat(30)}`, `%ab${'ab'.repeat(25)}%`, `%${'a'.repeat(60)}%`, `%${'a'.repeat(69)}%`,
+      `%café\\_crème\\%latte\\\\mocha-éclair-ÉCLAIR-straße-strasse%`, `%café_crème_latte_mocha-éclair-ÉCLAIR-straße-strasse%`, `%CAFÉ_CRÈME%LATTE%STRASSE%${'_'.repeat(30)}`, `${'x'.repeat(60)}\\`,
+      `%host-01.example.com${'_'.repeat(40)}`, `${'4'.repeat(51)}%`, `%${'é'.repeat(26)}%`,
+    ]
+    const matched = { ciLike: 0, csLike: 0 }
+    for (const pattern of [...fixed, ...longPatterns(400)]) {
+      assert.ok(Buffer.byteLength(pattern) > 50)
+      for (const [name, build, refSql, refPattern] of [
+        ['ciLike', ciLike, `SELECT ? LIKE ? ESCAPE '\\' AS m`, pattern],
+        ['csLike', csLike, `SELECT ? GLOB ? AS m`, likeToGlob(pattern)],
+      ] as const) {
+        const got = await t.db.all<{ id: number; m: unknown }>(sql`SELECT id, ${build(sql`s`, pattern)} AS m FROM likes ORDER BY id`)
+        const refStmt = ref.prepare(refSql)
+        SUBJECTS.forEach((s, i) => {
+          const want = (refStmt.get(s, refPattern) as { m: number | null }).m
+          const m = got[i]!.m
+          assert.equal(m === null ? null : Number(m) !== 0, want === null ? null : want !== 0, `${name} ${JSON.stringify(s)} vs ${JSON.stringify(pattern)}`)
+          if (want) matched[name]++
+        })
+      }
+    }
+    // not a vacuous comparison: many patterns do match
+    assert.ok(matched.ciLike > 150 && matched.csLike > 30, JSON.stringify(matched))
+  } finally { t.close(); ref.close() }
+})
