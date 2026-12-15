@@ -185,8 +185,8 @@ const STEPS: Step[] = [
   {
     name: 'retired-active',
     plan: tenantPlan(false),
-    async run({ db }, id, acc) {
-      const r = await syncRetiredAlerts(db, id)
+    async run({ db, scheduledAt }, id, acc) {
+      const r = await syncRetiredAlerts(db, id, scheduledAt)
       add(acc, 'opened', r.opened); add(acc, 'resolved', r.resolved)
     },
     summary: (a) => `${n(a, 'opened')} Retired but active alert(s) opened, ${n(a, 'resolved')} resolved`,
@@ -195,8 +195,8 @@ const STEPS: Step[] = [
     // re-judged from each computer's stored inventory ("OS still supported" depends on today's date)
     name: 'security-baseline',
     plan: tenantPlan(false),
-    async run({ db }, id, acc) {
-      const r = await refreshTenantBaselines(db, id)
+    async run({ db, scheduledAt }, id, acc) {
+      const r = await refreshTenantBaselines(db, id, scheduledAt)
       add(acc, 'changed', r.changed); add(acc, 'opened', r.opened); add(acc, 'resolved', r.resolved)
     },
     summary: (a) => `${n(a, 'changed')} baseline(s) changed, ${n(a, 'opened')} alert(s) opened, ${n(a, 'resolved')} resolved`,
@@ -205,9 +205,9 @@ const STEPS: Step[] = [
     // the week that just ended, and any missing before it; each tenant's Weekly Summary queued (in its report language)
     name: 'weekly-history',
     plan: whole,
-    async run({ env, db }, _t, acc) {
+    async run({ env, db, scheduledAt }, _t, acc) {
       const lang = new Map((await db.select({ id: tenants.tenantId, lang: tenants.reportLanguage }).from(tenants)).map((t) => [t.id, t.lang]))
-      const r = await recordWeeks(db)
+      const r = await recordWeeks(db, scheduledAt)
       for (const w of r.live) {
         const name = `weekly_${isoWeek(w.weekStart)}_${w.tenantId.slice(0, 8)}.pdf`
         await env.ADVISORY_QUEUE.send({ type: 'report', reportType: 'weekly', filename: name, r2Key: name,

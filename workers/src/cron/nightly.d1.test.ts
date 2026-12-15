@@ -12,6 +12,9 @@ import { sealSecret } from '../lib/secretBox'
 import { handleCron } from './triggers'
 import { handleQueue } from '../queues/consumer'
 import { NIGHTLY_STEPS } from './nightly'
+import { isoWeek } from '../lib/weekly'
+import { tenants } from '../db/schema.d1'
+import { eq } from 'drizzle-orm'
 
 before(() => { mock.method(console, 'log', () => {}); mock.method(console, 'warn', () => {}) })
 after(() => { mock.restoreAll() })
@@ -25,6 +28,8 @@ const RECORDS_PER_CONNECTOR = 300
 const ASSETS_PER_TENANT = 1500
 // 00:00 on 15 December in Malaysia: not the 1st
 const NORMAL_NIGHT = '2026-12-14T16:00:00.000Z'
+// 00:00 on Monday 21 December in Malaysia: the week of 14 December has just ended
+const MONDAY_NIGHT = '2026-12-20T16:00:00.000Z'
 // 00:00 on 1 December in Malaysia
 const MONTH_NIGHT = '2026-11-30T16:00:00.000Z'
 
@@ -261,6 +266,26 @@ test('the monthly reports are queued on the 1st in Malaysia, by the cron time, e
     await drain(other.t, other.env, first)
     assert.equal(other.env.REPORT_QUEUE.sent.length, 0)
   } finally { other.t.close() }
+})
+
+test('the weekly reports are queued for the week that ended at the cron time (Monday 00:00 Malaysia), in each tenant\'s language', async () => {
+  const w = await world({ connectors: false })
+  try {
+    await w.t.db.update(tenants).set({ reportLanguage: 'ms' }).where(eq(tenants.tenantId, w.tenantIds[0]!))
+    // the real clock is not that Monday: only the scheduled time in the message can make the week live
+    const [first] = await cronMessage(w.env, MONDAY_NIGHT)
+    const { other } = await drain(w.t, w.env, first)
+    const sent = other as { type: string; reportType: string; filename: string; r2Key: string; requestedBy: string; tenantId: string; language: string }[]
+    assert.equal(sent.length, TENANTS, 'one weekly report per tenant')
+    for (const id of w.tenantIds) {
+      const m = sent.filter((x) => x.tenantId === id)
+      assert.equal(m.length, 1)
+      const name = `weekly_${isoWeek('2026-12-14')}_${id.slice(0, 8)}.pdf`
+      assert.deepEqual([m[0]!.type, m[0]!.reportType, m[0]!.filename, m[0]!.r2Key, m[0]!.requestedBy, m[0]!.language],
+        ['report', 'weekly', name, name, 'schedule', id === w.tenantIds[0] ? 'ms' : 'en'])
+    }
+    assert.match((await kvLast(w.env, 'weekly-history')).summary!, new RegExp(`${TENANTS} weekly report\\(s\\) queued$`))
+  } finally { w.t.close() }
 })
 
 test('an unknown step ends the chain without a retry', async () => {
