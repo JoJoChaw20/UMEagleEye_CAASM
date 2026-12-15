@@ -6,8 +6,8 @@ import { testDb } from '../db/testing/sqliteDb'
 import { testEnv } from '../db/testing/appEnv'
 import { seedAsset, seedEvent, seedTenant, seedUser } from '../db/testing/seed'
 import { newId } from '../db/d1Sql'
-import { kgQuery } from './store'
-import { confirmAdvisory, type ConfirmKv, type ConfirmUser } from './confirm'
+import { kgQuery, type Q } from './store'
+import { closeAdvisory, confirmAdvisory, type ConfirmKv, type ConfirmUser } from './confirm'
 import { proposalKey } from './agent'
 
 type T = ReturnType<typeof testDb>
@@ -132,5 +132,22 @@ test('closeAdvisory leaves advisory_id empty when nothing was closed, and sets a
   assert.strictEqual(r2?.still_detected, true)
   assert.equal(r2?.alert_type, 'port_opened')
   assert.strictEqual(r2?.port, '22')
+  t.close()
+})
+
+test('an alert that reopens between the read and the write blocks the close and the audit', async () => {
+  const { t, A, userA } = await world()
+  const a = await advisory(t, A)
+  const real = kgQuery(testEnv(t))
+  let n = 0
+  const q: Q = (s, p, d) => real(s, p, d)
+  q.batch = async (stmts) => {
+    if (++n === 2) await seedEvent(t.db, { assetId: a.assetId, eventType: 'port_opened' as never, details: { port: '22' } as never, status: 'open' as never })
+    return real.batch!(stmts)
+  }
+  const row = await closeAdvisory(q, { advisoryId: a.id, tenantId: A, userId: userA })
+  assert.equal(row?.advisory_id, null)
+  assert.equal(adv(t, a.id).status, 'open')
+  assert.equal(audits(t).length, 0)
   t.close()
 })

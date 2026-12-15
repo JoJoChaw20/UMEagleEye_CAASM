@@ -4,7 +4,8 @@
  * The agent only stores a proposal (a token in KV, tied to user, company and advisory). Here
  * the person's click is checked again on the server: whose token it is, role, company. KV has
  * no atomic "take", so the database is the single-winner guard: one atomic batch closes the
- * advisory only while it is still active and writes the audit record only for the call that closed it.
+ * advisory only while it is still active and writes the audit record only for the call that closed it
+ * (barring a close of the same advisory by another request in the same millisecond, which can add a duplicate audit row).
  * Two requests with one token can therefore never both close it, and a closed advisory never
  * lacks its audit record.
  *

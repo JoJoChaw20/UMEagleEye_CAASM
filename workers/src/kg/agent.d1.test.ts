@@ -82,7 +82,7 @@ test('proposeResolve finds an advisory by its 8-character prefix and refuses an 
   const a = run(t, { role: 'tenant_admin', tenantId: A, kind: 'fix', question: 'close advisory 7c9e6679', replies: [propose('7c9e6679'), text('Advisory 7c9e6679 can be closed once you press Confirm [S1].')] })
   const r = await a.result
   assert.equal(r.proposal?.advisory_id, P1)
-  // The same prefix uppercase, and a resolved advisory (not active): nothing to propose.
+  // A second active advisory with the same prefix: ambiguous, nothing proposed.
   await advisory(t, A, P2)
   const amb = run(t, { role: 'tenant_admin', tenantId: A, kind: 'fix', question: 'close advisory 7c9e6679', replies: [propose('7c9e6679'), text(IDK)] })
   const ra = await amb.result
