@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deployRefusal } from '../scripts/deploy-guard.mjs'
+import { deployRefusal } from '../scripts/deploy-guard-lib.mjs'
 
 test('deploy guard refuses on d1-migration unless D1_SWITCH_APPROVED=1', () => {
   assert.match(String(deployRefusal('d1-migration', {})), /Refusing to deploy/)
