@@ -4,6 +4,14 @@ import { sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 
 const lit = (s: string): SQL => sql.raw(`'${s}'`)
 
+/**
+ * Ends each derived table below. A subquery with an OFFSET is never flattened into its parent, so each column is worked
+ * out once instead of being copied into every place the level above names it: flattened, the copies multiply level by
+ * level (the CTI list compiled to ~99,000 VDBE opcodes), and D1's engine refuses a program that big ("out of memory:
+ * SQLITE_NOMEM"; measured 15 Dec 2026: 10,948 opcodes accepted, 32,818 refused). Rows are the same.
+ */
+const KEEP = sql.raw('LIMIT -1 OFFSET 0')
+
 /** 1-based position of the first of `chars` (two or more) in text `s`; length + 1 when none is there. */
 function firstOf(s: SQL, chars: string): SQL {
   const one = (ch: string) => sql`CASE WHEN instr(${s}, ${lit(ch)}) = 0 THEN length(${s}) + 1 ELSE instr(${s}, ${lit(ch)}) END`
@@ -22,7 +30,7 @@ function afterScheme(v: SQL): SQL {
  * lower case; NULL when there is none. Was `lower(substring(value from '^[A-Za-z][A-Za-z0-9+.-]*://([^/:?#@]+)'))`.
  */
 export function urlHostSql(col: SQLWrapper): SQL {
-  return sql`(SELECT NULLIF(lower(substr(r.rest, 1, ${firstOf(sql`r.rest`, '/:?#@')} - 1)), '') FROM (SELECT ${afterScheme(sql`u.v`)} AS rest FROM (SELECT ${col} AS v) u) r)`
+  return sql`(SELECT NULLIF(lower(substr(r.rest, 1, ${firstOf(sql`r.rest`, '/:?#@')} - 1)), '') FROM (SELECT ${afterScheme(sql`u.v`)} AS rest FROM (SELECT ${col} AS v ${KEEP}) u ${KEEP}) r)`
 }
 
 /**
@@ -37,7 +45,7 @@ export function urlHostAfterUserSql(col: SQLWrapper): SQL {
       substr(q.rest, 1, ${firstOf(sql`q.rest`, stops)} - 1))), '')
     FROM (SELECT r.rest AS rest,
             CASE WHEN instr(r.rest, '@') > 0 AND instr(r.rest, '@') < ${firstOf(sql`r.rest`, '/?#')} THEN substr(r.rest, instr(r.rest, '@') + 1) ELSE r.rest END AS aft
-          FROM (SELECT ${afterScheme(sql`u.v`)} AS rest FROM (SELECT ${col} AS v) u) r) q)`
+          FROM (SELECT ${afterScheme(sql`u.v`)} AS rest FROM (SELECT ${col} AS v ${KEEP}) u ${KEEP}) r ${KEEP}) q)`
 }
 
 /**
@@ -51,5 +59,5 @@ export function urlOnIpv4Sql(col: SQLWrapper): SQL {
     FROM (SELECT substr(p.hp, 1, CASE WHEN instr(p.hp, ':') = 0 THEN length(p.hp) ELSE instr(p.hp, ':') - 1 END) AS host
           FROM (SELECT CASE WHEN instr(a.auth, '@') > 0 THEN substr(a.auth, instr(a.auth, '@') + 1) ELSE a.auth END AS hp
                 FROM (SELECT substr(r.rest, 1, ${firstOf(sql`r.rest`, '/?#')} - 1) AS auth
-                      FROM (SELECT ${afterScheme(sql`u.v`)} AS rest FROM (SELECT ${col} AS v) u) r) a) p) h)`
+                      FROM (SELECT ${afterScheme(sql`u.v`)} AS rest FROM (SELECT ${col} AS v ${KEEP}) u ${KEEP}) r ${KEEP}) a ${KEEP}) p ${KEEP}) h)`
 }
