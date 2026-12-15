@@ -33,7 +33,9 @@ function fake(opts: {
   }
   return { q, calls }
 }
-const claim = (id: string, tenant: string | null = null) => ({ table_name: 'assets', row_pk: id, tenant_id: tenant, changed_at: '2026-01-01 00:00:00+00' })
+const claim = (id: string, tenant: string | null = null) => ({ table_name: 'assets', row_pk: id, tenant_id: tenant, changed_at: '2026-01-01T00:00:00.000Z', claimed_until: '2026-01-01T00:01:30.000Z' })
+/** The row pks a finish statement names: its one JSON parameter holds [table, pk, changed_at, claimed_until] tuples. */
+const removed = (c: Call) => (JSON.parse(String(c.params[0])) as string[][]).map(t => t[1])
 const asset = (id: string, hostname: string, tenant = A) => ({ asset_id: id, tenant_id: tenant, hostname, ip_address: '10.0.0.1' })
 const envWith = (sent: unknown[]) => ({ ...env, ADVISORY_QUEUE: { send: async (m: unknown) => { sent.push(m) } } }) as unknown as Env
 
@@ -41,7 +43,7 @@ test('the claim skips quarantined rows and counts attempts', async () => {
   const { q, calls } = fake({})
   await drainOutbox(q, env)
   const sql = calls.find(c => c.text.includes('UPDATE kg_outbox'))!.text
-  assert.ok(sql.includes('attempts = o.attempts + 1'))
+  assert.ok(sql.includes('attempts = attempts + 1'))
   assert.ok(sql.includes(`attempts < ${MAX_ATTEMPTS}`))
 })
 
@@ -54,7 +56,7 @@ test('a poison row is isolated: the others are applied and only they leave the o
   const r = await drainOutbox(q, env)
   assert.equal(r.processed, 2)
   const del = calls.find(c => c.text.includes('DELETE FROM kg_outbox'))!
-  assert.deepEqual(del.params[1], ['a1', 'a3'])
+  assert.deepEqual(removed(del), ['a1', 'a3'])
 })
 
 test('requeue happens only when something was processed', async () => {
@@ -102,7 +104,7 @@ test('a tenant drain claims only that company and counts it plus unresolved rows
   await drainOutbox(q, env, 500, A)
   const c = calls.find(x => x.text.includes('UPDATE kg_outbox'))!
   assert.equal(c.params[1], A)
-  assert.ok(c.text.includes('tenant_id = $2::uuid'))
+  assert.ok(c.text.includes('tenant_id = ?2'))
   const count = calls.find(x => x.text.includes('count(*) FILTER'))!
   assert.deepEqual(count.params, [A])
   assert.ok(count.text.includes('tenant_id IS NULL'))
@@ -115,7 +117,7 @@ test('the relationship source query keeps same-company pairs only', async () => 
   const { q, calls } = fake({ claimed: [{ table_name: 'asset_relationships', row_pk: 'r1', tenant_id: null, changed_at: 'x' }] })
   await drainOutbox(q, env)
   const sql = calls.find(c => c.text.includes('FROM asset_relationships t'))!.text
-  assert.ok(sql.includes('s.tenant_id IS NOT DISTINCT FROM d.tenant_id'))
+  assert.ok(sql.includes('s.tenant_id IS d.tenant_id'))
 })
 
 test('a run from the cron schedules no sweep, even when it applied rows', async () => {
@@ -133,7 +135,7 @@ test('a row whose extractor throws fails alone: the others are applied and it is
   })
   const r = await drainOutbox(q, env)
   assert.equal(r.processed, 2)
-  assert.deepEqual(calls.find(c => c.text.includes('DELETE FROM kg_outbox'))!.params[1], ['a1', 'a3'])
+  assert.deepEqual(removed(calls.find(c => c.text.includes('DELETE FROM kg_outbox'))!), ['a1', 'a3'])
   assert.ok(!calls.some(c => c.text.includes('claimed_until = NULL')), 'a row proven bad keeps its counted attempt')
   assert.ok(!calls.some(c => c.text.includes('DELETE FROM kg_nodes')), 'a row that exists must not be removed from the graph')
   const written = calls.filter(c => c.text.includes('INSERT INTO kg_nodes')).map(c => String(c.params[0]))

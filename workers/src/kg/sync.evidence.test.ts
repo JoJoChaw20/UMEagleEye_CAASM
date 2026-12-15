@@ -40,7 +40,7 @@ test('sync sources: breach_register selects no narrative column, and the notice 
   for (const c of cols) assert.doesNotMatch(c, NARRATIVES, c)
   const reason = cols.filter(c => /no_notice_reason/.test(c))
   assert.equal(reason.length, 1)
-  assert.match(reason[0]!, /^\(b\.no_notice_reason IS NOT NULL AND btrim\(b\.no_notice_reason\) <> ''\) AS notice_reason_recorded$/)
+  assert.match(reason[0]!, /^\(b\.no_notice_reason IS NOT NULL AND trim\(b\.no_notice_reason\) <> ''\) AS notice_reason_recorded$/)
   assert.ok(cols.includes('e.event_type'))
   // events has no tenant_id: the event is joined only when its device belongs to the breach's company.
   assert.match(S.breach_register!.sql, /LEFT JOIN events e ON e\.event_id = b\.event_id AND EXISTS \(SELECT 1 FROM assets ea WHERE ea\.asset_id = e\.asset_id AND ea\.tenant_id = b\.tenant_id\)/)
@@ -73,7 +73,7 @@ test('breach and identification are not embedded', () => {
 // ---- the drain ----
 
 const env = { DATABASE_URL: 'x', ADVISORY_QUEUE: { send: async () => {} } } as unknown as Env
-const claim = (table: string, id: string) => ({ table_name: table, row_pk: id, tenant_id: T, changed_at: '2026-01-01 00:00:00+00' })
+const claim = (table: string, id: string) => ({ table_name: table, row_pk: id, tenant_id: T, changed_at: '2026-01-01T00:00:00.000Z', claimed_until: '2026-01-01T00:01:30.000Z' })
 const breachRow = (id: string, title: string) => ({
   breach_id: id, tenant_id: T, asset_id: 'a1', event_id: null, title, aware_at: '2026-12-01T00:00:00Z', harm_criteria: [],
   sensitive: false, notice_reason_recorded: false, hostname: 'ws-01',
@@ -125,7 +125,7 @@ test('an identification row whose extractor throws fails alone: the breach and t
   try { r = await drainOutbox(q, env) } finally { log.restore() }
   assert.equal(r.processed, 2)
   const done = calls.find(c => c.text.includes('DELETE FROM kg_outbox'))!
-  assert.deepEqual(done.params[1], ['b1', 'a1'])
+  assert.deepEqual((JSON.parse(String(done.params[0])) as string[][]).map(t => t[1]), ['b1', 'a1'])
   assert.ok(!calls.some(c => c.text.includes('DELETE FROM kg_nodes')), 'a row that exists must not be removed from the graph')
 })
 

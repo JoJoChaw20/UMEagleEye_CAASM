@@ -1,7 +1,7 @@
 import { MIGRATION_ACTIONS } from '../lib/actions'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DRAIN_REQUESTS, drainOutbox } from './sync'
+import { DRAIN_REQUESTS, drainOutbox, SOURCES_FOR_TEST } from './sync'
 import { refreshProblems } from './problems'
 import { keywordQuery } from './retrieve'
 import { classify, IDK, type ModelCall, type ModelReply, type ToolCall } from './guard'
@@ -12,6 +12,7 @@ import type { Env } from '../types'
 const A = '22222222-2222-2222-2222-222222222222'
 const env = { DATABASE_URL: 'x' } as unknown as Env
 
+const sourceSql = new Set(Object.values(SOURCES_FOR_TEST).map(s => s.sql))
 const TABLES = ['assets', 'asset_addresses', 'asset_software', 'asset_identifiers', 'asset_relationships', 'sboms', 'dependencies',
   'events', 'advisories', 'ti_events', 'agents', 'topology_nodes', 'network_links', 'scan_results', 'posture_metrics']
 
@@ -24,7 +25,7 @@ function batching(opts: { poison?: string; rows?: Record<string, Array<Record<st
     seen.push(text)
     calls.push({ text, params })
     if (text.includes('UPDATE kg_outbox')) return opts.claimed ?? []
-    const reading = text.includes('= ANY($1::uuid[])') ? (params[0] as string[]) : null
+    const reading = sourceSql.has(text) ? (params[0] as string[]) : null
     if (reading && opts.failRead && (opts.failRead === '*' || reading.includes(opts.failRead))) throw new Error('invalid input syntax for type uuid')
     if (text.includes('INSERT INTO kg_nodes') && opts.writeError) throw new Error(opts.writeError)
     if (text.includes('INSERT INTO kg_nodes') && opts.poison && String(params[0]).includes(opts.poison)) throw new Error('invalid input syntax')
@@ -39,7 +40,7 @@ function batching(opts: { poison?: string; rows?: Record<string, Array<Record<st
   return { q, seen, calls, requests: () => requests }
 }
 
-const claim = (table: string, id: string, tenant: string | null = A) => ({ table_name: table, row_pk: id, tenant_id: tenant, changed_at: '2026-01-01 00:00:00+00' })
+const claim = (table: string, id: string, tenant: string | null = A) => ({ table_name: table, row_pk: id, tenant_id: tenant, changed_at: '2026-01-01T00:00:00.000Z', claimed_until: '2026-01-01T00:01:30.000Z' })
 const asset = (id: string, hostname: string) => ({ asset_id: id, tenant_id: A, hostname, ip_address: '10.0.0.1' })
 
 test('a drain of rows from every table costs a handful of requests, not one set per table', async () => {
@@ -89,7 +90,7 @@ test('a refresh reads everything in one request', async () => {
   const { q, requests, seen } = batching({})
   await refreshProblems(q, env, A)
   assert.ok(requests() <= 4, `expected at most 4 requests, got ${requests()}`)
-  assert.ok(seen.some(s => s.includes('DELETE FROM kg_nodes n')), 'the cve and indicator cleanup still runs')
+  assert.ok(seen.some(s => s.includes('DELETE FROM kg_nodes WHERE tenant_id')), 'the cve and indicator cleanup still runs')
 })
 
 const assets = (n: number, poison: (i: number) => boolean) => {
@@ -97,8 +98,10 @@ const assets = (n: number, poison: (i: number) => boolean) => {
   return { claimed, rows: { assets: claimed.map((c, i) => asset(c.row_pk, poison(i) ? 'POISON' : `h${i}`)) } }
 }
 type Call = { text: string; params: unknown[] }
-const released = (calls: Call[]) => calls.filter(c => c.text.includes('claimed_until = NULL')).flatMap(c => c.params[1] as string[])
-const removed = (calls: Call[]) => calls.filter(c => c.text.includes('DELETE FROM kg_outbox')).flatMap(c => c.params[1] as string[])
+/** The row pks a finish statement names: its one JSON parameter holds [table, pk, changed_at, claimed_until] tuples. */
+const finishIds = (c: Call) => (JSON.parse(String(c.params[0])) as string[][]).map(t => t[1]!)
+const released = (calls: Call[]) => calls.filter(c => c.text.includes('claimed_until = NULL')).flatMap(c => finishIds(c))
+const removed = (calls: Call[]) => calls.filter(c => c.text.includes('DELETE FROM kg_outbox')).flatMap(c => finishIds(c))
 
 test('many poison rows use a bounded number of requests, and the finish step still runs', async () => {
   const { q, requests, seen } = batching({ ...assets(500, i => i % 7 === 3), poison: 'POISON' })
@@ -114,7 +117,7 @@ test('rows an exhausted budget left behind are released, with their attempt give
   const back = released(calls)
   const gone = removed(calls)
   assert.ok(back.length > 0, 'the budget ran out, so some rows wait for the next drain')
-  assert.ok(calls.find(c => c.text.includes('claimed_until = NULL'))!.text.includes('attempts = GREATEST(o.attempts - 1, 0)'))
+  assert.ok(calls.find(c => c.text.includes('claimed_until = NULL'))!.text.includes('attempts = max(attempts - 1, 0)'))
   assert.equal(r.processed, gone.length, 'a released row is not counted as processed')
   // Whatever is neither applied nor released was tried alone and failed, so only poison rows can be in it.
   const settled = new Set([...back, ...gone])
@@ -123,7 +126,7 @@ test('rows an exhausted budget left behind are released, with their attempt give
 })
 
 test('a subrequest-limit error is not evidence of poison: nothing is split, nothing is counted', async () => {
-  for (const message of ['Too many subrequests.', 'Error connecting to database: Error: Too many subrequests.']) {
+  for (const message of ['Too many subrequests.', 'Error connecting to database: Error: Too many subrequests.', 'D1_ERROR: Too many API requests by single Worker invocation.']) {
     const { claimed, rows } = assets(16, () => false)
     const { q, calls, seen } = batching({ claimed, rows, writeError: message })
     const r = await drainOutbox(q, env)
@@ -185,7 +188,7 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
   const total = () => Object.values(counts).reduce((a, b) => a + b, 0)
 
   const ids = Array.from({ length: 100 }, (_, i) => `e${String(i).padStart(3, '0')}`)
-  const claimed = ids.map(id => ({ table_name: 'events', row_pk: id, tenant_id: A, changed_at: '2026-11-09 00:00:00+00' }))
+  const claimed = ids.map(id => ({ table_name: 'events', row_pk: id, tenant_id: A, changed_at: '2026-11-09T00:00:00.000Z', claimed_until: '2026-11-09T00:01:30.000Z' }))
   // Each alert has its own CVE, so two embedded nodes a row; two rows are gone; one row poisons every write it is in.
   const eventRows = ids.slice(2).map((id, i) => ({
     event_id: id, asset_id: `a${i}`, tenant_id: A, event_type: 'cve_detected', severity: 'high', status: 'open', occurrences: 1,
@@ -201,7 +204,7 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
   let link = 0
   const answer = (text: string, params: unknown[] = []): Array<Record<string, unknown>> => {
     if (text.includes('INSERT INTO kg_nodes') && String(params[0]).includes('POISON')) throw new Error('invalid input syntax')
-    if (text.includes('UPDATE kg_outbox o SET claimed_until = now()')) return claimed
+    if (text.includes('UPDATE kg_outbox SET claimed_until = strftime')) return claimed
     if (text.includes('FROM events t')) return eventRows.filter(r => (params[0] as string[]).includes(r.event_id))
     if (text.includes('quarantined')) return [{ n: 40, quarantined: 0 }]
     if (text.includes("type = 'asset'") && text.includes('SELECT key, title, props')) return assetFacts
@@ -211,7 +214,7 @@ async function worstCase(role: 'superadmin' | 'tenant_admin', fromAdvisory = fal
     if (text.includes("props ->> 'start' >")) return windows.map(props => ({ props }))
     if (text.includes('AS start')) return windows.map(w => ({ start: w.start }))
     if (text.includes('FROM kg_outbox') && text.includes('stuck')) return [{ n: 900, oldest: '2026-11-09T00:00:00Z', stuck: 1 }]
-    if (text.includes("props ->> 'rule' = ANY")) return [{ key: 'problem:platform:gone' }]
+    if (text.includes("props ->> 'rule' IN")) return [{ key: 'problem:platform:gone' }]
     if (text.includes('ts_rank') || text.includes('<=>') || text.includes('n.key = $1')) return [NODE]
     if (text.includes('FROM kg_edges e JOIN')) { link++; return [{ ...NODE, key: `asset:l${link}`, from_key: 'asset:1', to_key: `asset:l${link}`, relation: 'LINKS' }] }
     if (text.includes('FROM advisories adv')) return [{ advisory_id: ADV, summary: 'Patch web-01', status: 'open' }]

@@ -27,7 +27,7 @@ test('sync sources: drift and sensors are registered with their prefixes', () =>
   assert.equal(S.discovery_sensors!.prefix, 'sensors')
   assert.equal(S.discovery_sensors!.pk, 'tenant_id')
   const sensors = S.discovery_sensors!.sql
-  assert.match(sensors, /ds\.tenant_id = ANY\(\$1::uuid\[\]\)/)
+  assert.match(sensors, /ds\.tenant_id IN \(SELECT value FROM json_each\(\?1\)\)/)
   assert.match(sensors, /GROUP BY ds\.tenant_id/)
   // agents also has tenant_id: no bare reference may remain
   assert.doesNotMatch(sensors.replace(/'[^']*'/g, ''), /(?<![.\w])tenant_id/)

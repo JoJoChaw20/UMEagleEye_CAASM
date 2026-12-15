@@ -7,7 +7,8 @@ import type { Env } from '../types'
 import { evaluateRules, evaluatePlatformRules, PLATFORM_RULES, ALERT_AGE_DAYS, type AgentFact, type AlertFact, type AssetFact, type FeedFact, type Problem, type ScanFact } from './rules'
 import type { PerfWindow } from './perf'
 import { LAST_INGEST_KEY, type LastIngest } from '../services/cti'
-import { deleteStatements, edgesStatements, embedChanged, nodesStatements, runBatch, type Q, type Stmt } from './store'
+import { deleteStatements, edgesStatements, embedChanged, nodesStatements, NODE_DECODE, runBatch, type Q, type Stmt } from './store'
+import { inList, propsHas } from './kgSql'
 import { MAX_ATTEMPTS } from './sync'
 import type { KgEdge, KgNode, Row } from './extract'
 
@@ -22,24 +23,32 @@ function problemNode(tenantId: string, p: Problem): KgNode {
 export async function refreshProblems(q: Q, env: Env, tenantId: string, now = new Date()): Promise<void> {
   const cutoff = new Date(now.getTime() - ALERT_AGE_DAYS * 86_400_000).toISOString()
   // Every read in one request: a Worker on the free plan cannot afford one round trip per read.
+  const active = propsHas('n', { active: true }, [])
+  const open = propsHas('n', { open: true }, [])
+  const counts: unknown[] = [tenantId]
+  const countFilters = [
+    `type = 'asset'`, `type = 'asset' AND ${propsHas('n', { inMyAssets: true }, counts)}`,
+    `type = 'event' AND ${propsHas('n', { open: true, severity: 'critical' }, counts)}`, `type = 'advisory' AND ${active}`,
+  ]
   const reads: Stmt[] = [
-    { text: `SELECT key, title, props FROM kg_nodes WHERE tenant_id = $1 AND type = 'asset'`, params: [tenantId] },
-    { text: `SELECT DISTINCT to_key FROM kg_edges WHERE tenant_id = $1 AND relation = 'SBOM_OF'`, params: [tenantId] },
-    { text: `SELECT key, props FROM kg_nodes WHERE tenant_id = $1 AND type = 'advisory' AND props @> '{"active":true}'`, params: [tenantId] },
-    { text: `SELECT key, title, props FROM kg_nodes WHERE tenant_id = $1 AND type = 'event' AND props @> '{"open":true}'
-        AND props ->> 'severity' IN ('high','critical') AND props ->> 'timestamp' < $2 ORDER BY props ->> 'timestamp' LIMIT 50`, params: [tenantId, cutoff] },
-    { text: `SELECT count(*)::int AS n FROM kg_nodes WHERE tenant_id = $1 AND type = 'event' AND props @> '{"open":true}'
-        AND props ->> 'severity' IN ('high','critical') AND props ->> 'timestamp' < $2`, params: [tenantId, cutoff] },
-    { text: `SELECT agent_id, name, status, last_heartbeat, retired_at FROM agents WHERE tenant_id = $1`, params: [tenantId] },
-    { text: `SELECT key, props FROM kg_nodes WHERE tenant_id = $1 AND type = 'scan' ORDER BY props ->> 'startedAt' DESC LIMIT 200`, params: [tenantId] },
-    { text: `SELECT props FROM kg_nodes WHERE key = $1`, params: [`posture:${tenantId}`] },
+    { text: `SELECT key, title, props FROM kg_nodes n WHERE tenant_id = ?1 AND type = 'asset'`, params: [tenantId], decode: NODE_DECODE },
+    { text: `SELECT DISTINCT to_key FROM kg_edges WHERE tenant_id = ?1 AND relation = 'SBOM_OF'`, params: [tenantId] },
+    { text: `SELECT key, props FROM kg_nodes n WHERE tenant_id = ?1 AND type = 'advisory' AND ${active}`, params: [tenantId], decode: NODE_DECODE },
+    { text: `SELECT key, title, props FROM kg_nodes n WHERE tenant_id = ?1 AND type = 'event' AND ${open}
+        AND props ->> 'severity' IN ('high','critical') AND props ->> 'timestamp' < ?2 ORDER BY props ->> 'timestamp' LIMIT 50`, params: [tenantId, cutoff], decode: NODE_DECODE },
+    { text: `SELECT count(*) AS n FROM kg_nodes n WHERE tenant_id = ?1 AND type = 'event' AND ${open}
+        AND props ->> 'severity' IN ('high','critical') AND props ->> 'timestamp' < ?2`, params: [tenantId, cutoff] },
+    { text: `SELECT agent_id, name, status, last_heartbeat, retired_at FROM agents WHERE tenant_id = ?1`, params: [tenantId], decode: { last_heartbeat: 'date', retired_at: 'date' } },
+    // Postgres DESC puts NULL first, so a scan with no startedAt comes before the newest one.
+    { text: `SELECT key, props FROM kg_nodes WHERE tenant_id = ?1 AND type = 'scan' ORDER BY props ->> 'startedAt' DESC NULLS FIRST LIMIT 200`, params: [tenantId], decode: NODE_DECODE },
+    { text: `SELECT props FROM kg_nodes WHERE key = ?1`, params: [`posture:${tenantId}`], decode: NODE_DECODE },
     { text: `SELECT
-        count(*) FILTER (WHERE type = 'asset')::int AS assets,
-        count(*) FILTER (WHERE type = 'asset' AND props @> '{"inMyAssets":true}')::int AS my_assets,
-        count(*) FILTER (WHERE type = 'event' AND props @> '{"open":true,"severity":"critical"}')::int AS critical,
-        count(*) FILTER (WHERE type = 'advisory' AND props @> '{"active":true}')::int AS advisories
-      FROM kg_nodes WHERE tenant_id = $1`, params: [tenantId] },
-    { text: `SELECT key FROM kg_nodes WHERE tenant_id = $1 AND type = 'problem'`, params: [tenantId] },
+        count(*) FILTER (WHERE ${countFilters[0]}) AS assets,
+        count(*) FILTER (WHERE ${countFilters[1]}) AS my_assets,
+        count(*) FILTER (WHERE ${countFilters[2]}) AS critical,
+        count(*) FILTER (WHERE ${countFilters[3]}) AS advisories
+      FROM kg_nodes n WHERE tenant_id = ?1`, params: counts },
+    { text: `SELECT key FROM kg_nodes WHERE tenant_id = ?1 AND type = 'problem'`, params: [tenantId] },
   ]
   const [assets = [], sboms = [], advisories = [], aging = [], agingCount = [], agents = [], scans = [], posture = [], status = [], old = []] = await runBatch(q, reads)
   const covered = new Set(sboms.map(s => s.to_key as string))
@@ -79,7 +88,7 @@ export async function refreshProblems(q: Q, env: Env, tenantId: string, now = ne
     ...deleteStatements(stale),
     ...nodeWrite,
     ...edgesStatements(problems.map(p => `problem:${tenantId}:${p.id}`), edges),
-    { text: `DELETE FROM kg_nodes n WHERE n.tenant_id = $1 AND n.type IN ('cve', 'indicator') AND NOT EXISTS (SELECT 1 FROM kg_edges e WHERE e.to_key = n.key)`, params: [tenantId] },
+    { text: `DELETE FROM kg_nodes WHERE tenant_id = ?1 AND type IN ('cve','indicator') AND NOT EXISTS (SELECT 1 FROM kg_edges e WHERE e.to_key = kg_nodes.key)`, params: [tenantId] },
   ])
 }
 
@@ -88,7 +97,7 @@ const STATUS_MAX_AGE_MS = 5 * 60_000
 /** Recomputes a company's problems when the sync touched it or they are old. */
 export async function refreshIfStale(q: Q, env: Env, tenantId: string, touched: boolean): Promise<void> {
   if (!touched) {
-    const [row] = await q(`SELECT updated_at FROM kg_nodes WHERE key = $1`, [`status:${tenantId}`])
+    const [row] = await q(`SELECT updated_at FROM kg_nodes WHERE key = ?1`, [`status:${tenantId}`], NODE_DECODE)
     if (row && Date.now() - new Date(row.updated_at).getTime() < STATUS_MAX_AGE_MS) return
   }
   await refreshProblems(q, env, tenantId)
@@ -116,11 +125,11 @@ export async function refreshPlatformProblems(q: Q, env: Env, now = new Date()):
   // Every read in one request and every write in one more: a chat about speed runs this before it
   // answers, inside the same subrequest budget as its lookups (agent.ts CHAT_SUBREQUESTS).
   const [windows = [], outbox = [], old = []] = await runBatch(q, [
-    { text: `SELECT props FROM kg_nodes WHERE tenant_id IS NULL AND type = 'performance_window' AND props ->> 'start' > $1 ORDER BY props ->> 'start'`, params: [since] },
+    { text: `SELECT props FROM kg_nodes WHERE tenant_id IS NULL AND type = 'performance_window' AND props ->> 'start' > ?1 ORDER BY props ->> 'start'`, params: [since], decode: NODE_DECODE },
     // A stuck row is one the drain has set aside: it failed MAX_ATTEMPTS claims, and no drain claims it
     // again until a new change to the same source row resets its attempts.
-    { text: `SELECT count(*)::int AS n, min(changed_at) AS oldest, count(*) FILTER (WHERE attempts >= ${MAX_ATTEMPTS})::int AS stuck FROM kg_outbox` },
-    { text: `SELECT key FROM kg_nodes WHERE tenant_id IS NULL AND type = 'problem' AND props ->> 'rule' = ANY($1::text[])`, params: [[...PLATFORM_RULES]] },
+    { text: `SELECT count(*) AS n, min(changed_at) AS oldest, count(*) FILTER (WHERE attempts >= ${MAX_ATTEMPTS}) AS stuck FROM kg_outbox`, decode: { oldest: 'date' } },
+    { text: `SELECT key FROM kg_nodes WHERE tenant_id IS NULL AND type = 'problem' AND ${inList("props ->> 'rule'", 1)}`, params: [[...PLATFORM_RULES]] },
   ])
   let feeds: FeedFact[] = []
   try {

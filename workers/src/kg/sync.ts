@@ -23,130 +23,152 @@ import { extractDrift, extractSensors, withAssetExtras } from './extractMore'
 import { extractBreach, extractIdentification } from './extractEvidence'
 import { backfillEmbeddings, deleteStatements, edgesStatements, embedChanged, kgQuery, nodesStatements, runBatch, type Q, type Stmt } from './store'
 import { refreshProblems } from './problems'
+import { inList } from './kgSql'
+import type { Decode } from '../db/d1Sql'
 import { recordJob } from './perf'
 
-interface Source { prefix: string; pk: string; sql: string; extract: (r: Row) => GraphDelta }
+interface Source { prefix: string; pk: string; sql: string; decode: Decode<Row>; extract: (r: Row) => GraphDelta }
 
 const ASSET_JOIN = `JOIN assets a ON a.asset_id = t.asset_id`
+const ids = (expr: string) => inList(expr, 1)
+
+// The raw D1 row as the Neon driver gave it (plan 2c Global Constraints): timestamptz -> Date, bool -> boolean, jsonb and
+// arrays -> objects, numeric -> string with the column's scale, ints -> number. Written from scripts/d1/catalog.staging.json.
+const ID_INVENTORY = `json_object('os', json(endpoint_inventory -> '$.os'), 'hardware', json(endpoint_inventory -> '$.hardware'))`
 
 // Each query names its columns: this list is the allowlist of what can enter the graph.
 const SOURCES: Record<string, Source> = {
   assets: {
     prefix: 'asset', pk: 'asset_id', extract: withAssetExtras(extractAsset),
+    decode: {
+      inv_os: 'json', criticality_score: 'int', posture_score: 'int', security_baseline_percent: ['decimal', 1], security_baseline_target: 'int',
+      is_internet_facing: 'bool', internet_facing_override: 'bool', in_my_assets: 'bool', last_scanned: 'date', tags: 'json', archived_at: 'date',
+      inventory_collected_at: 'date', network_location: 'json', os_info: 'json', id_inventory: 'json', seen_by: 'json',
+    },
+    // seen_by is NULL, not [], when the asset has no sources (json_agg on no rows); newest first.
     sql: `SELECT asset_id, tenant_id, hostname, ip_address, mac_address, owner, device_type, hardware_vendor, os_info,
-            endpoint_inventory -> 'os' AS inv_os, criticality_score, posture_score, security_baseline_percent,
+            endpoint_inventory -> '$.os' AS inv_os, criticality_score, posture_score, security_baseline_percent,
             (SELECT t.security_baseline_target FROM tenants t WHERE t.tenant_id = assets.tenant_id) AS security_baseline_target,
             is_internet_facing, internet_facing_override,
             source, in_my_assets, last_scanned,
             serial_number, model, asset_tag, location, department, tags, lifecycle, archived_at, inventory_collected_at, network_location,
             device_type_source,
-            jsonb_build_object('os', endpoint_inventory -> 'os', 'hardware', endpoint_inventory -> 'hardware') AS id_inventory,
-            (SELECT json_agg(json_build_object('kind', s.source_kind, 'ref', COALESCE(i.name, s.source_ref), 'last_seen', s.last_seen) ORDER BY s.last_seen DESC)
-             FROM asset_sources s LEFT JOIN integrations i ON i.integration_id::text = s.source_ref AND i.tenant_id = assets.tenant_id
+            ${ID_INVENTORY} AS id_inventory,
+            (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE json_group_array(json_object('kind', s.source_kind, 'ref', COALESCE(i.name, s.source_ref), 'last_seen', s.last_seen) ORDER BY s.last_seen DESC) END
+             FROM asset_sources s LEFT JOIN integrations i ON i.integration_id = s.source_ref AND i.tenant_id = assets.tenant_id
              WHERE s.asset_id = assets.asset_id) AS seen_by
-          FROM assets WHERE asset_id = ANY($1::uuid[])`,
+          FROM assets WHERE ${ids('asset_id')}`,
   },
   asset_addresses: {
     prefix: 'address', pk: 'address_id', extract: extractAddress,
-    sql: `SELECT address_id, asset_id, tenant_id, ip_address, mac_address, first_seen, last_seen, ended_at FROM asset_addresses WHERE address_id = ANY($1::uuid[])`,
+    decode: { first_seen: 'date', last_seen: 'date', ended_at: 'date' },
+    sql: `SELECT address_id, asset_id, tenant_id, ip_address, mac_address, first_seen, last_seen, ended_at FROM asset_addresses WHERE ${ids('address_id')}`,
   },
   asset_software: {
-    prefix: 'software', pk: 'software_id', extract: extractSoftware,
+    prefix: 'software', pk: 'software_id', extract: extractSoftware, decode: {},
     sql: `SELECT t.software_id, t.asset_id, t.name, t.version, t.publisher, a.tenant_id, a.hostname, a.ip_address
-          FROM asset_software t ${ASSET_JOIN} WHERE t.software_id = ANY($1::uuid[])`,
+          FROM asset_software t ${ASSET_JOIN} WHERE ${ids('t.software_id')}`,
   },
   asset_identifiers: {
-    prefix: 'identifier', pk: 'identifier_id', extract: extractIdentifier,
-    sql: `SELECT identifier_id, asset_id, tenant_id, kind, value FROM asset_identifiers WHERE identifier_id = ANY($1::uuid[])`,
+    prefix: 'identifier', pk: 'identifier_id', extract: extractIdentifier, decode: {},
+    sql: `SELECT identifier_id, asset_id, tenant_id, kind, value FROM asset_identifiers WHERE ${ids('identifier_id')}`,
   },
   asset_relationships: {
-    prefix: 'relationship', pk: 'relationship_id', extract: extractRelationship,
+    prefix: 'relationship', pk: 'relationship_id', extract: extractRelationship, decode: { confidence: ['decimal', 2] },
     sql: `SELECT t.relationship_id, t.source_asset_id, t.target_asset_id, t.relationship_type, t.confidence, s.tenant_id, d.tenant_id AS target_tenant_id,
             COALESCE(s.hostname, s.ip_address) AS source_label, COALESCE(d.hostname, d.ip_address) AS target_label
           FROM asset_relationships t JOIN assets s ON s.asset_id = t.source_asset_id JOIN assets d ON d.asset_id = t.target_asset_id
-          WHERE t.relationship_id = ANY($1::uuid[]) AND s.tenant_id IS NOT DISTINCT FROM d.tenant_id`,
+          WHERE ${ids('t.relationship_id')} AND s.tenant_id IS d.tenant_id`,
   },
   sboms: {
-    prefix: 'sbom', pk: 'sbom_id', extract: extractSbom,
+    prefix: 'sbom', pk: 'sbom_id', extract: extractSbom, decode: { generated_at: 'date' },
     sql: `SELECT t.sbom_id, t.asset_id, t.format, t.tool_used, t.generated_at, a.tenant_id, a.hostname, a.ip_address
-          FROM sboms t ${ASSET_JOIN} WHERE t.sbom_id = ANY($1::uuid[])`,
+          FROM sboms t ${ASSET_JOIN} WHERE ${ids('t.sbom_id')}`,
   },
   dependencies: {
-    prefix: 'dependency', pk: 'dependency_id', extract: extractDependency,
+    prefix: 'dependency', pk: 'dependency_id', extract: extractDependency, decode: {},
     sql: `SELECT t.dependency_id, t.asset_id, t.name, t.version, t.package_manager, a.tenant_id, a.hostname, a.ip_address
-          FROM dependencies t ${ASSET_JOIN} WHERE t.dependency_id = ANY($1::uuid[])`,
+          FROM dependencies t ${ASSET_JOIN} WHERE ${ids('t.dependency_id')}`,
   },
   events: {
     prefix: 'event', pk: 'event_id', extract: extractEvent,
+    decode: { details: 'json', composite_risk_score: ['decimal', 2], timestamp: 'date', occurrences: 'int', indicators: 'json' },
+    // indicators is NULL, not [], for an event with no CTI indicators.
     sql: `SELECT t.event_id, t.asset_id, t.event_type, t.severity, t.details, t.composite_risk_score, t.timestamp, t.status, t.occurrences,
             a.tenant_id, a.hostname, a.ip_address,
-            (SELECT json_agg(json_build_object('indicator_id', c.indicator_id, 'indicator_type', c.indicator_type, 'value', c.value, 'source', c.source, 'malware_family', c.malware_family))
+            (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE json_group_array(json_object('indicator_id', c.indicator_id, 'indicator_type', c.indicator_type, 'value', c.value, 'source', c.source, 'malware_family', c.malware_family)) END
              FROM event_cti_indicators j JOIN cti_indicators c ON c.indicator_id = j.indicator_id WHERE j.event_id = t.event_id) AS indicators
-          FROM events t ${ASSET_JOIN} WHERE t.event_id = ANY($1::uuid[])`,
+          FROM events t ${ASSET_JOIN} WHERE ${ids('t.event_id')}`,
   },
   advisories: {
-    prefix: 'advisory', pk: 'advisory_id', extract: extractAdvisory,
+    prefix: 'advisory', pk: 'advisory_id', extract: extractAdvisory, decode: { created_at: 'date' },
     sql: `SELECT t.advisory_id, t.event_id, t.summary, t.recommended_action, t.status, t.created_at, e.severity, e.event_type, e.asset_id,
             a.tenant_id, a.hostname, a.ip_address
           FROM advisories t JOIN events e ON e.event_id = t.event_id JOIN assets a ON a.asset_id = e.asset_id
-          WHERE t.advisory_id = ANY($1::uuid[])`,
+          WHERE ${ids('t.advisory_id')}`,
   },
   ti_events: {
-    prefix: 'ti_event', pk: 'ti_event_id', extract: extractTiEvent,
-    sql: `SELECT ti_event_id, tenant_id, title, description, threat_level, status, malware_family FROM ti_events WHERE ti_event_id = ANY($1::uuid[])`,
+    prefix: 'ti_event', pk: 'ti_event_id', extract: extractTiEvent, decode: {},
+    sql: `SELECT ti_event_id, tenant_id, title, description, threat_level, status, malware_family FROM ti_events WHERE ${ids('ti_event_id')}`,
   },
   agents: {
-    prefix: 'agent', pk: 'agent_id', extract: extractAgent,
-    sql: `SELECT agent_id, tenant_id, name, status, gateway_ip, version, retired_at, host_asset_id, kind FROM agents WHERE agent_id = ANY($1::uuid[])`,
+    prefix: 'agent', pk: 'agent_id', extract: extractAgent, decode: { retired_at: 'date' },
+    sql: `SELECT agent_id, tenant_id, name, status, gateway_ip, version, retired_at, host_asset_id, kind FROM agents WHERE ${ids('agent_id')}`,
   },
   topology_nodes: {
-    prefix: 'topology', pk: 'node_id', extract: extractTopology,
-    sql: `SELECT node_id, asset_id, tenant_id, parent_node_id, node_type, layer, label FROM topology_nodes WHERE node_id = ANY($1::uuid[])`,
+    prefix: 'topology', pk: 'node_id', extract: extractTopology, decode: { layer: 'int' },
+    sql: `SELECT node_id, asset_id, tenant_id, parent_node_id, node_type, layer, label FROM topology_nodes WHERE ${ids('node_id')}`,
   },
   network_links: {
-    prefix: 'link', pk: 'link_id', extract: extractLink,
-    sql: `SELECT link_id, tenant_id, a_name, a_port, a_asset_id, b_name, b_port, b_asset_id FROM network_links WHERE link_id = ANY($1::uuid[])`,
+    prefix: 'link', pk: 'link_id', extract: extractLink, decode: {},
+    sql: `SELECT link_id, tenant_id, a_name, a_port, a_asset_id, b_name, b_port, b_asset_id FROM network_links WHERE ${ids('link_id')}`,
   },
   scan_results: {
-    prefix: 'scan', pk: 'scan_id', extract: extractScan,
-    sql: `SELECT scan_id, agent_id, tenant_id, scan_type, subnet, status, hosts_discovered, failure_reason, started_at FROM scan_results WHERE scan_id = ANY($1::uuid[])`,
+    prefix: 'scan', pk: 'scan_id', extract: extractScan, decode: { hosts_discovered: 'int', started_at: 'date' },
+    sql: `SELECT scan_id, agent_id, tenant_id, scan_type, subnet, status, hosts_discovered, failure_reason, started_at FROM scan_results WHERE ${ids('scan_id')}`,
   },
   posture_metrics: {
     prefix: 'posture_row', pk: 'snapshot_id', extract: extractPosture,
+    decode: { overall_score: 'int', total_assets: 'int', total_critical_assets: 'int', open_critical_events: 'int', timestamp: 'date' },
     sql: `SELECT snapshot_id, tenant_id, overall_score, total_assets, total_critical_assets, open_critical_events, timestamp
-          FROM posture_metrics WHERE snapshot_id = ANY($1::uuid[]) ORDER BY timestamp`,
+          FROM posture_metrics WHERE ${ids('snapshot_id')} ORDER BY timestamp`,
   },
   asset_drift: {
-    prefix: 'drift', pk: 'drift_id', extract: extractDrift,
+    prefix: 'drift', pk: 'drift_id', extract: extractDrift, decode: { detected_at: 'date' },
     sql: `SELECT t.drift_id, a.tenant_id, t.asset_id, a.hostname, a.ip_address, t.field, t.from_value, t.to_value, t.source, t.outcome, t.at AS detected_at
-          FROM asset_drift t ${ASSET_JOIN} WHERE t.drift_id = ANY($1::uuid[])`,
+          FROM asset_drift t ${ASSET_JOIN} WHERE ${ids('t.drift_id')}`,
   },
   discovery_sensors: {
-    prefix: 'sensors', pk: 'tenant_id', extract: extractSensors,
-    sql: `SELECT ds.tenant_id, json_agg(json_build_object('network', ds.network, 'agent_id', ds.agent_id, 'agent_name', g.name, 'manual', ds.manual_agent_id IS NOT NULL)) AS sensors
-          FROM discovery_sensors ds JOIN agents g ON g.agent_id = ds.agent_id AND g.tenant_id IS NOT DISTINCT FROM ds.tenant_id
-          WHERE ds.tenant_id = ANY($1::uuid[]) GROUP BY ds.tenant_id`,
+    prefix: 'sensors', pk: 'tenant_id', extract: extractSensors, decode: { sensors: 'json' },
+    // A group always has a row, so sensors is never NULL here.
+    sql: `SELECT ds.tenant_id, json_group_array(json_object('network', ds.network, 'agent_id', ds.agent_id, 'agent_name', g.name, 'manual', json(iif(ds.manual_agent_id IS NOT NULL, 'true', 'false')))) AS sensors
+          FROM discovery_sensors ds JOIN agents g ON g.agent_id = ds.agent_id AND g.tenant_id IS ds.tenant_id
+          WHERE ${ids('ds.tenant_id')} GROUP BY ds.tenant_id`,
   },
   // The narratives (root_cause, consequences, chronology, containment, no_notice_reason, commissioner_ref) and
   // created_by are never read: only whether a reason for not notifying was recorded. events has no tenant_id,
   // so an event is joined only when its device belongs to the breach's company.
   breach_register: {
     prefix: 'breach', pk: 'breach_id', extract: extractBreach,
+    decode: {
+      aware_at: 'date', occurred_at: 'date', sensitive: 'bool', people_affected: 'int', records_affected: 'int', harm_criteria: 'json',
+      commissioner_notified_at: 'date', subjects_notified_at: 'date', notice_reason_recorded: 'bool',
+    },
     sql: `SELECT b.breach_id, b.tenant_id, b.asset_id, b.event_id, b.title, b.aware_at, b.occurred_at, b.data_types, b.sensitive,
             b.people_affected, b.records_affected, b.system_involved, b.harm_criteria, b.commissioner_notified_at, b.subjects_notified_at,
-            (b.no_notice_reason IS NOT NULL AND btrim(b.no_notice_reason) <> '') AS notice_reason_recorded,
+            (b.no_notice_reason IS NOT NULL AND trim(b.no_notice_reason) <> '') AS notice_reason_recorded,
             a.hostname, a.ip_address, e.event_type
           FROM breach_register b
           LEFT JOIN assets a ON a.asset_id = b.asset_id AND a.tenant_id = b.tenant_id
           LEFT JOIN events e ON e.event_id = b.event_id AND EXISTS (SELECT 1 FROM assets ea WHERE ea.asset_id = e.asset_id AND ea.tenant_id = b.tenant_id)
-          WHERE b.breach_id = ANY($1::uuid[])`,
+          WHERE ${ids('b.breach_id')}`,
   },
   // How each device was identified. Reads the asset row only: never an integration or its secret, settings or SNMP communities.
   asset_identification: {
-    prefix: 'identification', pk: 'asset_id', extract: extractIdentification,
+    prefix: 'identification', pk: 'asset_id', extract: extractIdentification, decode: { os_info: 'json', device_type_hint: 'json', id_inventory: 'json' },
     sql: `SELECT asset_id, tenant_id, hostname, ip_address, mac_address, hardware_vendor, os_info, device_type, device_type_source, device_type_hint,
-            jsonb_build_object('os', endpoint_inventory -> 'os', 'hardware', endpoint_inventory -> 'hardware') AS id_inventory
-          FROM assets WHERE asset_id = ANY($1::uuid[])`,
+            ${ID_INVENTORY} AS id_inventory
+          FROM assets WHERE ${ids('asset_id')}`,
   },
 }
 
@@ -157,6 +179,8 @@ export interface DrainResult { processed: number; remaining: number; blocked: nu
 /** A row that failed this many claims is set aside (excluded from claims) until a new change resets it. */
 export const MAX_ATTEMPTS = 5
 const CLAIM_SECONDS = 90
+const NOW_ISO = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`
+const NOW_PLUS = (seconds: number) => `strftime('%Y-%m-%dT%H:%M:%fZ','now','+${seconds} seconds')`
 
 /** What one changed row turns into. A row with no node (deleted, blocked, no tenant) removes its old node. */
 interface RowDelta { table: string; id: string; nodes: GraphDelta['nodes']; edges: GraphDelta['edges']; owner: string | null; goneKey: string | null }
@@ -263,7 +287,7 @@ async function readDeltas(q: Q, byTable: Map<string, string[]>, tenants: Set<str
     const tables = new Map<string, string[]>()
     for (const { table, id } of part) tables.set(table, [...(tables.get(table) ?? []), id])
     const entries = [...tables]
-    const results = await runBatch(q, entries.map(([t, ids]) => ({ text: SOURCES[t]!.sql, params: [ids] })))
+    const results = await runBatch(q, entries.map(([t, ids]) => ({ text: SOURCES[t]!.sql, params: [ids], decode: SOURCES[t]!.decode })))
     // Checked before any row is used, so a short answer cannot make the missing rows read as deleted.
     if (results.length !== entries.length) throw new Error('the read batch returned too few results')
     entries.forEach(([table, ids], i) => toDeltas(table, ids, results[i] ?? []))
@@ -290,14 +314,13 @@ async function writeDeltas(q: Q, deltas: RowDelta[], vectors: Map<string, string
  */
 export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string, requests = DRAIN_REQUESTS): Promise<DrainResult> {
   const scope = tenantId ?? null
+  // D1 runs one write at a time, so the claim cannot race another drain (no SKIP LOCKED needed).
   const claimed = await q(`
-    UPDATE kg_outbox o SET claimed_until = now() + interval '${CLAIM_SECONDS} seconds', attempts = o.attempts + 1
-    FROM (SELECT table_name, row_pk FROM kg_outbox
-          WHERE (claimed_until IS NULL OR claimed_until < now()) AND attempts < ${MAX_ATTEMPTS}
-            AND ($2::uuid IS NULL OR tenant_id = $2::uuid)
-          ORDER BY changed_at LIMIT $1 FOR UPDATE SKIP LOCKED) c
-    WHERE o.table_name = c.table_name AND o.row_pk = c.row_pk
-    RETURNING o.table_name, o.row_pk, o.tenant_id, o.changed_at::text AS changed_at`, [limit, scope])
+    UPDATE kg_outbox SET claimed_until = ${NOW_PLUS(CLAIM_SECONDS)}, attempts = attempts + 1
+    WHERE rowid IN (SELECT rowid FROM kg_outbox
+      WHERE (claimed_until IS NULL OR claimed_until < ${NOW_ISO}) AND attempts < ${MAX_ATTEMPTS}
+        AND (?2 IS NULL OR tenant_id = ?2) ORDER BY changed_at LIMIT ?1)
+    RETURNING table_name, row_pk, tenant_id, changed_at, claimed_until`, [limit, scope])
 
   const tenants = new Set<string>()
   let blocked = 0
@@ -314,7 +337,7 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
     blocked += b
     const goneKeys = deltas.flatMap(d => (d.goneKey ? [d.goneKey] : []))
     if (goneKeys.length > 0) {
-      for (const t of await q(`SELECT DISTINCT tenant_id FROM kg_nodes WHERE key = ANY($1::text[]) AND tenant_id IS NOT NULL`, [goneKeys])) {
+      for (const t of await q(`SELECT DISTINCT tenant_id FROM kg_nodes WHERE ${inList('key', 1)} AND tenant_id IS NOT NULL`, [goneKeys])) {
         if (t.tenant_id) tenants.add(String(t.tenant_id))
       }
     }
@@ -326,31 +349,31 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
   // claimed, and is tried again when the claim expires, until it is set aside.
   const idOf = (c: Row) => outboxId(c.table_name, c.row_pk)
   const done = claimed.filter(c => !run.failed.has(idOf(c)) && !run.left.has(idOf(c)))
+  // A row is matched by what the claim saw: (table, pk, changed_at, claimed_until). A change after the claim, even in the same
+  // millisecond, reset claimed_until to NULL (the trigger's ON CONFLICT), so it stays queued. The tuples travel as one JSON parameter.
+  const claimedRows = (rows: Row[]) => JSON.stringify(rows.map(c => [c.table_name, c.row_pk, c.changed_at, c.claimed_until]))
+  const CLAIMED = `WITH d AS MATERIALIZED (SELECT json_extract(value, '$[0]') AS table_name, json_extract(value, '$[1]') AS row_pk,
+        json_extract(value, '$[2]') AS changed_at, json_extract(value, '$[3]') AS claimed_until FROM json_each(?1))
+      `
+  const claimedMatch = `SELECT o.rowid FROM kg_outbox o JOIN d ON o.table_name = d.table_name AND o.row_pk = d.row_pk
+          AND o.changed_at = d.changed_at AND o.claimed_until = d.claimed_until`
   const finish: Stmt[] = done.length > 0
-    ? [{
-        text: `
-        DELETE FROM kg_outbox o USING unnest($1::text[], $2::text[], $3::timestamptz[]) AS d(table_name, row_pk, changed_at)
-        WHERE o.table_name = d.table_name AND o.row_pk = d.row_pk AND o.changed_at = d.changed_at`,
-        params: [done.map(c => c.table_name), done.map(c => c.row_pk), done.map(c => c.changed_at)],
-      }]
+    ? [{ text: `${CLAIMED}DELETE FROM kg_outbox WHERE rowid IN (${claimedMatch})`, params: [claimedRows(done)] }]
     : []
   // Rows this drain did not get to go back as they were: free to claim, and their attempt returned,
   // so healthy rows behind many poison rows are never set aside. A newer change has already reset them.
   const waiting = claimed.filter(c => run.left.has(idOf(c)))
   if (waiting.length > 0) {
     finish.push({
-      text: `
-      UPDATE kg_outbox o SET claimed_until = NULL, attempts = GREATEST(o.attempts - 1, 0)
-      FROM unnest($1::text[], $2::text[], $3::timestamptz[]) AS d(table_name, row_pk, changed_at)
-      WHERE o.table_name = d.table_name AND o.row_pk = d.row_pk AND o.changed_at = d.changed_at`,
-      params: [waiting.map(c => c.table_name), waiting.map(c => c.row_pk), waiting.map(c => c.changed_at)],
+      text: `${CLAIMED}UPDATE kg_outbox SET claimed_until = NULL, attempts = max(attempts - 1, 0) WHERE rowid IN (${claimedMatch})`,
+      params: [claimedRows(waiting)],
     })
   }
   finish.push({
     text: `
-    SELECT count(*) FILTER (WHERE (claimed_until IS NULL OR claimed_until < now()) AND attempts < ${MAX_ATTEMPTS})::int AS n,
-           count(*) FILTER (WHERE attempts >= ${MAX_ATTEMPTS})::int AS quarantined
-    FROM kg_outbox WHERE $1::uuid IS NULL OR tenant_id = $1::uuid OR tenant_id IS NULL`,
+    SELECT count(*) FILTER (WHERE (claimed_until IS NULL OR claimed_until < ${NOW_ISO}) AND attempts < ${MAX_ATTEMPTS}) AS n,
+           count(*) FILTER (WHERE attempts >= ${MAX_ATTEMPTS}) AS quarantined
+    FROM kg_outbox WHERE ?1 IS NULL OR tenant_id = ?1 OR tenant_id IS NULL`,
     params: [scope],
   })
   const finished = await runBatch(q, finish)

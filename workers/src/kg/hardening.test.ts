@@ -73,5 +73,5 @@ test('refresh removes indicators no alert points at, as it does CVEs', async () 
   const sqls: string[] = []
   const q: Q = async text => { sqls.push(text); return text.includes('count(*) FILTER') ? [{ assets: 0, my_assets: 0, critical: 0, advisories: 0 }] : [] }
   await refreshProblems(q, {} as Env, T)
-  assert.ok(sqls.find(s => s.includes('DELETE FROM kg_nodes n'))!.includes("n.type IN ('cve', 'indicator')"))
+  assert.ok(sqls.find(s => s.includes('DELETE FROM kg_nodes WHERE tenant_id'))!.includes("type IN ('cve','indicator')"))
 })

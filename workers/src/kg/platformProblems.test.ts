@@ -46,7 +46,7 @@ test('removes platform problems that are no longer true, and only those of its o
   assert.deepEqual(del?.params[0], ['problem:platform:feed:otx'])
   const sel = calls.find(c => c.text.startsWith('SELECT key FROM kg_nodes') && c.text.includes("type = 'problem'"))!
   assert.match(sel.text, /tenant_id IS NULL/)
-  assert.match(sel.text, /props ->> 'rule' = ANY/)
+  assert.match(sel.text, /props ->> 'rule' IN \(SELECT value FROM json_each/)
 })
 
 test('links a performance problem to its windows', async () => {
@@ -70,7 +70,7 @@ test('final review: a stuck outbox row is one set aside after the drain\'s own a
   const { q, env, calls } = setup({})
   await refreshPlatformProblems(q, env, NOW)
   const outbox = calls.find(c => c.text.includes('FROM kg_outbox'))!
-  assert.match(outbox.text, new RegExp(`attempts >= ${MAX_ATTEMPTS}\\)::int AS stuck`))
+  assert.match(outbox.text, new RegExp(`attempts >= ${MAX_ATTEMPTS}\\) AS stuck`))
 })
 
 test('an unreadable feed record raises nothing and does not throw', async () => {
