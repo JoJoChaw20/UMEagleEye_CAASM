@@ -57,7 +57,7 @@ export async function applySystemGraph(i: ApplyInput, d: ApplyDeps): Promise<{ n
     for (let from = 0; from < statements.length;) {
       let bytes = 0
       let to = from
-      while (to < statements.length && (to === from || bytes + statements[to]!.length < FILE_BYTES)) bytes += statements[to++]!.length
+      while (to < statements.length && (to === from || bytes + Buffer.byteLength(statements[to]!) < FILE_BYTES)) bytes += Buffer.byteLength(statements[to++]!)
       const file = path.join(dir, `part-${String(n++).padStart(4, '0')}.sql`)
       writeFileSync(file, statements.slice(from, to).join(';\n') + ';\n')
       exec(['--file', file, '--yes'], `applying ${path.basename(file)}`)

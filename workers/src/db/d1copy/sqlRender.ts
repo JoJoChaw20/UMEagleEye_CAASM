@@ -11,7 +11,7 @@ function literal(v: unknown): string {
   if (typeof v === 'string') return quote(v)
   if (typeof v === 'number') {
     if (!Number.isFinite(v)) throw new Error('renderStatement: non-finite number parameter')
-    return String(v)
+    return v < 0 ? `(${v})` : String(v)
   }
   if (typeof v === 'boolean') return v ? '1' : '0'
   if (typeof v === 'object') return quote(JSON.stringify(v))

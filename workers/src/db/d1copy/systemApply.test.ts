@@ -17,7 +17,7 @@ function fake(t: ReturnType<typeof testDb>) {
     calls.push(args)
     if (args[0] !== 'd1') return { ok: false, out: 'unexpected', raw: '' }
     const f = args.indexOf('--file')
-    if (f >= 0) { files.push(args[f + 1]!); t.raw.exec(readFileSync(args[f + 1]!, 'utf8')); return { ok: true, out: '', raw: '' } }
+    if (f >= 0) { const sql = readFileSync(args[f + 1]!, 'utf8'); if (Buffer.byteLength(sql) > 100_000) return { ok: false, out: 'statement too long', raw: '' }; files.push(args[f + 1]!); t.raw.exec(sql); return { ok: true, out: '', raw: '' } }
     const sql = args[args.indexOf('--command') + 1]!
     return { ok: true, out: '', raw: JSON.stringify([{ results: t.raw.prepare(sql).all(), success: true }]) }
   }
@@ -69,5 +69,18 @@ test('applySystemGraph refuses any database but umeagleeye-staging, and uses --r
   assert.equal(f.calls.length, 0)
   await applySystemGraph(o, deps('umeagleeye-staging'))
   assert.ok(f.calls.every(c => c.includes('--remote') && !c.includes('--local')))
+  rmSync(base, { recursive: true, force: true }); t.close()
+})
+
+test('applySystemGraph packs files by bytes, not characters (non-ASCII text)', async () => {
+  const t = testDb()
+  const f = fake(t)
+  const base = mkdtempSync(path.join(tmpdir(), 'apply-test-'))
+  // 3-byte characters: 100 nodes of ~9 KB of text each is ~27 KB in bytes but ~9 K characters
+  const nodes = Array.from({ length: 100 }, (_, i) => ({ ...node(`system:file:u${i}`), body: '€'.repeat(9000) }))
+  await applySystemGraph({ nodes, edgesFrom: new Map(), keep: new Set(nodes.map(n => n.key)), protectedPrefixes: [] },
+    { run: f.run, tmpBase: base, log: () => {}, d1Name: 'umeagleeye-staging', where: { kind: 'local', dir: 'd' } })
+  assert.ok(f.files.length > 1)
+  assert.equal((t.raw.prepare(`SELECT count(*) n FROM kg_nodes`).get() as { n: number }).n, 100)
   rmSync(base, { recursive: true, force: true }); t.close()
 })

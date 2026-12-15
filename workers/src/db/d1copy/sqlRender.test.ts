@@ -74,3 +74,7 @@ test('stale deletes touch only system: keys', () => {
   assert.deepEqual((t.raw.prepare(`SELECT from_key FROM kg_edges`).all() as Array<{ from_key: string }>).map(r => r.from_key), ['other:keep'])
   t.close()
 })
+
+test('renderStatement wraps negative numbers in parentheses so "x-?1" cannot become a comment', () => {
+  assert.equal(renderStatement({ text: 'SELECT 1-?1, ?2', params: [-5, 3] }), 'SELECT 1-(-5), 3')
+})

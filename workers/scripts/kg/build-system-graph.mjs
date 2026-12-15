@@ -37,20 +37,14 @@ function fail(msg) {
 }
 
 // ── arguments: staging only ──────────────────────────────────────
-const argv = process.argv.slice(2)
-const dryRun = argv.includes('--dry-run')
-const local = argv.includes('--local')
-const remoteWrite = argv.includes('--remote-write')
-const persistAt = argv.indexOf('--persist-to')
-const persistDir = persistAt >= 0 ? argv[persistAt + 1] : undefined
-const target = argv.find(a => !a.startsWith('--') && a !== persistDir)
-const show = argv.find(a => a.startsWith('--show='))?.slice(7) // dry run only: print nodes whose key contains this text
-const known = a => ['--dry-run', '--local', '--remote-write', '--persist-to'].includes(a) || a.startsWith('--show=')
-const unknownFlags = argv.filter(a => a.startsWith('--') && !known(a))
-const usage = 'usage: node scripts/kg/build-system-graph.mjs staging [--dry-run | --local --persist-to <dir> | --remote-write]'
-if (target !== 'staging' || unknownFlags.length) fail(`${usage}. Only "staging" is accepted${target && target !== 'staging' ? ` (got "${target}")` : ''}.`)
-if (local !== (persistDir !== undefined) || (persistAt >= 0 && (!persistDir || persistDir.startsWith('--')))) fail(`--local and --persist-to <dir> go together. ${usage}`)
-if ([dryRun, local, remoteWrite].filter(Boolean).length > 1) fail(`choose one of --dry-run, --local, --remote-write. ${usage}`)
+const lib = await loadLib()
+const args = lib.parseSystemArgs(process.argv.slice(2)) // src/db/d1copy/systemArgs.ts, unit-tested
+if (!args.ok) fail(args.error)
+const dryRun = args.mode === 'dry-run'
+const local = args.mode === 'local'
+const remoteWrite = args.mode === 'remote'
+const persistDir = args.persistDir
+const show = args.show // dry run only: print nodes whose key contains this text
 
 // ── bundle the pure rules (and the store, for the real write) ────
 async function loadLib() {
@@ -59,7 +53,7 @@ async function loadLib() {
     const out = path.join(dir, 'lib.mjs')
     const src = p => JSON.stringify(path.resolve(WORKERS, 'src/kg', p).replace(/\\/g, '/'))
     await build({
-      stdin: { contents: `export * from ${src('systemGraph.ts')}\nexport { applySystemGraph } from ${src('../db/d1copy/systemApply.ts')}\nexport { runWranglerWith } from ${src('../db/d1copy/runner.ts')}`, resolveDir: WORKERS, loader: 'ts' },
+      stdin: { contents: `export * from ${src('systemGraph.ts')}\nexport { parseSystemArgs } from ${src('../db/d1copy/systemArgs.ts')}\nexport { applySystemGraph } from ${src('../db/d1copy/systemApply.ts')}\nexport { runWranglerWith } from ${src('../db/d1copy/runner.ts')}`, resolveDir: WORKERS, loader: 'ts' },
       bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'error',
       banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
     })
@@ -276,7 +270,6 @@ function sqlSummary(text) {
 
 // ── main ─────────────────────────────────────────────────────────
 async function main() {
-  const lib = await loadLib()
   const { classifyFile, isEnvFile, isSectionedDoc, visibilityFor, systemKey, resolveImport, matchRoute, chunkMarkdown, hotspotNodes, screenNodes, staleKeys, SYSTEM_PREFIX } = lib
 
   let tracked
