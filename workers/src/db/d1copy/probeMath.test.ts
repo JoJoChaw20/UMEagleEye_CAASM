@@ -38,7 +38,7 @@ const passing = (): ProbeReport => ({
 })
 
 test('gate passes a report that meets every proposed gate (boundaries included)', () => {
-  assert.deepEqual(gate(passing()), { pass: true, failures: [] })
+  assert.deepEqual([gate(passing()).pass, gate(passing()).failures], [true, []])
 })
 
 test('gate: parity not run is not a failure of the probe; a difference the ledger accepts passes', () => {
@@ -70,4 +70,17 @@ test('gate never passes on no data', () => {
 test('gate failures hold counts and names only', () => {
   const g = gate({ ...passing(), fused: { overlap12: [0.9], fixture: [{ id: 'fx-07', overlap12: 0.1 }] } })
   assert.deepEqual(g.failures, ['fixture question fx-07: fused overlap@12 0.10 is below 0.5 and has no written explanation'])
+})
+
+test('gate boundaries: a mean exactly at the threshold passes, just under it fails', () => {
+  const at: ProbeReport = { ...passing(), semantic: { selfHit: { hit: 1, total: 1 }, overlap40: [0.95] }, keyword: { overlap40: [0.8] }, fused: { overlap12: [0.8], fixture: [{ id: 'q', overlap12: 0.5 }] } }
+  assert.deepEqual([gate(at).pass, gate(at).failures], [true, []])
+  const under: ProbeReport = { ...at, semantic: { ...at.semantic, overlap40: [0.949] }, keyword: { overlap40: [0.799] }, fused: { overlap12: [0.799], fixture: [{ id: 'q', overlap12: 0.499 }] } }
+  assert.equal(gate(under).failures.length, 4)
+})
+
+test('gate says when kg-parity was not evaluated', () => {
+  const g = gate({ ...passing(), parity: null })
+  assert.equal(g.parity, 'not evaluated')
+  assert.equal(gate(passing()).parity, 'evaluated')
 })

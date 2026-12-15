@@ -47,7 +47,7 @@ test('compareDeltas does not echo a props key that is not a plain field name', (
 
 interface Fake { deps: ParityDeps; commands: string[]; logs: string[] }
 /** One table `things` (pk id). Neon rows have jsonb-sorted props; D1 rows carry the written order as JSON text. */
-function fake(o: { d1Ids?: string[]; neonRows?: Row[]; d1Rows?: Row[]; fail?: boolean; extractFirst?: boolean } = {}): Fake {
+function fake(o: { d1Ids?: string[]; neonRows?: Row[]; d1Rows?: Row[]; fail?: boolean; extractFirst?: boolean; neonHasRows?: boolean; neonOnly?: string[]; throws?: string } = {}): Fake {
   const d1Ids = o.d1Ids ?? [A, B]
   const neonRows = o.neonRows ?? [{ id: A, name: 'n', props: { a: 1, bb: 2 } }, { id: B, name: 'n', props: { a: 1, bb: 2 } }]
   const d1Rows = o.d1Rows ?? [{ id: A, name: 'n', props: '{"a":1,"bb":2}' }, { id: B, name: 'n', props: '{"a":1,"bb":2}' }]
@@ -68,7 +68,9 @@ function fake(o: { d1Ids?: string[]; neonRows?: Row[]; d1Rows?: Row[]; fail?: bo
     pg: { things: { pk: 'id', sql: 'SELECT id, name, props FROM things WHERE id = ANY($1::uuid[])' } },
     neon: {
       async query(text, params) {
-        if (text.includes('::text AS id')) return { rows: (params![0] as string[]).map(id => ({ id })) }
+        if (o.throws) throw new Error(o.throws)
+        if (text.includes('LIMIT 1')) return { rows: o.neonHasRows ? [{ present: 1 }] : [] }
+        if (text.includes('::text AS id')) return { rows: (params![0] as string[]).filter(id => !(o.neonOnly ?? []).includes(id)).map(id => ({ id })) }
         assert.match(text, /ANY\(\$1::uuid\[\]\)/)
         return { rows: neonRows }
       },
@@ -140,4 +142,50 @@ test('runKgParity: a failing wrangler call is a FAIL with no values, and no repo
   const f = fake({ fail: true })
   assert.equal(await runKgParitySafe(f.deps), null)
   assert.deepEqual(f.logs, ['FAIL: D1 id list (things) failed'])
+})
+
+test('runKgParity FAILS when nothing was compared: empty D1, however many tables are clean', async () => {
+  const f = fake({ d1Ids: [] })
+  const r = await runKgParity(f.deps)
+  assert.equal(r.pass, false)
+  assert.ok(r.failures.includes('no row was compared in any table'))
+  assert.equal(f.logs.at(-1), 'FAIL')
+  assert.ok(f.logs.some(l => l.startsWith('WARN: things: empty in both')))
+})
+
+test('runKgParity FAILS a table that is empty in D1 while Neon has rows', async () => {
+  const r = await runKgParity(fake({ d1Ids: [], neonHasRows: true }).deps)
+  assert.ok(r.failures.some(x => x === 'things: D1 has no rows but Neon has some'))
+})
+
+test('runKgParity FAILS when the ids barely overlap, and only WARNS on a small gap', async () => {
+  const few = await runKgParity(fake({ neonOnly: [A] }).deps)         // 1 of 2 listed compared: at the 50% threshold, a warning
+  assert.equal(few.pass, true)
+  assert.ok(few.warnings.some(w => w.includes('1 of 2 listed id(s) not in both')))
+  const none = await runKgParity(fake({ neonOnly: [A, B] }).deps)
+  assert.equal(none.pass, false)
+  assert.ok(none.failures.some(x => x.includes('none was compared')))
+  const f = fake({ d1Ids: [A, 'x', 'y', 'z'] })                        // 1 of 4 compared (3 refused): refused ids fail
+  const refused = await runKgParity(f.deps)
+  assert.equal(refused.pass, false)
+  assert.ok(refused.failures.some(x => x.includes('3 non-UUID id(s) refused')))
+})
+
+test('runKgParity prints its threshold rule', async () => {
+  const f = fake()
+  await runKgParity(f.deps)
+  assert.ok(f.logs.some(l => l.startsWith('rule: FAIL on any differing row') && l.includes('50%')))
+})
+
+test('report hashes are keyed per run', async () => {
+  const bad = [{ id: A, name: SECRET_TITLE, props: '{"a":1,"bb":2}' }, { id: B, name: 'n', props: '{"a":1,"bb":2}' }]
+  const one = await runKgParity(fake({ d1Rows: bad }).deps)
+  const two = await runKgParity(fake({ d1Rows: bad }).deps)
+  assert.notEqual(one.tables[0]!.diffs[0]!.idHash, two.tables[0]!.diffs[0]!.idHash)
+})
+
+test('error scrubbing: a non-Refuse error (a pg error holding values) is never printed', async () => {
+  const f = fake({ throws: 'relation failed for Quarterly-payroll-server-7 at postgres://user:pw@ep-host.neon.tech' })
+  assert.equal(await runKgParitySafe(f.deps), null)
+  assert.deepEqual(f.logs, ['FAIL: unexpected error'])
 })

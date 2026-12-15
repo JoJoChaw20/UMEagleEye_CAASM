@@ -1,12 +1,14 @@
 // The logic of `npm run d1:probe` (scripts/d1/probe.ts): the same questions and the same stored vectors put to Neon (the frozen
 // Postgres SQL, inside the Day 0 read-only snapshot) and to D1 + Vectorize (the Worker's own SQL and filter), and the ranked
 // lists compared. Output and report: counts, means, PASS/FAIL and fixture ids only. A node key is never printed or written
-// (the report holds a short hash). Database-derived text never reaches a command line: D1 statements go through a temp
-// `--file` (deleted afterwards); the only values on a command line are vector-id hashes, UUID-checked company ids (in the
-// filter) and constants. Every wrangler call goes through deps.run as an argv array, so tests inject a fake.
-import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
+// (the report holds a keyed short hash: a random HMAC key per run, never stored). Every wrangler call goes through deps.run as
+// an argv array (no shell), so tests inject a fake.
+// D1 is read with one `wrangler d1 execute --remote --json --command <sql>` per statement. `--file` is NOT usable for reads: on
+// wrangler 4.91 it is an import that returns no rows. So title-derived text (the sampled node titles, as FTS phrases) and the node keys of the access re-check ARE on the
+// wrangler command line. Accepted for this local measurement tool (the owner's machine, the host that already holds the Neon
+// credentials; wrangler's own logs are off); a notice is printed before the first D1 call. Ids stay UUID-checked, and SQL text is
+// never put in an error or a log line. A statement over MAX_COMMAND characters is skipped and counted, never sent.
+import { createHmac, randomBytes } from 'node:crypto'
 import { accessSql, type Access } from '../../kg/access'
 import { fuseRrf, ftsQuery } from '../../kg/retrieve'
 import { EMBEDDED_TYPES } from '../../kg/store'
@@ -31,14 +33,14 @@ export interface ProbeDeps {
   target: 'staging' | 'production'
   d1Name: string
   fixture: FixtureQuestion[]
-  tmpBase: string
   log(line: string): void
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const TITLE_SAMPLE = 30
 export const SEMANTIC_SAMPLE = 30
-const CHUNK = 20
+/** The longest SQL put on one command line: well under Windows' 32,767-character limit, with room for wrangler's own arguments. */
+export const MAX_COMMAND = 6000
 const LEAK_CHUNK = 500
 
 export interface Scope { name: string; access: Access }
@@ -51,11 +53,16 @@ export function buildScopes(companies: string[]): Scope[] {
   return scopes
 }
 
-/** Every result set of `wrangler d1 execute --json` (one per statement), or null if it failed or is not JSON. */
-export function parseD1Sets(raw: string): Row[][] | null {
+/**
+ * The keys of one statement's `wrangler d1 execute --json` output: exactly one result set whose rows all carry a string `key`.
+ * Anything else (a failure, several sets, an import summary row) is null, so a wrong shape can never read as keys.
+ */
+export function parseD1Keys(raw: string): string[] | null {
   try {
-    const parsed = JSON.parse(raw.slice(Math.max(0, raw.indexOf('[')))) as Array<{ results?: Row[]; success?: boolean }>
-    return Array.isArray(parsed) && parsed.every(p => p.success && Array.isArray(p.results)) ? parsed.map(p => p.results!) : null
+    const parsed = JSON.parse(raw.slice(Math.max(0, raw.indexOf('[')))) as Array<{ results?: Array<{ key?: unknown }>; success?: boolean }>
+    if (!Array.isArray(parsed) || parsed.length !== 1 || !parsed[0]!.success || !Array.isArray(parsed[0]!.results)) return null
+    const rows = parsed[0]!.results!
+    return rows.every(r => r && typeof r.key === 'string') ? rows.map(r => r.key as string) : null
   } catch { return null }
 }
 
@@ -63,6 +70,7 @@ export function parseD1Sets(raw: string): Row[][] | null {
 export function parseQueryKeys(raw: string): string[] | null {
   try {
     const at = raw.search(/[[{]/)
+    if (at < 0) return []                                  // wrangler logs a warning and prints no JSON when nothing matches
     const j = JSON.parse(raw.slice(at)) as { matches?: Array<{ metadata?: { key?: unknown } }> }
     if (!Array.isArray(j.matches)) return null
     return [...new Set(j.matches.map(m => m.metadata?.key).filter((k): k is string => typeof k === 'string'))]
@@ -87,7 +95,6 @@ export function d1RecheckStmt(a: Access, keys: string[]): { text: string; params
 }
 
 class Refuse extends Error {}
-const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 12)
 const mean = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : NaN)
 const f2 = (n: number) => (Number.isNaN(n) ? 'n/a' : n.toFixed(2))
 
@@ -99,25 +106,32 @@ export const PROBE_NOTES = [
   'Review minor M2 (Task 4): the FTS5 index spans every company, so the bm25 inverse document frequency of one company\'s search depends slightly on word frequencies in other companies\' text (ts_rank had no IDF). It is a weak side channel (result order only, seen only through the model). A common word also scores every matching row across all companies before the company filter; fine at the current graph size, inside the 2.5 s bound.',
   'Self-hit. A semantic probe queries with a node\'s own stored vector; the node should be its own nearest neighbour. It is counted only where Neon returned the node first (the node is visible to that scope).',
   'Fused lists use fuseRrf (k = 60). A fixture question has no vector without an AI call, so its fused list is the keyword list; a title probe fuses the keyword list of the title with the semantic list of the node\'s own vector.',
-  'A fixture question\'s fused overlap is the mean over the scopes. Keys unknown to Neon (written after its snapshot) are reported as unknownToNeon, not as leaks.',
+  'A fixture question is checked against the 0.5 floor in every scope separately (id@scope), never averaged over scopes. A pair of lists that are both empty is counted apart (bothEmpty) and left out of every mean, so a search that finds nothing on both sides cannot raise it. Keys unknown to Neon (written after its snapshot) are reported as unknownToNeon, not as leaks.',
+  'Ties. Nodes with identical embeddings (the same title and body) tie at distance 0, and Neon and Vectorize may order them differently: a self-hit miss or a low overlap on such a node is a tie, not a defect. Check duplicates before reading a self-hit miss as a failure.',
+  'Hashes in the report are HMAC-SHA256 with a random key made for the run and never stored, cut to 12 hex characters: stable inside one report, not comparable across runs.',
 ]
 
 interface ProbeRow {
   scope: string
   kind: 'fixture' | 'title' | 'semantic'
   id: string
-  keyword?: { neon: number; d1: number; overlap40: number }
-  semantic?: { neon: number; d1: number; overlap40: number; neonSelf: boolean; d1Self: boolean }
+  keyword?: { neon: number; d1: number; overlap40: number; bothEmpty: boolean }
+  semantic?: { neon: number; d1: number; overlap40: number; neonSelf: boolean; d1Self: boolean; bothEmpty: boolean }
   /** Absent for a title keyword probe: the semantic probe of the same node measures its fused list. */
-  fused?: { neon: number; d1: number; overlap12: number }
+  fused?: { neon: number; d1: number; overlap12: number; bothEmpty: boolean }
 }
 
 export interface ProbeResult {
   report: ProbeReport
-  gate: { pass: boolean; failures: string[] }
+  gate: { pass: boolean; failures: string[]; parity: 'evaluated' | 'not evaluated' }
+  /** The kg-parity gate is not part of the probe: see d1:kgparity. */
+  parity: 'not evaluated'
   probes: ProbeRow[]
   unknownToNeon: number
-  skipped: { noKeywords: number; noFilter: number }
+  missingVectors: number
+  /** Pairs of lists that were both empty: counted here, left out of the means. */
+  bothEmpty: { keyword: number; semantic: number; fused: number }
+  skipped: { noKeywords: number; noFilter: number; tooLong: number }
   scopes: string[]
   notes: string[]
 }
@@ -125,28 +139,24 @@ export interface ProbeResult {
 export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
   const index = INDEX[deps.target]
   const pg = deps.pg
+  const skipped = { noKeywords: 0, noFilter: 0, tooLong: 0 }
+  const bothEmpty = { keyword: 0, semantic: 0, fused: 0 }
+  let missingVectors = 0
   const wrangler = (args: string[], what: string): string => {
     const r = deps.run(args)
     if (!r.ok) throw new Refuse(`${what} failed`)
     return r.raw
   }
-  /** Statements (already rendered) go through a temp `--file`, never a command line; one result set per statement. */
-  function d1Batch(statements: string[], what: string): Row[][] {
-    const out: Row[][] = []
-    for (let i = 0; i < statements.length; i += CHUNK) {
-      const part = statements.slice(i, i + CHUNK)
-      const dir = mkdtempSync(path.join(deps.tmpBase, 'umeagleeye-probe-'))
-      try {
-        const file = path.join(dir, 'probe.sql')
-        writeFileSync(file, part.map(s => `${s};`).join('\n') + '\n')
-        const sets = parseD1Sets(wrangler(['d1', 'execute', deps.d1Name, '--remote', '--json', '--file', file, '--yes'], what))
-        if (!sets || sets.length !== part.length) throw new Refuse(`${what} returned ${sets ? sets.length : 'no'} result set(s) for ${part.length} statement(s)`)
-        out.push(...sets)
-      } finally {
-        rmSync(dir, { recursive: true, force: true })
-      }
-    }
-    return out
+  const hmacKey = randomBytes(16)
+  const hash = (v: string) => createHmac('sha256', hmacKey).update(v).digest('hex').slice(0, 12)
+  let noticed = false
+  /** One statement, one `--command` call. Null when the statement is over MAX_COMMAND (skipped and counted, never sent). Never echoes the SQL. */
+  function d1Keys(sql: string, what: string): string[] | null {
+    if (sql.length > MAX_COMMAND) { skipped.tooLong++; return null }
+    if (!noticed) { noticed = true; deps.log('notice: titles are sent in wrangler command lines (a local measurement tool: one D1 SELECT per probe)') }
+    const keys = parseD1Keys(wrangler(['d1', 'execute', deps.d1Name, '--remote', '--json', '--command', sql], what))
+    if (!keys) throw new Refuse(`${what} returned an unusable answer`)
+    return keys
   }
   const keysOf = (rows: Row[]): string[] => rows.map(r => String(r.key))
   const neonKeys = async (q: { text: string; params: unknown[] }) => keysOf((await deps.neon.query(q.text, q.params)).rows)
@@ -160,7 +170,6 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
   deps.log(`${scopes.length} scope(s): platform, ${companies.length} compan${companies.length === 1 ? 'y' : 'ies'} as analyst, ${companies.length ? 'the largest as non-analyst' : 'no non-analyst (no companies)'}; breach hidden`)
 
   const probes: ProbeRow[] = []
-  const skipped = { noKeywords: 0, noFilter: 0 }
   const seen = new Map<string, string[]>()   // scope -> every key D1 returned, for the leak check
   const note = (scope: string, keys: string[]) => seen.set(scope, [...(seen.get(scope) ?? []), ...keys])
 
@@ -175,30 +184,30 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
       ...titles.map(t => ({ kind: 'title' as const, id: hash(String(t.key)), text: String(t.title) })),
     ]
 
-    // 3. Keyword: Neon in sequence, D1 in file batches.
+    // 3. Keyword: Neon in sequence, D1 one command per statement.
     const live = texts.map(t => ({ t, pgq: pg.keywordQuery(t.text), fts: ftsQuery(t.text) })).filter(x => {
       if (x.pgq || x.fts) return true
       skipped.noKeywords++
       return false
     })
-    const neonKw: string[][] = []
-    for (const x of live) neonKw.push(x.pgq ? await neonKeys(pg.keywordSql(a, x.pgq, null)) : [])
-    const kwStmts = live.filter(x => x.fts).map(x => renderStatement(d1KeywordStmt(a, x.fts!)))
-    const kwSets = kwStmts.length ? d1Batch(kwStmts, 'D1 keyword read') : []
-    let at = 0
-    const d1Kw: string[][] = live.map(x => (x.fts ? keysOf(kwSets[at++]!) : []))
-    d1Kw.forEach(k => note(scope.name, k))
-    live.forEach((x, i) => {
+    for (const x of live) {
+      const nk = x.pgq ? await neonKeys(pg.keywordSql(a, x.pgq, null)) : []
+      const dk = x.fts ? d1Keys(renderStatement(d1KeywordStmt(a, x.fts)), 'D1 keyword read') : []
+      if (!dk) continue                                    // over the command length cap: counted in skipped.tooLong
+      note(scope.name, dk)
+      const empty = nk.length === 0 && dk.length === 0
+      if (empty) bothEmpty.keyword++
       const probe: ProbeRow = {
         scope: scope.name, kind: x.t.kind, id: x.t.id,
-        keyword: { neon: neonKw[i]!.length, d1: d1Kw[i]!.length, overlap40: overlapAt(neonKw[i]!, d1Kw[i]!, VECTOR_TOPK) },
+        keyword: { neon: nk.length, d1: dk.length, overlap40: overlapAt(nk, dk, VECTOR_TOPK), bothEmpty: empty },
       }
       if (x.t.kind === 'fixture') {
-        const nf = fuse([neonKw[i]!]), df = fuse([d1Kw[i]!])
-        probe.fused = { neon: nf.length, d1: df.length, overlap12: overlapAt(nf, df, 12) }
+        const nf = fuse([nk]), df = fuse([dk])
+        if (empty) bothEmpty.fused++
+        probe.fused = { neon: nf.length, d1: df.length, overlap12: overlapAt(nf, df, 12), bothEmpty: empty }
       }
       probes.push(probe)
-    })
+    }
 
     // 4. Semantic: nodes sampled across EMBEDDED_TYPES, each queried with its own stored vector.
     const sp: unknown[] = [EMBEDDED_TYPES]
@@ -208,39 +217,44 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
          WHERE ${sw} AND n.type = ANY($1::text[]) AND n.embedding IS NOT NULL) s ORDER BY rn, md5(key) LIMIT ${SEMANTIC_SAMPLE}`, sp)).rows
     const filter = vectorFilter(a)
     if (!filter) skipped.noFilter += sample.length
-    const sem: Array<{ key: string; title: string; neon: string[]; hits: string[] }> = []
+    let attempted = 0, failed = 0
     for (const row of filter ? sample : []) {
       const key = String(row.key)
+      const title = String(row.title)
       const neon = await neonKeys(pg.semanticSql(a, key, null))
-      const hits = parseQueryKeys(wrangler(['vectorize', 'query', index, '--vector-id', await vectorId(key), '--top-k', String(VECTOR_TOPK),
-        '--return-metadata', 'all', '--filter', JSON.stringify(filter)], 'vectorize query'))
-      if (!hits) throw new Refuse('vectorize query returned no matches object')
-      sem.push({ key, title: String(row.title), neon, hits })
-    }
-    // The access re-check, as the Worker does it: one D1 read of each query's Vectorize hits; and the title keyword list for the fused list.
-    const withHits = sem.filter(s => s.hits.length)
-    const recheck = withHits.length ? d1Batch(withHits.map(s => renderStatement(d1RecheckStmt(a, s.hits))), 'D1 access re-check') : []
-    const d1Sem = new Map<string, string[]>()
-    withHits.forEach((s, i) => {
-      const ok = new Set(keysOf(recheck[i]!))
-      d1Sem.set(s.key, s.hits.filter(k => ok.has(k)))      // Vectorize order kept
-    })
-    const ftsList = sem.map(s => ftsQuery(s.title))
-    const titleSets = d1Batch(ftsList.filter((x): x is string => !!x).map(x => renderStatement(d1KeywordStmt(a, x))), 'D1 keyword read')
-    let t = 0
-    for (const [i, s] of sem.entries()) {
-      const dk = ftsList[i] ? keysOf(titleSets[t++]!) : []
-      const pgq = pg.keywordQuery(s.title)
+      attempted++
+      const r = deps.run(['vectorize', 'query', index, '--vector-id', await vectorId(key), '--top-k', String(VECTOR_TOPK),
+        '--return-metadata', 'all', '--filter', JSON.stringify(filter)])
+      if (!r.ok) { failed++; missingVectors++; continue }  // a vector the index does not hold (sync lag): counted, not an abort
+      const hits = parseQueryKeys(r.raw)
+      if (!hits) throw new Refuse('vectorize query returned an unusable answer')
+      // The access re-check, as the Worker does it: one D1 read of the Vectorize hits (none to read when there are none).
+      let d1: string[] = []
+      if (hits.length) {
+        const ok = d1Keys(renderStatement(d1RecheckStmt(a, hits)), 'D1 access re-check')
+        if (!ok) continue
+        const okSet = new Set(ok)
+        d1 = hits.filter(k => okSet.has(k))                // Vectorize order kept
+      }
+      // The fused list: the node's title as keyword text, plus the vector list.
+      const fts = ftsQuery(title)
+      const dk = fts ? d1Keys(renderStatement(d1KeywordStmt(a, fts)), 'D1 keyword read') : []
+      if (!dk) continue
+      const pgq = pg.keywordQuery(title)
       const nk = pgq ? await neonKeys(pg.keywordSql(a, pgq, null)) : []
-      const d1 = d1Sem.get(s.key) ?? []
       note(scope.name, [...d1, ...dk])
-      const nf = fuse([nk, s.neon]), df = fuse([dk, d1])
+      const nf = fuse([nk, neon]), df = fuse([dk, d1])
+      const semEmpty = neon.length === 0 && d1.length === 0
+      const fusedEmpty = nf.length === 0 && df.length === 0
+      if (semEmpty) bothEmpty.semantic++
+      if (fusedEmpty) bothEmpty.fused++
       probes.push({
-        scope: scope.name, kind: 'semantic', id: hash(s.key),
-        semantic: { neon: s.neon.length, d1: d1.length, overlap40: overlapAt(s.neon, d1, VECTOR_TOPK), neonSelf: s.neon[0] === s.key, d1Self: d1[0] === s.key },
-        fused: { neon: nf.length, d1: df.length, overlap12: overlapAt(nf, df, 12) },
+        scope: scope.name, kind: 'semantic', id: hash(key),
+        semantic: { neon: neon.length, d1: d1.length, overlap40: overlapAt(neon, d1, VECTOR_TOPK), neonSelf: neon[0] === key, d1Self: d1[0] === key, bothEmpty: semEmpty },
+        fused: { neon: nf.length, d1: df.length, overlap12: overlapAt(nf, df, 12), bothEmpty: fusedEmpty },
       })
     }
+    if (attempted > 0 && failed === attempted) throw new Refuse('every vectorize query failed')
   }
 
   // 5. Leaks: every key D1 returned must be one the Neon access rules show the scope.
@@ -261,32 +275,33 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeResult> {
     leakCount += leaks(all, k => visible.has(k) || !exist.has(k))
   }
 
-  // 6. The report and the gate.
-  const kwProbes = probes.filter(p => p.keyword)
+  // 6. The report and the gate. Both-empty pairs are counted apart and left out of every mean.
+  const kwProbes = probes.filter(p => p.keyword && !p.keyword.bothEmpty)
   const semProbes = probes.filter(p => p.semantic)
-  const fixtureMeans = deps.fixture.map(f => {
-    const xs = probes.filter(p => p.kind === 'fixture' && p.id === f.id).map(p => p.fused!.overlap12)
-    return { id: f.id, overlap12: xs.length ? mean(xs) : 1, ...(f.explanation ? { explanation: f.explanation } : {}) }
+  const semScored = semProbes.filter(p => !p.semantic!.bothEmpty)
+  const fixture = probes.filter(p => p.kind === 'fixture' && p.fused && !p.fused.bothEmpty).map(p => {
+    const meta = deps.fixture.find(f => f.id === p.id)
+    return { id: `${p.id}@${p.scope}`, overlap12: p.fused!.overlap12, ...(meta?.explanation ? { explanation: meta.explanation } : {}) }
   })
   const selfEligible = semProbes.filter(p => p.semantic!.neonSelf)
   const report: ProbeReport = {
     leaks: leakCount,
     parity: null,
-    semantic: { selfHit: { hit: selfEligible.filter(p => p.semantic!.d1Self).length, total: selfEligible.length }, overlap40: semProbes.map(p => p.semantic!.overlap40) },
+    semantic: { selfHit: { hit: selfEligible.filter(p => p.semantic!.d1Self).length, total: selfEligible.length }, overlap40: semScored.map(p => p.semantic!.overlap40) },
     keyword: { overlap40: kwProbes.map(p => p.keyword!.overlap40) },
-    fused: { overlap12: probes.flatMap(p => (p.fused ? [p.fused.overlap12] : [])), fixture: fixtureMeans },
+    fused: { overlap12: probes.flatMap(p => (p.fused && !p.fused.bothEmpty ? [p.fused.overlap12] : [])), fixture },
   }
   const g = gate(report)
-  const out: ProbeResult = { report, gate: g, probes, unknownToNeon, skipped, scopes: scopes.map(s => s.name), notes: PROBE_NOTES }
+  const out: ProbeResult = { report, gate: g, parity: 'not evaluated', probes, unknownToNeon, missingVectors, bothEmpty, skipped, scopes: scopes.map(s => s.name), notes: PROBE_NOTES }
   const sh = report.semantic.selfHit
-  deps.log(`probes: ${kwProbes.length} keyword, ${semProbes.length} semantic, ${skipped.noKeywords} skipped (no search words), ${skipped.noFilter} semantic sample(s) skipped (empty filter)`)
+  deps.log(`probes: ${kwProbes.length} keyword, ${semProbes.length} semantic scored; both-empty pairs left out of the means: ${bothEmpty.keyword} keyword, ${bothEmpty.semantic} semantic, ${bothEmpty.fused} fused`)
+  deps.log(`skipped: ${skipped.noKeywords} (no search words), ${skipped.noFilter} semantic sample(s) (empty filter), ${skipped.tooLong} statement(s) over ${MAX_COMMAND} characters; ${missingVectors} vector(s) missing from the index`)
   deps.log(`keyword overlap@40 mean ${f2(mean(report.keyword.overlap40))} (gate >= 0.80)`)
   deps.log(`semantic overlap@40 mean ${f2(mean(report.semantic.overlap40))} (gate >= 0.95), self-hit at rank 1: ${sh.hit}/${sh.total} (gate: all)`)
-  deps.log(`fused overlap@12 mean ${f2(mean(report.fused.overlap12))} (gate >= 0.80); fixture questions below 0.5: ${fixtureMeans.filter(x => x.overlap12 < 0.5).map(x => x.id).join(', ') || 'none'}`)
+  deps.log(`fused overlap@12 mean ${f2(mean(report.fused.overlap12))} (gate >= 0.80); fixture question/scope pairs below 0.5: ${fixture.filter(x => x.overlap12 < 0.5).map(x => x.id).join(', ') || 'none'}`)
   deps.log(`leaks: ${leakCount} (gate: 0); keys unknown to the Neon snapshot: ${unknownToNeon}`)
-  deps.log('kg-parity is gated by d1:kgparity (run it separately).')
   for (const f of g.failures) deps.log(`FAIL: ${f}`)
-  deps.log(g.pass ? 'PASS' : 'FAIL')
+  deps.log(g.pass ? 'PASS (retrieval gates only; kg-parity not included: run d1:kgparity)' : 'FAIL (retrieval gates; kg-parity not included: run d1:kgparity)')
   return out
 }
 

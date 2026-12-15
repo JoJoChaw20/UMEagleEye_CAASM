@@ -1,7 +1,11 @@
 // The arithmetic of `npm run d1:probe` (scripts/d1/probe.ts): list overlap, access leaks and the proposed gates. Pure.
 // Gate failures hold counts, thresholds and fixture ids only: never a key, a title or a value from either database.
 
-/** Share of the first k keys the two ranked lists have in common, over the larger of the two sets; two empty lists agree (1). */
+/**
+ * Share of the first k keys the two ranked lists have in common, over the larger of the two sets. Two empty lists agree (1):
+ * that is the plain answer for one pair, but a caller averaging many pairs must count both-empty pairs apart and leave them
+ * out of the mean (the probe does), or a search that finds nothing on both sides would raise the mean.
+ */
 export function overlapAt(neon: string[], d1: string[], k: number): number {
   const a = new Set(neon.slice(0, k))
   const b = new Set(d1.slice(0, k))
@@ -33,7 +37,8 @@ export const GATES = { semanticOverlap: 0.95, keywordOverlap: 0.8, fusedOverlap:
 const mean = (xs: number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length
 const f2 = (n: number): string => n.toFixed(2)
 
-export function gate(r: ProbeReport): { pass: boolean; failures: string[] } {
+/** `parity` says whether the kg-parity gate was part of this verdict: a pass with 'not evaluated' is a pass of the retrieval gates only. */
+export function gate(r: ProbeReport): { pass: boolean; failures: string[]; parity: 'evaluated' | 'not evaluated' } {
   const failures: string[] = []
   if (r.leaks > 0) failures.push(`${r.leaks} leak(s): D1 returned keys the access rules refuse (hard gate, must be 0)`)
   if (r.parity && r.parity.differing - r.parity.accepted > 0) {
@@ -56,5 +61,5 @@ export function gate(r: ProbeReport): { pass: boolean; failures: string[] } {
       failures.push(`fixture question ${q.id}: fused overlap@12 ${f2(q.overlap12)} is below ${GATES.fixtureFloor} and has no written explanation`)
     }
   }
-  return { pass: failures.length === 0, failures }
+  return { pass: failures.length === 0, failures, parity: r.parity ? 'evaluated' : 'not evaluated' }
 }

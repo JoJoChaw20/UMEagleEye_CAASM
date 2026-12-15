@@ -2,9 +2,9 @@
 // databases go through the same extractor and safeDelta, once from the Neon row (the frozen Postgres SQL, read inside the Day 0
 // read-only snapshot) and once from the D1 row (the ported SQL, decoded to the Neon driver's JS types). Nodes and edges are
 // compared both ways. Nothing is printed or written but counts, node TYPES and field NAMES: never a value, key, title or id
-// (the JSON report holds a short hash of each id). Every wrangler call is an argv array through deps.run; the only
+// (the JSON report holds a keyed short hash of each id: a random HMAC key per run, never stored). Every wrangler call is an argv array through deps.run; the only
 // database-derived text inlined into D1 SQL is an id that passed the UUID check.
-import { createHash } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { decodeRow, type Decode } from '../d1Sql'
 import { safeDelta, type GraphDelta, type KgEdge, type KgNode, type Row } from '../../kg/extract'
 import { renderStatement } from './sqlRender'
@@ -98,17 +98,25 @@ export interface TableResult {
   differing: number
   /** Differing rows whose every difference is key order only. */
   orderOnly: number
+  /** D1 ids listed (before the UUID check and the Neon intersection). */
+  listed: number
   rejectedIds: number
+  /** Neon has rows in this table although D1 listed none. */
+  neonHasRows: boolean
   /** Rows only one database had (not compared). */
   notInBoth: number
   diffs: Array<{ idHash: string; extractError?: 'neon' | 'd1'; rowMissing?: 'neon' | 'd1'; items: NodeDiff[] }>
 }
-export interface ParityReport { tables: TableResult[]; compared: number; equal: number; differing: number; orderOnly: number; pass: boolean }
+export interface ParityReport { tables: TableResult[]; compared: number; equal: number; differing: number; orderOnly: number; failures: string[]; warnings: string[]; pass: boolean }
+
+/** A table must compare at least this share of the ids D1 listed, or the run says it measured too little to pass. */
+export const MIN_COMPARED_SHARE = 0.5
 
 class Refuse extends Error {}
-const idHash = (table: string, id: string) => createHash('sha256').update(`${table}:${id}`).digest('hex').slice(0, 12)
 
 export async function runKgParity(deps: ParityDeps): Promise<ParityReport> {
+  const hmacKey = randomBytes(16)
+  const idHash = (table: string, id: string) => createHmac('sha256', hmacKey).update(`${table}:${id}`).digest('hex').slice(0, 12)
   const wrangler = (args: string[], what: string): string => {
     const r = deps.run(args)
     if (!r.ok) throw new Refuse(`${what} failed`)
@@ -126,9 +134,13 @@ export async function runKgParity(deps: ParityDeps): Promise<ParityReport> {
     const pg = deps.pg[name]
     if (!pg) throw new Refuse(`no frozen Postgres SQL for ${name}`)
     const { table, pk, distinct } = idSource(name, src.pk)
-    const res: TableResult = { table: name, compared: 0, equal: 0, differing: 0, orderOnly: 0, rejectedIds: 0, notInBoth: 0, diffs: [] }
+    const res: TableResult = { table: name, compared: 0, equal: 0, differing: 0, orderOnly: 0, listed: 0, rejectedIds: 0, neonHasRows: false, notInBoth: 0, diffs: [] }
     // 1. D1's first ids in primary-key order, UUID-checked; 2. the ones Neon also has.
     const listed = d1Rows(`SELECT ${distinct ? 'DISTINCT ' : ''}${pk} AS id FROM ${table} WHERE ${pk} IS NOT NULL ORDER BY ${pk} LIMIT ${MAX_IDS}`, `D1 id list (${name})`)
+    res.listed = listed.length
+    if (listed.length === 0) {
+      res.neonHasRows = (await deps.neon.query(`SELECT 1 AS present FROM ${table} WHERE ${pk} IS NOT NULL LIMIT 1`)).rows.length > 0
+    }
     const d1Ids = listed.map(r => String(r.id)).filter(id => UUID.test(id))
     res.rejectedIds = listed.length - d1Ids.length
     const have = d1Ids.length
@@ -184,11 +196,26 @@ export async function runKgParity(deps: ParityDeps): Promise<ParityReport> {
   const sum = (f: (t: TableResult) => number) => tables.reduce((s, t) => s + f(t), 0)
   const report: ParityReport = {
     tables, compared: sum(t => t.compared), equal: sum(t => t.equal), differing: sum(t => t.differing), orderOnly: sum(t => t.orderOnly),
-    pass: false,
+    failures: [], warnings: [], pass: false,
   }
-  report.pass = report.differing === 0
+  // A comparison that measured nothing, or too little, cannot pass: empty D1, disjoint ids and refused ids all read as "0 differing".
+  if (report.compared === 0) report.failures.push('no row was compared in any table')
+  for (const t of tables) {
+    if (t.rejectedIds > 0) report.failures.push(`${t.table}: ${t.rejectedIds} non-UUID id(s) refused`)
+    if (t.listed === 0 && t.neonHasRows) report.failures.push(`${t.table}: D1 has no rows but Neon has some`)
+    else if (t.listed === 0) report.warnings.push(`${t.table}: empty in both databases, nothing compared`)
+    else if (t.compared === 0) report.failures.push(`${t.table}: D1 lists ${t.listed} id(s) but none was compared`)
+    else if (t.compared < Math.ceil(t.listed * MIN_COMPARED_SHARE)) report.failures.push(`${t.table}: only ${t.compared} of ${t.listed} listed id(s) compared (the threshold is ${MIN_COMPARED_SHARE * 100}%)`)
+    else if (t.notInBoth > 0) report.warnings.push(`${t.table}: ${t.notInBoth} of ${t.listed} listed id(s) not in both databases`)
+  }
+  if (report.differing > 0) report.failures.push(`${report.differing} differing row(s)`)
+  report.pass = report.failures.length === 0
   deps.log(`kg-parity: ${report.compared} row(s) compared, ${report.equal} equal, ${report.differing} differing (${report.orderOnly} of them key order only)`)
+  deps.log(`rule: FAIL on any differing row, on nothing compared, on a refused id, on a table that compares under ${MIN_COMPARED_SHARE * 100}% of the ids D1 lists or has no D1 rows while Neon has some`)
+  for (const w of report.warnings) deps.log(`WARN: ${w}`)
+  for (const f of report.failures) deps.log(`FAIL: ${f}`)
   if (report.orderOnly > 0) deps.log('Some differences are ONLY the order of jsonb object keys (Neon sorts them by length then bytes, D1 keeps the written order): the owner decides on a key-sorting decode.')
+  if (report.differing > 0) deps.log('Accepting a difference (the ledger) is done by hand: this tool has no ledger input.')
   deps.log(report.pass ? 'PASS' : 'FAIL')
   return report
 }
