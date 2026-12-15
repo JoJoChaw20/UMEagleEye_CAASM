@@ -62,3 +62,76 @@ test('concurrent batches both succeed, and a failed batch does not roll back a c
     assert.deepEqual(ids, ['b1', 'b2', 'solo'])
   } finally { t.close() }
 })
+
+// The engine limits below are D1's (workerd), measured on local miniflare 15 Dec 2026; node:sqlite has none of them.
+test('an empty batch throws as on D1', async () => {
+  const t = testDb()
+  try {
+    await assert.rejects(t.d1.batch([]), /D1_ERROR: No SQL statements detected\./)
+  } finally { t.close() }
+})
+
+test('a statement whose program passes the opcode cap is refused; a smaller one runs', async () => {
+  const t = testDb()
+  try {
+    // ~4 opcodes a WHEN: 100 -> ~400 opcodes, 3000 -> ~12,000 (still under D1's 100 KB statement size)
+    const caseN = (n: number) => `SELECT CASE abs(random()) % ${n} ${Array.from({ length: n }, (_, i) => `WHEN ${i} THEN ${i}`).join(' ')} END AS x`
+    assert.equal((await t.d1.prepare(caseN(100)).all()).results.length, 1)
+    await assert.rejects(t.d1.prepare(caseN(3000)).all(), /D1 limit: statement compiles to \d+ VDBE opcodes/)
+    await assert.rejects(t.d1.batch([t.d1.prepare('SELECT 1'), t.d1.prepare(caseN(3000))]), /VDBE opcodes/)
+  } finally { t.close() }
+})
+
+test('LIKE and GLOB refuse a pattern over 50 bytes, bound or built in SQL, as D1 does', async () => {
+  const t = testDb()
+  const one = async (q: string, ...b: unknown[]) => (await t.d1.prepare(q).bind(...b).first<{ m: unknown }>())!.m
+  try {
+    assert.equal(await one(`SELECT 'abc' LIKE ? AS m`, '%' + 'a'.repeat(48) + '%'), 0)                    // 50 bytes
+    await assert.rejects(one(`SELECT 'abc' LIKE ? AS m`, '%' + 'a'.repeat(49) + '%'), /LIKE or GLOB pattern too complex/)
+    await assert.rejects(one(`SELECT 'abc' LIKE ? ESCAPE '\\' AS m`, '%' + 'a'.repeat(49) + '%'), /LIKE or GLOB pattern too complex/)
+    await assert.rejects(one(`SELECT 'abc' LIKE '%' || ? || '%' AS m`, 'a'.repeat(58)), /LIKE or GLOB pattern too complex/)
+    await assert.rejects(one(`SELECT 'abc' GLOB ? AS m`, '*' + 'a'.repeat(58) + '*'), /LIKE or GLOB pattern too complex/)
+    await assert.rejects(one(`SELECT 'abc' LIKE ? AS m`, 'é'.repeat(26)), /LIKE or GLOB pattern too complex/)    // 52 bytes, 26 characters
+    // a pattern the rows never reach is not checked
+    assert.equal(await one(`SELECT count(*) AS m FROM tenants WHERE name LIKE ?`, 'x'.repeat(80)), 0)
+  } finally { t.close() }
+})
+
+test('LIKE and GLOB keep SQLite\'s own semantics under the length check', async () => {
+  const t = testDb()
+  const one = async (q: string, ...b: unknown[]) => (await t.d1.prepare(q).bind(...b).first<{ m: unknown }>())!.m
+  try {
+    assert.equal(await one(`SELECT 'ABC' LIKE 'a%' AS m`), 1)
+    assert.equal(await one(`SELECT 'a_c' LIKE 'a\\_c' ESCAPE '\\' AS m`), 1)
+    assert.equal(await one(`SELECT 'abc' LIKE 'a\\_c' ESCAPE '\\' AS m`), 0)
+    assert.equal(await one(`SELECT 'abc' LIKE 'a_c' AS m`), 1)
+    assert.equal(await one(`SELECT NULL LIKE 'a' AS m`), null)
+    assert.equal(await one(`SELECT 'a' LIKE NULL AS m`), null)
+    assert.equal(await one(`SELECT 15 LIKE '1%' AS m`), 1)
+    assert.equal(await one(`SELECT 1.5 LIKE '1.5' AS m`), 1)
+    assert.equal(await one(`SELECT 'É' LIKE 'é' AS m`), 0)                                             // ASCII-only folding
+    assert.equal(await one(`SELECT typeof('a' LIKE 'a') AS m`), 'integer')
+    assert.equal(await one(`SELECT 'ABC' GLOB 'a*' AS m`), 0)
+    assert.equal(await one(`SELECT 'abc' GLOB 'a[b]?' AS m`), 1)
+    assert.equal(await one(`SELECT 'abc' NOT LIKE 'x%' AS m`), 1)
+    await assert.rejects(one(`SELECT 'a' LIKE 'a' ESCAPE 'ab' AS m`), /ESCAPE expression must be a single character/)
+  } finally { t.close() }
+})
+
+test('first(column) on a missing column throws, RETURNING reports its changes, exec counts its statements', async () => {
+  const t = testDb()
+  try {
+    await assert.rejects(t.d1.prepare('SELECT 1 AS a').first('b'), /D1_COLUMN_NOTFOUND: Column not found \(b\)/)
+    assert.equal(await t.d1.prepare('SELECT NULL AS a').first('a'), null)
+    await t.d1.prepare(`INSERT INTO tenants (tenant_id, name, slug) VALUES (?, 'One', 'one')`).bind(T1).run()
+    const r = await t.d1.prepare(`UPDATE tenants SET name = 'Uno' WHERE tenant_id = ? RETURNING name`).bind(T1).run()
+    assert.equal(r.meta.changes, 1)
+    const a = await t.d1.prepare(`UPDATE tenants SET name = 'Eins' WHERE tenant_id = ? RETURNING name`).bind(T1).all()
+    assert.equal(a.meta.changes, 1)
+    assert.equal((await t.d1.prepare('SELECT name FROM tenants').all()).meta.changes, 0)
+    const before = t.stats.statements
+    assert.equal((await t.d1.exec(`UPDATE tenants SET name = 'A';\nUPDATE tenants SET name = 'B';`)).count, 2)
+    assert.equal(t.stats.statements, before + 2)
+    await assert.rejects(t.d1.exec('BEGIN'), /D1 limit: transaction statements/)
+  } finally { t.close() }
+})

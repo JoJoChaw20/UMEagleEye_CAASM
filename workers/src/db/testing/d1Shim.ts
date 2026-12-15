@@ -1,7 +1,86 @@
 // A D1Database over node:sqlite, so tests drive the same drizzle-orm/d1 driver the Worker uses.
-// Every statement goes through guardD1 and the D1 bind rules (booleans 1/0, no undefined, no Date).
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+// Every statement goes through guardD1 and the D1 bind rules (booleans 1/0, no undefined, no Date), and through the
+// engine limits of D1's SQLite (workerd) that node:sqlite does not have: the compiled program size and the LIKE/GLOB
+// pattern length (measured on local miniflare, 15 Dec 2026). npm run d1:enginecheck replays the statements the d1
+// tests send against a local workerd D1, for any limit this shim does not copy.
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { guardD1 } from './sqliteDb'
+
+/**
+ * The largest compiled program (EXPLAIN rows, i.e. VDBE opcodes) a statement may have. workerd refuses a program that
+ * is too big with "out of memory: SQLITE_NOMEM": measured 10,948 opcodes accepted and 32,818 refused, so the cap sits
+ * under the lowest size known to pass.
+ */
+export const MAX_PROGRAM_OPS = 10_000
+/** SQLite's SQLITE_LIMIT_LIKE_PATTERN_LENGTH on D1: a pattern of 51 bytes or more fails ("LIKE or GLOB pattern too complex"). */
+export const MAX_LIKE_PATTERN_BYTES = 50
+
+const programOps = new Map<string, number>()
+// The shim's own look-ups (EXPLAIN, changes()) use the prototype's prepare, so a test that wraps raw.prepare to see the
+// app's statements sees only those.
+const prepareOwn = (db: DatabaseSync, q: string) => DatabaseSync.prototype.prepare.call(db, q)
+
+function checkProgram(db: DatabaseSync, sql: string): void {
+  let n = programOps.get(sql)
+  if (n === undefined) {
+    try { n = prepareOwn(db, `EXPLAIN ${sql}`).all().length } catch { return }   // the statement's own prepare reports it
+    programOps.set(sql, n)
+  }
+  if (n > MAX_PROGRAM_OPS) {
+    throw new Error(`D1 limit: statement compiles to ${n} VDBE opcodes (cap ${MAX_PROGRAM_OPS}; D1 fails with SQLITE_NOMEM past ~11,000)`)
+  }
+}
+
+// SQLite's own LIKE and GLOB, run in a second connection with no overrides: the overrides below only add D1's length check.
+let plain: { like2: ReturnType<DatabaseSync['prepare']>; like3: ReturnType<DatabaseSync['prepare']>; glob: ReturnType<DatabaseSync['prepare']> } | undefined
+function builtins() {
+  if (plain) return plain
+  const db = new DatabaseSync(':memory:')
+  const prep = (q: string) => { const st = db.prepare(q); st.setReadBigInts(true); return st }
+  plain = { like2: prep('SELECT like(?, ?) AS m'), like3: prep('SELECT like(?, ?, ?) AS m'), glob: prep('SELECT glob(?, ?) AS m') }
+  return plain
+}
+
+type Arg = null | number | bigint | string | Uint8Array
+const patternBytes = (p: Arg): number =>
+  p === null ? 0 : p instanceof Uint8Array ? p.byteLength : Buffer.byteLength(String(p), 'utf8')
+
+function checked(stmt: 'like2' | 'like3' | 'glob') {
+  return (...args: Arg[]): Arg => {
+    if (patternBytes(args[0]!) > MAX_LIKE_PATTERN_BYTES) throw new Error('LIKE or GLOB pattern too complex')
+    return (builtins()[stmt].get(...(args as SQLInputValue[])) as { m: Arg }).m
+  }
+}
+
+/** Gives LIKE and GLOB on `raw` D1's pattern-length limit, keeping SQLite's matching (case folding, ESCAPE, NULL). */
+function likeLimits(raw: DatabaseSync): void {
+  const opts = { deterministic: true, useBigIntArguments: true }
+  raw.function('like', opts, (p: Arg, s: Arg) => checked('like2')(p, s))
+  raw.function('like', opts, (p: Arg, s: Arg, e: Arg) => checked('like3')(p, s, e))
+  raw.function('glob', opts, (p: Arg, s: Arg) => checked('glob')(p, s))
+}
+
+// npm run d1:enginecheck sets D1_CAPTURE_DIR: each distinct statement (text + parameters) is written there on exit.
+const CAPTURE_DIR = process.env.D1_CAPTURE_DIR
+const captured = new Map<string, string>()
+if (CAPTURE_DIR) {
+  process.on('exit', () => {
+    mkdirSync(CAPTURE_DIR, { recursive: true })
+    writeFileSync(join(CAPTURE_DIR, `${basename(process.argv[1] ?? 'unknown')}.${process.pid}.jsonl`), [...captured.values()].join('\n'))
+  })
+}
+function capture(sql: string, args: SQLInputValue[]): void {
+  const params = args.map((a) => typeof a === 'bigint' ? { $bigint: String(a) }
+    : ArrayBuffer.isView(a) ? { $blob: Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString('hex') } : a)
+  const line = JSON.stringify({ sql, params })
+  if (!captured.has(line)) captured.set(line, line)
+}
+
+// A write (INSERT/UPDATE/DELETE, possibly after a WITH), whose RETURNING rows D1 counts in meta.changes.
+const WRITE = /^\s*(insert|update|delete|replace)\b/i
+const WITH_WRITE = /^\s*with\b[\s\S]*\)\s*(insert|update|delete|replace)\b/i
 
 /**
  * D1 binds booleans as 1/0 and byte arrays as blobs, and refuses undefined and any other object
@@ -34,6 +113,8 @@ class Stmt {
     guardD1(this.sql, this.params)
     this.stats.statements++
     const args = bindable(this.params)
+    if (CAPTURE_DIR) capture(this.sql, args)
+    checkProgram(this.db, this.sql)
     const stmt = this.db.prepare(this.sql)
     const names = stmt.columns().map((c) => c.name)
     if (names.length === 0) {
@@ -43,6 +124,10 @@ class Stmt {
     stmt.setReturnArrays(true)
     // setReturnArrays makes each row an array; @types/node still types it as an object.
     const rows = stmt.all(...args) as unknown as unknown[][]
+    if (WRITE.test(this.sql) || WITH_WRITE.test(this.sql)) {
+      const m = prepareOwn(this.db, 'SELECT changes() AS c, last_insert_rowid() AS r').get() as { c: number; r: number }
+      return { names, rows, changes: Number(m.c), lastRowId: Number(m.r) }
+    }
     return { names, rows, changes: 0, lastRowId: 0 }
   }
 
@@ -68,7 +153,9 @@ class Stmt {
     const r = this.exec()
     const row = this.objects(r)[0]
     if (!row) return null
-    return column === undefined ? row : row[column] ?? null
+    if (column === undefined) return row
+    if (!(column in row)) throw new Error(`D1_COLUMN_NOTFOUND: Column not found (${column})`)
+    return row[column] ?? null
   }
 
   async raw(opts?: { columnNames?: boolean }) {
@@ -78,11 +165,13 @@ class Stmt {
 }
 
 export function d1Shim(raw: DatabaseSync, stats: Stats = { statements: 0 }): D1Database {
+  likeLimits(raw)
   const shim = {
     prepare: (sql: string) => new Stmt(raw, sql, stats),
     // D1 runs a batch as one implicit transaction: all statements or none. It runs synchronously, with
     // no await between BEGIN and COMMIT, so other queries never run inside it (as on D1).
     async batch(statements: Stmt[]) {
+      if (statements.length === 0) throw new Error('D1_ERROR: No SQL statements detected.')
       raw.exec('BEGIN')
       try {
         const out = statements.map((s) => s.allSync())
@@ -93,9 +182,12 @@ export function d1Shim(raw: DatabaseSync, stats: Stats = { statements: 0 }): D1D
         throw e
       }
     },
+    // D1's exec runs one statement per line, unprepared and unbound.
     async exec(sql: string) {
-      raw.exec(sql)
-      return { count: 1, duration: 0 }
+      const lines = sql.split('\n').filter((l) => l.trim())
+      for (const l of lines) guardD1(l, [])
+      for (const l of lines) { stats.statements++; raw.exec(l) }
+      return { count: lines.length, duration: 0 }
     },
     withSession() { return shim },
     dump() { throw new Error('dump is not supported by the test shim') },
