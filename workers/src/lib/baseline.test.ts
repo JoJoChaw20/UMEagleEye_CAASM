@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  AREAS, CHECKS_PER_OS, NOT_ENFORCED, RULES, baselineColumns, compactBaseline, evaluateBaseline, linuxSupport, planBaselineAlert, windowsSupport,
+  AREAS, CHECKS_PER_OS, NOT_ENFORCED, RULES, baselineColumns, compactBaseline, evaluateBaseline, readBaseline, linuxSupport, planBaselineAlert, windowsSupport,
   type BaselineResult,
 } from './baseline'
 
@@ -303,4 +303,13 @@ test('Linux endpoint protection: none, an EDR, ClamAV with and without signature
   assert.match(linuxCheck([], true).cis, /UMEagleEye's own rule/)                             // RMiT names no product
   assert.match(linuxCheck([], true).fix, /apt install/)                                       // both package families
   assert.match(linuxCheck([], true).fix, /dnf install/)
+})
+
+test('readBaseline holds the stored result for a trimmed inventory and judges a whole one', () => {
+  const inv = { platform: 'linux', os: { name: 'Ubuntu 22.04' }, baseline: {}, security: { disk_encryption: [], antivirus: [] } }
+  const whole = readBaseline(inv, null, NOW)
+  assert.deepEqual(whole, evaluateBaseline(inv, NOW))
+  const bad = { ...compactBaseline(whole!), percent: 5, passed: 1, failed: 9, judged: 10 }
+  assert.equal(readBaseline({ ...inv, truncated: true }, bad, NOW)?.percent, 5)
+  assert.equal(readBaseline({ ...inv, truncated: true }, null, NOW), null, 'nothing stored: nothing claimed')
 })

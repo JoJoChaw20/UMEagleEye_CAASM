@@ -22,7 +22,7 @@ import { isSourceKind } from '../lib/assetSources'
 import { normalizeSerial } from '../lib/identityEvidence'
 import { recordSources, seenByOf } from '../services/assetSources'
 import { postureColumns } from '../lib/endpointPosture'
-import { baselineColumns, evaluateBaseline } from '../lib/baseline'
+import { baselineColumns, readBaseline, type StoredBaseline } from '../lib/baseline'
 import { tenantTarget } from '../services/securityBaseline'
 import { PERSONAL_DATA_VALUES, personalDataReasons } from '../lib/personalData'
 import { removableMediaState } from '../lib/removableMedia'
@@ -867,7 +867,7 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
     // how its machine shows it).
     const agentsHere = await db.select({ agent_id: agents.agentId, name: agents.name, kind: agents.kind })
       .from(agents).where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt)))
-    const baseline = evaluateBaseline(asset.endpointInventory)
+    const baseline = readBaseline(asset.endpointInventory, (asset.securityBaseline as StoredBaseline | null) ?? null)
     const baselineTarget = baseline && asset.tenantId ? await tenantTarget(db, asset.tenantId) : null
     // The RMiT groups go with it so the card can group and title the checks (lib/rmitMap.ts)
     // PDPA: why UMEagleEye thinks it may hold personal data (lib/personalData.ts), for the person who marks it

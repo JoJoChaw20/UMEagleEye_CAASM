@@ -65,6 +65,13 @@ export function jsonChunksByBytes(list: readonly unknown[], maxBytes = 400_000, 
   return out
 }
 
+/**
+ * True for a stored value shrinkObject cut down (it carries `truncated: true`). A reader that JUDGES such a value (a check on
+ * a list that may have lost items) must hold what was judged from the whole one at write time, never judge the cut one.
+ */
+export const isTrimmed = (v: unknown): boolean =>
+  v !== null && typeof v === 'object' && (v as { truncated?: unknown }).truncated === true
+
 export interface Trimmed<T> {
   value: T
   /** null: nothing was cut and `value` is the very object passed in */

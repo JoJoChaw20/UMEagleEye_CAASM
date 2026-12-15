@@ -22,6 +22,7 @@ import { inJson } from '../db/d1Sql'
 import { assets } from '../db/schema.d1'
 import { computeCriticalityV2, type ScoringResultV2 } from './criticalityV2'
 import { computeCriticalityV3, type ScoringResultV3 } from './criticalityV3'
+import { isTrimmed } from './valueSize'
 import { POSTURE_MODEL, evaluatePosture } from './endpointPosture'
 import { applyHint, deviceTypeHint, type DeviceTypeHint } from './deviceHints'
 
@@ -171,7 +172,8 @@ export function planRescore(rows: RescoreRow[], model: CriticalityModel = ACTIVE
     const overridden = asset.criticalityOverride != null
     const storedModel = asset.criticalityModel ?? 2
     let posture: RescoreChange['posture']
-    if (asset.endpointInventory != null && asset.postureModel !== POSTURE_MODEL) {
+    // a trimmed inventory (lists cut to fit) is never judged: the posture stored from the whole one stays
+    if (asset.endpointInventory != null && !isTrimmed(asset.endpointInventory) && asset.postureModel !== POSTURE_MODEL) {
       const r = evaluatePosture(asset.endpointInventory)
       // Assessed = when the agent collected the facts, not when they were scored.
       posture = { postureScore: r.score, postureModel: r.model, postureChecks: r.checks, postureAssessedAt: asset.inventoryCollectedAt ?? null }

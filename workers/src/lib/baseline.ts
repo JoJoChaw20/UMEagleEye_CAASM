@@ -17,6 +17,7 @@
  * Pure; tested by baseline.test.ts with facts recorded on the lab machines.
  */
 
+import { isTrimmed } from './valueSize'
 import { rmitOf, type RmitGroup, type RmitRef } from './rmitMap'
 
 export const BASELINE_MODEL = 1
@@ -754,6 +755,18 @@ export function baselineColumns(inventory: unknown | null, collectedAt: Date | n
     securityBaseline: r ? compactBaseline(r) : null,
     securityBaselineAt: r ? collectedAt : null,
   }
+}
+
+/**
+ * The baseline to show for a stored inventory. A trimmed one (lib/valueSize.ts isTrimmed) lost list items, so it is NOT judged
+ * again: the result stored when the whole inventory arrived is shown (its texts from the rules), or null when none is stored.
+ */
+export function readBaseline(inventory: unknown, stored: StoredBaseline | null, now: Date = new Date()): BaselineResult | null {
+  const r = evaluateBaseline(inventory, now)
+  if (!isTrimmed(inventory)) return r
+  if (!r || !stored) return null
+  const by = new Map(stored.checks.map(c => [c.id, c]))
+  return { ...r, ...stored, checks: r.checks.map(c => ({ ...c, state: by.get(c.id)?.state ?? 'unknown', found: by.get(c.id)?.found ?? null })) }
 }
 
 const LABEL = new Map(Object.values(RULES).flat().map(r => [r.id, { label: r.label, area: r.area }]))

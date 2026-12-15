@@ -5,6 +5,7 @@ import { insertEvents, refreshEvents, resolveEvents, resolveEventsWithNotes, run
 import { assets, events, tenants } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { baselineColumns, DEFAULT_TARGET, planBaselineAlert, type StoredBaseline } from '../lib/baseline'
+import { isTrimmed } from '../lib/valueSize'
 import { sameJson } from '../lib/rescore'
 import { RMIT_GROUPS, rmitOf, type RmitGroup } from '../lib/rmitMap'
 import { inService } from '../lib/assetLifecycle'
@@ -143,6 +144,8 @@ export async function refreshTenantBaselines(db: DB, tenantId: string, now = new
   // The changed scores in set-based UPDATE ... FROM statements (one JSON parameter per 500 computers).
   const changed: { id: string; pct: number | null; baseline: string | null; at: string | null }[] = []
   for (const r of rows) {
+    // lists were cut to fit when it was stored (the score came from the whole inventory): never judge the cut one, keep the score and its alert as they are
+    if (isTrimmed(r.inventory)) continue
     const cols = baselineColumns(r.inventory, r.collectedAt, now)
     if (!sameJson(cols.securityBaseline, r.stored ?? null)) {
       changed.push({

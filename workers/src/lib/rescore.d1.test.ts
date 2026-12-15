@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm'
 import { testDb } from '../db/testing/sqliteDb'
 import { seedAsset, seedTenant } from '../db/testing/seed'
 import { assets } from '../db/schema.d1'
-import { ACTIVE_MODEL, rescoreAssets, scoreAsset } from './rescore'
+import { ACTIVE_MODEL, planRescore, rescoreAssets, scoreAsset } from './rescore'
 
 const expected = (a: { deviceType: string; hostname: string | null; isInternetFacing: boolean }) =>
   scoreAsset({ deviceType: a.deviceType, deviceTypeSource: 'auto', isInternetFacing: a.isInternetFacing, hostname: a.hostname, osInfo: {}, owner: null }, ACTIVE_MODEL)
@@ -79,4 +79,12 @@ test('rescore refreshes posture, the type hint and the stored baseline of an age
     assert.equal(row.updatedAt instanceof Date, true)
     assert.equal('deviceTypeHint' in row, true)
   } finally { t.close() }
+})
+
+test('a trimmed inventory is never re-scored for posture', () => {
+  const base = { assetId: 'a', deviceType: 'workstation', isInternetFacing: false, hostname: 'pc', osInfo: null, criticalityScore: 0, owner: null, postureModel: 0,
+    endpointInventory: { platform: 'windows', security: { disk_encryption: [], antivirus: [] } } } as any
+  assert.ok(planRescore([base]).changes.some((c) => c.posture), 'a whole inventory is scored')
+  const cut = planRescore([{ ...base, endpointInventory: { ...base.endpointInventory, truncated: true } }])
+  assert.equal(cut.changes.some((c) => c.posture), false)
 })

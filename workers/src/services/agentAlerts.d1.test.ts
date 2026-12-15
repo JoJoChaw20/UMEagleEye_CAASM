@@ -289,6 +289,29 @@ test('the nightly baseline refresh rewrites changed scores and alerts, and leave
   } finally { t.close() }
 })
 
+test('the nightly baseline refresh never re-judges a computer whose stored inventory was trimmed', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const collectedAt = new Date('2026-11-30T00:00:00.000Z')
+    const now = new Date('2026-12-01T00:00:00.000Z')
+    // lists cut away (disk encryption, antivirus): read alone, every check on them would pass
+    const trimmed = { ...READABLE, security: { ...READABLE.security, disk_encryption: [], antivirus: [] }, truncated: true, truncated_fields: { security: { original: 9, kept: 9 } } }
+    const bad = stored(10)
+    const held = await seedAsset(t.db, { tenantId, hostname: 'held', endpointInventory: trimmed, inventoryCollectedAt: collectedAt,
+      securityBaseline: bad, securityBaselinePercent: '10.0', securityBaselineAt: collectedAt })
+    const normal = await seedAsset(t.db, { tenantId, hostname: 'normal', endpointInventory: READABLE, inventoryCollectedAt: collectedAt,
+      securityBaseline: bad, securityBaselinePercent: '10.0', securityBaselineAt: collectedAt })
+    const out = await refreshTenantBaselines(t.db, tenantId, now)
+    assert.equal(out.changed, 1, 'only the normal computer is re-judged')
+    const [h] = await t.db.select().from(assets).where(eq(assets.assetId, held))
+    assert.deepEqual(h!.securityBaseline, bad)
+    assert.equal(h!.securityBaselinePercent, '10.0')
+    const [n] = await t.db.select().from(assets).where(eq(assets.assetId, normal))
+    assert.notEqual(n!.securityBaselinePercent, '10.0')
+  } finally { t.close() }
+})
+
 test('the nightly baseline refresh of 2,500 changed computers stays far under 1000 statements', async () => {
   const t = testDb()
   try {
