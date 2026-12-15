@@ -42,7 +42,7 @@ test('stores platform problems with no tenant, platform visibility', async () =>
 test('removes platform problems that are no longer true, and only those of its own rules', async () => {
   const { q, env, calls } = setup({ old: ['problem:platform:feed:otx'] })
   await refreshPlatformProblems(q, env, NOW)
-  const del = calls.find(c => c.text.startsWith('DELETE FROM kg_nodes WHERE key = ANY'))
+  const del = calls.find(c => c.text.startsWith('DELETE FROM kg_nodes WHERE key IN'))
   assert.deepEqual(del?.params[0], ['problem:platform:feed:otx'])
   const sel = calls.find(c => c.text.startsWith('SELECT key FROM kg_nodes') && c.text.includes("type = 'problem'"))!
   assert.match(sel.text, /tenant_id IS NULL/)

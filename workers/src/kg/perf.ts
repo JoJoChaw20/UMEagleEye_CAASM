@@ -14,7 +14,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MiddlewareHandler } from 'hono'
 import { matchedRoutes } from 'hono/route'
 import type { Env } from '../types'
-import { deleteNodes, upsertNodes, type Q } from './store'
+import { deleteNodes, NODE_DECODE, upsertNodes, type Q } from './store'
 import type { KgNode } from './extract'
 
 // ── Database wait, kept per request ─────────────────────────────────
@@ -299,7 +299,7 @@ export async function refreshPerf(
     // Only windows past the history limit are removed. One merely missing from this pull stays.
     if (!truncated) {
       const cutoff = new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString()
-      const old = await q(`SELECT key FROM kg_nodes WHERE tenant_id IS NULL AND type = 'performance_window' AND props ->> 'start' < $1`, [cutoff])
+      const old = await q(`SELECT key FROM kg_nodes WHERE tenant_id IS NULL AND type = 'performance_window' AND props ->> 'start' < ?1`, [cutoff], NODE_DECODE)
       await deleteNodes(q, old.map(o => String(o.key)))
     }
     return { ok: true, windows: windows.length }

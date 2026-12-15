@@ -7,7 +7,7 @@ import type { Env } from '../types'
 import { evaluateRules, evaluatePlatformRules, PLATFORM_RULES, ALERT_AGE_DAYS, type AgentFact, type AlertFact, type AssetFact, type FeedFact, type Problem, type ScanFact } from './rules'
 import type { PerfWindow } from './perf'
 import { LAST_INGEST_KEY, type LastIngest } from '../services/cti'
-import { deleteStatements, edgesStatements, embedChanged, nodesStatement, runBatch, type Q, type Stmt } from './store'
+import { deleteStatements, edgesStatements, embedChanged, nodesStatements, runBatch, type Q, type Stmt } from './store'
 import { MAX_ATTEMPTS } from './sync'
 import type { KgEdge, KgNode, Row } from './extract'
 
@@ -72,12 +72,12 @@ export async function refreshProblems(q: Q, env: Env, tenantId: string, now = ne
 
   const current = new Set(nodes.map(n => n.key))
   const stale = old.map(o => o.key as string).filter(k => !current.has(k))
-  const nodeWrite = nodesStatement(nodes, await embedChanged(q, env, nodes))
+  const nodeWrite = nodesStatements(nodes, await embedChanged(q, env, nodes))
   // Every write in one request too. A CVE or indicator no alert points at any more was fixed, closed,
   // or made private by its owner.
   await runBatch(q, [
     ...deleteStatements(stale),
-    ...(nodeWrite ? [nodeWrite] : []),
+    ...nodeWrite,
     ...edgesStatements(problems.map(p => `problem:${tenantId}:${p.id}`), edges),
     { text: `DELETE FROM kg_nodes n WHERE n.tenant_id = $1 AND n.type IN ('cve', 'indicator') AND NOT EXISTS (SELECT 1 FROM kg_edges e WHERE e.to_key = n.key)`, params: [tenantId] },
   ])
@@ -140,10 +140,10 @@ export async function refreshPlatformProblems(q: Q, env: Env, now = new Date()):
   const owners = nodes.map(n => n.key)
   const edges: KgEdge[] = problems.flatMap(p => p.evidence.map(e => ({ from: `problem:platform:${p.id}`, to: e, relation: 'EVIDENCE', tenantId: null })))
   const current = new Set(owners)
-  const nodeWrite = nodesStatement(nodes, await embedChanged(q, env, nodes))
+  const nodeWrite = nodesStatements(nodes, await embedChanged(q, env, nodes))
   await runBatch(q, [
     ...deleteStatements(old.map(r => String(r.key)).filter(k => !current.has(k))),
-    ...(nodeWrite ? [nodeWrite] : []),
+    ...nodeWrite,
     ...edgesStatements(owners, edges),
   ])
 }

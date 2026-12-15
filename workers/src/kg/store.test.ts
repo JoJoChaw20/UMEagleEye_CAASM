@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { edgesStatements, embedChanged, nodesStatement, type Q } from './store'
+import { edgesStatements, embedChanged, nodesStatements, type Q } from './store'
 import type { KgEdge, KgNode } from './extract'
 import type { Env } from '../types'
 
@@ -22,8 +22,9 @@ test('a node that several rows produce is embedded once', async () => {
 })
 
 test('nodes are written in key order, so two drains take shared keys in the same order', () => {
-  const stmt = nodesStatement([node('cve:c'), node('asset:b', 'x', 'asset'), node('cve:a'), node('cve:c', 'latest')], new Map())!
-  const rows = JSON.parse(String(stmt.params?.[0])) as Array<{ key: string; body: string }>
+  const stmts = nodesStatements([node('cve:c'), node('asset:b', 'x', 'asset'), node('cve:a'), node('cve:c', 'latest')], new Map())
+  assert.equal(stmts.length, 1)
+  const rows = JSON.parse(String(stmts[0]!.params?.[0])) as Array<{ key: string; body: string }>
   assert.deepEqual(rows.map(r => r.key), ['asset:b', 'cve:a', 'cve:c'])
   assert.equal(rows[2]?.body, 'latest', 'the last version of a key still wins')
 })

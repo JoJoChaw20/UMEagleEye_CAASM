@@ -21,7 +21,7 @@ import {
 } from './extract'
 import { extractDrift, extractSensors, withAssetExtras } from './extractMore'
 import { extractBreach, extractIdentification } from './extractEvidence'
-import { backfillEmbeddings, deleteStatements, edgesStatements, embedChanged, kgQuery, nodesStatement, runBatch, type Q, type Stmt } from './store'
+import { backfillEmbeddings, deleteStatements, edgesStatements, embedChanged, kgQuery, nodesStatements, runBatch, type Q, type Stmt } from './store'
 import { refreshProblems } from './problems'
 import { recordJob } from './perf'
 
@@ -276,10 +276,10 @@ async function readDeltas(q: Q, byTable: Map<string, string[]>, tenants: Set<str
 /** One write for a set of rows. A failure splits the set in two, so one poison row cannot sink the others. */
 async function writeDeltas(q: Q, deltas: RowDelta[], vectors: Map<string, string>, run: DrainRun): Promise<void> {
   await trySplitting(run, deltas, d => outboxId(d.table, d.id), 'write', async part => {
-    const nodes = nodesStatement(part.flatMap(d => d.nodes), vectors)
+    const nodes = nodesStatements(part.flatMap(d => d.nodes), vectors)
     const owners = part.flatMap(d => (d.owner ? [d.owner] : []))
     const goneKeys = part.flatMap(d => (d.goneKey ? [d.goneKey] : []))
-    await runBatch(q, [...(nodes ? [nodes] : []), ...edgesStatements(owners, part.flatMap(d => d.edges)), ...deleteStatements(goneKeys)])
+    await runBatch(q, [...nodes, ...edgesStatements(owners, part.flatMap(d => d.edges)), ...deleteStatements(goneKeys)])
   })
 }
 

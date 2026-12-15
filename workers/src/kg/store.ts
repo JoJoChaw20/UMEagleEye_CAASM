@@ -5,7 +5,7 @@
 import type { Env } from '../types'
 import { wellFormed, type KgEdge, type KgNode, type Row } from './extract'
 import { timedBinding } from '../db/client'
-import { decodeRow, type Decode } from '../db/d1Sql'
+import { decodeRow, jsonChunks, type Decode } from '../db/d1Sql'
 
 export interface KgStats { statements: number; rowsRead: number; rowsWritten: number }
 export interface Stmt { text: string; params?: unknown[]; decode?: Decode<Row> }
@@ -90,7 +90,8 @@ export async function embed(env: Env, texts: string[]): Promise<number[][] | nul
 }
 
 const embedText = (n: { title: string; body: string }) => `${n.title}\n${n.body}`
-const vectorLiteral = (v: number[]) => `[${v.join(',')}]`
+/** A vector as the JSON text kg_nodes.embedding holds: float32 precision (8 significant digits), about 8 KB. */
+export const vectorText = (v: number[]): string => JSON.stringify(v.map(x => +x.toPrecision(8)))
 
 function lastByKey<T>(items: T[], keyOf: (t: T) => string): T[] {
   return [...new Map(items.map(i => [keyOf(i), i])).values()]
@@ -106,65 +107,104 @@ export async function embedChanged(q: Q, env: Env, nodes: KgNode[]): Promise<Map
   const vectors = new Map<string, string>()
   const toEmbed = lastByKey(nodes, n => n.key).filter(n => EMBEDDED_TYPES.includes(n.type))
   if (toEmbed.length === 0) return vectors
-  const known = await q(`SELECT key, title, body FROM kg_nodes WHERE key = ANY($1::text[]) AND embedding IS NOT NULL`, [toEmbed.map(n => n.key)])
+  const known = await q(`SELECT key, title, body FROM kg_nodes WHERE key IN (SELECT value FROM json_each(?1)) AND embedding IS NOT NULL`, [toEmbed.map(n => n.key)])
   const same = new Map(known.map(k => [k.key as string, embedText(k as { title: string; body: string })]))
   const changed = toEmbed.filter(n => same.get(n.key) !== embedText(n))
   for (let i = 0; i < changed.length; i += EMBED_BATCH) {
     const part = changed.slice(i, i + EMBED_BATCH)
     const out = await embed(env, part.map(embedText))
     if (!out) break
-    part.forEach((n, j) => { const v = out[j]; if (v) vectors.set(n.key, vectorLiteral(v)) })
+    part.forEach((n, j) => { const v = out[j]; if (v) vectors.set(n.key, vectorText(v)) })
   }
   return vectors
 }
 
-/** The write for these nodes, as one statement. Text that did not change keeps its embedding. */
-export function nodesStatement(input: KgNode[], vectors: Map<string, string>): Stmt | null {
+// A lone surrogate would reach D1 as invalid text: every string is made well-formed.
+const wellFormedJson = (_k: string, v: unknown) => (typeof v === 'string' ? wellFormed(v) : v)
+
+const NODE_FIELDS = ['key', 'tenant_id', 'visibility', 'role_group', 'type', 'title', 'body', 'props', 'source_ref', 'embedding']
+const jsonField = (f: string) => `json_extract(j.value, '$.${f}')`
+
+/**
+ * The writes for these nodes: one statement per chunk of rows (jsonChunks: 400 KB, 500 rows). Text that did not change
+ * keeps its embedding. `props` travels as already stringified JSON, so it lands unchanged in the JSON column.
+ */
+export function nodesStatements(input: KgNode[], vectors: Map<string, string>): Stmt[] {
   const nodes = inKeyOrder(lastByKey(input, n => n.key), n => n.key)
-  if (nodes.length === 0) return null
+  const wf = (s: string | null | undefined) => (s == null ? null : wellFormed(s))
   const rows = nodes.map(n => ({
-    key: n.key, tenant_id: n.tenantId, visibility: n.visibility, role_group: n.roleGroup, type: n.type,
-    title: n.title.replace(/\u0000/g, ''), body: n.body.replace(/\u0000/g, ''), props: n.props,
-    source_ref: n.sourceRef ?? null, embedding: vectors.get(n.key) ?? null,
+    key: wf(n.key), tenant_id: wf(n.tenantId), visibility: wf(n.visibility), role_group: wf(n.roleGroup), type: wf(n.type),
+    title: wellFormed(n.title.replace(/\u0000/g, '')), body: wellFormed(n.body.replace(/\u0000/g, '')), props: JSON.stringify(n.props, wellFormedJson),
+    source_ref: wf(n.sourceRef), embedding: vectors.get(n.key) ?? null,
   }))
-  return {
-    text: `
-    INSERT INTO kg_nodes (key, tenant_id, visibility, role_group, type, title, body, props, source_ref, embedding, updated_at)
-    SELECT x.key, x.tenant_id, x.visibility, x.role_group, x.type, x.title, x.body, x.props, x.source_ref, x.embedding::vector, now()
-    FROM jsonb_to_recordset($1::jsonb) AS x(key text, tenant_id uuid, visibility text, role_group text, type text, title text, body text, props jsonb, source_ref text, embedding text)
-    ON CONFLICT (key) DO UPDATE SET
-      tenant_id = EXCLUDED.tenant_id, visibility = EXCLUDED.visibility, role_group = EXCLUDED.role_group, type = EXCLUDED.type,
-      embedding = COALESCE(EXCLUDED.embedding, CASE WHEN kg_nodes.title = EXCLUDED.title AND kg_nodes.body = EXCLUDED.body THEN kg_nodes.embedding END),
-      title = EXCLUDED.title, body = EXCLUDED.body, props = EXCLUDED.props, source_ref = EXCLUDED.source_ref, updated_at = now()`,
-    // Every string is made well-formed: one lone surrogate would make Postgres reject the whole batch.
-    params: [JSON.stringify(rows, (_k, v) => (typeof v === 'string' ? wellFormed(v) : v))],
-  }
+  const text = `
+    INSERT INTO kg_nodes (${NODE_FIELDS.join(', ')}, updated_at)
+    SELECT ${NODE_FIELDS.map(jsonField).join(', ')}, strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    FROM json_each(?1) j WHERE true
+    ON CONFLICT(key) DO UPDATE SET
+      tenant_id = excluded.tenant_id, visibility = excluded.visibility, role_group = excluded.role_group, type = excluded.type,
+      embedding = COALESCE(excluded.embedding, CASE WHEN kg_nodes.title = excluded.title AND kg_nodes.body = excluded.body THEN kg_nodes.embedding END),
+      title = excluded.title, body = excluded.body, props = excluded.props, source_ref = excluded.source_ref, updated_at = excluded.updated_at`
+  return jsonChunks(rows, 400_000, 500).map(json => ({ text, params: [json] }))
 }
 
 /** Writes nodes. An embedding failure still stores the node. */
 export async function upsertNodes(q: Q, env: Env, input: KgNode[]): Promise<void> {
   const nodes = lastByKey(input, n => n.key)
   if (nodes.length === 0) return
-  const stmt = nodesStatement(nodes, await embedChanged(q, env, nodes))
-  if (stmt) await q(stmt.text, stmt.params)
+  await runBatch(q, nodesStatements(nodes, await embedChanged(q, env, nodes)))
 }
 
-/** The statements that replace the outgoing edges of the given owner nodes. */
+const EDGE_PARAM_BYTES = 400_000
+
+/**
+ * The statements that replace the outgoing edges of the given owner nodes, by difference: the owners' edges that are not in
+ * the new set are deleted (an edge matches on from, to, relation and tenant), then the new set is inserted with
+ * ON CONFLICT DO NOTHING. The end state is that of delete-then-insert; an unchanged set writes no row. Owners are packed
+ * into groups so one JSON parameter holds a whole group's new edges. An owner whose edges alone exceed the limit is
+ * deleted whole and re-inserted. An edge whose `from` is no owner is insert-only.
+ */
 export function edgesStatements(ownerKeys: string[], input: KgEdge[]): Stmt[] {
-  const out: Stmt[] = []
-  if (ownerKeys.length) out.push({ text: `DELETE FROM kg_edges WHERE from_key = ANY($1::text[])`, params: [ownerKeys] })
   const edgeKey = (e: KgEdge) => `${e.from}|${e.to}|${e.relation}`
   const edges = inKeyOrder(lastByKey(input, edgeKey), edgeKey)
-  if (edges.length) {
+  const rowOf = (e: KgEdge) => ({ from_key: e.from, to_key: e.to, relation: e.relation, tenant_id: e.tenantId })
+  const owners = [...new Set(ownerKeys)].sort()
+  const byOwner = new Map<string, string[]>(owners.map(o => [o, []]))
+  for (const e of edges) byOwner.get(e.from)?.push(JSON.stringify(rowOf(e)))
+
+  const groups: Array<{ owners: string[]; rows: string[] }> = []
+  const whole: string[] = []
+  let cur = { owners: [] as string[], rows: [] as string[] }
+  let bytes = 2
+  for (const o of owners) {
+    const rows = byOwner.get(o)!
+    const size = rows.reduce((n, r) => n + r.length + 1, 0)
+    if (size > EDGE_PARAM_BYTES) { whole.push(o); continue }
+    if (cur.owners.length && bytes + size > EDGE_PARAM_BYTES) { groups.push(cur); cur = { owners: [], rows: [] }; bytes = 2 }
+    cur.owners.push(o)
+    cur.rows.push(...rows)
+    bytes += size
+  }
+  if (cur.owners.length) groups.push(cur)
+
+  const out: Stmt[] = []
+  if (whole.length) out.push({ text: `DELETE FROM kg_edges WHERE from_key IN (SELECT value FROM json_each(?1))`, params: [whole] })
+  for (const g of groups) {
     out.push({
       text: `
-    INSERT INTO kg_edges (from_key, to_key, relation, tenant_id)
-    SELECT x.from_key, x.to_key, x.relation, x.tenant_id
-    FROM jsonb_to_recordset($1::jsonb) AS x(from_key text, to_key text, relation text, tenant_id uuid)
-    ON CONFLICT DO NOTHING`,
-      params: [JSON.stringify(edges.map(e => ({ from_key: e.from, to_key: e.to, relation: e.relation, tenant_id: e.tenantId })))],
+    DELETE FROM kg_edges WHERE from_key IN (SELECT value FROM json_each(?1))
+      AND (from_key, to_key, relation, ifnull(tenant_id, '')) NOT IN (
+        SELECT json_extract(j.value, '$.from_key'), json_extract(j.value, '$.to_key'), json_extract(j.value, '$.relation'), ifnull(json_extract(j.value, '$.tenant_id'), '')
+        FROM json_each(?2) j)`,
+      params: [g.owners, `[${g.rows.join(',')}]`],
     })
   }
+  const insert = `
+    INSERT INTO kg_edges (from_key, to_key, relation, tenant_id)
+    SELECT json_extract(j.value, '$.from_key'), json_extract(j.value, '$.to_key'), json_extract(j.value, '$.relation'), json_extract(j.value, '$.tenant_id')
+    FROM json_each(?1) j WHERE true
+    ON CONFLICT DO NOTHING`
+  for (const json of jsonChunks(edges.map(rowOf), EDGE_PARAM_BYTES, 5000)) out.push({ text: insert, params: [json] })
   return out
 }
 
@@ -176,8 +216,8 @@ export async function replaceEdges(q: Q, ownerKeys: string[], input: KgEdge[]): 
 export function deleteStatements(keys: string[]): Stmt[] {
   if (keys.length === 0) return []
   return [
-    { text: `DELETE FROM kg_nodes WHERE key = ANY($1::text[])`, params: [keys] },
-    { text: `DELETE FROM kg_edges WHERE from_key = ANY($1::text[])`, params: [keys] },
+    { text: `DELETE FROM kg_nodes WHERE key IN (SELECT value FROM json_each(?1))`, params: [keys] },
+    { text: `DELETE FROM kg_edges WHERE from_key IN (SELECT value FROM json_each(?1))`, params: [keys] },
   ]
 }
 
@@ -187,13 +227,16 @@ export async function deleteNodes(q: Q, keys: string[]): Promise<void> {
 
 /** Fills in embeddings a failed or bulk write left empty. Returns how many were filled. */
 export async function backfillEmbeddings(q: Q, env: Env, limit = EMBED_BATCH): Promise<number> {
-  const rows = await q(`SELECT key, title, body FROM kg_nodes WHERE embedding IS NULL AND type = ANY($1::text[]) ORDER BY updated_at LIMIT $2`, [EMBEDDED_TYPES, limit])
+  const rows = await q(`SELECT key, title, body FROM kg_nodes WHERE embedding IS NULL AND type IN (SELECT value FROM json_each(?1)) ORDER BY updated_at LIMIT ?2`, [EMBEDDED_TYPES, limit])
   if (rows.length === 0) return 0
   const out = await embed(env, rows.map(r => embedText(r as { title: string; body: string })))
   if (!out) return 0
-  await q(`
-    UPDATE kg_nodes n SET embedding = x.embedding::vector
-    FROM jsonb_to_recordset($1::jsonb) AS x(key text, embedding text) WHERE n.key = x.key`,
-  [JSON.stringify(rows.flatMap((r, i) => { const v = out[i]; return v ? [{ key: r.key, embedding: vectorLiteral(v) }] : [] }))])
+  const filled = rows.flatMap((r, i) => { const v = out[i]; return v ? [{ key: r.key, embedding: vectorText(v) }] : [] })
+  await runBatch(q, jsonChunks(filled, 1_000_000, 500).map(json => ({
+    text: `
+    WITH v AS MATERIALIZED (SELECT json_extract(j.value, '$.key') AS key, json_extract(j.value, '$.embedding') AS embedding FROM json_each(?1) j)
+    UPDATE kg_nodes SET embedding = v.embedding FROM v WHERE kg_nodes.key = v.key`,
+    params: [json],
+  })))
   return rows.length
 }
