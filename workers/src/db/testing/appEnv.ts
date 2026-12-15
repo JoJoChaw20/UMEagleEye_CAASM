@@ -3,6 +3,7 @@ import app from '../../index'
 import { createToken } from '../../lib/auth'
 import type { Env } from '../../types'
 import type { testDb } from './sqliteDb'
+import { fakeVectorize } from './fakeVectorize'
 
 function fakeKv() {
   const m = new Map<string, string>()
@@ -39,6 +40,7 @@ export function testEnv(t: ReturnType<typeof testDb>, over: Partial<Env> = {}): 
     APP_ENV: 'test', OPENROUTER_MODEL: '', SCAN_DEFAULT_SUBNET: '', JWT_EXPIRE_MINUTES: '60', FRONTEND_URL: '',
     KV_CACHE: fakeKv(), ADVISORY_QUEUE: fakeQueue(), REPORT_QUEUE: fakeQueue(),
     REPORTS_BUCKET: {},
+    VECTORIZE: fakeVectorize(),
     ...over,
   }
   return env as unknown as TestEnv

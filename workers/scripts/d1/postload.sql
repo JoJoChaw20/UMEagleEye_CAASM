@@ -197,3 +197,13 @@ CREATE TRIGGER IF NOT EXISTS kg_nodes_fts_au AFTER UPDATE ON kg_nodes BEGIN
   INSERT INTO kg_nodes_fts(rowid, title, body) VALUES (NEW.rowid, NEW.title, NEW.body);
 END;
 INSERT INTO kg_nodes_fts(kg_nodes_fts) VALUES ('rebuild');
+CREATE TABLE IF NOT EXISTS kg_vector_outbox (key TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL DEFAULT 1);
+CREATE TRIGGER IF NOT EXISTS kg_nodes_vec_ai AFTER INSERT ON kg_nodes WHEN NEW.embedding IS NOT NULL BEGIN
+  INSERT INTO kg_vector_outbox (key, seq) VALUES (NEW.key, 1) ON CONFLICT(key) DO UPDATE SET seq = kg_vector_outbox.seq + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS kg_nodes_vec_au AFTER UPDATE ON kg_nodes WHEN NEW.embedding IS NOT OLD.embedding OR (NEW.embedding IS NOT NULL AND (NEW.tenant_id IS NOT OLD.tenant_id OR NEW.visibility IS NOT OLD.visibility OR NEW.role_group IS NOT OLD.role_group OR NEW.type IS NOT OLD.type)) BEGIN
+  INSERT INTO kg_vector_outbox (key, seq) VALUES (NEW.key, 1) ON CONFLICT(key) DO UPDATE SET seq = kg_vector_outbox.seq + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS kg_nodes_vec_ad AFTER DELETE ON kg_nodes WHEN OLD.embedding IS NOT NULL BEGIN
+  INSERT INTO kg_vector_outbox (key, seq) VALUES (OLD.key, 1) ON CONFLICT(key) DO UPDATE SET seq = kg_vector_outbox.seq + 1;
+END;

@@ -50,3 +50,6 @@ DROP TRIGGER IF EXISTS events_reopen;
 DROP TRIGGER IF EXISTS kg_nodes_fts_ai;
 DROP TRIGGER IF EXISTS kg_nodes_fts_ad;
 DROP TRIGGER IF EXISTS kg_nodes_fts_au;
+DROP TRIGGER IF EXISTS kg_nodes_vec_ai;
+DROP TRIGGER IF EXISTS kg_nodes_vec_au;
+DROP TRIGGER IF EXISTS kg_nodes_vec_ad;

@@ -24,6 +24,7 @@ import { extractBreach, extractIdentification } from './extractEvidence'
 import { backfillEmbeddings, deleteStatements, edgesStatements, embedChanged, kgQuery, nodesStatements, runBatch, type Q, type Stmt } from './store'
 import { refreshProblems } from './problems'
 import { inList } from './kgSql'
+import { pushVectors } from './vectors'
 import type { Decode } from '../db/d1Sql'
 import { recordJob } from './perf'
 
@@ -427,14 +428,17 @@ export async function runKgSync(q: Q, env: Env, refresh: (tenantId: string) => P
     try { await refresh(t) } catch (err) { console.error(`[kg] refresh of ${t} failed:`, err) }
   }
   const filled = r.remaining === 0 ? await backfillEmbeddings(q, env) : 0
+  // The vector index follows kg_nodes.embedding through kg_vector_outbox. A Vectorize error pushes nothing, so an outage is
+  // no progress and cannot loop the job; the queued rows wait for the next job or the cron.
+  const pushed = env.VECTORIZE ? await pushVectors(q, env) : { upserted: 0, deleted: 0, dropped: 0, left: 0 }
   // Requeue only when progress was made: a drain that applied nothing (all claimed by others, or
   // failing) waits for the cron instead of spinning. A failed embedding fills nothing, so an outage cannot loop.
   const owesSweep = !!flags.signalled || !!flags.owesSweep
-  if ((r.remaining > 0 && r.processed > 0) || filled > 0) await env.ADVISORY_QUEUE.send({ type: 'kg_sync', followUp: true, ...(owesSweep ? { owesSweep } : {}) }, { delaySeconds: 1 })
+  if ((r.remaining > 0 && r.processed > 0) || filled > 0 || (pushed.upserted + pushed.deleted > 0 && pushed.left > 0)) await env.ADVISORY_QUEUE.send({ type: 'kg_sync', followUp: true, ...(owesSweep ? { owesSweep } : {}) }, { delaySeconds: 1 })
   // Writes during the signal's debounce window send no signal of their own, so a signalled drain looks
   // once more after that window. The sweep, and a cron run, schedule nothing after themselves.
   else if (owesSweep) await env.ADVISORY_QUEUE.send({ type: 'kg_sync', followUp: true }, { delaySeconds: SIGNAL_TTL + 5 })
-  console.log(`[kg_sync] processed ${r.processed}, remaining ${r.remaining}, quarantined ${r.quarantined}, embedded ${filled}`)
+  console.log(`[kg_sync] processed ${r.processed}, remaining ${r.remaining}, quarantined ${r.quarantined}, embedded ${filled}, vectors +${pushed.upserted} -${pushed.deleted}`)
 }
 
 /** The job as the queue and the cron run it: own connection, problems refreshed per changed company. */

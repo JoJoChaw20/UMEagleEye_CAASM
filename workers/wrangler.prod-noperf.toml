@@ -81,6 +81,12 @@ OR_DAILY_REQUESTS_CAP = "40"
 [ai]
 binding = "AI"
 
+# Vectorize (branch d1-migration, sub-plan 2c): the graph's vector index, filled by kg/vectors.ts pushVectors. Bound but inert
+# until the switch (sub-plan 2d) deploys the D1 build; the index is created at 2d.
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "umeagleeye-kg-prod"
+
 # D1 (branch d1-migration, sub-plan 2a): bound but not read or written by any code until the switch
 # (sub-plan 2d) deploys the D1 build. The app's database stays Neon (DATABASE_URL) until then.
 [[d1_databases]]
@@ -152,6 +158,10 @@ max_retries = 2
 
 [env.staging.ai]
 binding = "AI"
+
+[[env.staging.vectorize]]
+binding = "VECTORIZE"
+index_name = "umeagleeye-kg-staging"
 
 # D1 (branch d1-migration, sub-plan 2a): bound but not read or written by any code until the switch
 # (sub-plan 2d) deploys the D1 build. The app's database stays Neon (DATABASE_URL) until then.

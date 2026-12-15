@@ -205,3 +205,17 @@ test('no D1 migration after the first rebuilds a table (it would drop triggers, 
       `kg_nodes rowids (FTS rebuild) and can cascade-delete child rows: hand-write it instead.`)
   }
 })
+
+test('postload creates kg_vector_outbox and its three triggers idempotently, and predrop removes them', () => {
+  const db = freshDb()
+  const vec = () => (db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'kg_nodes_vec_%' ORDER BY name`).all() as Row[]).map((r) => r.name)
+  const table = () => db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'kg_vector_outbox'`).all().length
+  assert.deepEqual(vec(), ['kg_nodes_vec_ad', 'kg_nodes_vec_ai', 'kg_nodes_vec_au'])
+  assert.equal(table(), 1)
+  db.exec(postloadSql(catalog))
+  assert.equal(vec().length, 3)
+  assert.ok(postloadTriggerNames(catalog).includes('kg_nodes_vec_au'))
+  db.exec(preloadDropSql(catalog))
+  assert.deepEqual(vec(), [])
+  assert.equal(table(), 1, 'the queue table stays; only the triggers go')
+})
