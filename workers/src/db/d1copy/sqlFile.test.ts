@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_STMT_BYTES, OversizeRowError, ROWS_PER_FILE, fileHeader, fitsOneStatement, insertStatements, splitRowStatements } from './sqlFile'
+import { DO_NOTHING_TAIL, MAX_STMT_BYTES, OversizeRowError, ROWS_PER_FILE, fileHeader, fitsOneStatement, insertStatements, splitRowStatements } from './sqlFile'
 import { fx, fxNamed } from './fixtures/fx'
 
 test('limits are 90,000 bytes per statement and 5,000 rows per file', () => {
@@ -80,4 +80,21 @@ test('fileHeader defers FKs, and empties a table without a PK so a re-run cannot
   assert.equal(fileHeader(fx('pair'), 3), 'PRAGMA defer_foreign_keys = true;\n')
   assert.equal(fileHeader(fx('nopk'), 0), 'PRAGMA defer_foreign_keys = true;\nDELETE FROM "nopk";\n')
   assert.throws(() => fileHeader(fx('nopk'), 1), /nopk has no primary key and needs more than one file/)
+})
+
+test('existing callers keep ON CONFLICT DO NOTHING', () => {
+  assert.equal(DO_NOTHING_TAIL, ' ON CONFLICT DO NOTHING;')
+  const rows = [{ lit: "'a',1", pk: "'a',1" }]
+  assert.deepEqual(insertStatements(fx('pair'), rows), insertStatements(fx('pair'), rows, DO_NOTHING_TAIL))
+  assert.ok(insertStatements(fx('pair'), rows)[0]!.endsWith(' ON CONFLICT DO NOTHING;'))
+})
+
+test('a custom tail is counted in the 90,000-byte limit', () => {
+  const bigTail = ` ON CONFLICT("a","b") DO UPDATE SET "x"=excluded."x"${' '.repeat(5000)};`
+  const lit = `'${'s'.repeat(85_500)}',1`
+  assert.equal(fitsOneStatement(fx('pair'), lit), true)
+  assert.equal(fitsOneStatement(fx('pair'), lit, bigTail), false)
+  assert.throws(() => insertStatements(fx('pair'), [{ lit, pk: 'k' }], bigTail), OversizeRowError)
+  const st = insertStatements(fx('pair'), [{ lit: "'a',1", pk: 'k' }], bigTail)
+  assert.ok(st[0]!.endsWith(bigTail))
 })

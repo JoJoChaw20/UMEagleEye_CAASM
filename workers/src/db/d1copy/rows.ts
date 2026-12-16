@@ -75,7 +75,7 @@ export class TableDigest {
 
 /** Reads D1 back a page at a time, as the literals the export wrote. ?1 = last rowid, ?2 = page size. */
 /** How D1 reads a column back for the digest: as quote() of the value the export wrote. */
-function d1Expr(c: CatalogColumn): string {
+export function d1Expr(c: CatalogColumn): string {
   if (c.kind !== 'decimal') return qi(c.name)
   // Stored as REAL; Postgres prints numeric(p,s) with exactly s decimals ('10.0', '0.97530').
   if (c.numericScale === undefined) throw new Error(`decimal column ${c.name} has no numericScale`)

@@ -30,14 +30,15 @@ const bytes = (s: string) => utf8.encode(s).length
 const qi = (name: string) => `"${name.replace(/"/g, '""')}"`
 
 const insertHead = (t: CatalogTable) => `INSERT INTO ${qi(t.name)} (${copiedColumns(t).map((c) => qi(c.name)).join(',')}) VALUES `
-const tail = ' ON CONFLICT DO NOTHING;'
+/** The default end of an INSERT: the export and load never overwrite a row. The catch-up passes an upsert tail. */
+export const DO_NOTHING_TAIL = ' ON CONFLICT DO NOTHING;'
 
 /** Whether a row literal fits in one INSERT statement of its own. */
-export function fitsOneStatement(t: CatalogTable, lit: string): boolean {
+export function fitsOneStatement(t: CatalogTable, lit: string, tail = DO_NOTHING_TAIL): boolean {
   return bytes(insertHead(t)) + bytes(`(${lit})`) + bytes(tail) <= MAX_STMT_BYTES
 }
 
-export function insertStatements(t: CatalogTable, rowLits: { lit: string; pk: string }[]): string[] {
+export function insertStatements(t: CatalogTable, rowLits: { lit: string; pk: string }[], tail = DO_NOTHING_TAIL): string[] {
   const head = insertHead(t)
   const fixed = bytes(head) + bytes(tail)
   const out: string[] = []
@@ -82,7 +83,7 @@ function literalChunks(v: string, budget: number): string[] {
  * rest, matched by primary key. Applying them again in order gives the same value (the first
  * UPDATE assigns). A table without a primary key cannot be matched, so it throws.
  */
-export function splitRowStatements(t: CatalogTable, row: Record<string, string | null>): string[] {
+export function splitRowStatements(t: CatalogTable, row: Record<string, string | null>, tail = DO_NOTHING_TAIL): string[] {
   const cols = copiedColumns(t)
   const lits = cols.map((c) => toLiteral(c.kind, row[c.name] ?? null))
   const fullBytes = bytes(insertHead(t)) + bytes(`(${lits.join(',')})`) + bytes(tail)
