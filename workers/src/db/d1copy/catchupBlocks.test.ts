@@ -89,3 +89,11 @@ test('blockDigest is stable and order-dependent only on sorted input', () => {
   changed[2] = { pk: changed[2]!.pk, hash: 'other' }
   assert.notEqual(blockDigest(rows), blockDigest(changed))
 })
+
+test('existingPks marks changed rows that D1 already has, apart from new rows', () => {
+  const neon = [{ pk: "'a'", hash: 'h1' }, { pk: "'b'", hash: 'h2' }, { pk: "'c'", hash: 'h3' }]
+  const d1 = [{ pk: "'b'", hash: 'old' }, { pk: "'c'", hash: 'h3' }]
+  const p = planTable('t', neon, d1)
+  assert.deepEqual([...p.upsertPks].sort(), ["'a'", "'b'"])
+  assert.deepEqual([...p.existingPks], ["'b'"])
+})

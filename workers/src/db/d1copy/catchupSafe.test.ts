@@ -40,5 +40,5 @@ test('failureClass returns only whitelisted constants', () => {
   assert.equal(failureClass('foreign key constraint failed'), 'FOREIGN KEY')
   assert.equal(failureClass('NOT NULL constraint failed: t.c'), 'NOT NULL')
   assert.equal(failureClass('CHECK constraint failed: x'), 'CHECK')
-  assert.equal(failureClass('something CANARY'), undefined)
+  assert.equal(failureClass('something CANARY'), 'OTHER')
 })

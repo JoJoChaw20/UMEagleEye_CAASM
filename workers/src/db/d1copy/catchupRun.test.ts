@@ -39,6 +39,9 @@ CREATE TABLE "nopk" ("x" TEXT);
 CREATE TABLE "ref" ("id" TEXT PRIMARY KEY, "parent_id" TEXT REFERENCES "parent"("id") ON DELETE RESTRICT);
 CREATE TABLE "agents" ("id" TEXT PRIMARY KEY, "seen" TEXT);
 CREATE TABLE "integrations" ("id" TEXT PRIMARY KEY, "secret" TEXT);
+CREATE TABLE "addr" ("id" TEXT PRIMARY KEY, "ip" TEXT, "ended" TEXT);
+CREATE UNIQUE INDEX "addr_cur" ON "addr"("ip") WHERE "ended" IS NULL;
+CREATE TABLE "swp" ("id" TEXT PRIMARY KEY, "ip" TEXT UNIQUE);
 `
 
 const parentRow = (id: string, over: Row = {}): Row => ({
@@ -100,9 +103,9 @@ function world(neon: Record<string, Row[]>, d1: Record<string, Row[]> = {}): Wor
       applyFile(name, sql) {
         w.applied.push(name)
         if (w.failFile(name)) return { ok: false, out: w.failOut }
-        try { db.exec(`BEGIN;\n${sql}\nCOMMIT;`); return { ok: true, out: '' } } catch {
+        try { db.exec(`BEGIN;\n${sql}\nCOMMIT;`); return { ok: true, out: '' } } catch (e) {
           try { db.exec('ROLLBACK') } catch { /* no open transaction */ }
-          return { ok: false, out: 'sql error' }
+          return { ok: false, out: (e as Error).message }
         }
       },
       log(line) { w.logs.push(line) },
@@ -264,7 +267,7 @@ test('a changed secret is copied and never printed', async () => {
   const rr = await runRound(catalog, g.deps, opts())
   gerr.push(JSON.stringify(rr.failed), JSON.stringify(rr.leftOut))
   for (const line of [...seen, ...f.logs, ...w.logs, ...g.logs, ...h.logs, ...gerr]) assert.ok(!line.includes(CANARY), line)
-  assert.ok(f.logs.some((l) => /^failed block \d+ of integrations$/.test(l)))
+  assert.ok(f.logs.some((l) => /^failed block \d+ of integrations: \w+$/.test(l)))
 })
 
 test('a failing block is reported by number and the other blocks still copy', async () => {
@@ -272,7 +275,7 @@ test('a failing block is reported by number and the other blocks still copy', as
   const w = world({ parent: rows })
   w.failFile = (n) => n.includes('parent') && n.endsWith('b2.sql')
   const r = await runRound(catalog, w.deps, opts())
-  assert.deepEqual(r.failed, [{ table: 'parent', block: 2 }])
+  assert.deepEqual(r.failed, [{ table: 'parent', block: 2, reason: 'OTHER' }])
   assert.equal(readAll(w.db, t('parent')).length, 1000)
   assert.ok(w.applied.some((n) => n.endsWith('b1.sql')))
 })
@@ -283,7 +286,7 @@ test('a unique-index clash on a non-pk column fails its block, then is retried a
     { parent: [parentRow('p1')], child: [childRow('c1', 'p1', '1')] },
   )
   const r1 = await runRound(catalog, w.deps, opts())
-  assert.deepEqual(r1.failed, [{ table: 'child', block: 1 }])
+  assert.deepEqual(r1.failed, [{ table: 'child', block: 1, reason: 'UNIQUE' }])
   assert.ok(w.logs.every((l) => !l.includes('c1') && !l.includes('c2')))
   const r2 = await runRound(catalog, w.deps, opts())
   assert.deepEqual(r2.failed, [])
@@ -303,8 +306,8 @@ test('copy rounds repeat until a round changes fewer than the threshold', async 
   const w = world({ pair: mk(0, 250) })
   w.onSnapshot = (n) => { if (n === 2) w.neon.pair = [...w.neon.pair!, ...mk(250, 40)] }
   assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
-  assert.ok(w.logs.includes('round 1: 250 upserted, 0 deleted, 0 volatile, 0 failed blocks'))
-  assert.ok(w.logs.includes('round 2: 40 upserted, 0 deleted, 0 volatile, 0 failed blocks'))
+  assert.ok(w.logs.some((l) => l.startsWith('round 1: 250 upserted, 0 deleted, 0 volatile, 0 failed blocks, applied ')))
+  assert.ok(w.logs.some((l) => l.startsWith('round 2: 40 upserted, 0 deleted, 0 volatile, 0 failed blocks, applied ')))
   assert.ok(!w.logs.some((l) => l.startsWith('round 3')))
   assert.ok(w.logs.some((l) => l.startsWith('converged after 2 rounds. Next: npm run d1:postload -- <target>')))
   all(w)
@@ -331,7 +334,7 @@ test('volatile table changes are counted apart and do not block convergence', as
   const w = world({ agents: beat('t0') }, { agents: beat('t0') })
   w.onSnapshot = (n) => { w.neon.agents = beat(`t${n}`) }
   assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
-  assert.ok(w.logs.includes('round 1: 500 upserted, 0 deleted, 500 volatile, 0 failed blocks'))
+  assert.ok(w.logs.some((l) => l.startsWith('round 1: 500 upserted, 0 deleted, 500 volatile, 0 failed blocks, applied ')))
   all(w)
 })
 
@@ -407,7 +410,7 @@ test('a failed block logs only a whitelisted class of the reason', async () => {
   w.logs.length = 0
   w.failOut = `weird ${CANARY}`
   await runRound(catalog, w.deps, opts())
-  assert.deepEqual(w.logs, ['failed block 1 of integrations'])
+  assert.deepEqual(w.logs, ['failed block 1 of integrations: OTHER'])
 })
 
 test('the guard runs before the apply phase and aborts the round with nothing written', async () => {
@@ -432,4 +435,78 @@ test('check prints the trigger count and --expect-triggers makes a mismatch fail
   assert.ok(w.logs.includes('FAIL: expected 55 triggers, found 68'))
   assert.equal(parseCatchupArgs(['staging', '--check', '--expect-triggers=68']).opts.expectTriggers, 68)
   assert.throws(() => parseCatchupArgs(['--expect-triggers=x']))
+})
+
+const textTable = (name: string, cols: string[]): CatalogTable => ({
+  name, primaryKey: ['id'], foreignKeys: [], indexes: [],
+  columns: cols.map((c) => ({ name: c, udt: 'text', dataType: 'text', notNull: false, generated: false, kind: 'text' as const })),
+})
+const addrT = textTable('addr', ['id', 'ip', 'ended'])
+const swpT = textTable('swp', ['id', 'ip'])
+const seedT = (db: DatabaseSync, tb: CatalogTable, rows: Row[]) => {
+  const cols = copiedColumns(tb).map((c) => `"${c.name}"`).join(',')
+  for (const r of rows) db.exec(`INSERT INTO "${tb.name}" (${cols}) VALUES (${rowLiteral(tb, r)})`)
+}
+const dumpT = (db: DatabaseSync, tb: CatalogTable) => readAll(db, tb).map((r) => r.pk + ' ' + r.hash).sort()
+
+test('an old holder that ends and a new holder of a partial unique slot converge in one round', async () => {
+  const cat: Catalog = { ...fixture, tables: [addrT] }
+  const neon: Row[] = [{ id: 'a1', ip: 'X', ended: null }, { id: 'b1', ip: 'X', ended: '2026-01-01T00:00:00.000Z' }]
+  const w = world({}, {})
+  seedT(w.db, addrT, [{ id: 'b1', ip: 'X', ended: null }])
+  w.neon = { addr: neon }
+  assert.equal(await runCatchup(cat, w.deps, opts()), 0)
+  assert.ok(w.logs.some((l) => l.startsWith('converged after 1 rounds')), w.logs.join('|'))
+  const ref = new DatabaseSync(':memory:')
+  ref.exec(DDL.replace('CREATE UNIQUE INDEX', 'CREATE INDEX'))
+  seedT(ref, addrT, neon)
+  assert.deepEqual(dumpT(w.db, addrT), dumpT(ref, addrT))
+})
+
+test('a swap of unique values fails by row count only, never by key', async () => {
+  const cat: Catalog = { ...fixture, tables: [swpT] }
+  const w = world({}, {})
+  seedT(w.db, swpT, [{ id: 's1', ip: 'A-CANARY' }, { id: 's2', ip: 'B-CANARY' }])
+  w.neon = { swp: [{ id: 's1', ip: 'B-CANARY' }, { id: 's2', ip: 'A-CANARY' }] }
+  assert.equal(await runCatchup(cat, w.deps, opts()), 1)
+  assert.ok(w.logs.includes('failed block 1 of swp: UNIQUE'))
+  assert.ok(w.logs.includes('failed 2 rows in block 1 of swp: UNIQUE'))
+  assert.ok(w.applied.some((n) => n.includes('-r2-')))
+  for (const l of w.logs) assert.ok(!l.includes('CANARY') && !l.includes('s1'), l)
+})
+
+test('delete files hold at most 2000 keys and report their own number', async () => {
+  const rows = Array.from({ length: 4500 }, (_, k) => parentRow(`p${String(k).padStart(5, '0')}`))
+  const w = world({}, { parent: rows })
+  w.failFile = (n) => n.endsWith('-f2.sql')
+  w.failOut = 'D1_ERROR: SQLITE_TOOBIG CANARY'
+  const r = await runRound(catalog, w.deps, opts())
+  assert.deepEqual(w.applied.filter((n) => n.startsWith('del')).sort().map((n) => n.replace(/^del-\d+-/, '')), ['parent-f1.sql', 'parent-f2.sql', 'parent-f3.sql'])
+  assert.deepEqual(r.failed, [{ table: 'parent', block: -2, reason: 'TOOBIG' }])
+  assert.ok(w.logs.includes('failed delete file 2 of parent: TOOBIG'))
+  assert.equal(r.appliedFiles, 3)
+  assert.equal(r.failedFiles, 1)
+})
+
+test('every failure class prints only its constant', async () => {
+  const cases: [string, string][] = [
+    ['SQLITE_TOOBIG: statement too long', 'TOOBIG'], ['too many SQL variables', 'LIMIT'], ['exceeded something', 'LIMIT'],
+    ['Network timeout', 'TIMEOUT'], ['time limit reached', 'TIMEOUT'], ['near "x": syntax error', 'SYNTAX'],
+    ['no such table: t', 'NOSUCH'], ['FOREIGN KEY constraint failed', 'FOREIGN KEY'], ['unheard of', 'OTHER'],
+  ]
+  for (const [out, cls] of cases) {
+    const w = world({ integrations: [{ id: 'i1', secret: CANARY }] })
+    w.failFile = () => true
+    w.failOut = `${CANARY} ${out} ${CANARY}`
+    await runRound(catalog, w.deps, opts())
+    assert.deepEqual(w.logs, [`failed block 1 of integrations: ${cls}`], out)
+  }
+})
+
+test('the round line carries the applied and failed file counts and the duration', async () => {
+  const w = world({ parent: [parentRow('p1')] })
+  let clock = 0
+  w.deps.now = () => (clock += 14 * 60_000)
+  await runCatchup(catalog, w.deps, opts())
+  assert.ok(w.logs.includes('round 1: 1 upserted, 0 deleted, 0 volatile, 0 failed blocks, applied 1 files, failed 0 files in 14m'), w.logs.join('|'))
 })

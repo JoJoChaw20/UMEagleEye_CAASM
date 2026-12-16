@@ -38,10 +38,16 @@ export function isSwitched(rows: Record<string, unknown>[] | null): boolean {
   return !Number.isFinite(n) || n > 0
 }
 
-const FAILURE_CLASSES = ['UNIQUE', 'FOREIGN KEY', 'CHECK', 'NOT NULL'] as const
+const CONSTRAINTS = ['UNIQUE', 'FOREIGN KEY', 'CHECK', 'NOT NULL'] as const
 
-/** A whitelisted class of a failed block's wrangler output, never the text itself. */
-export function failureClass(out: string): string | undefined {
+/** A whitelisted class of a failed file's wrangler output (a constant, never the text itself). */
+export function failureClass(out: string): string {
   const m = /(UNIQUE|FOREIGN KEY|CHECK|NOT NULL) constraint failed/i.exec(out)
-  return m ? FAILURE_CLASSES.find((c) => c === m[1]!.toUpperCase()) : undefined
+  if (m) return CONSTRAINTS.find((c) => c === m[1]!.toUpperCase())!
+  if (/SQLITE_TOOBIG|too large|too long/i.test(out)) return 'TOOBIG'
+  if (/timeout|timed out|time limit/i.test(out)) return 'TIMEOUT'
+  if (/too many|exceeded|limit/i.test(out)) return 'LIMIT'
+  if (/syntax error/i.test(out)) return 'SYNTAX'
+  if (/no such/i.test(out)) return 'NOSUCH'
+  return 'OTHER'
 }

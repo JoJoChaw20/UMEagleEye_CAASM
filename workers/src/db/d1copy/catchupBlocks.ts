@@ -14,6 +14,8 @@ export interface TablePlan {
   blocks: number
   differing: number[]
   upsertPks: Set<string>
+  /** The upsert keys whose row already exists in D1 (an update, which can free a unique slot). */
+  existingPks: Set<string>
   deletes: string[][]
   upserts: number
   deleteCount: number
@@ -44,6 +46,7 @@ export function planTable(table: string, neon: KeyedRow[], d1: KeyedRow[], size 
   const neonPks = new Set(n.map((r) => r.pk))
   const differing: number[] = []
   const upsertPks = new Set<string>()
+  const existingPks = new Set<string>()
   const deletes: string[][] = []
   for (let b = 0; b < blocks; b++) {
     const nb = neonBlocks[b]!
@@ -56,12 +59,12 @@ export function planTable(table: string, neon: KeyedRow[], d1: KeyedRow[], size 
     for (const r of nb) (neonByPk.get(r.pk) ?? neonByPk.set(r.pk, []).get(r.pk)!).push(r.hash)
     for (const [pk, hashes] of neonByPk) {
       const have = d1ByPk.get(pk)
-      if (!have || have.join('\n') !== hashes.join('\n')) upsertPks.add(pk)
+      if (!have || have.join('\n') !== hashes.join('\n')) { upsertPks.add(pk); if (have) existingPks.add(pk) }
     }
     for (const r of db) if (!neonPks.has(r.pk)) deletes.push(r.parts ?? [r.pk])
   }
   return {
-    table, neonRows: n.length, d1Rows: d.length, blocks, differing, upsertPks, deletes,
+    table, neonRows: n.length, d1Rows: d.length, blocks, differing, upsertPks, existingPks, deletes,
     upserts: upsertPks.size, deleteCount: deletes.length,
   }
 }
