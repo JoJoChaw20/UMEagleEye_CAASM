@@ -73,7 +73,7 @@ test('deleteFile renders one-column and composite deletes and chunks over 90,000
   const one = deleteFile(fx('parent'), [["'a'"], ["'b'"]])
   assert.equal(one, `${PRAGMA}DELETE FROM "parent" WHERE "id" IN ('a','b');\n`)
   const two = deleteFile(fx('pair'), [["'a'", '1'], ["'b'", '2']])
-  assert.equal(two, `${PRAGMA}DELETE FROM "pair" WHERE ("a"='a' AND "b"=1) OR ("a"='b' AND "b"=2);\n`)
+  assert.equal(two, `${PRAGMA}DELETE FROM "pair" WHERE ("a","b") IN (VALUES ('a',1),('b',2));\n`)
   const keys = Array.from({ length: 5000 }, (_, i) => [`'${String(i).padStart(8, '0')}-0000-4000-8000-000000000000'`])
   const f = deleteFile(fx('parent'), keys)
   const lines = f.split('\n').filter(Boolean)
@@ -130,11 +130,11 @@ test('deleteFile caps terms per statement so SQLite runs it, and deletes exactly
   const f = deleteFile(p, keys)
   const stmts = f.split('\n').filter((l) => l.startsWith('DELETE'))
   assert.ok(stmts.length >= 4)
-  assert.ok(stmts.every((l) => bytes(l) <= MAX_STMT_BYTES && l.split(' OR ').length <= 500))
+  assert.ok(stmts.every((l) => bytes(l) <= MAX_STMT_BYTES && !l.includes(' OR ') && l.split('),(').length <= 400))
   for (const l of f.split('\n').filter(Boolean)) db.exec(l)
   assert.equal((db.prepare('SELECT count(*) AS c FROM "pair"').get() as { c: number }).c, 100)
   const one = deleteFile(fx('parent'), Array.from({ length: 1200 }, (_, i) => [`'k${i}'`]))
-  assert.ok(one.split('\n').filter((l) => l.startsWith('DELETE')).every((l) => l.split(',').length <= 500))
+  assert.ok(one.split('\n').filter((l) => l.startsWith('DELETE')).every((l) => l.split(',').length <= 400))
 })
 
 test('deleteFile checks its input without echoing a key, and empty input gives an empty string', () => {

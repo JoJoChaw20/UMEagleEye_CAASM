@@ -42,8 +42,9 @@ export function replaceFile(t: CatalogTable, rows: NeonRow[]): string {
   return fileHeader(t, 0) + st.join('\n') + (st.length ? '\n' : '')
 }
 
-/** SQLite refuses an expression tree deeper than 1000, so a statement holds at most this many keys. */
-const MAX_TERMS = 500
+/** A statement holds at most this many keys. D1 refuses an expression tree deeper than 100, so a composite key
+ *  is matched with a flat row-value list, never a long OR chain. */
+const MAX_TERMS = 400
 
 /** DELETE statements for keys given as D1 quote() literals, one array per key, in pk column order. */
 export function deleteFile(t: CatalogTable, parts: string[][]): string {
@@ -51,10 +52,10 @@ export function deleteFile(t: CatalogTable, parts: string[][]): string {
   if (!parts.length) return ''
   const head = `DELETE FROM ${qi(t.name)} WHERE `
   const single = t.primaryKey.length === 1
-  const cond = (p: string[]) => single ? p[0]! : `(${t.primaryKey.map((n, i) => `${qi(n)}=${p[i]}`).join(' AND ')})`
-  const open = single ? `${qi(t.primaryKey[0]!)} IN (` : ''
-  const sep = single ? ',' : ' OR '
-  const close = single ? ');' : ';'
+  const cond = (p: string[]) => single ? p[0]! : `(${p.join(',')})`
+  const open = single ? `${qi(t.primaryKey[0]!)} IN (` : `(${t.primaryKey.map(qi).join(',')}) IN (VALUES `
+  const sep = ','
+  const close = ');'
   const fixed = utf8Bytes(head + open + close)
   const out: string[] = []
   let cur: string[] = []
