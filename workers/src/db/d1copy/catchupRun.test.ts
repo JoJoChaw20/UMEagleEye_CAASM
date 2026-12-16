@@ -23,13 +23,19 @@ const secrets: CatalogTable = {
   ...fx('integrations'),
   columns: [...fx('integrations').columns, { name: 'secret', udt: 'text', dataType: 'text', notNull: false, generated: false, kind: 'text' as const }],
 }
-const catalog: Catalog = { ...fixture, tables: [...fixture.tables.filter((t) => t.name !== 'nodes'), agents, secrets] }
+const ref: CatalogTable = {
+  name: 'ref', primaryKey: ['id'], indexes: [],
+  columns: ['id', 'parent_id'].map((name) => ({ name, udt: 'text', dataType: 'text', notNull: false, generated: false, kind: 'text' as const })),
+  foreignKeys: [{ columns: ['parent_id'], refTable: 'parent', refColumns: ['id'], onDelete: 'restrict' }],
+}
+const catalog: Catalog = { ...fixture, tables: [...fixture.tables.filter((t) => t.name !== 'nodes'), agents, secrets, ref] }
 
 const DDL = `
 CREATE TABLE "parent" ("id" TEXT PRIMARY KEY, "name" TEXT, "status" TEXT, "tags" TEXT, "active" INTEGER, "seen" TEXT, "amount" REAL, "meta" TEXT, "n" INTEGER, "big" INTEGER);
 CREATE TABLE "child" ("id" TEXT PRIMARY KEY, "parent_id" TEXT NOT NULL REFERENCES "parent"("id") ON DELETE CASCADE, "n" INTEGER, UNIQUE ("parent_id","n"));
 CREATE TABLE "pair" ("a" TEXT, "b" INTEGER, PRIMARY KEY ("a","b"));
 CREATE TABLE "nopk" ("x" TEXT);
+CREATE TABLE "ref" ("id" TEXT PRIMARY KEY, "parent_id" TEXT REFERENCES "parent"("id") ON DELETE RESTRICT);
 CREATE TABLE "agents" ("id" TEXT PRIMARY KEY, "seen" TEXT);
 CREATE TABLE "integrations" ("id" TEXT PRIMARY KEY, "secret" TEXT);
 `
@@ -111,7 +117,7 @@ const neonKeyed = (name: string, rows: Row[]) => {
   return dump(db, name)
 }
 const sameAsNeon = (w: World, name: string) => assert.deepEqual(dump(w.db, name), neonKeyed(name, w.neon[name] ?? []), name)
-const all = (w: World) => ['parent', 'child', 'pair', 'nopk', 'agents', 'integrations'].forEach((n) => sameAsNeon(w, n))
+const all = (w: World) => ['parent', 'child', 'ref', 'pair', 'nopk', 'agents', 'integrations'].forEach((n) => sameAsNeon(w, n))
 
 test('a level copy plans nothing and check passes every table', async () => {
   const neon = { parent: [parentRow('p1'), parentRow('p2')], child: [childRow('c1', 'p1', '1')], pair: [{ a: 'x', b: '1' }], nopk: [{ x: 'a' }, { x: 'a' }] }
@@ -119,7 +125,7 @@ test('a level copy plans nothing and check passes every table', async () => {
   const code = await runCatchup(catalog, w.deps, opts({ mode: 'check' }))
   assert.equal(code, 0)
   assert.deepEqual(w.applied, [])
-  assert.ok(w.logs.includes('ALL 6 TABLES PASS'))
+  assert.ok(w.logs.includes('ALL 7 TABLES PASS'))
   const r = await runRound(catalog, w.deps, opts())
   assert.equal(r.upserted + r.deleted, 0)
   assert.deepEqual(w.applied, [])
@@ -133,16 +139,24 @@ test('catch-up applies a changed row, a new row and a delete across a parent and
   const code = await runCatchup(catalog, w.deps, opts({ threshold: 100 }))
   assert.equal(code, 0)
   all(w)
+  const rp = world(
+    { parent: [parentRow('p2')], ref: [{ id: 'r1', parent_id: 'p2' }] },
+    { parent: [parentRow('p1')], ref: [{ id: 'r1', parent_id: 'p1' }] },
+  )
+  const r = await runRound(catalog, rp.deps, opts())
+  assert.deepEqual(r.failed, [])
+  all(rp)
   assert.equal(readAll(w.db, t('child')).length, 2)
   assert.deepEqual(dump(w.db, 'parent').length, 2)
 })
 
 test('a parent deleted in D1 only after its children', async () => {
-  const w = world({ parent: [], child: [] }, { parent: [parentRow('p1')], child: [childRow('c1', 'p1', '1')] })
-  await runRound(catalog, w.deps, opts())
+  const w = world({ parent: [], ref: [] }, { parent: [parentRow('p1')], ref: [{ id: 'r1', parent_id: 'p1' }] })
+  const r = await runRound(catalog, w.deps, opts())
+  assert.deepEqual(r.failed, [])
   const dels = w.applied.filter((n) => n.startsWith('del'))
   assert.equal(dels.length, 2)
-  assert.ok(dels[0]!.includes('-child'))
+  assert.ok(dels[0]!.includes('-ref'))
   assert.ok(dels[1]!.includes('-parent'))
   all(w)
 })
@@ -196,6 +210,23 @@ test('rows over 2 MB are left out and counted, not copied or deleted', async () 
   assert.ok(chk.logs.includes('parent left out: 1 rows over 2 MB'))
 })
 
+test('an over-2MB Neon row keeps its older D1 twin and its cascading child', async () => {
+  const big = 'a'.repeat(D1_VALUE_LIMIT + 1)
+  const neon = { parent: [parentRow('p1'), parentRow('p2', { name: big })], child: [childRow('c1', 'p2', '1')] }
+  const w = world(neon, { parent: [parentRow('p1'), parentRow('p2')], child: [childRow('c1', 'p2', '1')] })
+  const r = await runRound(catalog, w.deps, opts())
+  assert.equal(r.deleted, 0)
+  assert.equal(r.upserted, 0)
+  assert.deepEqual(r.failed, [])
+  assert.deepEqual(w.applied, [])
+  assert.equal(readAll(w.db, t('parent')).length, 2)
+  assert.equal(readAll(w.db, t('child')).length, 1)
+  w.logs.length = 0
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check' })), 0)
+  assert.ok(w.logs.includes('parent left out: 1 rows over 2 MB'))
+  assert.ok(w.logs.includes('parent 1 PASS'))
+})
+
 test('a changed secret is copied and never printed', async () => {
   const w = world(
     { integrations: [{ id: 'i1', secret: CANARY }, { id: 'i2', secret: `${CANARY}-2` }] },
@@ -213,7 +244,21 @@ test('a changed secret is copied and never printed', async () => {
   f.failOut = `error near '${CANARY}'`
   const code = await runCatchup(catalog, f.deps, opts())
   assert.equal(code, 1)
-  for (const line of [...seen, ...f.logs, ...w.logs]) assert.ok(!line.includes(CANARY), line)
+  // the canary also sits in an over-limit row and in rows whose render throws
+  const g = world({
+    integrations: [{ id: `${CANARY}-big`, secret: CANARY + 'z'.repeat(D1_VALUE_LIMIT) }, { id: 'i9', secret: CANARY + 'q'.repeat(95_000) }],
+    nopk: [{ x: CANARY + 'y'.repeat(95_000) }],
+  })
+  const gerr: string[] = []
+  const gcode = await runCatchup(catalog, g.deps, opts({ maxRounds: 4 })).catch((e: Error) => { gerr.push(e.message); return 1 })
+  assert.equal(gcode, 1)
+  const h = world({}, { integrations: [{ id: CANARY, secret: 'x' }] })
+  h.failFile = (n) => n.includes('integrations')
+  h.failOut = CANARY
+  await runCatchup(catalog, h.deps, opts({ maxRounds: 4 }))
+  const rr = await runRound(catalog, g.deps, opts())
+  gerr.push(JSON.stringify(rr.failed), JSON.stringify(rr.leftOut))
+  for (const line of [...seen, ...f.logs, ...w.logs, ...g.logs, ...h.logs, ...gerr]) assert.ok(!line.includes(CANARY), line)
   assert.ok(f.logs.some((l) => l.includes('integrations') && l.includes('FAILED')))
 })
 
@@ -260,6 +305,14 @@ test('copy rounds repeat until a round changes fewer than the threshold', async 
   all(w)
 })
 
+test('a run stopped by a repeating failed block prints the left-out hint', async () => {
+  const rows = Array.from({ length: 1500 }, (_, i) => parentRow(`p${String(i).padStart(5, '0')}`))
+  const w = world({ parent: rows })
+  w.failFile = (n) => n.endsWith('b2.sql')
+  await runCatchup(catalog, w.deps, opts())
+  assert.ok(w.logs.includes('hint: a block that fails every round may reference a row over 2 MB that is left out; see the left out lines'))
+})
+
 test('the run gives up after the maximum number of rounds', async () => {
   const w = world({ pair: [] })
   w.onSnapshot = (n) => { w.neon.pair = Array.from({ length: 200 }, (_, i) => ({ a: `r${n}-${i}`, b: '1' })) }
@@ -281,11 +334,11 @@ test('check with allow-volatile reports VOLATILE and passes; without it fails', 
   const w = world({ agents: [{ id: 'a1', seen: 'new' }] }, { agents: [{ id: 'a1', seen: 'old' }] })
   assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check', allowVolatile: true })), 0)
   assert.ok(w.logs.includes('agents 1(neon) 1(d1) VOLATILE blocks [1]'))
-  assert.ok(w.logs.includes('ALL 6 TABLES PASS'))
+  assert.ok(w.logs.includes('ALL 7 TABLES PASS'))
   w.logs.length = 0
   assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check' })), 1)
   assert.ok(w.logs.includes('agents 1(neon) 1(d1) FAIL blocks [1]'))
-  assert.ok(w.logs.includes('1 OF 6 TABLES FAIL'))
+  assert.ok(w.logs.includes('1 OF 7 TABLES FAIL'))
   assert.deepEqual(w.applied, [])
 })
 

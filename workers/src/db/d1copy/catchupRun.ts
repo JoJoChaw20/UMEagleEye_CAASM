@@ -62,12 +62,16 @@ export async function runRound(catalog: Catalog, deps: CatchupDeps, opts: Catchu
       const hasPk = t.primaryKey.length > 0
       const neon: KeyedRow[] = []
       let skipped = 0
+      // Over-2MB rows are left out of BOTH sides: an older smaller D1 twin must not look like a delete
+      // (it would cascade to children Neon still has). A no-pk table's twin is replaced with the table
+      // (production has none).
+      const bigPks = new Set<string>()
       await snap.scan(t, (row) => {
-        if (overLimit(t, row)) { skipped++; return }
+        if (overLimit(t, row)) { skipped++; if (hasPk) bigPks.add(pkLiteral(t, row)); return }
         neon.push({ pk: pkLiteral(t, row), hash: rowHash(rowLiteral(t, row)) })
       })
       if (skipped) leftOut[name] = skipped
-      const d1 = await deps.readD1(t)
+      const d1 = bigPks.size ? (await deps.readD1(t)).filter((r) => !bigPks.has(r.pk)) : await deps.readD1(t)
       // A table without a pk is one block, so equal duplicate rows can never straddle a block edge.
       const size = hasPk ? BLOCK_ROWS : Math.max(neon.length, 1)
       const plan = planTable(name, neon, d1, size)
@@ -170,6 +174,7 @@ export async function runCatchup(catalog: Catalog, deps: CatchupDeps, opts: Catc
     const r = await runRound(catalog, deps, opts)
     deps.log(`round ${n}: ${r.upserted} upserted, ${r.deleted} deleted, ${r.volatile} volatile, ${r.failed.length} failed blocks`)
     for (const t of Object.keys(r.leftOut)) deps.log(`${t} left out: ${r.leftOut[t]} rows over 2 MB`)
+    // Block numbers are positions in Neon's sorted rows and can shift between rounds; fine for the stop rule.
     const now = new Set(r.failed.map((f) => `${f.table}\t${f.block}`))
     for (const k of [...streak.keys()]) if (!now.has(k)) streak.delete(k)
     for (const k of now) streak.set(k, (streak.get(k) ?? 0) + 1)
@@ -177,8 +182,10 @@ export async function runCatchup(catalog: Catalog, deps: CatchupDeps, opts: Catc
     if (stuck) {
       const [table, block] = stuck[0].split('\t')
       deps.log(`stopped: ${table} block ${block} failed in ${SAME_BLOCK_ROUNDS} rounds in a row`)
+      deps.log('hint: a block that fails every round may reference a row over 2 MB that is left out; see the left out lines')
       return 1
     }
+    // A failed block in a volatile table still blocks convergence and counts toward the three-in-a-row stop.
     if (r.upserted + r.deleted - r.volatile < opts.threshold && !r.failed.length) {
       deps.log(`converged after ${n} rounds. Next: npm run d1:postload -- <target>, then d1:vectorize --sync and --verify.`)
       return 0
