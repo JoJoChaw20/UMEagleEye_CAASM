@@ -12,6 +12,7 @@ import { catalogDiff, subsetDiff, type Catalog, type CatalogTable } from '../../
 import type { KeyedRow } from '../../src/db/d1copy/catchupBlocks'
 import { parseCatchupArgs, runCatchup, type CatchupDeps, type Snapshot } from '../../src/db/d1copy/catchupRun'
 import { d1KeyedSelect, d1RowOf } from '../../src/db/d1copy/catchupSql'
+import { SafeCatchupError, errorLine, registerCleanup } from '../../src/db/d1copy/catchupSafe'
 import { exportSelect } from '../../src/db/d1copy/rows'
 import { OversizeRowError } from '../../src/db/d1copy/sqlFile'
 import { assertNoTriggers } from '../../src/db/d1copy/target'
@@ -34,24 +35,27 @@ function readD1(d1Name: string, t: CatalogTable): KeyedRow[] {
   for (;;) {
     const rows = queryD1(d1Name, select.replace('?1', String(last)).replace('?2', String(page)))
     if (!rows) {
-      if (page <= MIN_PAGE) refuse(`read-back failed on ${t.name} after rowid ${last}`)
+      if (page <= MIN_PAGE) throw new SafeCatchupError(`read-back failed on ${t.name} after rowid ${last}`)
       page = Math.max(MIN_PAGE, Math.floor(page / 4))
       continue
     }
     for (const r of rows) out.push(d1RowOf(t, r))
     if (rows.length < page) break
+    page = PAGE
     last = Number(rows[rows.length - 1]!._r)
   }
   return out
 }
 
 async function main() {
-  const { rest, opts } = parseCatchupArgs(process.argv.slice(2))
+  let parsed: ReturnType<typeof parseCatchupArgs>
+  try { parsed = parseCatchupArgs(process.argv.slice(2)) } catch (e) { refuse((e as Error).message) }
+  const { rest, opts } = parsed
   const { target, databaseUrl, d1Name } = resolveTarget(rest)
   if (opts.mode === 'copy') {
     try { assertNoTriggers(triggerCount(d1Name), d1Name) } catch (e) {
       const flag = target === 'production' ? ' --confirm-production' : ''
-      refuse(`${(e as Error).message}\nRun: npm run d1:postload -- ${target} --drop${flag}`)
+      refuse(`${(e as Error).message.replace(/;.*$/s, '.')}\nRun: npm run d1:postload -- ${target} --drop${flag}`)
     }
   }
   // The target's own catalog (from d1:introspect) must still hold, and every table must fit the D1
@@ -60,17 +64,21 @@ async function main() {
   const d1Schema = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as Catalog
 
   const dir = mkdtempSync(path.join(os.tmpdir(), `umeagleeye-d1-catchup-${target}-`))
+  // refuse() and Ctrl+C end the process without running `finally`, so the folder is removed on exit too.
+  registerCleanup(dir)
   const deps: CatchupDeps = {
     async snapshot(): Promise<Snapshot> {
+      // The Neon transaction stays open (idle) while D1 is paged with blocking wrangler calls; an
+      // idle-in-transaction timeout on Neon would fail the next scan safely (ROLLBACK, no write).
       const client = await openSnapshot(databaseUrl)
       let failed = false
       try {
         if (target === 'staging') await assertStagingMarker(client)
         const catalog = await readCatalog(client)
         const diff = catalogDiff(expected, catalog)
-        if (diff.length) throw new Error(`catalog changed since introspection: ${diff.join(', ')}`)
+        if (diff.length) throw new SafeCatchupError(`catalog changed since introspection: ${diff.join(', ')}`)
         const misfit = subsetDiff(d1Schema, catalog)
-        if (misfit.length) throw new Error(`tables that do not fit the D1 schema: ${misfit.join(', ')}`)
+        if (misfit.length) throw new SafeCatchupError(`tables that do not fit the D1 schema: ${misfit.join(', ')}`)
       } catch (e) {
         await client.query('ROLLBACK').catch(() => {})
         await client.end().catch(() => {})
@@ -79,7 +87,10 @@ async function main() {
       return {
         async scan(t, onRow) {
           try {
-            await assertFiniteTimestamps(client, t)
+            try { await assertFiniteTimestamps(client, t) } catch (e) {
+              const m = (e as Error).message
+              throw /^\w+ has \d+ rows with an infinite or BC timestamp; not mapped$/.test(m) ? new SafeCatchupError(m) : e
+            }
             await client.query(`DECLARE c NO SCROLL CURSOR FOR ${exportSelect(t)}`)
             for (;;) {
               const { rows } = await client.query(`FETCH ${FETCH} FROM c`)
@@ -98,9 +109,14 @@ async function main() {
     async readD1(t) { return readD1(d1Name, t) },
     applyFile(name, sql) {
       const file = path.join(dir, name)
-      writeFileSync(file, sql)
-      const r = runWrangler(['d1', 'execute', d1Name, '--remote', '--file', file, '--yes'])
-      return { ok: r.ok, out: errorLines(r.out) }
+      // The file holds row data: it is removed right after wrangler returns, whatever happens.
+      try {
+        writeFileSync(file, sql)
+        const r = runWrangler(['d1', 'execute', d1Name, '--remote', '--file', file, '--yes'])
+        return { ok: r.ok, out: errorLines(r.out) }
+      } finally {
+        rmSync(file, { force: true })
+      }
     },
     log: (line) => console.log(line),
   }
@@ -111,9 +127,10 @@ async function main() {
   }
 }
 
-// A thrown message could quote row data, so only its kind (and an oversize row's table) is printed.
+// A thrown message could quote row data, so only a SafeCatchupError's message, else the error kind
+// (and an oversize row's table), is printed.
 main().catch((e) => {
-  console.error(`ERROR: catchup stopped (${e instanceof Error ? e.name : 'unknown'})`)
+  console.error(errorLine(e))
   if (e instanceof OversizeRowError) console.error(`table: ${e.table}`)
   process.exit(1)
 })
