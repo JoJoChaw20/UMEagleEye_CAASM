@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { SafeCatchupError, errorLine, failureClass, isSwitched, registerCleanup, switchedTableQuery } from './catchupSafe'
+import { SafeCatchupError, errorLine, failureClass, isSwitched, registerCleanup, sqlstateSuffix, switchedTableQuery } from './catchupSafe'
 
 test('exit and signal handlers remove the folder', () => {
   for (const ev of ['exit', 'SIGINT', 'SIGTERM']) {
@@ -57,4 +57,12 @@ test('a postgres error prints its SQLSTATE and a fixed hint, never its message',
   assert.equal(errorLine(pgErr('bad code CANARY')), 'ERROR: catchup stopped: postgres error')
   for (const c of ['25P03', 'x']) assert.doesNotMatch(errorLine(pgErr(c)), /CANARY/)
   assert.equal(errorLine(Object.assign(new Error('boom CANARY'), { code: 'EPIPE' })), 'ERROR: catchup stopped (Error)')
+})
+
+test('sqlstateSuffix gives only a validated code and fixed hint', () => {
+  assert.equal(sqlstateSuffix({ code: '25P03', message: 'CANARY' }), ' 25P03 (idle-in-transaction timeout on Neon)')
+  assert.equal(sqlstateSuffix({ code: '23505' }), ' 23505')
+  assert.equal(sqlstateSuffix({ code: 'bad CANARY' }), '')
+  assert.equal(sqlstateSuffix(null), '')
+  assert.equal(sqlstateSuffix(new Error('CANARY')), '')
 })

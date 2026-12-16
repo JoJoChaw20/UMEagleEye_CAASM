@@ -12,7 +12,7 @@ import { catalogDiff, subsetDiff, type Catalog, type CatalogTable } from '../../
 import type { KeyedRow } from '../../src/db/d1copy/catchupBlocks'
 import { parseCatchupArgs, runCatchup, type CatchupDeps, type Snapshot } from '../../src/db/d1copy/catchupRun'
 import { d1KeyedSelect, d1RowOf } from '../../src/db/d1copy/catchupSql'
-import { SafeCatchupError, errorLine, registerCleanup } from '../../src/db/d1copy/catchupSafe'
+import { SafeCatchupError, errorLine, registerCleanup, sqlstateSuffix } from '../../src/db/d1copy/catchupSafe'
 import { exportSelect } from '../../src/db/d1copy/rows'
 import { OversizeRowError } from '../../src/db/d1copy/sqlFile'
 import { assertNoTriggers } from '../../src/db/d1copy/target'
@@ -82,8 +82,9 @@ async function main() {
       let failed = false
       // A Neon disconnect must not surface as an uncaught stack trace: it fails the next query instead.
       let lost = false
-      client.on('error', () => { lost = true; failed = true })
-      const lostError = () => new SafeCatchupError('Neon connection lost during the round; nothing was written by this round')
+      let lostCode = ''
+      client.on('error', (err: unknown) => { lost = true; failed = true; lostCode = sqlstateSuffix(err) })
+      const lostError = () => new SafeCatchupError(`Neon connection lost${lostCode ? ` (postgres error${lostCode})` : ''} during the round; nothing was written by this round`)
       try {
         if (target === 'staging') await assertStagingMarker(client)
         const catalog = await readCatalog(client)

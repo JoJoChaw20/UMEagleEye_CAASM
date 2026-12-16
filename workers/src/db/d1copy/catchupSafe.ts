@@ -19,15 +19,21 @@ const PG_HINTS: Record<string, string> = {
   '53300': 'too many connections',
 }
 
+/** ` 25P03 (hint)` for a pg error's validated SQLSTATE, else ''. Only the code and a fixed hint, never the message. */
+export function sqlstateSuffix(e: unknown): string {
+  const code = (e as { code?: unknown } | null)?.code
+  const sqlstate = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : ''
+  if (!sqlstate) return ''
+  const hint = PG_HINTS[sqlstate]
+  return ` ${sqlstate}${hint ? ` (${hint})` : ''}`
+}
+
 /** The line printed for a stopped run: a SafeCatchupError's message, a postgres error's SQLSTATE and hint, else only the name. */
 export function errorLine(e: unknown): string {
   if (e instanceof SafeCatchupError) return `ERROR: catchup stopped: ${e.message}`
   // pg's DatabaseError is named 'error'; its message can hold row data, so only the code and a fixed hint are printed.
   if (e instanceof Error && e.name === 'error') {
-    const code = (e as { code?: unknown }).code
-    const sqlstate = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : ''
-    const hint = PG_HINTS[sqlstate]
-    return `ERROR: catchup stopped: postgres error${sqlstate ? ` ${sqlstate}` : ''}${hint ? ` (${hint})` : ''}`
+    return `ERROR: catchup stopped: postgres error${sqlstateSuffix(e)}`
   }
   return `ERROR: catchup stopped (${e instanceof Error ? e.name : 'unknown'})`
 }
