@@ -7,16 +7,7 @@
 // Refuses a D1 that has triggers (run `npm run d1:postload -- <target> --drop` first).
 import path from 'node:path'
 import { assertNoTriggers } from '../../src/db/d1copy/target'
-import { parseD1Json } from '../../src/db/d1copy/wrangler'
-import { errorLines, latestExportDir, readManifest, refuse, resolveTarget, runWrangler, writeManifest } from './common'
-
-function triggerCount(d1Name: string): number {
-  const r = runWrangler(['d1', 'execute', d1Name, '--remote', '--json', '--command',
-    `SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger'`])
-  const rows = r.ok ? parseD1Json(r.raw) : null
-  if (!rows?.length) refuse(`trigger count query failed on ${d1Name}:\n${errorLines(r.out)}`)
-  return Number(rows[0]!.n)
-}
+import { errorLines, latestExportDir, readManifest, refuse, resolveTarget, runWrangler, triggerCount, writeManifest } from './common'
 
 function main() {
   const { target, d1Name } = resolveTarget(process.argv.slice(2))

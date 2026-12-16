@@ -26,6 +26,7 @@
     "d1:introspect": "esbuild scripts/d1/introspect.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-introspect.mjs --log-level=warning && node node_modules/.cache/d1-introspect.mjs",
     "d1:export": "esbuild scripts/d1/export.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-export.mjs --log-level=warning && node node_modules/.cache/d1-export.mjs",
     "d1:load": "esbuild scripts/d1/load.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-load.mjs --log-level=warning && node node_modules/.cache/d1-load.mjs",
+    "d1:catchup": "esbuild scripts/d1/catchup.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-catchup.mjs --log-level=warning && node node_modules/.cache/d1-catchup.mjs",
     "d1:verify": "esbuild scripts/d1/verify.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-verify.mjs --log-level=warning && node node_modules/.cache/d1-verify.mjs",
     "d1:cleanup": "esbuild scripts/d1/cleanup.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-cleanup.mjs --log-level=warning && node node_modules/.cache/d1-cleanup.mjs",
     "d1:enginecheck": "node scripts/d1/enginecheck.mjs",

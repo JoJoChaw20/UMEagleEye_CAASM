@@ -12,6 +12,7 @@ import path from 'node:path'
 import { redactSql } from '../../src/db/d1copy/redact'
 import { checkTarget, type CopyTarget } from '../../src/db/d1copy/target'
 import { runWranglerWith, type SpawnLike } from '../../src/db/d1copy/runner'
+import { parseD1Json } from '../../src/db/d1copy/wrangler'
 import { loadEnvFile, productionHost } from '../db/lib.mjs'
 
 export const WORKERS = process.cwd()
@@ -141,4 +142,18 @@ export function runWrangler(args: string[]): { ok: boolean; out: string; raw: st
 export function errorLines(out: string): string {
   const lines = out.split(/\r?\n/).filter((l) => /error|fail|✘/i.test(l)).slice(0, 10)
   return (lines.length ? lines : out.split(/\r?\n/).filter(Boolean).slice(-5)).map((l) => l.slice(0, 300)).join('\n')
+}
+
+/** Runs one read-only query on the remote D1 and returns its rows, or null on any failure. */
+export function queryD1(d1Name: string, sql: string): Record<string, unknown>[] | null {
+  const r = runWrangler(['d1', 'execute', d1Name, '--remote', '--json', '--command', sql])
+  return r.ok ? parseD1Json(r.raw) : null
+}
+
+export function triggerCount(d1Name: string): number {
+  const r = runWrangler(['d1', 'execute', d1Name, '--remote', '--json', '--command',
+    `SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger'`])
+  const rows = r.ok ? parseD1Json(r.raw) : null
+  if (!rows?.length) refuse(`trigger count query failed on ${d1Name}:\n${errorLines(r.out)}`)
+  return Number(rows[0]!.n)
 }

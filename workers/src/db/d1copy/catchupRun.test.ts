@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
 import { fx, fixture } from './fixtures/fx'
 import { copiedColumns, type Catalog, type CatalogTable } from './catalog'
 import { rowLiteral } from './rows'
@@ -384,4 +385,10 @@ test('parseCatchupArgs accepts the flags, rejects bad numbers, and leaves the ta
   assert.throws(() => parseCatchupArgs(['--max-rounds=abc']))
   assert.throws(() => parseCatchupArgs(['--max-rounds=51']))
   assert.throws(() => parseCatchupArgs(['--threshold=1.5']))
+})
+
+test('d1:catchup is wired like d1:load', () => {
+  const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts as Record<string, string>
+  assert.ok(scripts['d1:catchup'])
+  assert.equal(scripts['d1:catchup'], scripts['d1:load'].replaceAll('load', 'catchup'))
 })

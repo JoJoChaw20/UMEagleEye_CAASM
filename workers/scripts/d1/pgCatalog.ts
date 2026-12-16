@@ -105,3 +105,14 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
   })
   return { capturedAt: new Date().toISOString(), tables: [...tables.values()], triggers }
 }
+
+const qi = (name: string) => `"${name.replace(/"/g, '""')}"`
+
+/** Timestamps to_char cannot write as an ISO string (infinity, BC) stop the export. */
+export async function assertFiniteTimestamps(client: pg.Client, t: CatalogTable): Promise<void> {
+  const ts = t.columns.filter((c) => c.kind === 'timestamptz').map((c) => qi(c.name))
+  if (!ts.length) return
+  const cond = ts.map((c) => `NOT isfinite(${c}) OR ${c} < '0001-01-01T00:00:00Z'`).join(' OR ')
+  const { rows: [r] } = await client.query(`SELECT count(*)::int AS n FROM ${qi(t.name)} WHERE ${cond}`)
+  if (r.n > 0) throw new Error(`${t.name} has ${r.n} rows with an infinite or BC timestamp; not mapped`)
+}
