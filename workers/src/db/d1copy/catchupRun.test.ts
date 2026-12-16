@@ -1,0 +1,334 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { fx, fixture } from './fixtures/fx'
+import { copiedColumns, type Catalog, type CatalogTable } from './catalog'
+import { rowLiteral } from './rows'
+import { d1KeyedSelect, d1RowOf } from './catchupSql'
+import type { KeyedRow } from './catchupBlocks'
+import { D1_VALUE_LIMIT } from '../../lib/valueSize'
+import {
+  DEFAULT_MAX_ROUNDS, DEFAULT_THRESHOLD, VOLATILE_TABLES, checkReport, parseCatchupArgs, runCatchup, runRound,
+  type CatchupDeps, type CatchupOptions,
+} from './catchupRun'
+
+type Row = Record<string, string | null>
+const CANARY = 'CANARY-SECRET-123'
+
+const agents: CatalogTable = {
+  name: 'agents', primaryKey: ['id'], foreignKeys: [], indexes: [],
+  columns: ['id', 'seen'].map((name) => ({ name, udt: 'text', dataType: 'text', notNull: false, generated: false, kind: 'text' as const })),
+}
+const secrets: CatalogTable = {
+  ...fx('integrations'),
+  columns: [...fx('integrations').columns, { name: 'secret', udt: 'text', dataType: 'text', notNull: false, generated: false, kind: 'text' as const }],
+}
+const catalog: Catalog = { ...fixture, tables: [...fixture.tables.filter((t) => t.name !== 'nodes'), agents, secrets] }
+
+const DDL = `
+CREATE TABLE "parent" ("id" TEXT PRIMARY KEY, "name" TEXT, "status" TEXT, "tags" TEXT, "active" INTEGER, "seen" TEXT, "amount" REAL, "meta" TEXT, "n" INTEGER, "big" INTEGER);
+CREATE TABLE "child" ("id" TEXT PRIMARY KEY, "parent_id" TEXT NOT NULL REFERENCES "parent"("id") ON DELETE CASCADE, "n" INTEGER, UNIQUE ("parent_id","n"));
+CREATE TABLE "pair" ("a" TEXT, "b" INTEGER, PRIMARY KEY ("a","b"));
+CREATE TABLE "nopk" ("x" TEXT);
+CREATE TABLE "agents" ("id" TEXT PRIMARY KEY, "seen" TEXT);
+CREATE TABLE "integrations" ("id" TEXT PRIMARY KEY, "secret" TEXT);
+`
+
+const parentRow = (id: string, over: Row = {}): Row => ({
+  id, name: 'n', status: 'open', tags: '["a"]', active: '1', seen: '2026-01-02T03:04:05.678Z',
+  amount: '7.50', meta: '{"a":1}', n: '3', big: '9', ...over,
+})
+const childRow = (id: string, parent_id: string, n: string): Row => ({ id, parent_id, n })
+const opts = (over: Partial<CatchupOptions> = {}): CatchupOptions =>
+  ({ mode: 'copy', threshold: DEFAULT_THRESHOLD, maxRounds: DEFAULT_MAX_ROUNDS, allowVolatile: false, ...over })
+
+const t = (name: string) => catalog.tables.find((x) => x.name === name)!
+function seed(db: DatabaseSync, name: string, rows: Row[]) {
+  const tb = t(name)
+  const cols = copiedColumns(tb).map((c) => `"${c.name}"`).join(',')
+  for (const r of rows) db.exec(`INSERT INTO "${name}" (${cols}) VALUES (${rowLiteral(tb, r)})`)
+}
+function readAll(db: DatabaseSync, tb: CatalogTable): KeyedRow[] {
+  const sel = d1KeyedSelect(tb).replace('?1', '?').replace('?2', '?')
+  const out: KeyedRow[] = []
+  let last = 0
+  for (;;) {
+    const rows = db.prepare(sel).all(last, 1000) as Record<string, unknown>[]
+    out.push(...rows.map((r) => d1RowOf(tb, r)))
+    if (rows.length < 1000) return out
+    last = Number(rows[rows.length - 1]!._r)
+  }
+}
+
+interface World {
+  db: DatabaseSync
+  neon: Record<string, Row[]>
+  logs: string[]
+  applied: string[]
+  deps: CatchupDeps
+  onSnapshot: (n: number) => void
+  failFile: (name: string) => boolean
+  failOut: string
+}
+
+function world(neon: Record<string, Row[]>, d1: Record<string, Row[]> = {}): World {
+  const db = new DatabaseSync(':memory:')
+  db.exec('PRAGMA foreign_keys = ON')
+  db.exec(DDL)
+  for (const [n, rows] of Object.entries(d1)) seed(db, n, rows)
+  let snaps = 0
+  const w: World = {
+    db, neon, logs: [], applied: [], onSnapshot: () => {}, failFile: () => false, failOut: 'failed',
+    deps: {
+      async snapshot() {
+        w.onSnapshot(++snaps)
+        return {
+          async scan(tb, onRow) { for (const r of [...(w.neon[tb.name] ?? [])].reverse()) onRow({ ...r }) },
+          async close() {},
+        }
+      },
+      async readD1(tb) { return readAll(db, tb) },
+      applyFile(name, sql) {
+        w.applied.push(name)
+        if (w.failFile(name)) return { ok: false, out: w.failOut }
+        try { db.exec(`BEGIN;\n${sql}\nCOMMIT;`); return { ok: true, out: '' } } catch {
+          try { db.exec('ROLLBACK') } catch { /* no open transaction */ }
+          return { ok: false, out: 'sql error' }
+        }
+      },
+      log(line) { w.logs.push(line) },
+    },
+  }
+  return w
+}
+
+const dump = (db: DatabaseSync, name: string) => readAll(db, t(name)).map((r) => r.pk + ' ' + r.hash).sort()
+const neonKeyed = (name: string, rows: Row[]) => {
+  const db = new DatabaseSync(':memory:')
+  db.exec('PRAGMA foreign_keys = OFF')
+  db.exec(DDL)
+  seed(db, name, rows)
+  return dump(db, name)
+}
+const sameAsNeon = (w: World, name: string) => assert.deepEqual(dump(w.db, name), neonKeyed(name, w.neon[name] ?? []), name)
+const all = (w: World) => ['parent', 'child', 'pair', 'nopk', 'agents', 'integrations'].forEach((n) => sameAsNeon(w, n))
+
+test('a level copy plans nothing and check passes every table', async () => {
+  const neon = { parent: [parentRow('p1'), parentRow('p2')], child: [childRow('c1', 'p1', '1')], pair: [{ a: 'x', b: '1' }], nopk: [{ x: 'a' }, { x: 'a' }] }
+  const w = world(neon, neon)
+  const code = await runCatchup(catalog, w.deps, opts({ mode: 'check' }))
+  assert.equal(code, 0)
+  assert.deepEqual(w.applied, [])
+  assert.ok(w.logs.includes('ALL 6 TABLES PASS'))
+  const r = await runRound(catalog, w.deps, opts())
+  assert.equal(r.upserted + r.deleted, 0)
+  assert.deepEqual(w.applied, [])
+})
+
+test('catch-up applies a changed row, a new row and a delete across a parent and its child', async () => {
+  const w = world(
+    { parent: [parentRow('p2'), parentRow('p3', { name: 'changed' })], child: [childRow('c1', 'p2', '1'), childRow('c2', 'p3', '1')] },
+    { parent: [parentRow('p1'), parentRow('p3')], child: [childRow('c1', 'p1', '1')] },
+  )
+  const code = await runCatchup(catalog, w.deps, opts({ threshold: 100 }))
+  assert.equal(code, 0)
+  all(w)
+  assert.equal(readAll(w.db, t('child')).length, 2)
+  assert.deepEqual(dump(w.db, 'parent').length, 2)
+})
+
+test('a parent deleted in D1 only after its children', async () => {
+  const w = world({ parent: [], child: [] }, { parent: [parentRow('p1')], child: [childRow('c1', 'p1', '1')] })
+  await runRound(catalog, w.deps, opts())
+  const dels = w.applied.filter((n) => n.startsWith('del'))
+  assert.equal(dels.length, 2)
+  assert.ok(dels[0]!.includes('-child'))
+  assert.ok(dels[1]!.includes('-parent'))
+  all(w)
+})
+
+test('deleting a parent whose child Neon also lacks leaves no orphan', async () => {
+  const w = world({ parent: [parentRow('p2')], child: [] }, { parent: [parentRow('p1'), parentRow('p2')], child: [childRow('c1', 'p1', '1')] })
+  assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
+  all(w)
+  assert.equal(readAll(w.db, t('child')).length, 0)
+})
+
+test('composite pk table upserts and deletes by both columns', async () => {
+  const w = world(
+    { pair: [{ a: 'x', b: '1' }, { a: 'x', b: '2' }, { a: "q'", b: '3' }] },
+    { pair: [{ a: 'x', b: '1' }, { a: 'x', b: '9' }, { a: 'y', b: '2' }] },
+  )
+  assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
+  all(w)
+})
+
+test('no-pk table is replaced as one file when it differs', async () => {
+  const w = world({ nopk: [{ x: 'a' }, { x: 'a' }, { x: 'b' }] }, { nopk: [{ x: 'a' }, { x: 'z' }] })
+  await runRound(catalog, w.deps, opts())
+  assert.equal(w.applied.filter((n) => n.includes('nopk')).length, 1)
+  all(w)
+  const empty = world({ nopk: [] }, { nopk: [{ x: 'a' }] })
+  await runRound(catalog, empty.deps, opts())
+  all(empty)
+})
+
+test('no-pk table with equal duplicate rows across 1,000 rows converges', async () => {
+  const rows = Array.from({ length: 1500 }, () => ({ x: 'same' }))
+  const w = world({ nopk: rows }, { nopk: rows.slice(0, 10) })
+  assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
+  all(w)
+})
+
+test('rows over 2 MB are left out and counted, not copied or deleted', async () => {
+  const big = 'a'.repeat(D1_VALUE_LIMIT + 1)
+  const w = world({ parent: [parentRow('p1'), parentRow('p2', { name: big })] })
+  const r1 = await runRound(catalog, w.deps, opts())
+  assert.equal(r1.leftOut.parent, 1)
+  assert.deepEqual(dump(w.db, 'parent').length, 1)
+  w.applied.length = 0
+  const r2 = await runRound(catalog, w.deps, opts())
+  assert.equal(r2.upserted + r2.deleted, 0)
+  assert.deepEqual(w.applied, [])
+  assert.equal(r2.leftOut.parent, 1)
+  const chk = world({ parent: [parentRow('p1'), parentRow('p2', { name: big })] }, { parent: [parentRow('p1')] })
+  assert.equal(await runCatchup(catalog, chk.deps, opts({ mode: 'check' })), 0)
+  assert.ok(chk.logs.includes('parent left out: 1 rows over 2 MB'))
+})
+
+test('a changed secret is copied and never printed', async () => {
+  const w = world(
+    { integrations: [{ id: 'i1', secret: CANARY }, { id: 'i2', secret: `${CANARY}-2` }] },
+    { integrations: [{ id: 'i1', secret: 'old' }] },
+  )
+  const seen: string[] = []
+  const logged = w.deps.log
+  w.deps.log = (l) => { seen.push(l); logged(l) }
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check' })), 1)
+  assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
+  all(w)
+  // a failing file whose raw output quotes the secret
+  const f = world({ integrations: [{ id: 'i1', secret: CANARY }] })
+  f.failFile = (n) => n.includes('integrations')
+  f.failOut = `error near '${CANARY}'`
+  const code = await runCatchup(catalog, f.deps, opts())
+  assert.equal(code, 1)
+  for (const line of [...seen, ...f.logs, ...w.logs]) assert.ok(!line.includes(CANARY), line)
+  assert.ok(f.logs.some((l) => l.includes('integrations') && l.includes('FAILED')))
+})
+
+test('a failing block is reported by number and the other blocks still copy', async () => {
+  const rows = Array.from({ length: 1500 }, (_, i) => parentRow(`p${String(i).padStart(5, '0')}`))
+  const w = world({ parent: rows })
+  w.failFile = (n) => n.includes('parent') && n.endsWith('b2.sql')
+  const r = await runRound(catalog, w.deps, opts())
+  assert.deepEqual(r.failed, [{ table: 'parent', block: 2 }])
+  assert.equal(readAll(w.db, t('parent')).length, 1000)
+  assert.ok(w.applied.some((n) => n.endsWith('b1.sql')))
+})
+
+test('a unique-index clash on a non-pk column fails its block, then is retried after deletes', async () => {
+  const w = world(
+    { parent: [parentRow('p1')], child: [childRow('c2', 'p1', '1')] },
+    { parent: [parentRow('p1')], child: [childRow('c1', 'p1', '1')] },
+  )
+  const r1 = await runRound(catalog, w.deps, opts())
+  assert.deepEqual(r1.failed, [{ table: 'child', block: 1 }])
+  assert.ok(w.logs.every((l) => !l.includes('c1') && !l.includes('c2')))
+  const r2 = await runRound(catalog, w.deps, opts())
+  assert.deepEqual(r2.failed, [])
+  all(w)
+})
+
+test('the run stops when the same block fails three rounds in a row', async () => {
+  const rows = Array.from({ length: 1500 }, (_, i) => parentRow(`p${String(i).padStart(5, '0')}`))
+  const w = world({ parent: rows })
+  w.failFile = (n) => n.endsWith('b2.sql')
+  assert.equal(await runCatchup(catalog, w.deps, opts()), 1)
+  assert.equal(w.applied.filter((n) => n.endsWith('b2.sql')).length, 3)
+})
+
+test('copy rounds repeat until a round changes fewer than the threshold', async () => {
+  const mk = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ a: `k${from + i}`, b: '1' }))
+  const w = world({ pair: mk(0, 250) })
+  w.onSnapshot = (n) => { if (n === 2) w.neon.pair = [...w.neon.pair!, ...mk(250, 40)] }
+  assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
+  assert.ok(w.logs.includes('round 1: 250 upserted, 0 deleted, 0 volatile, 0 failed blocks'))
+  assert.ok(w.logs.includes('round 2: 40 upserted, 0 deleted, 0 volatile, 0 failed blocks'))
+  assert.ok(!w.logs.some((l) => l.startsWith('round 3')))
+  assert.ok(w.logs.some((l) => l.startsWith('converged after 2 rounds. Next: npm run d1:postload -- <target>')))
+  all(w)
+})
+
+test('the run gives up after the maximum number of rounds', async () => {
+  const w = world({ pair: [] })
+  w.onSnapshot = (n) => { w.neon.pair = Array.from({ length: 200 }, (_, i) => ({ a: `r${n}-${i}`, b: '1' })) }
+  assert.equal(await runCatchup(catalog, w.deps, opts({ maxRounds: 3 })), 1)
+  assert.equal(w.logs.filter((l) => l.startsWith('round ')).length, 3)
+})
+
+test('volatile table changes are counted apart and do not block convergence', async () => {
+  assert.deepEqual(VOLATILE_TABLES, ['agents', 'kg_outbox'])
+  const beat = (s: string) => Array.from({ length: 500 }, (_, i) => ({ id: `a${i}`, seen: s }))
+  const w = world({ agents: beat('t0') }, { agents: beat('t0') })
+  w.onSnapshot = (n) => { w.neon.agents = beat(`t${n}`) }
+  assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
+  assert.ok(w.logs.includes('round 1: 500 upserted, 0 deleted, 500 volatile, 0 failed blocks'))
+  all(w)
+})
+
+test('check with allow-volatile reports VOLATILE and passes; without it fails', async () => {
+  const w = world({ agents: [{ id: 'a1', seen: 'new' }] }, { agents: [{ id: 'a1', seen: 'old' }] })
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check', allowVolatile: true })), 0)
+  assert.ok(w.logs.includes('agents 1(neon) 1(d1) VOLATILE blocks [1]'))
+  assert.ok(w.logs.includes('ALL 6 TABLES PASS'))
+  w.logs.length = 0
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check' })), 1)
+  assert.ok(w.logs.includes('agents 1(neon) 1(d1) FAIL blocks [1]'))
+  assert.ok(w.logs.includes('1 OF 6 TABLES FAIL'))
+  assert.deepEqual(w.applied, [])
+})
+
+test('check prints only names, counts, block numbers and PASS/FAIL', async () => {
+  const w = world(
+    { parent: [parentRow('p1', { name: CANARY })], pair: [{ a: CANARY, b: '1' }], nopk: [{ x: CANARY }], integrations: [{ id: 'i', secret: CANARY }] },
+    { parent: [parentRow('p1')], pair: [{ a: 'zz', b: '2' }] },
+  )
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check' })), 1)
+  const line = /^[a-z0-9_]+ \d+(\(neon\) \d+\(d1\))? (PASS|FAIL|VOLATILE)( blocks \[[\d,]+\])?$/
+  const fixed = /^(ALL \d+ TABLES PASS|\d+ OF \d+ TABLES FAIL|[a-z0-9_]+ left out: \d+ rows over 2 MB)$/
+  assert.ok(w.logs.length >= 7)
+  for (const l of w.logs) assert.ok(line.test(l) || fixed.test(l), l)
+  assert.ok(w.logs.includes('parent 1(neon) 1(d1) FAIL blocks [1]'))
+  assert.ok(w.logs.includes('child 0 PASS'))
+})
+
+test('checkReport returns whether it passed', () => {
+  const plan = (table: string, differing: number[]) => ({
+    table, neonRows: 2, d1Rows: 2, blocks: 1, differing, upsertPks: new Set<string>(), deletes: [], upserts: 0, deleteCount: 0,
+  })
+  const lines: string[] = []
+  assert.equal(checkReport([plan('a', []), plan('b', [3, 7])], opts({ mode: 'check' }), (l) => lines.push(l)), false)
+  assert.deepEqual(lines, ['a 2 PASS', 'b 2(neon) 2(d1) FAIL blocks [3,7]', '1 OF 2 TABLES FAIL'])
+})
+
+test('a catalog with a self-referencing foreign key is refused', async () => {
+  const bad: Catalog = { ...catalog, tables: [...catalog.tables, { ...agents, name: 'tree', foreignKeys: [{ columns: ['seen'], refTable: 'tree', refColumns: ['id'], onDelete: 'cascade' }] }] }
+  const w = world({})
+  await assert.rejects(runRound(bad, w.deps, opts()), /^Error: REFUSED: tree has a self-referencing foreign key$/)
+  assert.deepEqual(w.applied, [])
+})
+
+test('parseCatchupArgs accepts the flags, rejects bad numbers, and leaves the target in rest', () => {
+  const d = parseCatchupArgs(['staging'])
+  assert.deepEqual(d.rest, ['staging'])
+  assert.deepEqual(d.opts, { mode: 'copy', threshold: 100, maxRounds: 8, allowVolatile: false })
+  const p = parseCatchupArgs(['production', '--check', '--allow-volatile', '--threshold=5', '--max-rounds=2', '--confirm-production'])
+  assert.deepEqual(p.rest, ['production', '--confirm-production'])
+  assert.deepEqual(p.opts, { mode: 'check', threshold: 5, maxRounds: 2, allowVolatile: true })
+  assert.throws(() => parseCatchupArgs(['--threshold=0']))
+  assert.throws(() => parseCatchupArgs(['--threshold=1001']))
+  assert.throws(() => parseCatchupArgs(['--max-rounds=abc']))
+  assert.throws(() => parseCatchupArgs(['--max-rounds=51']))
+  assert.throws(() => parseCatchupArgs(['--threshold=1.5']))
+})
