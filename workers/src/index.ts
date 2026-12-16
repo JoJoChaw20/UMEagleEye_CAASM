@@ -41,6 +41,7 @@ import { syncAgentHub } from './services/agentHub'
 import { maybeHarvestMycert } from './services/mycert'
 import { isDatabaseUnavailable } from './lib/dbErrors'
 import { perfMiddleware } from './kg/perf'
+import { maintenanceMiddleware } from './lib/maintenance'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -64,6 +65,10 @@ app.use('*', async (c, next) => {
   })
   return corsHandler(c, next)
 })
+
+// Write pause for the D1 switch (lib/maintenance.ts): MAINTENANCE_READONLY=1 answers every write 503, even login.
+// After CORS so the 503 carries CORS headers, before the graph-sync signal and auth. Off: a no-op.
+app.use('*', maintenanceMiddleware)
 
 // After a successful write, ask for one debounced graph sync (kg/sync.ts). Runs after the response
 // is sent and cannot fail it. Agent uploads (X-Agent-ID header) use the longer agent window.

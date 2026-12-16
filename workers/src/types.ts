@@ -37,6 +37,7 @@ export interface Env {
   WA_DAILY_NEURONS_CAP?: string     // chatbot's daily Workers AI neurons (default 7000 of the free 10,000)
   GROQ_DAILY_REQUESTS_CAP?: string  // chatbot's daily Groq requests (default 400)
   OR_DAILY_REQUESTS_CAP?: string    // chatbot's daily OpenRouter free requests (default 40 of 50)
+  MAINTENANCE_READONLY?: string     // "1": every HTTP write answers 503, queue and cron skip their writes (lib/maintenance.ts); only for the D1 switch
 
   // ── Bindings ──
   REPORTS_BUCKET: R2Bucket
