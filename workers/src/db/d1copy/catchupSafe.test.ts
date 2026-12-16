@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { SafeCatchupError, errorLine, registerCleanup } from './catchupSafe'
+import { SafeCatchupError, errorLine, failureClass, isSwitched, registerCleanup, switchedTableQuery } from './catchupSafe'
 
 test('exit and signal handlers remove the folder', () => {
   for (const ev of ['exit', 'SIGINT', 'SIGTERM']) {
@@ -24,4 +24,21 @@ test('only a SafeCatchupError message is printed', () => {
   const line = errorLine(new Error('connect postgres://user:pw@host/db failed'))
   assert.equal(line, 'ERROR: catchup stopped (Error)')
   assert.doesNotMatch(line, /postgres|pw/)
+})
+
+test('isSwitched fails closed', () => {
+  assert.equal(isSwitched([{ n: 1 }]), true)
+  assert.equal(isSwitched([{ n: 0 }]), false)
+  assert.equal(isSwitched(null), true)
+  assert.equal(isSwitched([]), true)
+  assert.equal(isSwitched([{ n: 'x' }]), true)
+  assert.match(switchedTableQuery, /d1_switch_done/)
+})
+
+test('failureClass returns only whitelisted constants', () => {
+  assert.equal(failureClass("UNIQUE constraint failed: users.email 'CANARY'"), 'UNIQUE')
+  assert.equal(failureClass('foreign key constraint failed'), 'FOREIGN KEY')
+  assert.equal(failureClass('NOT NULL constraint failed: t.c'), 'NOT NULL')
+  assert.equal(failureClass('CHECK constraint failed: x'), 'CHECK')
+  assert.equal(failureClass('something CANARY'), undefined)
 })

@@ -76,6 +76,8 @@ interface World {
   onSnapshot: (n: number) => void
   failFile: (name: string) => boolean
   failOut: string
+  guard: () => void
+  trig: number
 }
 
 function world(neon: Record<string, Row[]>, d1: Record<string, Row[]> = {}): World {
@@ -85,7 +87,7 @@ function world(neon: Record<string, Row[]>, d1: Record<string, Row[]> = {}): Wor
   for (const [n, rows] of Object.entries(d1)) seed(db, n, rows)
   let snaps = 0
   const w: World = {
-    db, neon, logs: [], applied: [], onSnapshot: () => {}, failFile: () => false, failOut: 'failed',
+    db, neon, logs: [], applied: [], onSnapshot: () => {}, failFile: () => false, failOut: 'failed', guard: () => {}, trig: 0,
     deps: {
       async snapshot() {
         w.onSnapshot(++snaps)
@@ -104,6 +106,8 @@ function world(neon: Record<string, Row[]>, d1: Record<string, Row[]> = {}): Wor
         }
       },
       log(line) { w.logs.push(line) },
+      guard() { w.guard() },
+      triggers() { return w.trig },
     },
   }
   return w
@@ -260,7 +264,7 @@ test('a changed secret is copied and never printed', async () => {
   const rr = await runRound(catalog, g.deps, opts())
   gerr.push(JSON.stringify(rr.failed), JSON.stringify(rr.leftOut))
   for (const line of [...seen, ...f.logs, ...w.logs, ...g.logs, ...h.logs, ...gerr]) assert.ok(!line.includes(CANARY), line)
-  assert.ok(f.logs.some((l) => l.includes('integrations') && l.includes('FAILED')))
+  assert.ok(f.logs.some((l) => /^failed block \d+ of integrations$/.test(l)))
 })
 
 test('a failing block is reported by number and the other blocks still copy', async () => {
@@ -350,7 +354,7 @@ test('check prints only names, counts, block numbers and PASS/FAIL', async () =>
   )
   assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check' })), 1)
   const line = /^[a-z0-9_]+ \d+(\(neon\) \d+\(d1\))? (PASS|FAIL|VOLATILE)( blocks \[[\d,]+\])?$/
-  const fixed = /^(ALL \d+ TABLES PASS|\d+ OF \d+ TABLES FAIL|[a-z0-9_]+ left out: \d+ rows over 2 MB)$/
+  const fixed = /^(triggers: \d+|ALL \d+ TABLES PASS|\d+ OF \d+ TABLES FAIL|[a-z0-9_]+ left out: \d+ rows over 2 MB)$/
   assert.ok(w.logs.length >= 7)
   for (const l of w.logs) assert.ok(line.test(l) || fixed.test(l), l)
   assert.ok(w.logs.includes('parent 1(neon) 1(d1) FAIL blocks [1]'))
@@ -391,4 +395,41 @@ test('d1:catchup is wired like d1:load', () => {
   const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts as Record<string, string>
   assert.ok(scripts['d1:catchup'])
   assert.equal(scripts['d1:catchup'], scripts['d1:load'].replaceAll('load', 'catchup'))
+})
+
+test('a failed block logs only a whitelisted class of the reason', async () => {
+  const w = world({ integrations: [{ id: 'i1', secret: CANARY }] })
+  w.failFile = (n) => n.includes('integrations')
+  w.failOut = `X [ERROR] UNIQUE constraint failed: users.email '${CANARY}'`
+  const r = await runRound(catalog, w.deps, opts())
+  assert.deepEqual(r.failed, [{ table: 'integrations', block: 1, reason: 'UNIQUE' }])
+  assert.ok(w.logs.includes('failed block 1 of integrations: UNIQUE'))
+  w.logs.length = 0
+  w.failOut = `weird ${CANARY}`
+  await runRound(catalog, w.deps, opts())
+  assert.deepEqual(w.logs, ['failed block 1 of integrations'])
+})
+
+test('the guard runs before the apply phase and aborts the round with nothing written', async () => {
+  const w = world({ parent: [parentRow('p1')] })
+  w.guard = () => { throw new Error('triggers appeared') }
+  await assert.rejects(runRound(catalog, w.deps, opts()), /triggers appeared/)
+  assert.deepEqual(w.applied, [])
+  // a level copy has nothing to apply, so the guard is not asked
+  const l = world({ parent: [parentRow('p1')] }, { parent: [parentRow('p1')] })
+  l.guard = () => { throw new Error('no') }
+  await runRound(catalog, l.deps, opts())
+})
+
+test('check prints the trigger count and --expect-triggers makes a mismatch fail', async () => {
+  const neon = { parent: [parentRow('p1')] }
+  const w = world(neon, neon)
+  w.trig = 68
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check' })), 0)
+  assert.ok(w.logs.includes('triggers: 68'))
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check', expectTriggers: 68 })), 0)
+  assert.equal(await runCatchup(catalog, w.deps, opts({ mode: 'check', expectTriggers: 55 })), 1)
+  assert.ok(w.logs.includes('FAIL: expected 55 triggers, found 68'))
+  assert.equal(parseCatchupArgs(['staging', '--check', '--expect-triggers=68']).opts.expectTriggers, 68)
+  assert.throws(() => parseCatchupArgs(['--expect-triggers=x']))
 })

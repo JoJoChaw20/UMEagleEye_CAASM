@@ -27,3 +27,21 @@ export function registerCleanup(dir: string, proc: ProcLike = process as unknown
   proc.on('exit', clean)
   for (const sig of ['SIGINT', 'SIGTERM']) proc.on(sig, () => { clean(); proc.exit(130) })
 }
+
+/** The marker table the switch runbook creates (CREATE TABLE d1_switch_done (at TEXT NOT NULL)). */
+export const switchedTableQuery = `SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name='d1_switch_done'`
+
+/** True when the D1 is marked switched. A failed (null) or unreadable result counts as switched: fail closed. */
+export function isSwitched(rows: Record<string, unknown>[] | null): boolean {
+  if (!rows?.length) return true
+  const n = Number(rows[0]!.n)
+  return !Number.isFinite(n) || n > 0
+}
+
+const FAILURE_CLASSES = ['UNIQUE', 'FOREIGN KEY', 'CHECK', 'NOT NULL'] as const
+
+/** A whitelisted class of a failed block's wrangler output, never the text itself. */
+export function failureClass(out: string): string | undefined {
+  const m = /(UNIQUE|FOREIGN KEY|CHECK|NOT NULL) constraint failed/i.exec(out)
+  return m ? FAILURE_CLASSES.find((c) => c === m[1]!.toUpperCase()) : undefined
+}

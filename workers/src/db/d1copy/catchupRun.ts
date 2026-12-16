@@ -5,6 +5,7 @@
 import { loadOrder, type Catalog, type CatalogTable } from './catalog'
 import { BLOCK_ROWS, planTable, sortRows, type KeyedRow, type TablePlan } from './catchupBlocks'
 import { deleteFile, overLimit, replaceFile, upsertFile, type NeonRow } from './catchupSql'
+import { failureClass } from './catchupSafe'
 import { pkLiteral, rowHash, rowLiteral } from './rows'
 
 /** Tables the app writes while the copy runs; their changes are counted apart and never block convergence. */
@@ -25,9 +26,13 @@ export interface CatchupDeps {
   readD1(t: CatalogTable): Promise<KeyedRow[]>
   applyFile(name: string, sql: string): { ok: boolean; out: string }
   log(line: string): void
+  /** Copy mode: called just before a round writes to D1; throws to abort the round with nothing written. */
+  guard?(): void
+  /** Check mode: the D1 trigger count. */
+  triggers?(): number
 }
 
-export interface CatchupOptions { mode: 'copy' | 'check'; threshold: number; maxRounds: number; allowVolatile: boolean }
+export interface CatchupOptions { mode: 'copy' | 'check'; threshold: number; maxRounds: number; allowVolatile: boolean; expectTriggers?: number }
 
 export interface RoundResult {
   plans: TablePlan[]
@@ -36,7 +41,7 @@ export interface RoundResult {
   deleted: number
   volatile: number
   /** block 0 is the table's delete file */
-  failed: { table: string; block: number }[]
+  failed: { table: string; block: number; reason?: string }[]
 }
 
 interface Op { name: string; table: string; block: number; sql: string }
@@ -50,7 +55,7 @@ export async function runRound(catalog: Catalog, deps: CatchupDeps, opts: Catchu
   const copy = opts.mode === 'copy'
   const plans: TablePlan[] = []
   const leftOut: Record<string, number> = {}
-  const failed: { table: string; block: number }[] = []
+  const failed: { table: string; block: number; reason?: string }[] = []
   const upserts: Op[] = []
   const deletes: Op[] = []
 
@@ -111,14 +116,20 @@ export async function runRound(catalog: Catalog, deps: CatchupDeps, opts: Catchu
     if (open) await snap.close().catch(() => {})
   }
 
+  if (copy && (upserts.length || deletes.length)) deps.guard?.()
   // Phase 1: upserts, parents first. Phase 2: deletes, children first. A failed file never stops the rest.
   for (const op of [...upserts, ...deletes.reverse()]) {
     if (op.sql === '') continue
     let ok = false
-    try { ok = deps.applyFile(op.name, op.sql).ok } catch { ok = false }
+    let reason: string | undefined
+    try {
+      const r = deps.applyFile(op.name, op.sql)
+      ok = r.ok
+      if (!ok) reason = failureClass(r.out)
+    } catch { ok = false }
     if (!ok) {
-      failed.push({ table: op.table, block: op.block })
-      deps.log(`${op.table} block ${op.block} FAILED`)
+      failed.push({ table: op.table, block: op.block, ...(reason ? { reason } : {}) })
+      deps.log(`failed block ${op.block} of ${op.table}${reason ? `: ${reason}` : ''}`)
     }
   }
 
@@ -135,7 +146,7 @@ export async function runRound(catalog: Catalog, deps: CatchupDeps, opts: Catchu
 
 /** Renders one file into `into`; a render error (oversize row, bad key) fails that block, with no text kept. */
 function render(
-  into: Op[], failed: { table: string; block: number }[],
+  into: Op[], failed: { table: string; block: number; reason?: string }[],
   meta: { name: string; table: string; block: number }, make: () => string,
 ): void {
   try {
@@ -167,7 +178,15 @@ export function checkReport(
 export async function runCatchup(catalog: Catalog, deps: CatchupDeps, opts: CatchupOptions): Promise<number> {
   if (opts.mode === 'check') {
     const r = await runRound(catalog, deps, opts)
-    return checkReport(r.plans, opts, deps.log, r.leftOut) ? 0 : 1
+    const ok = checkReport(r.plans, opts, deps.log, r.leftOut)
+    if (!deps.triggers) return ok ? 0 : 1
+    const n = deps.triggers()
+    deps.log(`triggers: ${n}`)
+    if (opts.expectTriggers !== undefined && opts.expectTriggers !== n) {
+      deps.log(`FAIL: expected ${opts.expectTriggers} triggers, found ${n}`)
+      return 1
+    }
+    return ok ? 0 : 1
   }
   const streak = new Map<string, number>()
   for (let n = 1; n <= opts.maxRounds; n++) {
@@ -207,6 +226,7 @@ export function parseCatchupArgs(argv: string[]): { rest: string[]; opts: Catchu
   for (const a of argv) {
     if (a === '--check') opts.mode = 'check'
     else if (a === '--allow-volatile') opts.allowVolatile = true
+    else if (a.startsWith('--expect-triggers=')) opts.expectTriggers = intFlag(a, 'expect-triggers', 0, 1000)
     else if (a.startsWith('--threshold=')) opts.threshold = intFlag(a, 'threshold', 1, 1000)
     else if (a.startsWith('--max-rounds=')) opts.maxRounds = intFlag(a, 'max-rounds', 1, 50)
     else rest.push(a)

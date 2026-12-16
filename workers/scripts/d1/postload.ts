@@ -10,7 +10,7 @@ import path from 'node:path'
 import type { Catalog } from '../../src/db/d1copy/catalog'
 import { postloadSql, postloadTriggerNames, preloadDropSql } from '../../src/db/d1copy/postload'
 import { parseD1Json } from '../../src/db/d1copy/wrangler'
-import { D1_DIR, catalogFile, errorLines, refuse, resolveTarget, runWrangler } from './common'
+import { D1_DIR, catalogFile, assertNotSwitched, errorLines, refuse, resolveTarget, runWrangler } from './common'
 
 type Target = 'staging' | 'production'
 const suffix = (t: Target) => (t === 'staging' ? '' : `.${t}`)
@@ -38,6 +38,7 @@ function main() {
   }
   const drop = args.includes('--drop')
   const { target, d1Name } = resolveTarget(args.filter((a) => a !== '--drop'))
+  if (drop) assertNotSwitched(d1Name)
   const c = readCatalog(target)
   const file = drop ? predropFile(target) : postloadFile(target)
   const expected = drop ? preloadDropSql(c) : postloadSql(c)

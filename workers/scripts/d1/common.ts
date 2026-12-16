@@ -13,6 +13,7 @@ import { redactSql } from '../../src/db/d1copy/redact'
 import { checkTarget, type CopyTarget } from '../../src/db/d1copy/target'
 import { runWranglerWith, type SpawnLike } from '../../src/db/d1copy/runner'
 import { parseD1Json } from '../../src/db/d1copy/wrangler'
+import { isSwitched, switchedTableQuery } from '../../src/db/d1copy/catchupSafe'
 import { loadEnvFile, productionHost } from '../db/lib.mjs'
 
 export const WORKERS = process.cwd()
@@ -78,7 +79,7 @@ export async function assertStagingMarker(client: pg.Client): Promise<void> {
 
 const exportPrefix = (target: CopyTarget) => `umeagleeye-d1-${target}-`
 
-function stamp(d = new Date()): string {
+export function stamp(d = new Date()): string {
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`
 }
@@ -156,4 +157,11 @@ export function triggerCount(d1Name: string): number {
   const rows = r.ok ? parseD1Json(r.raw) : null
   if (!rows?.length) refuse(`trigger count query failed on ${d1Name}:\n${errorLines(r.out)}`)
   return Number(rows[0]!.n)
+}
+
+/** Refuses a D1 marked switched by the runbook's d1_switch_done table (or one that cannot be asked). */
+export function assertNotSwitched(d1Name: string): void {
+  if (isSwitched(queryD1(d1Name, switchedTableQuery))) {
+    refuse('this D1 is marked switched (table d1_switch_done exists): a catch-up would delete live data. Refusing.')
+  }
 }

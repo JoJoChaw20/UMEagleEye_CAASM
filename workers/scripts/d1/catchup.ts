@@ -17,8 +17,8 @@ import { exportSelect } from '../../src/db/d1copy/rows'
 import { OversizeRowError } from '../../src/db/d1copy/sqlFile'
 import { assertNoTriggers } from '../../src/db/d1copy/target'
 import {
-  CATALOG_FILE, assertStagingMarker, catalogFile, errorLines, openSnapshot, queryD1, refuse, resolveTarget,
-  runWrangler, triggerCount,
+  CATALOG_FILE, assertNotSwitched, assertStagingMarker, catalogFile, errorLines, openSnapshot, queryD1, refuse, resolveTarget,
+  runWrangler, stamp, triggerCount,
 } from './common'
 import { assertFiniteTimestamps, readCatalog } from './pgCatalog'
 
@@ -27,14 +27,20 @@ const PAGE = 1000
 const MIN_PAGE = 25
 
 /** Reads one table of D1 back as keyed row hashes; a page of large rows retries smaller. */
-function readD1(d1Name: string, t: CatalogTable): KeyedRow[] {
+function sleepMs(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }
+
+function readD1(d1Name: string, t: CatalogTable, sleep: (ms: number) => void = sleepMs): KeyedRow[] {
   const select = d1KeyedSelect(t)
   const out: KeyedRow[] = []
   let last = 0
   let page = PAGE
+  let retried = false
   for (;;) {
     const rows = queryD1(d1Name, select.replace('?1', String(last)).replace('?2', String(page)))
     if (!rows) {
+      // One network blip must not shrink the page: retry the same page once after a pause.
+      if (!retried) { retried = true; sleep(2000); continue }
+      retried = false
       if (page <= MIN_PAGE) throw new SafeCatchupError(`read-back failed on ${t.name} after rowid ${last}`)
       page = Math.max(MIN_PAGE, Math.floor(page / 4))
       continue
@@ -42,6 +48,7 @@ function readD1(d1Name: string, t: CatalogTable): KeyedRow[] {
     for (const r of rows) out.push(d1RowOf(t, r))
     if (rows.length < page) break
     page = PAGE
+    retried = false
     last = Number(rows[rows.length - 1]!._r)
   }
   return out
@@ -53,6 +60,7 @@ async function main() {
   const { rest, opts } = parsed
   const { target, databaseUrl, d1Name } = resolveTarget(rest)
   if (opts.mode === 'copy') {
+    assertNotSwitched(d1Name)
     try { assertNoTriggers(triggerCount(d1Name), d1Name) } catch (e) {
       const flag = target === 'production' ? ' --confirm-production' : ''
       refuse(`${(e as Error).message.replace(/;.*$/s, '.')}\nRun: npm run d1:postload -- ${target} --drop${flag}`)
@@ -63,7 +71,7 @@ async function main() {
   const expected = JSON.parse(readFileSync(catalogFile(target), 'utf8')) as Catalog
   const d1Schema = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as Catalog
 
-  const dir = mkdtempSync(path.join(os.tmpdir(), `umeagleeye-d1-catchup-${target}-`))
+  const dir = mkdtempSync(path.join(os.tmpdir(), `umeagleeye-d1-catchup-${target}-${stamp()}-`))
   // refuse() and Ctrl+C end the process without running `finally`, so the folder is removed on exit too.
   registerCleanup(dir)
   const deps: CatchupDeps = {
@@ -72,6 +80,10 @@ async function main() {
       // idle-in-transaction timeout on Neon would fail the next scan safely (ROLLBACK, no write).
       const client = await openSnapshot(databaseUrl)
       let failed = false
+      // A Neon disconnect must not surface as an uncaught stack trace: it fails the next query instead.
+      let lost = false
+      client.on('error', () => { lost = true; failed = true })
+      const lostError = () => new SafeCatchupError('Neon connection lost during the round; nothing was written by this round')
       try {
         if (target === 'staging') await assertStagingMarker(client)
         const catalog = await readCatalog(client)
@@ -98,11 +110,11 @@ async function main() {
               for (const row of rows as Record<string, string | null>[]) onRow(row)
             }
             await client.query('CLOSE c')
-          } catch (e) { failed = true; throw e }
+          } catch (e) { failed = true; throw lost ? lostError() : e }
         },
         // COMMIT ends the read-only snapshot before any D1 write of the round; after a failure, ROLLBACK.
         async close() {
-          try { await client.query(failed ? 'ROLLBACK' : 'COMMIT') } finally { await client.end().catch(() => {}) }
+          try { await client.query(failed ? 'ROLLBACK' : 'COMMIT') } catch (e) { throw lost ? lostError() : e } finally { await client.end().catch(() => {}) }
         },
       }
     },
@@ -118,6 +130,10 @@ async function main() {
         rmSync(file, { force: true })
       }
     },
+    guard() {
+      if (triggerCount(d1Name) > 0) throw new SafeCatchupError('triggers appeared on the D1 during the run; this round wrote nothing')
+    },
+    triggers: () => triggerCount(d1Name),
     log: (line) => console.log(line),
   }
   try {
