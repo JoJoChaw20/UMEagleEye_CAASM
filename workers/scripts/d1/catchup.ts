@@ -76,8 +76,8 @@ async function main() {
   registerCleanup(dir)
   const deps: CatchupDeps = {
     async snapshot(): Promise<Snapshot> {
-      // The Neon transaction stays open (idle) while D1 is paged with blocking wrangler calls; an
-      // idle-in-transaction timeout on Neon would fail the next scan safely (ROLLBACK, no write).
+      // runRound reads all of D1 before this is called and closes the snapshot before any D1 write, so the
+      // Neon transaction is open only while Neon is scanned (never idle behind blocking wrangler calls).
       const client = await openSnapshot(databaseUrl)
       let failed = false
       // A Neon disconnect must not surface as an uncaught stack trace: it fails the next query instead.

@@ -48,3 +48,13 @@ test('failureClass checks syntax and missing objects before timeout and limit', 
   assert.equal(failureClass('no such table: timeout'), 'NOSUCH')
   assert.equal(failureClass('statement too big'), 'TOOBIG')
 })
+
+test('a postgres error prints its SQLSTATE and a fixed hint, never its message', () => {
+  const pgErr = (code: string) => Object.assign(new Error('row CANARY-SECRET-123 broke it'), { name: 'error', code })
+  assert.equal(errorLine(pgErr('25P03')), 'ERROR: catchup stopped: postgres error 25P03 (idle-in-transaction timeout on Neon)')
+  assert.equal(errorLine(pgErr('57014')), 'ERROR: catchup stopped: postgres error 57014 (statement timeout)')
+  assert.equal(errorLine(pgErr('23505')), 'ERROR: catchup stopped: postgres error 23505')
+  assert.equal(errorLine(pgErr('bad code CANARY')), 'ERROR: catchup stopped: postgres error')
+  for (const c of ['25P03', 'x']) assert.doesNotMatch(errorLine(pgErr(c)), /CANARY/)
+  assert.equal(errorLine(Object.assign(new Error('boom CANARY'), { code: 'EPIPE' })), 'ERROR: catchup stopped (Error)')
+})

@@ -79,6 +79,11 @@ export async function runRound(
   const upserts: Op[] = []
   const deletes: Op[] = []
 
+  // D1 is read first, with no Neon connection open: D1 only changes through this tool before the switch, and
+  // rows Neon changes meanwhile arrive next round. The Neon snapshot is then open only while Neon is scanned.
+  const d1All = new Map<string, KeyedRow[]>()
+  for (const name of order) d1All.set(name, await deps.readD1(byName.get(name)!))
+
   const snap = await deps.snapshot()
   let open = true
   try {
@@ -96,7 +101,7 @@ export async function runRound(
         neon.push({ pk: pkLiteral(t, row), hash: rowHash(rowLiteral(t, row)) })
       })
       if (skipped) leftOut[name] = skipped
-      const d1 = bigPks.size ? (await deps.readD1(t)).filter((r) => !bigPks.has(r.pk)) : await deps.readD1(t)
+      const d1 = bigPks.size ? d1All.get(name)!.filter((r) => !bigPks.has(r.pk)) : d1All.get(name)!
       // A table without a pk is one block, so equal duplicate rows can never straddle a block edge.
       const size = hasPk ? BLOCK_ROWS : Math.max(neon.length, 1)
       const plan = planTable(name, neon, d1, size)

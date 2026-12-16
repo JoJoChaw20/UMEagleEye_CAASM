@@ -536,3 +536,26 @@ test('the stop line names a UNIQUE class and skips the 2 MB hint; progress reset
   assert.ok(w.logs.includes('stopped: swp block 1 failed in 3 rounds in a row: UNIQUE'), w.logs.join('|'))
   assert.ok(!w.logs.some((l) => l.startsWith('hint:')))
 })
+
+test('every D1 read happens before the Neon snapshot opens, and the snapshot closes before the first write', async () => {
+  const w = world(
+    { parent: [parentRow('p1', { name: 'new' })], child: [childRow('c1', 'p1', '1')] },
+    { parent: [parentRow('p1')], child: [childRow('c0', 'p1', '2')] },
+  )
+  const events: string[] = []
+  const d = w.deps
+  const { readD1, snapshot, applyFile } = d
+  d.readD1 = async (tb) => { events.push('read'); return readD1(tb) }
+  d.snapshot = async () => {
+    events.push('open')
+    const sn = await snapshot()
+    return { scan: (tb, f) => sn.scan(tb, f), close: async () => { events.push('close'); await sn.close() } }
+  }
+  d.applyFile = (n, q) => { events.push('apply'); return applyFile(n, q) }
+  await runRound(catalog, d, opts())
+  const open = events.indexOf('open')
+  assert.ok(open > 0)
+  assert.equal(events.slice(0, open).filter((e) => e === 'read').length, catalog.tables.length)
+  assert.ok(!events.slice(open).includes('read'))
+  assert.ok(events.indexOf('close') < events.indexOf('apply'))
+})

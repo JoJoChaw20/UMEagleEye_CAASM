@@ -10,9 +10,25 @@ export class SafeCatchupError extends Error {
   }
 }
 
-/** The line printed for a stopped run: the message only for SafeCatchupError, else only the error name. */
+const PG_HINTS: Record<string, string> = {
+  '25P03': 'idle-in-transaction timeout on Neon',
+  '57014': 'statement timeout',
+  '57P01': 'Neon restarted or shut the connection', '57P02': 'Neon restarted or shut the connection', '57P03': 'Neon restarted or shut the connection',
+  '08000': 'connection lost', '08003': 'connection lost', '08006': 'connection lost',
+  '40001': 'serialization failure',
+  '53300': 'too many connections',
+}
+
+/** The line printed for a stopped run: a SafeCatchupError's message, a postgres error's SQLSTATE and hint, else only the name. */
 export function errorLine(e: unknown): string {
   if (e instanceof SafeCatchupError) return `ERROR: catchup stopped: ${e.message}`
+  // pg's DatabaseError is named 'error'; its message can hold row data, so only the code and a fixed hint are printed.
+  if (e instanceof Error && e.name === 'error') {
+    const code = (e as { code?: unknown }).code
+    const sqlstate = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : ''
+    const hint = PG_HINTS[sqlstate]
+    return `ERROR: catchup stopped: postgres error${sqlstate ? ` ${sqlstate}` : ''}${hint ? ` (${hint})` : ''}`
+  }
   return `ERROR: catchup stopped (${e instanceof Error ? e.name : 'unknown'})`
 }
 
