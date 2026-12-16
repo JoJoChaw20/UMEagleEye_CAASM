@@ -306,8 +306,8 @@ test('copy rounds repeat until a round changes fewer than the threshold', async 
   const w = world({ pair: mk(0, 250) })
   w.onSnapshot = (n) => { if (n === 2) w.neon.pair = [...w.neon.pair!, ...mk(250, 40)] }
   assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
-  assert.ok(w.logs.some((l) => l.startsWith('round 1: 250 upserted, 0 deleted, 0 volatile, 0 failed blocks, applied ')))
-  assert.ok(w.logs.some((l) => l.startsWith('round 2: 40 upserted, 0 deleted, 0 volatile, 0 failed blocks, applied ')))
+  assert.ok(w.logs.some((l) => l.startsWith('round 1: 250 upserted, 0 deleted, 0 volatile, 0 failed blocks, sent ')))
+  assert.ok(w.logs.some((l) => l.startsWith('round 2: 40 upserted, 0 deleted, 0 volatile, 0 failed blocks, sent ')))
   assert.ok(!w.logs.some((l) => l.startsWith('round 3')))
   assert.ok(w.logs.some((l) => l.startsWith('converged after 2 rounds. Next: npm run d1:postload -- <target>')))
   all(w)
@@ -334,7 +334,7 @@ test('volatile table changes are counted apart and do not block convergence', as
   const w = world({ agents: beat('t0') }, { agents: beat('t0') })
   w.onSnapshot = (n) => { w.neon.agents = beat(`t${n}`) }
   assert.equal(await runCatchup(catalog, w.deps, opts()), 0)
-  assert.ok(w.logs.some((l) => l.startsWith('round 1: 500 upserted, 0 deleted, 500 volatile, 0 failed blocks, applied ')))
+  assert.ok(w.logs.some((l) => l.startsWith('round 1: 500 upserted, 0 deleted, 500 volatile, 0 failed blocks, sent ')))
   all(w)
 })
 
@@ -451,7 +451,8 @@ const dumpT = (db: DatabaseSync, tb: CatalogTable) => readAll(db, tb).map((r) =>
 
 test('an old holder that ends and a new holder of a partial unique slot converge in one round', async () => {
   const cat: Catalog = { ...fixture, tables: [addrT] }
-  const neon: Row[] = [{ id: 'a1', ip: 'X', ended: null }, { id: 'b1', ip: 'X', ended: '2026-01-01T00:00:00.000Z' }]
+  // the fake scans Neon in reverse, so the new holder a1 (pk before the old holder b1) is inserted first
+  const neon: Row[] = [{ id: 'b1', ip: 'X', ended: '2026-01-01T00:00:00.000Z' }, { id: 'a1', ip: 'X', ended: null }]
   const w = world({}, {})
   seedT(w.db, addrT, [{ id: 'b1', ip: 'X', ended: null }])
   w.neon = { addr: neon }
@@ -471,7 +472,7 @@ test('a swap of unique values fails by row count only, never by key', async () =
   assert.equal(await runCatchup(cat, w.deps, opts()), 1)
   assert.ok(w.logs.includes('failed block 1 of swp: UNIQUE'))
   assert.ok(w.logs.includes('failed 2 rows in block 1 of swp: UNIQUE'))
-  assert.ok(w.applied.some((n) => n.includes('-r2-')))
+  assert.ok(w.applied.some((n) => /-r2-b1\.sql$/.test(n)))
   for (const l of w.logs) assert.ok(!l.includes('CANARY') && !l.includes('s1'), l)
 })
 
@@ -508,5 +509,30 @@ test('the round line carries the applied and failed file counts and the duration
   let clock = 0
   w.deps.now = () => (clock += 14 * 60_000)
   await runCatchup(catalog, w.deps, opts())
-  assert.ok(w.logs.includes('round 1: 1 upserted, 0 deleted, 0 volatile, 0 failed blocks, applied 1 files, failed 0 files in 14m'), w.logs.join('|'))
+  assert.ok(w.logs.includes('round 1: 1 upserted, 0 deleted, 0 volatile, 0 failed blocks, sent 1 files, failed 0 files in 14m'), w.logs.join('|'))
+})
+
+test('a chain of unique values resolves row by row in the round after the bulk failure', async () => {
+  const cat: Catalog = { ...fixture, tables: [swpT] }
+  const w = world({}, {})
+  // a1 takes the value b1 holds now; b1 (pk after a1) moves away
+  seedT(w.db, swpT, [{ id: 'a1', ip: 'Y' }, { id: 'b1', ip: 'X' }])
+  w.neon = { swp: [{ id: 'a1', ip: 'X' }, { id: 'b1', ip: 'Z' }] }
+  assert.equal(await runCatchup(cat, w.deps, opts()), 0)
+  const ref = new DatabaseSync(':memory:')
+  ref.exec(DDL)
+  seedT(ref, swpT, w.neon.swp!)
+  assert.deepEqual(dumpT(w.db, swpT), dumpT(ref, swpT))
+  assert.ok(w.logs.some((l) => l.startsWith('converged after 2 rounds')), w.logs.join('|'))
+  assert.ok(w.logs.includes('failed block 1 of swp: UNIQUE'))
+})
+
+test('the stop line names a UNIQUE class and skips the 2 MB hint; progress resets the streak', async () => {
+  const cat: Catalog = { ...fixture, tables: [swpT] }
+  const w = world({}, {})
+  seedT(w.db, swpT, [{ id: 's1', ip: 'A' }, { id: 's2', ip: 'B' }])
+  w.neon = { swp: [{ id: 's1', ip: 'B' }, { id: 's2', ip: 'A' }] }
+  assert.equal(await runCatchup(cat, w.deps, opts()), 1)
+  assert.ok(w.logs.includes('stopped: swp block 1 failed in 3 rounds in a row: UNIQUE'), w.logs.join('|'))
+  assert.ok(!w.logs.some((l) => l.startsWith('hint:')))
 })

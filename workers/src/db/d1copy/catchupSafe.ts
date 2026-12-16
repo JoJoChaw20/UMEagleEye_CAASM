@@ -44,10 +44,10 @@ const CONSTRAINTS = ['UNIQUE', 'FOREIGN KEY', 'CHECK', 'NOT NULL'] as const
 export function failureClass(out: string): string {
   const m = /(UNIQUE|FOREIGN KEY|CHECK|NOT NULL) constraint failed/i.exec(out)
   if (m) return CONSTRAINTS.find((c) => c === m[1]!.toUpperCase())!
-  if (/SQLITE_TOOBIG|too large|too long/i.test(out)) return 'TOOBIG'
-  if (/timeout|timed out|time limit/i.test(out)) return 'TIMEOUT'
-  if (/too many|exceeded|limit/i.test(out)) return 'LIMIT'
+  if (/SQLITE_TOOBIG|too large|too long|too big/i.test(out)) return 'TOOBIG'
   if (/syntax error/i.test(out)) return 'SYNTAX'
   if (/no such/i.test(out)) return 'NOSUCH'
+  if (/timeout|timed out|time limit/i.test(out)) return 'TIMEOUT'
+  if (/too many|exceeded|limit/i.test(out)) return 'LIMIT'
   return 'OTHER'
 }

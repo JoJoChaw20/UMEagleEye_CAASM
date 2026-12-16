@@ -43,20 +43,26 @@ export interface RoundResult {
   deleted: number
   volatile: number
   /** a negative block -k is the table's k-th delete file */
-  failed: { table: string; block: number; reason?: string }[]
+  failed: { table: string; block: number; reason?: string; rows?: number }[]
   appliedFiles: number
   failedFiles: number
 }
 
-interface Op { name: string; table: string; block: number; sql: string; rowLevel?: boolean }
+/** `fallback` (a pk table's upsert file of a block that failed UNIQUE last round): the rows to send one by one if it fails UNIQUE again. */
+interface Op { name: string; table: string; block: number; sql: string; fallback?: { t: CatalogTable; rows: NeonRow[] } }
+
+/** Per block and round: at most this many single-row files are sent. */
+export const ROW_FILES_PER_BLOCK = 200
+const ROW_PASSES = 10
 
 /** Rows per upsert file, and keys per delete file: keeps one wrangler file well inside D1's limits. */
 export const ROWS_PER_UPSERT_FILE = 500
 export const DELETE_KEYS_PER_FILE = 2000
 
 /**
- * `retryRows` holds `table<TAB>block` of blocks that failed UNIQUE in the previous round: their changed rows
- * are then applied one file per row, so one clash fails only that row.
+ * `retryRows` holds `table<TAB>block` of blocks that failed UNIQUE in the previous round: their normal files are
+ * tried again first (the delete phase may have removed the stale holder); a file that fails UNIQUE a second time
+ * is then sent row by row, so one clash fails only that row.
  */
 export async function runRound(
   catalog: Catalog, deps: CatchupDeps, opts: CatchupOptions, retryRows: Set<string> = new Set(),
@@ -69,7 +75,7 @@ export async function runRound(
   const copy = opts.mode === 'copy'
   const plans: TablePlan[] = []
   const leftOut: Record<string, number> = {}
-  const failed: { table: string; block: number; reason?: string }[] = []
+  const failed: { table: string; block: number; reason?: string; rows?: number }[] = []
   const upserts: Op[] = []
   const deletes: Op[] = []
 
@@ -125,13 +131,15 @@ export async function runRound(
             [first, '', all.filter((r) => plan.existingPks.has(r.pk)).sort(byPk)],
             [later, '-new', all.filter((r) => !plan.existingPks.has(r.pk)).sort(byPk)],
           ]
-          const rowLevel = retryRows.has(`${name}\t${b}`)
+          const retry = retryRows.has(`${name}\t${b}`)
           for (const [into, grp, rows] of groups) {
-            const step = rowLevel ? 1 : ROWS_PER_UPSERT_FILE
-            for (let k = 0; k < rows.length; k += step) {
-              const n = k / step + 1
-              const part = rowLevel ? `-r${n}` : n > 1 ? `-c${n}` : ''
-              render(into, failed, { name: `up-${ord}-${name}${grp}${part}-b${b}.sql`, table: name, block: b, rowLevel }, () => upsertFile(t, rows.slice(k, k + step)))
+            for (let k = 0; k < rows.length; k += ROWS_PER_UPSERT_FILE) {
+              const n = k / ROWS_PER_UPSERT_FILE + 1
+              const chunk = rows.slice(k, k + ROWS_PER_UPSERT_FILE)
+              render(into, failed, {
+                name: `up-${ord}-${name}${grp}${n > 1 ? `-c${n}` : ''}-b${b}.sql`, table: name, block: b,
+                ...(retry ? { fallback: { t, rows: chunk } } : {}),
+              }, () => upsertFile(t, chunk))
             }
           }
         }
@@ -150,36 +158,56 @@ export async function runRound(
 
   if (copy && (upserts.length || deletes.length)) deps.guard?.()
   // Phase 1: upserts, parents first. Phase 2: deletes, children first. A failed file never stops the rest.
-  // Row-level files (the retry after a UNIQUE failure) are summarised per block: a count, never a key.
   let appliedFiles = 0
   let failedFiles = 0
-  const rowFails = new Map<string, { table: string; block: number; rows: number; reason: string }>()
+  const send = (name: string, sql: string): string | null => {
+    appliedFiles++
+    try {
+      const r = deps.applyFile(name, sql)
+      if (r.ok) return null
+      failedFiles++
+      return failureClass(r.out)
+    } catch { failedFiles++; return 'OTHER' }
+  }
+  // Single-row files per block share one budget; counts only are ever reported.
+  const budget = new Map<string, number>()
+  const rowFails = new Map<string, { table: string; block: number; rows: number; left: number; reason?: string }>()
+  const perRow = (op: Op) => {
+    const key = `${op.table}\t${op.block}`
+    const f = rowFails.get(key) ?? rowFails.set(key, { table: op.table, block: op.block, rows: 0, left: 0 }).get(key)!
+    let pending = op.fallback!.rows
+    const base = op.name.replace(/-b(\d+)\.sql$/, '')
+    for (let pass = 1; pass <= ROW_PASSES && pending.length; pass++) {
+      const again: NeonRow[] = []
+      for (const [k, r] of pending.entries()) {
+        const used = budget.get(key) ?? 0
+        if (used >= ROW_FILES_PER_BLOCK) { f.left += pending.length - k; again.push(...pending.slice(k)); break }
+        budget.set(key, used + 1)
+        const cls = send(`${base}-r${used + 1}-b${op.block}.sql`, upsertFile(op.fallback!.t, [r]))
+        if (cls) { again.push(r); if (cls === 'UNIQUE') f.reason = 'UNIQUE'; else f.reason ??= cls }
+      }
+      // No progress (or the budget ran out): what is left is a true cycle or a real error.
+      const noProgress = again.length === pending.length
+      pending = again
+      if (noProgress || (budget.get(key) ?? 0) >= ROW_FILES_PER_BLOCK) break
+    }
+    f.rows += pending.length
+  }
   for (const op of [...upserts, ...deletes.reverse()]) {
     if (op.sql === '') continue
-    appliedFiles++
-    let ok = false
-    let reason = 'OTHER'
-    try {
-      const r = deps.applyFile(op.name, op.sql)
-      ok = r.ok
-      if (!ok) reason = failureClass(r.out)
-    } catch { ok = false }
-    if (ok) continue
-    failedFiles++
-    if (op.rowLevel) {
-      const key = `${op.table}\t${op.block}`
-      const f = rowFails.get(key) ?? rowFails.set(key, { table: op.table, block: op.block, rows: 0, reason }).get(key)!
-      f.rows++
-      continue
-    }
+    const reason = send(op.name, op.sql)
+    if (!reason) continue
+    if (op.fallback && reason === 'UNIQUE') { perRow(op); continue }
     failed.push({ table: op.table, block: op.block, reason })
     deps.log(op.block < 0
       ? `failed delete file ${-op.block} of ${op.table}: ${reason}`
       : `failed block ${op.block} of ${op.table}: ${reason}`)
   }
   for (const f of rowFails.values()) {
-    failed.push({ table: f.table, block: f.block, reason: f.reason })
-    deps.log(`failed ${f.rows} rows in block ${f.block} of ${f.table}: ${f.reason}`)
+    if (f.left) deps.log(`${f.left} rows left for next round in block ${f.block} of ${f.table}`)
+    if (!f.rows) continue
+    failed.push({ table: f.table, block: f.block, reason: f.reason ?? 'UNIQUE', rows: f.rows })
+    deps.log(`failed ${f.rows} rows in block ${f.block} of ${f.table}: ${f.reason ?? 'UNIQUE'}`)
   }
 
   const sum = (f: (p: TablePlan) => number, only?: (p: TablePlan) => boolean) =>
@@ -195,8 +223,8 @@ export async function runRound(
 
 /** Renders one file into `into`; a render error (oversize row, bad key) fails that block, with no text kept. */
 function render(
-  into: Op[], failed: { table: string; block: number; reason?: string }[],
-  meta: { name: string; table: string; block: number; rowLevel?: boolean }, make: () => string,
+  into: Op[], failed: { table: string; block: number; reason?: string; rows?: number }[],
+  meta: { name: string; table: string; block: number; fallback?: Op['fallback'] }, make: () => string,
 ): void {
   try {
     const sql = make()
@@ -244,21 +272,29 @@ export async function runCatchup(catalog: Catalog, deps: CatchupDeps, opts: Catc
   }
   const streak = new Map<string, number>()
   let retry = new Set<string>()
+  const lastRows = new Map<string, number>()
   for (let n = 1; n <= opts.maxRounds; n++) {
     const t0 = (deps.now ?? Date.now)()
     const r = await runRound(catalog, deps, opts, retry)
     retry = new Set(r.failed.filter((f) => f.reason === 'UNIQUE' && f.block > 0).map((f) => `${f.table}\t${f.block}`))
-    deps.log(`round ${n}: ${r.upserted} upserted, ${r.deleted} deleted, ${r.volatile} volatile, ${r.failed.length} failed blocks, applied ${r.appliedFiles} files, failed ${r.failedFiles} files in ${duration((deps.now ?? Date.now)() - t0)}`)
+    deps.log(`round ${n}: ${r.upserted} upserted, ${r.deleted} deleted, ${r.volatile} volatile, ${r.failed.length} failed blocks, sent ${r.appliedFiles} files, failed ${r.failedFiles} files in ${duration((deps.now ?? Date.now)() - t0)}`)
     for (const t of Object.keys(r.leftOut)) deps.log(`${t} left out: ${r.leftOut[t]} rows over 2 MB`)
     // Block numbers are positions in Neon's sorted rows and can shift between rounds; fine for the stop rule.
     const now = new Set(r.failed.map((f) => `${f.table}\t${f.block}`))
-    for (const k of [...streak.keys()]) if (!now.has(k)) streak.delete(k)
-    for (const k of now) streak.set(k, (streak.get(k) ?? 0) + 1)
+    for (const k of [...streak.keys()]) if (!now.has(k)) { streak.delete(k); lastRows.delete(k) }
+    for (const f of r.failed) {
+      const k = `${f.table}\t${f.block}`
+      const before = lastRows.get(k)
+      // Fewer failed rows than last round is progress: the stop rule starts over for that block.
+      streak.set(k, before !== undefined && f.rows !== undefined && f.rows < before ? 1 : (streak.get(k) ?? 0) + 1)
+      if (f.rows !== undefined) lastRows.set(k, f.rows); else lastRows.delete(k)
+    }
     const stuck = [...streak].find(([, c]) => c >= SAME_BLOCK_ROUNDS)
     if (stuck) {
       const [table, block] = stuck[0].split('\t')
-      deps.log(`stopped: ${table} block ${block} failed in ${SAME_BLOCK_ROUNDS} rounds in a row`)
-      deps.log('hint: a block that fails every round may reference a row over 2 MB that is left out; see the left out lines')
+      const cls = r.failed.find((f) => f.table === table && String(f.block) === block)?.reason
+      deps.log(`stopped: ${table} block ${block} failed in ${SAME_BLOCK_ROUNDS} rounds in a row${cls ? `: ${cls}` : ''}`)
+      if (cls !== 'UNIQUE') deps.log('hint: a block that fails every round may reference a row over 2 MB that is left out; see the left out lines')
       return 1
     }
     // A failed block in a volatile table still blocks convergence and counts toward the three-in-a-row stop.

@@ -42,3 +42,9 @@ test('failureClass returns only whitelisted constants', () => {
   assert.equal(failureClass('CHECK constraint failed: x'), 'CHECK')
   assert.equal(failureClass('something CANARY'), 'OTHER')
 })
+
+test('failureClass checks syntax and missing objects before timeout and limit', () => {
+  assert.equal(failureClass('syntax error near time limit'), 'SYNTAX')
+  assert.equal(failureClass('no such table: timeout'), 'NOSUCH')
+  assert.equal(failureClass('statement too big'), 'TOOBIG')
+})
