@@ -6,10 +6,10 @@ import { testDb } from '../db/testing/sqliteDb'
 import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { seedTenant, seedUser, testPasswordHash } from '../db/testing/seed'
 import { agents } from '../db/schema.d1'
-import { isPaused } from './maintenance'
+import { PAUSED_QUEUE_DELAY_SECONDS, isPaused } from './maintenance'
 import worker from '../index'
 
-const BODY = { error: 'maintenance', message: 'try again in a minute' }
+const BODY = { error: 'maintenance', message: 'try again in a minute', detail: 'try again in a minute' }
 const KEY = 'agent-key-for-the-test'
 const ORIGIN = 'https://umeagleeye.pages.dev'
 const sha = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))).map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -198,7 +198,7 @@ test('off: scheduled still runs', async () => {
   } finally { t.close() }
 })
 
-test('on: queue retries the whole batch after 60 seconds and writes nothing', async () => {
+test('on: queue retries the whole batch after PAUSED_QUEUE_DELAY_SECONDS (600) and writes nothing', async () => {
   const t = testDb()
   try {
     const env = testEnv(t, { MAINTENANCE_READONLY: '1' })
@@ -207,7 +207,9 @@ test('on: queue retries the whole batch after 60 seconds and writes nothing', as
     const m = fakeMsg({ type: 'drift_check', assetIds: [crypto.randomUUID()] })
     const { b, retryAll } = fakeBatch([m])
     await worker.queue(b, env)
-    assert.deepEqual(retryAll, [{ delaySeconds: 60 }])
+    assert.equal(PAUSED_QUEUE_DELAY_SECONDS, 600)
+    assert.deepEqual(retryAll, [{ delaySeconds: 600 }])
+    assert.deepEqual(sentTypes(env), [])
     assert.deepEqual([m.acked, m.retried], [0, 0])
     assert.equal(countRows(t), before0)
     assert.ok(tenantId)

@@ -41,7 +41,7 @@ import { syncAgentHub } from './services/agentHub'
 import { maybeHarvestMycert } from './services/mycert'
 import { isDatabaseUnavailable } from './lib/dbErrors'
 import { perfMiddleware } from './kg/perf'
-import { isPaused, maintenanceMiddleware } from './lib/maintenance'
+import { PAUSED_QUEUE_DELAY_SECONDS, isPaused, maintenanceMiddleware } from './lib/maintenance'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -153,7 +153,7 @@ export default {
     return app.fetch(request, env, ctx)
   },
   queue: async (batch, env) => {
-    if (isPaused(env)) { batch.retryAll({ delaySeconds: 60 }); return }
+    if (isPaused(env)) { batch.retryAll({ delaySeconds: PAUSED_QUEUE_DELAY_SECONDS }); return }
     await syncAgentHub(env)
     return handleQueue(batch, env)
   },
