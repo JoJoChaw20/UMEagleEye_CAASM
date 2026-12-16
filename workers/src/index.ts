@@ -41,7 +41,7 @@ import { syncAgentHub } from './services/agentHub'
 import { maybeHarvestMycert } from './services/mycert'
 import { isDatabaseUnavailable } from './lib/dbErrors'
 import { perfMiddleware } from './kg/perf'
-import { maintenanceMiddleware } from './lib/maintenance'
+import { isPaused, maintenanceMiddleware } from './lib/maintenance'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -153,10 +153,12 @@ export default {
     return app.fetch(request, env, ctx)
   },
   queue: async (batch, env) => {
+    if (isPaused(env)) { batch.retryAll({ delaySeconds: 60 }); return }
     await syncAgentHub(env)
     return handleQueue(batch, env)
   },
   scheduled: async (event, env) => {
+    if (isPaused(env)) { console.log('[cron] paused (MAINTENANCE_READONLY)'); return }
     await syncAgentHub(env, true)
     return handleCron(event, env)
   },

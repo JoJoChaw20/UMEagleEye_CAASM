@@ -7,6 +7,7 @@ import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { seedTenant, seedUser, testPasswordHash } from '../db/testing/seed'
 import { agents } from '../db/schema.d1'
 import { isPaused } from './maintenance'
+import worker from '../index'
 
 const BODY = { error: 'maintenance', message: 'try again in a minute' }
 const KEY = 'agent-key-for-the-test'
@@ -153,5 +154,74 @@ test('on: a refused write does not signal the graph sync', async () => {
     await callApi(env, 'POST', '/api/v1/assets', { body: {}, background: bg })
     await Promise.all(bg)
     assert.deepEqual(env.ADVISORY_QUEUE.sent, [])
+  } finally { t.close() }
+})
+
+// Cron and queue handlers write to D1 too: the same flag holds them (src/index.ts scheduled and queue exports).
+const CRON = { cron: '0 16 * * *' } as ScheduledController
+const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+const sentTypes = (env: ReturnType<typeof testEnv>) => (env.ADVISORY_QUEUE.sent as { type?: string }[]).map((q) => q.type)
+const countRows = (t: ReturnType<typeof testDb>) => (t.raw.prepare('SELECT (SELECT COUNT(*) FROM events) + (SELECT COUNT(*) FROM posture_metrics) AS n').get() as { n: number }).n
+
+function fakeMsg(body: unknown) {
+  const m = { body, acked: 0, retried: 0, ack() { m.acked++ }, retry() { m.retried++ } }
+  return m
+}
+function fakeBatch(messages: ReturnType<typeof fakeMsg>[]) {
+  const retryAll: unknown[] = []
+  const b = { messages, retryAll: (o?: unknown) => { retryAll.push(o) }, ackAll() { throw new Error('ackAll must not be called') } }
+  return { b: b as unknown as MessageBatch<unknown>, retryAll }
+}
+
+test('on: scheduled does nothing', async () => {
+  const t = testDb()
+  const logs: string[] = []
+  const log = console.log as unknown as ReturnType<typeof mock.fn>
+  try {
+    const env = testEnv(t, { MAINTENANCE_READONLY: '1' })
+    const before0 = countRows(t)
+    const calls0 = log.mock.callCount()
+    await worker.scheduled(CRON, env, ctx)
+    for (const c of log.mock.calls.slice(calls0)) logs.push(c.arguments.map(String).join(' '))
+    assert.deepEqual(sentTypes(env), [])
+    assert.equal(countRows(t), before0)
+    assert.equal(logs.filter((l) => l === '[cron] paused (MAINTENANCE_READONLY)').length, 1)
+  } finally { t.close() }
+})
+
+test('off: scheduled still runs', async () => {
+  const t = testDb()
+  try {
+    const env = testEnv(t)
+    await worker.scheduled(CRON, env, ctx)
+    assert.deepEqual(sentTypes(env), ['nightly'])
+  } finally { t.close() }
+})
+
+test('on: queue retries the whole batch after 60 seconds and writes nothing', async () => {
+  const t = testDb()
+  try {
+    const env = testEnv(t, { MAINTENANCE_READONLY: '1' })
+    const tenantId = await seedTenant(t.db)
+    const before0 = countRows(t)
+    const m = fakeMsg({ type: 'drift_check', assetIds: [crypto.randomUUID()] })
+    const { b, retryAll } = fakeBatch([m])
+    await worker.queue(b, env)
+    assert.deepEqual(retryAll, [{ delaySeconds: 60 }])
+    assert.deepEqual([m.acked, m.retried], [0, 0])
+    assert.equal(countRows(t), before0)
+    assert.ok(tenantId)
+  } finally { t.close() }
+})
+
+test('off: queue acks as before', async () => {
+  const t = testDb()
+  try {
+    const env = testEnv(t)
+    const m = fakeMsg({ type: 'drift_check', assetIds: [] })
+    const { b, retryAll } = fakeBatch([m])
+    await worker.queue(b, env)
+    assert.equal(m.acked, 1)
+    assert.deepEqual(retryAll, [])
   } finally { t.close() }
 })
