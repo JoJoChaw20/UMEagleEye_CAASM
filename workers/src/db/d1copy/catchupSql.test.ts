@@ -18,7 +18,8 @@ const neon = (t: ReturnType<typeof fx>, row: Record<string, string | null>): Neo
 
 test('upsertTail lists every non-pk column and names the pk in ON CONFLICT', () => {
   const pair = upsertTail(fx('pair'))
-  assert.ok(pair.startsWith(' ON CONFLICT("a","b") DO NOTHING;') || pair.includes('DO UPDATE SET'))
+  assert.ok(!/"[ab]"=/.test(pair.split('DO UPDATE SET')[1] ?? ''))
+  assert.ok(pair.includes('ON CONFLICT("a","b")'))
   const parent = upsertTail(fx('parent'))
   assert.ok(parent.startsWith(' ON CONFLICT("id") DO UPDATE SET '))
   assert.ok(parent.endsWith(';'))
@@ -118,4 +119,30 @@ test('overLimit counts UTF-8 bytes', () => {
   const t = fx('nopk')
   assert.equal(overLimit(t, { x: '€'.repeat(700_000) }), true)
   assert.equal(overLimit(t, { x: 'e'.repeat(700_000) }), false)
+})
+
+test('deleteFile caps terms per statement so SQLite runs it, and deletes exactly those rows', () => {
+  const p = fx('pair')
+  const db = new DatabaseSync(':memory:')
+  db.exec('CREATE TABLE "pair" ("a" TEXT, "b" INTEGER, PRIMARY KEY ("a","b"))')
+  for (let i = 0; i < 2100; i++) db.exec(`INSERT INTO "pair" VALUES ('t${i}', ${i})`)
+  const keys = Array.from({ length: 2000 }, (_, i) => [`'t${i}'`, String(i)])
+  const f = deleteFile(p, keys)
+  const stmts = f.split('\n').filter((l) => l.startsWith('DELETE'))
+  assert.ok(stmts.length >= 4)
+  assert.ok(stmts.every((l) => bytes(l) <= MAX_STMT_BYTES && l.split(' OR ').length <= 500))
+  for (const l of f.split('\n').filter(Boolean)) db.exec(l)
+  assert.equal((db.prepare('SELECT count(*) AS c FROM "pair"').get() as { c: number }).c, 100)
+  const one = deleteFile(fx('parent'), Array.from({ length: 1200 }, (_, i) => [`'k${i}'`]))
+  assert.ok(one.split('\n').filter((l) => l.startsWith('DELETE')).every((l) => l.split(',').length <= 500))
+})
+
+test('deleteFile checks its input without echoing a key, and empty input gives an empty string', () => {
+  assert.equal(deleteFile(fx('pair'), []), '')
+  assert.throws(() => deleteFile(fx('pair'), [["'SECRETKEY'"]]), (e: Error) => /pair/.test(e.message) && !e.message.includes('SECRETKEY'))
+  assert.throws(() => deleteFile(fx('parent'), [[`'${'S'.repeat(95_000)}'`]]), (e: Error) => /parent/.test(e.message) && !e.message.includes('SSSS'))
+})
+
+test('replaceFile refuses a table that has a primary key', () => {
+  assert.throws(() => replaceFile(fx('parent'), []), /parent has a primary key/)
 })

@@ -37,13 +37,18 @@ export function upsertFile(t: CatalogTable, rows: NeonRow[]): string {
 
 /** The no-pk table's file: emptied, then refilled. Throws OversizeRowError when a row does not fit. */
 export function replaceFile(t: CatalogTable, rows: NeonRow[]): string {
+  if (t.primaryKey.length) throw new Error(`${t.name} has a primary key and is upserted, not replaced`)
   const st = insertStatements(t, rows)
   return fileHeader(t, 0) + st.join('\n') + (st.length ? '\n' : '')
 }
 
+/** SQLite refuses an expression tree deeper than 1000, so a statement holds at most this many keys. */
+const MAX_TERMS = 500
+
 /** DELETE statements for keys given as D1 quote() literals, one array per key, in pk column order. */
 export function deleteFile(t: CatalogTable, parts: string[][]): string {
   if (!t.primaryKey.length) throw new Error(`${t.name} has no primary key and cannot be deleted by key`)
+  if (!parts.length) return ''
   const head = `DELETE FROM ${qi(t.name)} WHERE `
   const single = t.primaryKey.length === 1
   const cond = (p: string[]) => single ? p[0]! : `(${t.primaryKey.map((n, i) => `${qi(n)}=${p[i]}`).join(' AND ')})`
@@ -55,9 +60,11 @@ export function deleteFile(t: CatalogTable, parts: string[][]): string {
   let cur: string[] = []
   let size = fixed
   for (const p of parts) {
+    if (p.length !== t.primaryKey.length) throw new Error(`a key for ${t.name} has the wrong number of columns`)
     const c = cond(p)
     const n = utf8Bytes(c)
-    if (cur.length && size + sep.length + n > MAX_STMT_BYTES) {
+    if (fixed + n > MAX_STMT_BYTES) throw new Error(`a key for ${t.name} does not fit one statement`)
+    if (cur.length && (cur.length >= MAX_TERMS || size + sep.length + n > MAX_STMT_BYTES)) {
       out.push(head + open + cur.join(sep) + close)
       cur = []
       size = fixed
