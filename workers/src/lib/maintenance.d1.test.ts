@@ -4,7 +4,7 @@ import test, { after, before, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { testDb } from '../db/testing/sqliteDb'
 import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
-import { seedTenant, seedUser } from '../db/testing/seed'
+import { seedTenant, seedUser, testPasswordHash } from '../db/testing/seed'
 import { agents } from '../db/schema.d1'
 import { isPaused } from './maintenance'
 
@@ -71,26 +71,39 @@ test('on: the 503 comes before auth', async () => {
 test('on: login is paused and writes nothing', async () => {
   const t = testDb()
   try {
-    const env = testEnv(t, { MAINTENANCE_READONLY: '1' })
+    const tenantId = await seedTenant(t.db)
+    await seedUser(t.db, { tenantId, role: 'tenant_user', username: 'erin', passwordHash: await testPasswordHash() })
     const count = () => (t.raw.prepare('SELECT COUNT(*) AS n FROM audit_logs').get() as { n: number }).n
-    const before = count()
-    assert.equal((await callApi(env, 'POST', '/api/v1/auth/login', BAD_LOGIN)).status, 503)
-    assert.equal(count(), before)
+    const wrong = { body: { username: 'erin', password: 'wrong-password' } }
+    // control: flag off, a wrong password for an existing user is 401 and writes one auth.login_failed row
+    const c0 = count()
+    assert.equal((await callApi(testEnv(t), 'POST', '/api/v1/auth/login', wrong)).status, 401)
+    assert.equal(count(), c0 + 1)
+    // flag on: the same call is 503 and writes nothing
+    const c1 = count()
+    assert.equal((await callApi(testEnv(t, { MAINTENANCE_READONLY: '1' }), 'POST', '/api/v1/auth/login', wrong)).status, 503)
+    assert.equal(count(), c1)
   } finally { t.close() }
 })
 
 test('on: the agent heartbeat and ingest are 503 and change no row', async () => {
   const t = testDb()
   try {
-    const env = testEnv(t, { MAINTENANCE_READONLY: '1' })
     const tenantId = await seedTenant(t.db)
     const [a] = await t.db.insert(agents).values({ tenantId, name: 'pc-01', apiKeyHash: await sha(KEY) }).returning()
-    const hb = () => (t.raw.prepare('SELECT last_heartbeat AS h FROM agents WHERE agent_id = ?').get(a!.agentId) as { h: string | null }).h
+    const row = () => JSON.stringify(t.raw.prepare('SELECT * FROM agents WHERE agent_id = ?').get(a!.agentId))
     const headers = { Authorization: `Bearer ${KEY}` }
-    const beforeHb = hb()
-    assert.equal((await callApi(env, 'POST', `/api/v1/agents/${a!.agentId}/heartbeat`, { headers, body: {} })).status, 503)
+    const hbPath = `/api/v1/agents/${a!.agentId}/heartbeat`
+    // control: flag off, the heartbeat changes the agents row
+    const r0 = row()
+    assert.equal((await callApi(testEnv(t), 'POST', hbPath, { headers, body: {} })).status, 200)
+    const r1 = row()
+    assert.notEqual(r1, r0)
+    // flag on: both calls are 503 and the row is identical
+    const env = testEnv(t, { MAINTENANCE_READONLY: '1' })
+    assert.equal((await callApi(env, 'POST', hbPath, { headers, body: {} })).status, 503)
     assert.equal((await callApi(env, 'POST', '/api/v1/scans/ingest', { headers, body: {} })).status, 503)
-    assert.equal(hb(), beforeHb)
+    assert.equal(row(), r1)
   } finally { t.close() }
 })
 
