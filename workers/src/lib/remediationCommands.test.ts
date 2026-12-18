@@ -82,3 +82,15 @@ test('refused: systemd .service and ssh aliases of protected services (stop_disa
 test('check.service stays read-only and allowed for a protected service', () => {
   assert.deepEqual(commandForAction('check.service', { service: 'sshd.service' }, 'linux'), { run: ['systemctl is-active sshd.service'], rollback: null })
 })
+
+test('linux: only a bare or .service unit name is accepted', () => {
+  for (const action of ['service.stop_disable', 'check.service'] as const) {
+    for (const service of ['ssh.socket', 'sshd.socket', 'sshd@1.service', 'sshd@.service', 'sshd.service.service', 'sshd.', 'foo.target', 'foo.timer', 'x.y.service', 'a.mount', 'b.path', 'c.slice', 'd.scope']) {
+      const r = commandForAction(action, { service }, 'linux'); refused(r)
+      assert.match((r as { refused: string }).refused, /service name/i, service)
+    }
+  }
+  for (const service of ['nginx', 'nginx.service', 'NGINX.SERVICE', 'apache2', 'systemd-resolved', 'docker'])
+    assert.ok('run' in commandForAction('service.stop_disable', { service }, 'linux'), service)
+  assert.ok('run' in commandForAction('check.service', { service: 'nginx.service' }, 'linux'))
+})

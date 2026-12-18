@@ -25,9 +25,13 @@ function portOf(v: unknown): number | null {
   const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,5}$/.test(v) ? Number(v) : NaN
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null
 }
-function serviceOf(v: unknown): string | null {
+// Linux: a bare unit name or <name>.service only. No other unit type (.socket, .target ...), no @ instance,
+// no second dot, no trailing dot, so the protected check below sees the real service name.
+const LINUX_UNIT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.service)?$/i
+function serviceOf(v: unknown, os: Os): string | null {
   const s = safeToken(v)
-  return s && SERVICE_NAME.test(s) ? s : null
+  if (!s) return null
+  return (os === 'windows' ? SERVICE_NAME : LINUX_UNIT).test(s) ? s : null
 }
 
 export function commandForAction(key: RemediationActionKey, params: Record<string, string | number>, os: Os): CommandResult {
@@ -48,8 +52,8 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
     port = n
   }
   if (key === 'check.service' || key === 'service.stop_disable') {
-    const s = serviceOf(p.service)
-    if (!s) return refuse('The service name is not valid.')
+    const s = serviceOf(p.service, os)
+    if (!s) return refuse('The service name is not valid: use a plain service name or name.service (no other unit types, no @ instances).')
     if (key === 'service.stop_disable' && isProtectedService(s)) return refuse(`Service ${s} is protected and cannot be stopped automatically.`)
     service = s
   }
