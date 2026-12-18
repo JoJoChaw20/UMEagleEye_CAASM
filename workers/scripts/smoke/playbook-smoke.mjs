@@ -2,15 +2,35 @@
 // real staging API and queue. Temporary tenants PBSMOKE-a / PBSMOKE-b, users pbsmoke_*, and one fake
 // host agent row that no real agent uses (its jobs are completed by this script). Everything it made
 // is removed at the end. Never run against production.
+// Database access is D1 only: `wrangler d1 execute umeagleeye-staging --remote` (no Neon, no DATABASE_URL).
+// Row data is never printed; a failed statement prints only its first error line with string literals removed.
 //   node scripts/smoke/playbook-smoke.mjs   (from workers/)
 import { createRequire } from 'node:module'
-import { neon } from '@neondatabase/serverless'
-import { loadEnvFile } from '../db/lib.mjs'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { randomBytes, pbkdf2Sync } from 'node:crypto'
 const require = createRequire(import.meta.url)
 const { authenticator } = require('otplib')
 
-const sql = neon(loadEnvFile('staging').DATABASE_URL)
+const WORKERS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const WRANGLER = path.join(WORKERS, 'node_modules/wrangler/bin/wrangler.js')
+const D1_CONFIG = path.join(WORKERS, 'scripts/d1/wrangler.d1.toml')
+const D1_ENV = { ...process.env, WRANGLER_WRITE_LOGS: 'false' }
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+// $1, $2 ... become SQL literals (D1 takes one --command string); an array becomes a list: `in $1`.
+const lit = (v) => v === null || v === undefined ? 'null' : Array.isArray(v) ? '(' + v.map(lit).join(',') + ')' : typeof v === 'number' ? String(v) : "'" + String(v).replace(/'/g, "''") + "'"
+async function sql(text, params = []) {
+  const command = text.replace(/\$(\d+)/g, (_, n) => lit(params[Number(n) - 1]))
+  const r = spawnSync(process.execPath, [WRANGLER, 'd1', 'execute', 'umeagleeye-staging', '--remote', '--json', '--config', D1_CONFIG, '--command', command], { cwd: WORKERS, env: D1_ENV, encoding: 'utf8', maxBuffer: 1 << 28 })
+  let out = null; try { out = JSON.parse(r.stdout) } catch {}
+  if (r.status !== 0 || !Array.isArray(out)) {
+    const line = String(r.stderr || r.stdout || r.error?.message || '').split('\n').find((l) => /error/i.test(l)) ?? 'wrangler failed'
+    throw new Error('D1: ' + line.replace(/'[^']*'/g, "'…'").slice(0, 200))
+  }
+  return out.flatMap((x) => x.results ?? [])
+}
+const json = (v) => typeof v === 'string' ? JSON.parse(v) : v
 const V1 = 'https://umeagleeye-api-staging.syntaxch404.workers.dev/api/v1'
 const hash = (p) => { const s = randomBytes(16); return s.toString('base64') + ':' + pbkdf2Sync(p, s, 100000, 32, 'sha256').toString('base64') }
 const STEP = 30000
@@ -36,7 +56,7 @@ const [{ tenant_id: TA }] = await sql("insert into tenants (name, slug) values (
 const [{ tenant_id: TB }] = await sql("insert into tenants (name, slug) values ('PBSMOKE-b','pbsmoke-b') returning tenant_id")
 try {
   const sec = {}, tok = {}
-  const mk = (k, tid, role, actions) => sql('insert into users (username,email,password_hash,role,tenant_id,actions) values ($1,$2,$3,$4,$5,$6)', [P + k, P + k + '@example.invalid', hash(pwf(k)), role, tid, actions])
+  const mk = (k, tid, role, actions) => sql('insert into users (username,email,password_hash,role,tenant_id,actions) values ($1,$2,$3,$4,$5,$6)', [P + k, P + k + '@example.invalid', hash(pwf(k)), role, tid, JSON.stringify(actions)])
   await mk('gen', TA, 'tenant_user', ['advisory.generate', 'advisory.view', 'alert.view'])
   await mk('view', TA, 'tenant_user', ['advisory.view', 'alert.view'])
   await mk('ownerb', TB, 'tenant_superadmin', [])
@@ -49,10 +69,10 @@ try {
   check('setup: 3 users signed in with MFA', Object.values(tok).filter(Boolean).length === 3)
 
   // Devices, the fake agent on WEB, alerts and advisories.
-  const asset = async (tid, host, ip) => (await sql("insert into assets (tenant_id,hostname,ip_address,device_type,os_info) values ($1,$2,$3,'server','{}'::jsonb) returning asset_id", [tid, host, ip]))[0].asset_id
+  const asset = async (tid, host, ip) => (await sql("insert into assets (tenant_id,hostname,ip_address,device_type,os_info) values ($1,$2,$3,'server','{}') returning asset_id", [tid, host, ip]))[0].asset_id
   const WEB = await asset(TA, 'web-pbsmoke-01', '10.97.0.10'), NOAG = await asset(TA, 'noag-pbsmoke-02', '10.97.0.20')
-  const [{ agent_id: AG }] = await sql("insert into agents (tenant_id,name,api_key_hash,status,last_heartbeat,host_asset_id,kind) values ($1,$2,$3,'online',now(),$4,'host') returning agent_id", [TA, P + 'agent', randomBytes(16).toString('hex'), WEB])
-  const event = async (a, type, d) => (await sql("insert into events (asset_id,event_type,severity,details) values ($1,$2,'high',$3::jsonb) returning event_id", [a, type, JSON.stringify(d)]))[0].event_id
+  const [{ agent_id: AG }] = await sql(`insert into agents (tenant_id,name,api_key_hash,status,last_heartbeat,host_asset_id,kind) values ($1,$2,$3,'online',${NOW},$4,'host') returning agent_id`, [TA, P + 'agent', randomBytes(16).toString('hex'), WEB])
+  const event = async (a, type, d) => (await sql("insert into events (asset_id,event_type,severity,details) values ($1,$2,'high',$3) returning event_id", [a, type, JSON.stringify(d)]))[0].event_id
   const advisory = async (e) => (await sql("insert into advisories (event_id,summary,recommended_action) values ($1,'pbsmoke advisory','Fix it.') returning advisory_id", [e]))[0].advisory_id
   const eCve = await event(WEB, 'cve_detected', { package_name: 'openssl', package_version: '1.0.0', cve_id: 'CVE-2099-3333' }); const A_CVE = await advisory(eCve)
   const eCve2 = await event(WEB, 'cve_detected', { package_name: 'zlib', package_version: '1.2.0', cve_id: 'CVE-2099-4444' }); const A_CVE2 = await advisory(eCve2)
@@ -68,11 +88,11 @@ try {
     while (Date.now() - t0 < ms) { r = await getRun(id); if (r && pred(r)) return r; await sleep(5000) }
     return r
   }
-  const runJob = async (id) => (await sql("select scan_id, scan_type, agent_id from scan_results where network_info->>'playbook_run_id' = $1", [id]))
-  const completeJob = (id, ago = '0 seconds') => sql(`update scan_results set status='completed', completed_at = now() - $2::interval where network_info->>'playbook_run_id' = $1`, [id, ago])
-  const setEvent = (e, status) => sql(`update events set status=$2::event_status, resolved_at = case when $2 = 'resolved' then now() else null end where event_id=$1`, [e, status])
-  const advStatus = async (a) => (await sql('select status::text s from advisories where advisory_id=$1', [a]))[0].s
-  const runCount = async () => (await sql('select count(*)::int n from playbook_runs where tenant_id = any($1)', [[TA, TB]]))[0].n
+  const runJob = async (id) => (await sql("select scan_id, scan_type, agent_id from scan_results where json_extract(network_info,'$.playbook_run_id') = $1", [id]))
+  const completeJob = (id, ago = '0 seconds') => sql(`update scan_results set status='completed', completed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now', $2) where json_extract(network_info,'$.playbook_run_id') = $1`, [id, '-' + ago])
+  const setEvent = (e, status) => sql(`update events set status=$2, resolved_at = case when $2 = 'resolved' then ${NOW} else null end where event_id=$1`, [e, status])
+  const advStatus = async (a) => (await sql('select status s from advisories where advisory_id=$1', [a]))[0].s
+  const runCount = async () => (await sql('select count(*) n from playbook_runs where tenant_id in $1', [[TA, TB]]))[0].n
 
   // ── Refusals: nothing is written ───────────────────────────────
   let r = await start('view', A_CVE); check('view-only user cannot start -> 403', r.status === 403, String(r.status))
@@ -122,7 +142,7 @@ try {
   check('run completed with outcome closed', run?.status === 'completed' && run?.outcome === 'closed', `${run?.status} ${run?.outcome}`)
   check('advisory resolved', await advStatus(A_CVE) === 'resolved')
   check('timeline shows who approved', run?.steps[3]?.approval_by_name === P + 'gen' && run?.steps[3]?.approval_note === 'SBOM clean')
-  const aud = await sql("select action_type, new_state from audit_logs where tenant_id=$1 and (target_entity=$2 or target_entity=$3)", [TA, run2, A_CVE])
+  const aud = (await sql("select action_type, new_state from audit_logs where tenant_id=$1 and (target_entity=$2 or target_entity=$3)", [TA, run2, A_CVE])).map((a) => ({ ...a, new_state: a.new_state ? json(a.new_state) : null }))
   check('audit: started, approved, advisory closed via playbook',
     ['playbook_run_started', 'playbook_gate_approved'].every((t) => aud.some((a) => a.action_type === t))
       && aud.some((a) => a.action_type === 'advisory_status_update' && a.new_state?.via === 'playbook' && a.new_state?.run_id === run2), JSON.stringify(aud.map((a) => a.action_type)))
@@ -145,7 +165,7 @@ try {
   run = await until(run4, (x) => x.steps[0]?.status === 'done')
   await setEvent(ePatch, 'resolved'); await completeJob(run4)
   run = await until(run4, (x) => x.status === 'waiting_approval')
-  await sql("update advisories set status='resolved', resolved_at=now() where advisory_id=$1", [A_PATCH])
+  await sql(`update advisories set status='resolved', resolved_at=${NOW} where advisory_id=$1`, [A_PATCH])
   r = await api(tok.gen, 'POST', `/playbooks/runs/${run4}/steps/3/approve`, { password: pwf('gen'), code: await fresh(sec.gen) })
   run = await until(run4, (x) => x.status !== 'running')
   check('advisory resolved by hand -> outcome nothing_to_close', run?.outcome === 'nothing_to_close', `${r.status} ${run?.outcome}`)
@@ -166,7 +186,7 @@ try {
   run = await getRun(run6)
   check('cancel -> run cancelled', r.status === 200 && run?.status === 'cancelled', `${r.status} ${run?.status}`)
   r = await api(tok.gen, 'POST', `/playbooks/runs/${run6}/cancel`); check('cancel again -> 409', r.status === 409, String(r.status))
-  const aud2 = await sql("select action_type from audit_logs where tenant_id=$1 and target_entity = any($2)", [TA, [run5, run6]])
+  const aud2 = await sql("select action_type from audit_logs where tenant_id=$1 and target_entity in $2", [TA, [run5, run6]])
   check('audit: rejected and cancelled', ['playbook_gate_rejected', 'playbook_run_cancelled'].every((t) => aud2.some((a) => a.action_type === t)))
 
   // ── Reading ──────────────────────────────────────────────────────
@@ -175,15 +195,15 @@ try {
   r = await api(tok.ownerb, 'GET', '/playbooks/runs/' + run2); check("another tenant cannot read the run -> 404", r.status === 404, String(r.status))
   r = await api(null, 'GET', '/playbooks/runs'); check('no token -> 401', r.status === 401, String(r.status))
 } catch (e) { check('SCRIPT ERROR', false, String(e?.stack ?? e)) } finally {
-  await sql('delete from audit_logs where tenant_id = any($1)', [[TA, TB]])
+  await sql('delete from audit_logs where tenant_id in $1', [[TA, TB]])
   await sql(`delete from audit_logs where actor_username like '${P}%' or user_id in (select user_id from users where username like '${P}%')`)
-  await sql('delete from scan_results where tenant_id = any($1)', [[TA, TB]])
-  await sql('delete from playbook_runs where tenant_id = any($1)', [[TA, TB]])
+  await sql('delete from scan_results where tenant_id in $1', [[TA, TB]])
+  await sql('delete from playbook_runs where tenant_id in $1', [[TA, TB]])
   await sql(`delete from users where username like '${P}%'`)
-  await sql('delete from tenants where tenant_id = any($1)', [[TA, TB]])
-  const left = await sql(`select (select count(*) from users where username like '${P}%')::int u, (select count(*) from tenants where name like 'PBSMOKE-%')::int t,
-    (select count(*) from assets where hostname like '%-pbsmoke%')::int a, (select count(*) from agents where name like '${P}%')::int g,
-    (select count(*) from playbook_runs where tenant_id = any($1))::int r, (select count(*) from scan_results where tenant_id = any($1))::int s`, [[TA, TB]])
+  await sql('delete from tenants where tenant_id in $1', [[TA, TB]])
+  const left = await sql(`select (select count(*) from users where username like '${P}%') u, (select count(*) from tenants where name like 'PBSMOKE-%') t,
+    (select count(*) from assets where hostname like '%-pbsmoke%') a, (select count(*) from agents where name like '${P}%') g,
+    (select count(*) from playbook_runs where tenant_id in $1) r, (select count(*) from scan_results where tenant_id in $1) s`, [[TA, TB]])
   console.log('cleanup left', JSON.stringify(left[0]))
   console.log(`SUMMARY: ${results.filter(Boolean).length} pass, ${results.filter((x) => !x).length} fail`)
 }
