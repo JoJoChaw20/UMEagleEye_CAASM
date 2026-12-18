@@ -1,13 +1,14 @@
 import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, count, and } from 'drizzle-orm'
+import { eq, count, and, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import {
   authMiddleware, hasAction, requireAction, requireOwnTenant, requirePlatformSuperadmin, requireTenantSuperadmin,
 } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
 import { tenants, users, assets, auditLogs } from '../db/schema.d1'
+import { rawStatement } from '../db/d1Sql'
 import { AGENT_KINDS, DEFAULTS, POLICY_SPECS, ROLE_KEYS, applyChange, kindKeys, tenantDefaultsFor, type PolicyKey, type PolicyValue } from '../lib/agentPolicy'
 import { actionChanges, addRefusal, parseActionList, type Refusal } from '../lib/userAdmin'
 import { defaultsChangeActions, tenantPatchRefusal } from '../lib/policyChange'
@@ -441,6 +442,51 @@ router.put(
     await audit(db, c, { userId: user.userId, tenantId, actionType: 'tenant.report_language', targetEntity: tenantId,
       previousState: { language: tenant.language }, newState: { language } })
     return c.json({ language, can_edit: true })
+  }
+)
+
+// ── Solve switch: whether the MCP fix tools may act for this tenant (lib/solveSwitch.ts). Off by default. ──
+// Same action as the scan policy; the Platform Superadmin is read-only, so it is refused there. Turning it off
+// cancels the tenant's open MCP fix runs, writes the audit row and flips the column in one batch. A repeat of the
+// current value changes nothing and writes nothing.
+router.put(
+  '/:tenantId/solve',
+  authMiddleware,
+  requireAction('settings.scan_policy.edit'),
+  zValidator('json', z.object({ enabled: z.boolean() }).strict()),
+  async (c) => {
+    const db = getDb(c.env)
+    const user = c.get('user')
+    const { tenantId } = c.req.param()
+    const { enabled } = c.req.valid('json')
+    // Another tenant's admin must not learn whether the tenant exists.
+    if (user.tenantId !== tenantId) return c.json({ detail: 'Tenant not found' }, 404)
+    const [tenant] = await db.select({ on: tenants.solveEnabled }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+    if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
+    if (tenant.on === enabled) return c.json({ solve_enabled: enabled })
+
+    const at = new Date().toISOString()
+    const was = enabled ? 0 : 1
+    const open = sql`status IN ('pending', 'running', 'waiting_approval')`
+    await db.batch([
+      ...(enabled ? [] : [
+        rawStatement(db, sql`
+          UPDATE playbook_run_steps SET status = 'skipped', updated_at = ${at}
+          WHERE status IN ('pending', 'waiting', 'running', 'awaiting_approval')
+            AND run_id IN (SELECT run_id FROM playbook_runs WHERE tenant_id = ${tenantId} AND playbook_id = 'mcp-fix' AND ${open})
+            AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = ${tenantId} AND solve_enabled = ${was})`),
+        rawStatement(db, sql`
+          UPDATE playbook_runs SET status = 'cancelled', completed_at = ${at}, updated_at = ${at}
+          WHERE tenant_id = ${tenantId} AND playbook_id = 'mcp-fix' AND ${open}
+            AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = ${tenantId} AND solve_enabled = ${was})`),
+      ]),
+      rawStatement(db, sql`
+        INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
+        SELECT ${user.userId}, ${tenantId}, 'tenant.solve_enabled.set', ${tenantId}, ${JSON.stringify({ enabled: !enabled })}, ${JSON.stringify({ enabled })}
+        WHERE EXISTS (SELECT 1 FROM tenants WHERE tenant_id = ${tenantId} AND solve_enabled = ${was})`),
+      rawStatement(db, sql`UPDATE tenants SET solve_enabled = ${enabled ? 1 : 0} WHERE tenant_id = ${tenantId} AND solve_enabled = ${was}`),
+    ] as unknown as Parameters<typeof db.batch>[0])
+    return c.json({ solve_enabled: enabled })
   }
 )
 

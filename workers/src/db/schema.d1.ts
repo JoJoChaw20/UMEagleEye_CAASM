@@ -738,6 +738,7 @@ export const tenants = sqliteTable('tenants', {
   discoverySensor: integer('discovery_sensor', { mode: 'boolean' }).notNull().default(sql`1`),
   weeklyNetworkScan: integer('weekly_network_scan', { mode: 'boolean' }).notNull().default(sql`1`),
   snmpCommunities: text('snmp_communities'),
+  solveEnabled: integer('solve_enabled', { mode: 'boolean' }).notNull().default(sql`0`),
 }, (t) => ({
     idx_tenants_slug: uniqueIndex('idx_tenants_slug').on(t.slug),
     tenants_slug_unique: uniqueIndex('tenants_slug_unique').on(t.slug),
