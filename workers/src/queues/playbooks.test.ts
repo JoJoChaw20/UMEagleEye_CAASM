@@ -32,6 +32,10 @@ test('malformed step messages are refused', () => {
 // The consumer entry point (queues/consumer.ts) routes by queue name; these use the D1 stand-in.
 import { testDb } from '../db/testing/sqliteDb'
 import { testEnv } from '../db/testing/appEnv'
+import { seedAsset, seedEvent, seedTenant, seedUser } from '../db/testing/seed'
+import { advisories, playbookRunStepsD1 } from '../db/schema.d1'
+import { and, eq } from 'drizzle-orm'
+import { startRun } from '../playbooks/engine'
 import { handleQueue } from './consumer'
 
 function msg(body: unknown) {
@@ -40,12 +44,29 @@ function msg(body: unknown) {
 }
 const batchOf = (queue: string, ...messages: ReturnType<typeof msg>[]) => ({ queue, messages }) as unknown as MessageBatch<unknown>
 
-test('a playbook step message on the playbook queue is handled once and acked, not retried', async () => {
+test('a playbook step message on the playbook queue runs its step once and is acked, not retried', async () => {
   const t = testDb()
   try {
-    const env = testEnv(t, { PLAYBOOK_QUEUE: { send: async () => {} } as never })
-    const m = msg({ type: 'playbook_step', runId: UUID, stepIndex: 0 })
+    const tenantId = await seedTenant(t.db)
+    const userId = await seedUser(t.db, { tenantId, role: 'tenant_superadmin', username: 'boss' })
+    const assetId = await seedAsset(t.db, { tenantId, hostname: 'web-01', ipAddress: '10.0.0.5', deviceType: 'server' })
+    const eventId = await seedEvent(t.db, { assetId, eventType: 'cve_detected', details: { cve_id: 'CVE-2024-1' } })
+    const [adv] = await t.db.insert(advisories).values({ eventId, summary: 's', recommendedAction: 'r' }).returning()
+    const sent: unknown[] = []
+    const queue = { send: async (body: unknown) => { sent.push(body) } }
+    const started = await startRun(t.db, queue, { userId, role: 'tenant_superadmin', tenantId }, { advisory_id: adv!.advisoryId })
+    assert.equal(started.ok, true)
+    const runId = (started as { runId: string }).runId
+    const stepRow = async () => (await t.db.select().from(playbookRunStepsD1)
+      .where(and(eq(playbookRunStepsD1.run_id, runId), eq(playbookRunStepsD1.step_index, 0))))[0]!
+    assert.deepEqual([(await stepRow()).status, (await stepRow()).attempts], ['pending', 0])
+
+    const env = testEnv(t, { PLAYBOOK_QUEUE: queue as never })
+    const m = msg(sent[0])
     await handleQueue(batchOf('playbook-queue-staging', m), env)
+    const after = await stepRow()
+    assert.equal(after.attempts, 1, 'the step was claimed exactly once')
+    assert.notEqual(after.status, 'pending')
     assert.deepEqual([m.acked, m.retried], [1, 0])
   } finally { t.close() }
 })

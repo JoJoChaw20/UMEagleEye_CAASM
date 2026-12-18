@@ -196,13 +196,13 @@ try {
   r = await api(null, 'GET', '/playbooks/runs'); check('no token -> 401', r.status === 401, String(r.status))
 } catch (e) { check('SCRIPT ERROR', false, String(e?.stack ?? e)) } finally {
   await sql('delete from audit_logs where tenant_id in $1', [[TA, TB]])
-  await sql(`delete from audit_logs where actor_username like '${P}%' or user_id in (select user_id from users where username like '${P}%')`)
+  await sql(`delete from audit_logs where actor_username like 'pbsmoke\\_%' escape '\\' or user_id in (select user_id from users where username like 'pbsmoke\\_%' escape '\\')`)
   await sql('delete from scan_results where tenant_id in $1', [[TA, TB]])
   await sql('delete from playbook_runs where tenant_id in $1', [[TA, TB]])
-  await sql(`delete from users where username like '${P}%'`)
+  await sql(`delete from users where username like 'pbsmoke\\_%' escape '\\'`)
   await sql('delete from tenants where tenant_id in $1', [[TA, TB]])
-  const left = await sql(`select (select count(*) from users where username like '${P}%') u, (select count(*) from tenants where name like 'PBSMOKE-%') t,
-    (select count(*) from assets where hostname like '%-pbsmoke%') a, (select count(*) from agents where name like '${P}%') g,
+  const left = await sql(`select (select count(*) from users where username like 'pbsmoke\\_%' escape '\\') u, (select count(*) from tenants where name like 'PBSMOKE-%') t,
+    (select count(*) from assets where hostname like '%-pbsmoke%') a, (select count(*) from agents where name like 'pbsmoke\\_%' escape '\\') g,
     (select count(*) from playbook_runs where tenant_id in $1) r, (select count(*) from scan_results where tenant_id in $1) s`, [[TA, TB]])
   console.log('cleanup left', JSON.stringify(left[0]))
   console.log(`SUMMARY: ${results.filter(Boolean).length} pass, ${results.filter((x) => !x).length} fail`)
