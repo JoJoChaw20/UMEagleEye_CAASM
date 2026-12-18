@@ -5,7 +5,7 @@ import { and, eq } from 'drizzle-orm'
 import { testDb } from '../db/testing/sqliteDb'
 import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { seedLogin, seedTenant } from '../db/testing/seed'
-import { auditLogs, playbookRunsD1 } from '../db/schema.d1'
+import { auditLogs, playbookRunsD1, playbookRunStepsD1 } from '../db/schema.d1'
 import { solveEnabled } from '../lib/solveSwitch'
 
 const json = async (r: Response) => (await r.json()) as Record<string, any>
@@ -78,6 +78,11 @@ test('turning it off cancels the tenant\'s open mcp-fix runs only', async () => 
   try {
     await w.put(w.ownerH, true)
     const [mine] = await w.run(w.tenantId, 'mcp-fix', 'running', 'a1')
+    await w.t.db.insert(playbookRunStepsD1).values([
+      { run_id: mine!.id, step_index: 0, kind: 'x', name: 's0', status: 'running' },
+      { run_id: mine!.id, step_index: 1, kind: 'x', name: 's1', status: 'pending' },
+      { run_id: mine!.id, step_index: 2, kind: 'x', name: 's2', status: 'completed' },
+    ])
     const [waiting] = await w.run(w.tenantId, 'mcp-fix', 'waiting_approval', 'a2')
     const [done] = await w.run(w.tenantId, 'mcp-fix', 'completed', 'a3')
     const [other] = await w.run(w.tenantId, 'verify-advisory', 'running', 'a4')
@@ -88,9 +93,29 @@ test('turning it off cancels the tenant\'s open mcp-fix runs only', async () => 
       assert.equal(row.status, 'cancelled')
       assert.ok(row.completed_at)
     }
+    const steps = await w.t.db.select().from(playbookRunStepsD1).where(eq(playbookRunStepsD1.run_id, mine!.id))
+    assert.deepEqual(steps.sort((a, b) => a.step_index - b.step_index).map((x) => x.status), ['skipped', 'skipped', 'completed'])
     assert.equal((await w.statusOf(done!.id)).status, 'completed')
     assert.equal((await w.statusOf(other!.id)).status, 'running')
     assert.equal((await w.statusOf(theirs!.id)).status, 'running')
     assert.equal((await w.t.db.select().from(playbookRunsD1).where(and(eq(playbookRunsD1.tenant_id, w.tenantId), eq(playbookRunsD1.status, 'cancelled')))).length, 2)
+  } finally { w.t.close() }
+})
+
+test('a second turn-off leaves the cancelled run and the audit count unchanged', async () => {
+  const w = await world()
+  try {
+    await w.put(w.ownerH, true)
+    const [r] = await w.run(w.tenantId, 'mcp-fix', 'running', 'a1')
+    await w.put(w.ownerH, false)
+    const before = await w.statusOf(r!.id)
+    assert.equal(before.status, 'cancelled')
+    assert.equal((await w.audits()).length, 2)
+    assert.deepEqual(await json(await w.put(w.ownerH, false)), { solve_enabled: false })
+    const after = await w.statusOf(r!.id)
+    assert.equal(after.status, 'cancelled')
+    assert.equal(String(after.completed_at), String(before.completed_at))
+    assert.equal(String(after.updated_at), String(before.updated_at))
+    assert.equal((await w.audits()).length, 2)
   } finally { w.t.close() }
 })
