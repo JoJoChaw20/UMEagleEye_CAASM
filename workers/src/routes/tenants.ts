@@ -467,7 +467,7 @@ router.put(
 
     const at = new Date().toISOString()
     const was = enabled ? 0 : 1
-    const open = sql`status IN ('pending', 'running', 'waiting_approval')`
+    const open = sql`status IN ('pending', 'running', 'waiting_approval', 'awaiting_detection')`
     await db.batch([
       ...(enabled ? [] : [
         rawStatement(db, sql`

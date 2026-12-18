@@ -191,3 +191,18 @@ test('the Solve switch turned off later stops reports', async () => {
     assert.deepEqual(await w.counts(), before)
   } finally { w.t.close() }
 })
+
+test('after a switch-off and on, a run awaiting detection was cancelled and a new report records', async () => {
+  const w = await world(); await w.on(true)
+  try {
+    const first = await w.call({ advisory_id: w.mine.advisoryId, step_id: 's1', outcome: 'done' })
+    await w.call({ advisory_id: w.mine.advisoryId, step_id: 's2', outcome: 'done' })
+    await w.call({ advisory_id: w.mine.advisoryId, step_id: 's3', outcome: 'done' })
+    assert.equal((await w.t.db.select().from(playbookRunsD1))[0]!.status, 'awaiting_detection')
+    // what the switch-off does (routes/tenants.ts), then switch back on
+    await w.t.db.update(playbookRunsD1).set({ status: 'cancelled' }).where(eq(playbookRunsD1.run_id, first.run_id))
+    await w.on(false); await w.on(true)
+    const r = await w.call({ advisory_id: w.mine.advisoryId, step_id: 's1', outcome: 'done' })
+    assert.equal(r.recorded, true); assert.notEqual(r.run_id, first.run_id)
+  } finally { w.t.close() }
+})

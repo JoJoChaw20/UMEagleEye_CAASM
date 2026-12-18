@@ -87,8 +87,10 @@ test('turning it off cancels the tenant\'s open mcp-fix runs only', async () => 
     const [done] = await w.run(w.tenantId, 'mcp-fix', 'completed', 'a3')
     const [other] = await w.run(w.tenantId, 'verify-advisory', 'running', 'a4')
     const [theirs] = await w.run(w.otherId, 'mcp-fix', 'running', 'a5')
+    const [awaiting] = await w.run(w.tenantId, 'mcp-fix', 'awaiting_detection', 'a6')
+    const [otherAwaiting] = await w.run(w.otherId, 'mcp-fix', 'awaiting_detection', 'a7')
     assert.equal((await w.put(w.ownerH, false)).status, 200)
-    for (const r of [mine, waiting]) {
+    for (const r of [mine, waiting, awaiting]) {
       const row = await w.statusOf(r!.id)
       assert.equal(row.status, 'cancelled')
       assert.ok(row.completed_at)
@@ -98,7 +100,8 @@ test('turning it off cancels the tenant\'s open mcp-fix runs only', async () => 
     assert.equal((await w.statusOf(done!.id)).status, 'completed')
     assert.equal((await w.statusOf(other!.id)).status, 'running')
     assert.equal((await w.statusOf(theirs!.id)).status, 'running')
-    assert.equal((await w.t.db.select().from(playbookRunsD1).where(and(eq(playbookRunsD1.tenant_id, w.tenantId), eq(playbookRunsD1.status, 'cancelled')))).length, 2)
+    assert.equal((await w.statusOf(otherAwaiting!.id)).status, 'awaiting_detection')
+    assert.equal((await w.t.db.select().from(playbookRunsD1).where(and(eq(playbookRunsD1.tenant_id, w.tenantId), eq(playbookRunsD1.status, 'cancelled')))).length, 3)
   } finally { w.t.close() }
 })
 
