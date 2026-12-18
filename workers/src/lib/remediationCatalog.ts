@@ -24,6 +24,8 @@ export const REMEDIATION_ACTIONS: Record<RemediationActionKey, {
 export const PROTECTED_SERVICES: readonly string[] = [
   'eagleeye', 'EagleEyeAgent', 'MsMpEng', 'WinDefend', 'mpssvc', 'EventLog', 'wuauserv', 'sshd',
   'TermService', 'ufw', 'firewalld', 'auditd', 'rsyslog', 'systemd-journald', 'DNS', 'named', 'dhcpd', 'NTDS',
+  // Debian name of sshd, and services that keep a machine reachable
+  'ssh', 'NetworkManager', 'systemd-networkd', 'systemd-logind', 'dbus',
 ]
 export const PROTECTED_PORTS: readonly number[] = [22, 3389, 53, 67, 68, 88, 389, 636, 443, 5985, 5986]
 export const PROTECTED_APP_PATTERNS: readonly string[] = [
@@ -32,8 +34,10 @@ export const PROTECTED_APP_PATTERNS: readonly string[] = [
 
 const PROTECTED_SERVICES_LC = new Set(PROTECTED_SERVICES.map(s => s.toLowerCase()))
 
+/** A systemd unit "sshd.service" is the service "sshd". */
+const unitBase = (name: unknown) => String(name ?? '').trim().toLowerCase().replace(/\.service$/, '')
 export function isProtectedService(name: unknown): boolean {
-  return PROTECTED_SERVICES_LC.has(String(name ?? '').trim().toLowerCase())
+  return PROTECTED_SERVICES_LC.has(unitBase(name))
 }
 export function isProtectedPort(port: unknown): boolean {
   return PROTECTED_PORTS.includes(Number(port))

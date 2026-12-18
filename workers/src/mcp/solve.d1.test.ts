@@ -107,3 +107,14 @@ test('called without advisory.update, the tool refuses', async () => {
     assert.ok(r.error && !r.steps)
   } finally { w.t.close() }
 })
+
+test('osOfAsset fails closed on an ambiguous or unknown OS name', async () => {
+  const { osOfAsset } = await import('./solve')
+  const inv = (name: string) => ({ os: { name } })
+  assert.equal(osOfAsset(inv('Microsoft Windows 11 Pro')), 'windows')
+  assert.equal(osOfAsset(inv('Ubuntu 22.04')), 'linux')
+  assert.equal(osOfAsset(inv('Ubuntu on Windows Subsystem')), 'unknown')
+  assert.equal(osOfAsset(inv('Debian GNU/Linux (windows-compat)')), 'unknown')
+  assert.equal(osOfAsset(inv('FreeBSD')), 'unknown')
+  assert.equal(osOfAsset(null), 'unknown')
+})

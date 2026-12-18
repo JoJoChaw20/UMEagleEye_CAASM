@@ -72,3 +72,13 @@ test('refused: unknown OS for OS-specific actions', () => {
     assert.match((r as { refused: string }).refused, /OS/)
   }
 })
+
+test('refused: systemd .service and ssh aliases of protected services (stop_disable)', () => {
+  const names = ['sshd.service', 'SSHD.SERVICE', 'ssh', 'ssh.service', 'ufw.service', 'firewalld.service', 'auditd.service', 'rsyslog.service',
+    'systemd-journald.service', 'eagleeye.service', 'NetworkManager', 'NetworkManager.service', 'systemd-networkd', 'systemd-networkd.service', 'dbus', 'dbus.service', 'systemd-logind']
+  for (const os of ['linux', 'windows'] as const) for (const service of names) refused(commandForAction('service.stop_disable', { service }, os))
+})
+
+test('check.service stays read-only and allowed for a protected service', () => {
+  assert.deepEqual(commandForAction('check.service', { service: 'sshd.service' }, 'linux'), { run: ['systemctl is-active sshd.service'], rollback: null })
+})

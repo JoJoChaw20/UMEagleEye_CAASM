@@ -25,9 +25,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function osOfAsset(endpointInventory: unknown): Os {
   const inv = (endpointInventory ?? {}) as Record<string, unknown>
   const name = String(((inv.os ?? {}) as Record<string, unknown>).name ?? '')
-  if (/windows/i.test(name)) return 'windows'
-  if (/linux|ubuntu|debian|centos|red ?hat|rhel|fedora|alpine|suse|rocky|alma|amazon|oracle/i.test(name)) return 'linux'
-  return 'unknown'
+  const win = /windows/i.test(name)
+  const linux = /linux|ubuntu|debian|centos|red ?hat|rhel|fedora|alpine|suse|rocky|alma|amazon|oracle/i.test(name)
+  // both or neither: do not guess
+  return win && !linux ? 'windows' : linux && !win ? 'linux' : 'unknown'
 }
 
 export interface SolveAdvisory {
