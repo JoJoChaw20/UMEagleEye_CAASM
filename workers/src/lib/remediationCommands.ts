@@ -1,0 +1,99 @@
+/**
+ * remediationCommands.ts - PURE. The fixed command lines for the six round-1 catalog actions, per OS.
+ * Every parameter is validated BEFORE it is put into a command; anything refused yields
+ * { refused: reason } and never a command. The model's text and the advisory text never reach here
+ * except as validated catalog parameters. Package commands come only from advisoryKit.commandsFor.
+ */
+import { commandsFor, safeToken } from './advisoryKit'
+import { isProtectedPort, isProtectedService, type RemediationActionKey } from './remediationCatalog'
+
+export type Os = 'windows' | 'linux' | 'unknown'
+export type CommandResult = { run: string[]; rollback: string | null } | { refused: string }
+
+export const ROUND1_ACTIONS: readonly RemediationActionKey[] = [
+  'check.port', 'check.service', 'check.version', 'pkg.upgrade', 'firewall.block_port', 'service.stop_disable',
+]
+
+const refuse = (refused: string): { refused: string } => ({ refused })
+const UNKNOWN_OS = 'The device OS is not known, so EagleEye will not guess the command.'
+
+const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/
+const MANAGER_TYPE: Record<string, string> = { apt: 'deb', dnf: 'rpm', apk: 'apk', pip: 'python', npm: 'npm' }
+const LINUX_ONLY_TYPES = new Set(['deb', 'rpm', 'apk'])
+
+function portOf(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,5}$/.test(v) ? Number(v) : NaN
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null
+}
+function serviceOf(v: unknown): string | null {
+  const s = safeToken(v)
+  return s && SERVICE_NAME.test(s) ? s : null
+}
+
+export function commandForAction(key: RemediationActionKey, params: Record<string, string | number>, os: Os): CommandResult {
+  if (!ROUND1_ACTIONS.includes(key)) {
+    return refuse(key === 'os.updates.apply'
+      ? 'Installing Windows updates is not automated in this round; install them through Windows Update.'
+      : key === 'app.uninstall' ? 'Uninstalling applications is not automated in this round; do it by hand.'
+      : `The action ${String(key)} is not part of the supported catalog.`)
+  }
+  const p = params ?? {}
+
+  // parameters first, so a bad value is refused whatever the OS is
+  let port = 0; let service = ''
+  if (key === 'check.port' || key === 'firewall.block_port') {
+    const n = portOf(p.port)
+    if (n == null) return refuse('The port must be a whole number from 1 to 65535.')
+    if (key === 'firewall.block_port' && isProtectedPort(n)) return refuse(`Port ${n} is protected and cannot be blocked automatically.`)
+    port = n
+  }
+  if (key === 'check.service' || key === 'service.stop_disable') {
+    const s = serviceOf(p.service)
+    if (!s) return refuse('The service name is not valid.')
+    if (key === 'service.stop_disable' && isProtectedService(s)) return refuse(`Service ${s} is protected and cannot be stopped automatically.`)
+    service = s
+  }
+
+  if (os === 'unknown') return refuse(UNKNOWN_OS)
+  const win = os === 'windows'
+
+  switch (key) {
+    case 'check.port':
+      return { run: [win ? `Get-NetTCPConnection -LocalPort ${port} -State Listen` : `ss -ltn "sport = :${port}"`], rollback: null }
+    case 'check.service':
+      return { run: [win ? `Get-Service -Name ${service}` : `systemctl is-active ${service}`], rollback: null }
+    case 'firewall.block_port':
+      return win
+        ? { run: [`New-NetFirewallRule -DisplayName "EagleEye block ${port}" -Direction Inbound -Protocol TCP -LocalPort ${port} -Action Block`],
+            rollback: `Remove-NetFirewallRule -DisplayName "EagleEye block ${port}"` }
+        : { run: [`sudo ufw deny in ${port}/tcp`], rollback: `sudo ufw delete deny in ${port}/tcp` }
+    case 'service.stop_disable':
+      return win
+        ? { run: [`Stop-Service -Name ${service}; Set-Service -Name ${service} -StartupType Disabled`],
+            rollback: `Set-Service -Name ${service} -StartupType Automatic; Start-Service -Name ${service}` }
+        : { run: [`sudo systemctl stop ${service} && sudo systemctl disable ${service}`],
+            rollback: `sudo systemctl enable ${service} && sudo systemctl start ${service}` }
+    case 'check.version': {
+      const type = String(p.package_type ?? '').toLowerCase()
+      const pkg = safeToken(p.package)
+      if (!pkg) return refuse('The package name is not valid.')
+      if (win && LINUX_ONLY_TYPES.has(type)) return refuse(`A ${type} package cannot be checked on Windows.`)
+      const set = commandsFor({ packageType: type, pkg, installed: null, to: null, windows: win })
+      return set.verify ? { run: [set.verify], rollback: null } : refuse('No version check is known for this package type.')
+    }
+    case 'pkg.upgrade': {
+      const manager = String(p.manager ?? '')
+      const type = Object.hasOwn(MANAGER_TYPE, manager) ? MANAGER_TYPE[manager]! : null
+      if (!type) return refuse('Upgrades with this package manager are not automated.')
+      const pkg = safeToken(p.package)
+      const version = safeToken(p.version)
+      if (!pkg || !version) return refuse('The package name or version is not valid.')
+      if (pkg.toLowerCase().includes('eagleeye')) return refuse('EagleEye does not upgrade itself.')
+      if (win && LINUX_ONLY_TYPES.has(type)) return refuse(`${manager} packages cannot be upgraded on Windows.`)
+      const set = commandsFor({ packageType: type, pkg, installed: null, to: version, windows: win })
+      return set.upgrade.length ? { run: set.upgrade, rollback: set.rollback } : refuse('No upgrade command is known for this package.')
+    }
+    default:
+      return refuse(`The action ${String(key)} is not part of the supported catalog.`)
+  }
+}

@@ -1,0 +1,74 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { commandForAction, ROUND1_ACTIONS } from './remediationCommands'
+
+test('six round-1 actions', () => {
+  assert.deepEqual([...ROUND1_ACTIONS].sort(), ['check.port', 'check.service', 'check.version', 'firewall.block_port', 'pkg.upgrade', 'service.stop_disable'])
+})
+
+test('firewall.block_port linux and windows', () => {
+  assert.deepEqual(commandForAction('firewall.block_port', { port: 8080 }, 'linux'),
+    { run: ['sudo ufw deny in 8080/tcp'], rollback: 'sudo ufw delete deny in 8080/tcp' })
+  assert.deepEqual(commandForAction('firewall.block_port', { port: 8080 }, 'windows'), {
+    run: ['New-NetFirewallRule -DisplayName "EagleEye block 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Block'],
+    rollback: 'Remove-NetFirewallRule -DisplayName "EagleEye block 8080"',
+  })
+})
+
+test('check.port and check.service', () => {
+  assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'linux'), { run: ['ss -ltn "sport = :8080"'], rollback: null })
+  assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'windows'), { run: ['Get-NetTCPConnection -LocalPort 8080 -State Listen'], rollback: null })
+  assert.deepEqual(commandForAction('check.service', { service: 'nginx' }, 'linux'), { run: ['systemctl is-active nginx'], rollback: null })
+  assert.deepEqual(commandForAction('check.service', { service: 'Spooler' }, 'windows'), { run: ['Get-Service -Name Spooler'], rollback: null })
+})
+
+test('service.stop_disable', () => {
+  assert.deepEqual(commandForAction('service.stop_disable', { service: 'nginx' }, 'linux'), {
+    run: ['sudo systemctl stop nginx && sudo systemctl disable nginx'], rollback: 'sudo systemctl enable nginx && sudo systemctl start nginx' })
+  assert.deepEqual(commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows'), {
+    run: ['Stop-Service -Name Spooler; Set-Service -Name Spooler -StartupType Disabled'],
+    rollback: 'Set-Service -Name Spooler -StartupType Automatic; Start-Service -Name Spooler' })
+})
+
+test('pkg.upgrade and check.version come from commandsFor', () => {
+  assert.deepEqual(commandForAction('pkg.upgrade', { manager: 'apt', package: 'openssl', version: '3.0.2' }, 'linux'), {
+    run: ['sudo apt update && sudo apt install --only-upgrade openssl'], rollback: null })
+  assert.deepEqual(commandForAction('check.version', { package: 'openssl', package_type: 'deb' }, 'linux'), { run: ['dpkg -l openssl'], rollback: null })
+  assert.deepEqual(commandForAction('check.version', { package: 'requests', package_type: 'python' }, 'windows'), { run: ['pip show requests'], rollback: null })
+})
+
+const refused = (r: unknown) => assert.ok(r && typeof r === 'object' && 'refused' in r && typeof (r as { refused: string }).refused === 'string', JSON.stringify(r))
+
+test('refused: out of round-1 scope', () => {
+  refused(commandForAction('os.updates.apply', { scope: 'kb', kb: 'KB1234567' }, 'windows'))
+  refused(commandForAction('app.uninstall', { name: 'x' }, 'windows'))
+})
+
+test('refused: protected service and port', () => {
+  for (const os of ['linux', 'windows'] as const) {
+    refused(commandForAction('service.stop_disable', { service: 'sshd' }, os))
+    refused(commandForAction('service.stop_disable', { service: 'WinDefend' }, os))
+    refused(commandForAction('firewall.block_port', { port: 22 }, os))
+    refused(commandForAction('firewall.block_port', { port: 3389 }, os))
+  }
+})
+
+test('refused: shell characters and bad ports never reach a command', () => {
+  for (const os of ['linux', 'windows'] as const) {
+    refused(commandForAction('service.stop_disable', { service: 'x; rm -rf /' }, os))
+    refused(commandForAction('check.service', { service: '$(whoami)' }, os))
+    refused(commandForAction('check.service', { service: 'a b' }, os))
+    for (const port of [0, 70000, '80 or 1', 1.5, -1, '']) refused(commandForAction('firewall.block_port', { port } as never, os))
+    refused(commandForAction('check.port', { port: '80;ls' } as never, os))
+    refused(commandForAction('check.version', { package: 'a;b', package_type: 'deb' }, os))
+    refused(commandForAction('pkg.upgrade', { manager: 'apt', package: 'a b', version: '1' }, os))
+  }
+})
+
+test('refused: unknown OS for OS-specific actions', () => {
+  for (const [k, p] of [['check.port', { port: 80 }], ['check.service', { service: 'nginx' }], ['firewall.block_port', { port: 80 }],
+    ['service.stop_disable', { service: 'nginx' }], ['pkg.upgrade', { manager: 'apt', package: 'openssl', version: '3.0.2' }]] as const) {
+    const r = commandForAction(k, p as never, 'unknown'); refused(r)
+    assert.match((r as { refused: string }).refused, /OS/)
+  }
+})

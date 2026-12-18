@@ -18,7 +18,7 @@ import type { DB } from '../db/client'
 import { ciLike, descPg, inJson } from '../db/d1Sql'
 import type { Env } from '../types'
 import { advisories, agents, assets, deviceTypeEnum, eventTypeEnum, events, sboms, severityEnum } from '../db/schema.d1'
-import { decide } from '../lib/actions'
+import { decide, type ActionKey } from '../lib/actions'
 import { analystAccess } from '../kg/access'
 import { computePosture } from '../services/posture'
 import { isOpenEvent } from '../lib/eventStatus'
@@ -28,6 +28,7 @@ import {
 } from '../lib/advisoryScope'
 import { INTEL_TOOLS } from './intel'
 import { KNOWLEDGE_TOOLS } from './knowledge'
+import { SOLVE_TOOLS } from './solve'
 import { advScope, assetScope } from './scope'
 
 export interface ToolUser { userId: string; role: string; tenantId?: string | null; actions: readonly string[] }
@@ -51,11 +52,14 @@ export interface ToolDef<S extends z.ZodRawShape = z.ZodRawShape> {
   access: Access
   /** Actions are only proposed, never run, by a tool call (see resolve_advisory). */
   proposesAction?: boolean
+  /** An action the user must also hold (as well as chatbot.use) for the tool to be listed or run. */
+  requires?: ActionKey
   run: (ctx: ToolContext, args: z.infer<z.ZodObject<S>>) => Promise<unknown>
 }
 
 export function canUse(tool: ToolDef, user: ToolUser): boolean {
   if (!decide(user, 'chatbot.use').ok) return false
+  if (tool.requires && !decide(user, tool.requires).ok) return false
   if (tool.access === 'all') return true
   if (tool.proposesAction) return decide(user, 'advisory.close_via_chat').ok
   return analystAccess(user)
@@ -407,6 +411,7 @@ export const TOOLS: ToolDef[] = [
   listAdvisories, getAdvisory, resolveAdvisory,
   ...INTEL_TOOLS,
   ...KNOWLEDGE_TOOLS,
+  ...SOLVE_TOOLS,
 ] as unknown as ToolDef[]
 
 /** The tools a user may call, optionally without the action proposals (MCP clients). */
