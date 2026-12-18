@@ -84,7 +84,7 @@ const ROWS: Row[] = [
   ['alert.bulk_update', 'alerts', 'Bulk-update alerts', 'Allows the user to change the status or assignee of many alerts at once.', 'medium', ['alert.manage']],
 
   ['advisory.view', 'advisories', 'View advisories', 'Allows the user to see remediation advisories and their progress.', 'low', []],
-  ['advisory.generate', 'advisories', 'Generate advisories', 'Allows the user to create a remediation advisory from an alert.', 'medium', ['advisory.view', 'alert.view']],
+  ['advisory.generate', 'advisories', 'Generate advisories', 'Allows the user to create a remediation advisory from an alert, and to run its verification playbook: queue a re-scan of the device (SBOM, inventory or active scan) and, after approving with password and MFA code, close the advisory once the problem is gone.', 'medium', ['advisory.view', 'alert.view']],
   ['advisory.update', 'advisories', 'Update advisories', "Allows the user to change an advisory's status (open, acknowledged, in progress, resolved) and its assignee.", 'medium', ['advisory.view']],
   ['advisory.close_via_chat', 'advisories', 'Close advisories from the assistant', 'Allows the user to confirm closing an advisory when the AI assistant proposes it.', 'medium', ['advisory.update', 'chatbot.use']],
 

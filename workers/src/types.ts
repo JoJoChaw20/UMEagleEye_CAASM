@@ -44,6 +44,7 @@ export interface Env {
   KV_CACHE: KVNamespace
   ADVISORY_QUEUE: Queue
   REPORT_QUEUE: Queue
+  PLAYBOOK_QUEUE?: Queue  // one playbook step per message (queues/playbooks.ts); staging only for now
   AI?: Ai                  // embeddings for the knowledge graph
   VECTORIZE?: VectorizeIndex  // the graph's vector index (kg/vectors.ts); absent = no semantic index
   EMAIL?: { send(msg: unknown): Promise<unknown> }  // Cloudflare Email binding; absent = email off

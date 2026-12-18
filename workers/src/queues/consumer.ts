@@ -18,6 +18,7 @@ import { handleKgSyncMessages, signalKgSyncSafe } from '../kg/sync'
 import { recordJob } from '../kg/perf'
 import { runNightlyUnit, type NightlyJob } from '../cron/nightly'
 import { ACTIVE_ADVISORY_STATUSES, advisoryInTenant } from '../lib/advisoryScope'
+import { handlePlaybookBatch, isPlaybookQueue } from './playbooks'
 
 interface AdvisoryJob {
   type: 'advisory'
@@ -76,6 +77,8 @@ async function buildReportPdf(db: ReturnType<typeof getDb>, reportType: string, 
 }
 
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+  // Playbook steps have their own queue and consumer (queues/playbooks.ts); nothing below sees them.
+  if (isPlaybookQueue(batch.queue)) return handlePlaybookBatch(batch, env)
   const db = getDb(env)
 
   // Drift checks queued by scan ingest: run them together right away so a new

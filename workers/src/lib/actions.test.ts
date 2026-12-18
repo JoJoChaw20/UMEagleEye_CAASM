@@ -74,3 +74,10 @@ test('normalizeAccount: unknown action keys are dropped; unknown role fails clos
 test('superadmin cannot generate advisories (the runbook relies on it)', () => {
   assert.deepEqual(decide({ role: 'superadmin', actions: [] }, 'advisory.generate'), { ok: false, reason: 'superadmin_read_only' })
 })
+
+test('advisory.generate tells the granter it also runs verification playbooks', () => {
+  const d = ACTIONS.find((a) => a.key === 'advisory.generate')!.description
+  assert.match(d, /verification playbook/)
+  assert.match(d, /scan/)
+  assert.match(d, /close/)
+})

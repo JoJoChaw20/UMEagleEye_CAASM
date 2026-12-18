@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import { useChatbot } from '../context/ChatbotContext'
 import TenantSelector from '../components/common/TenantSelector'
 import AdvisoryBody from '../components/common/AdvisoryBody'
+import PlaybookPanel from '../components/common/PlaybookPanel'
 import { labelTone, chipTitle } from '../utils/advisoryView'
 
 const STATUS_OPTIONS = ['all', 'open', 'in_progress', 'acknowledged', 'resolved']
@@ -50,6 +51,12 @@ export default function AdvisoriesPage() {
   }, [statusFilter, tenantFilter])
 
   useEffect(() => { fetchAdvisories() }, [fetchAdvisories])
+
+  // A verification playbook closed the open advisory: refresh the list and the detail's status.
+  const onPlaybookClosed = useCallback(() => {
+    fetchAdvisories()
+    setSelectedAdvisory((p) => (p ? { ...p, status: 'resolved' } : p))
+  }, [fetchAdvisories])
 
   useEffect(() => {
     const status = searchParams.get('status')
@@ -219,6 +226,7 @@ export default function AdvisoriesPage() {
                   ? <p className="text-sm text-dark-400">Loading advisory...</p>
                   : <AdvisoryBody text={selectedAdvisory.recommendedAction} content={selectedAdvisory.content} automation={selectedAdvisory.automation} />}
               </div>
+              <PlaybookPanel advisory={selectedAdvisory} onAdvisoryChanged={onPlaybookClosed} />
             </div>
 
             <div className="p-6 border-t border-dark-600 bg-dark-900/50 rounded-b-xl flex justify-between items-center">

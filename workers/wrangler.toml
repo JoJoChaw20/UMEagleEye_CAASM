@@ -196,6 +196,17 @@ max_batch_size = 5
 max_batch_timeout = 60
 max_retries = 2
 
+# Playbook steps: one per message, so each step gets a whole invocation (queues/playbooks.ts).
+[[env.staging.queues.producers]]
+queue = "playbook-queue-staging"
+binding = "PLAYBOOK_QUEUE"
+
+[[env.staging.queues.consumers]]
+queue = "playbook-queue-staging"
+max_batch_size = 1
+max_batch_timeout = 5
+max_retries = 3
+
 [env.staging.ai]
 binding = "AI"
 
