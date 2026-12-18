@@ -23,3 +23,14 @@ test('other failures are not', () => {
   assert.equal(isDatabaseUnavailable(null), false)
   assert.equal(isDatabaseUnavailable('HTTP status 402'), false)
 })
+
+test('D1 unreachable or overloaded errors count as database unavailable, constraint errors do not', () => {
+  for (const m of ['D1_ERROR: D1 DB is overloaded. Requests queued for too long.', 'D1_ERROR: Network connection lost',
+    'D1_ERROR: Cannot resolve D1 DB due to transient issue on remote node', 'D1_ERROR: Internal error while starting up D1 DB storage caused object to be reset',
+    'D1_ERROR: D1 DB storage operation exceeded timeout which caused object to be reset']) {
+    assert.equal(isDatabaseUnavailable(new Error(m)), true, m)
+  }
+  assert.equal(isDatabaseUnavailable(new Error('D1_ERROR: UNIQUE constraint failed: users.email: SQLITE_CONSTRAINT')), false)
+  assert.equal(isDatabaseUnavailable(new Error('D1_ERROR: no such table: users: SQLITE_ERROR')), false)
+  assert.equal(isDatabaseUnavailable(new Error('boom', { cause: new Error('D1_ERROR: D1 DB is overloaded') })), true)
+})

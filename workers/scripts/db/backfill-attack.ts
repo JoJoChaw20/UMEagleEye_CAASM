@@ -8,6 +8,7 @@
  *     "--banner:js=import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);"
  *   node scripts/db/.backfill-attack.mjs <staging|production> [--apply]
  */
+import '../neon-frozen-guard.mjs'
 import { neon } from '@neondatabase/serverless'
 import { inferredTechniques } from '../../src/lib/malwareKind'
 import { kevTechniques } from '../../src/lib/kevAttack'

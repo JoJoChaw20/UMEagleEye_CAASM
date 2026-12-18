@@ -7,6 +7,7 @@
 //
 // Credentials come from workers/.env.staging or workers/.env.production (git-ignored), never from
 // the root .env. Each file must declare DB_TARGET matching the target you name on the command line.
+import '../neon-frozen-guard.mjs'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'

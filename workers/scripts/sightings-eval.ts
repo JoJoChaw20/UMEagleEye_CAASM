@@ -18,6 +18,7 @@
  *   node .sightings-eval.cjs measure --tenant <uuid> --out <dir>
  *   node .sightings-eval.cjs remove  --tenant <uuid> [--apply]
  */
+import './neon-frozen-guard.mjs'
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'

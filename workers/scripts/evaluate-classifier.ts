@@ -15,6 +15,7 @@
  *   npx esbuild scripts/evaluate-classifier.ts --bundle --platform=node --format=cjs --outfile=.evaluate-classifier.cjs
  *   node .evaluate-classifier.cjs --target staging --tenant agent-v2-test --labels C:\path\labels.csv
  */
+import './neon-frozen-guard.mjs'
 import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 import { neon } from '@neondatabase/serverless'

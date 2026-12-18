@@ -221,7 +221,7 @@ export function evaluatePlatformRules(f: PlatformFacts, now: Date): Problem[] {
         id: 'kg_backlog', rule: 'graph_sync_backlog', rank: 42, severity: 'medium',
         title: `The chatbot graph has ${o.count} change(s) waiting to be applied`,
         detail: `${o.count} change(s) are waiting, the oldest for ${ageMin} minute(s) (since ${o.oldestAt ?? 'unknown'}). ${o.stuck} of them have been retried repeatedly.`,
-        solution: 'Check the queue consumer and Neon health, and read the Worker logs for [kg] errors. The 6-hourly job drains what is left.',
+        solution: 'Check the queue consumer and D1 health, and read the Worker logs for [kg] errors. The 6-hourly job drains what is left.',
         evidence: [], count: o.count,
       })
     }

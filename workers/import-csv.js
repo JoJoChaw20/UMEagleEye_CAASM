@@ -1,3 +1,4 @@
+if (process.env.NEON_WRITES_OK !== '1') { console.error('Refusing to run: Neon is frozen (read-only backup); the app stores its data in Cloudflare D1. Set NEON_WRITES_OK=1 only if you really mean to write to Neon.'); process.exit(1) }
 const fs = require('fs');
 const { Pool } = require('pg');
 if (!process.env.DATABASE_URL) {

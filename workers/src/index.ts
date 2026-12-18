@@ -133,7 +133,7 @@ app.route('/api/v1', api)
 app.notFound((c) => c.json({ detail: 'Route not found' }, 404))
 app.onError((err, c) => {
   console.error('[error]', err)
-  // Neon refusing (compute suspended, quota used up) or unreachable: say so, so agents' logs and the
+  // D1 refusing (overloaded, over a limit) or unreachable: say so, so agents' logs and the
   // dashboard show what is wrong instead of a bare 500.
   if (isDatabaseUnavailable(err)) return c.json({ detail: 'The database is not available right now. Try again later.' }, 503)
   return c.json({ detail: 'Internal server error' }, 500)

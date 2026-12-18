@@ -8,6 +8,7 @@
 // names the accounts you still need to log in with on staging; they keep their login, all others
 // are pseudonymised. sanitize refuses unless (1) the host differs from .env.production's host and
 // (2) the staging_marker table exists, so it cannot be pointed at production by mistake.
+import '../neon-frozen-guard.mjs'
 import { neon } from '@neondatabase/serverless'
 import { die, loadEnvFile, describe, productionHost } from './lib.mjs'
 
