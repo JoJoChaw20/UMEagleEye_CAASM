@@ -9,6 +9,8 @@
  */
 import { sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
+import { inJson, rawStatement, row, rows } from '../db/d1Sql'
+import { scanResults } from '../db/schema.d1'
 import { ACTIVE_ADVISORY_STATUSES } from '../lib/advisoryScope'
 import { jobRefusal } from '../lib/agentPolicy'
 import { chooseAgent } from '../lib/agentRouting'
@@ -63,7 +65,6 @@ const NO_SCANNER = 'No online agent can scan this device\'s network.'
 
 const done = (output: Output): StepOutcome => ({ kind: 'done', output })
 const fail = (reason: string, output: Output = {}): StepOutcome => ({ kind: 'fail', reason, output })
-const first = <T>(r: { rows: unknown[] }): T | undefined => r.rows[0] as T | undefined
 const iso = (v: unknown): string | null => {
   if (v === null || v === undefined || v === '') return null
   const d = v instanceof Date ? v : new Date(String(v))
@@ -75,10 +76,10 @@ const stepOf = (steps: StepRow[], kind: StepKind) => steps.find(s => s.kind === 
 interface Target { event_type: string; asset_id: string; ip_address: string; hostname: string | null }
 
 async function recheck({ db, run, now }: StepContext): Promise<StepOutcome> {
-  const target = first<Target>(await db.execute(sql`
-    SELECT e.event_type::text AS event_type, a.asset_id, a.ip_address, a.hostname
+  const target = await row<Target>(db, sql`
+    SELECT e.event_type AS event_type, a.asset_id, a.ip_address, a.hostname
     FROM events e JOIN assets a ON a.asset_id = e.asset_id
-    WHERE e.event_id = ${run.event_id} AND a.tenant_id = ${run.tenant_id}`))
+    WHERE e.event_id = ${run.event_id} AND a.tenant_id = ${run.tenant_id}`)
   if (!target) return fail(GONE)
   const job = recheckJobFor(target.event_type)
   if (!job) return fail(RECHECK_UNSUPPORTED, { alert_type: target.event_type })
@@ -88,10 +89,10 @@ async function recheck({ db, run, now }: StepContext): Promise<StepOutcome> {
 
 /** An SBOM or inventory: the agent installed on the device itself does it. */
 async function queueOnHost(db: DB, run: RunRow, target: Target, job: Exclude<RecheckJob, 'active'>, base: Output): Promise<StepOutcome> {
-  const agent = first<{ agent_id: string; kind: string | null }>(await db.execute(sql`
+  const agent = await row<{ agent_id: string; kind: string | null }>(db, sql`
     SELECT agent_id, kind FROM agents
     WHERE host_asset_id = ${target.asset_id} AND retired_at IS NULL
-    ORDER BY last_heartbeat DESC NULLS LAST LIMIT 1`))
+    ORDER BY last_heartbeat DESC NULLS LAST LIMIT 1`)
   if (!agent) return fail(NO_AGENT, base)
   if (job === 'sbom' && agent.kind === 'mobile') return fail(PHONE_NO_SBOM, base)
   const refusal = jobRefusal((await agentPolicy(db, agent.agent_id))?.resolved.effective ?? {}, job)
@@ -99,18 +100,17 @@ async function queueOnHost(db: DB, run: RunRow, target: Target, job: Exclude<Rec
 
   // A job already on its way brings the fresh result. A running quick SBOM lists only changed
   // folders, so it does not count: a full one is queued and runs after it.
-  const open = first<{ scan_id: string }>(await db.execute(sql`
+  const open = await row<{ scan_id: string }>(db, sql`
     SELECT scan_id FROM scan_results
     WHERE scan_type = ${job} AND subnet = ${target.asset_id} AND status IN ('pending', 'running')
-      AND (status = 'pending' OR network_info->>'sbom_mode' IS DISTINCT FROM 'quick')
-    ORDER BY started_at DESC LIMIT 1`))
+      AND (status = 'pending' OR json_extract(network_info, '$.sbom_mode') IS NOT 'quick')
+    ORDER BY started_at DESC LIMIT 1`)
   if (open) return done({ ...base, scan_id: open.scan_id, agent_id: agent.agent_id, reused: true })
 
-  const inserted = first<{ scan_id: string }>(await db.execute(sql`
-    INSERT INTO scan_results (agent_id, tenant_id, scan_type, subnet, status, hosts_discovered, raw_results, network_info)
-    VALUES (${agent.agent_id}, ${run.tenant_id}, ${job}, ${target.asset_id}, 'pending', 0, '[]'::jsonb,
-            ${JSON.stringify({ playbook_run_id: run.run_id })}::jsonb)
-    RETURNING scan_id`))
+  const [inserted] = await db.insert(scanResults).values({
+    agentId: agent.agent_id, tenantId: run.tenant_id, scanType: job, subnet: target.asset_id, status: 'pending',
+    hostsDiscovered: 0, rawResults: [], networkInfo: { playbook_run_id: run.run_id },
+  }).returning({ scan_id: scanResults.scanId })
   if (!inserted) return fail('The re-check job could not be queued.', base)
   return done({ ...base, scan_id: inserted.scan_id, agent_id: agent.agent_id, reused: false })
 }
@@ -125,19 +125,18 @@ async function queueActive(db: DB, run: RunRow, target: Target, base: Output): P
   const refusal = jobRefusal((await agentPolicy(db, decision.agent_id))?.resolved.effective ?? {}, 'active')
   if (refusal) return fail(`${refusal} Change it on the Agents page.`, base)
 
-  const open = first<{ scan_id: string }>(await db.execute(sql`
+  const open = await row<{ scan_id: string }>(db, sql`
     SELECT scan_id FROM scan_results
     WHERE scan_type = 'active' AND agent_id = ${decision.agent_id} AND subnet = ${target.ip_address}
       AND status IN ('pending', 'running')
-    ORDER BY started_at DESC LIMIT 1`))
+    ORDER BY started_at DESC LIMIT 1`)
   const out = { ...base, agent_id: decision.agent_id, agent: decision.name }
   if (open) return done({ ...out, scan_id: open.scan_id, reused: true })
 
-  const inserted = first<{ scan_id: string }>(await db.execute(sql`
-    INSERT INTO scan_results (agent_id, tenant_id, scan_type, subnet, status, hosts_discovered, raw_results, network_info)
-    VALUES (${decision.agent_id}, ${run.tenant_id}, 'active', ${target.ip_address}, 'pending', 0, '[]'::jsonb,
-            ${JSON.stringify({ playbook_run_id: run.run_id })}::jsonb)
-    RETURNING scan_id`))
+  const [inserted] = await db.insert(scanResults).values({
+    agentId: decision.agent_id, tenantId: run.tenant_id, scanType: 'active', subnet: target.ip_address, status: 'pending',
+    hostsDiscovered: 0, rawResults: [], networkInfo: { playbook_run_id: run.run_id },
+  }).returning({ scan_id: scanResults.scanId })
   if (!inserted) return fail('The re-check job could not be queued.', out)
   return done({ ...out, scan_id: inserted.scan_id, reused: false })
 }
@@ -148,12 +147,13 @@ async function waitForScan({ db, step, steps, now }: StepContext): Promise<StepO
   const scanId = (re?.scan_id ?? re?.output['scan_id'] ?? null) as string | null
   const queuedAt = (re?.output['queued_at'] ?? null) as string | null
   if (!scanId || !queuedAt) return fail('The re-check job was removed before it ran.')
-  const job = first<{ status: string; failure_reason: string | null; completed_at: unknown; newer_completed_at: unknown }>(await db.execute(sql`
+  // Timestamps are ISO text of one format, so they compare as text.
+  const job = await row<{ status: string; failure_reason: string | null; completed_at: unknown; newer_completed_at: unknown }>(db, sql`
     SELECT s.status, s.failure_reason, s.completed_at,
       (SELECT max(n.completed_at) FROM scan_results n
-        WHERE n.scan_type = s.scan_type AND n.subnet = s.subnet AND n.tenant_id IS NOT DISTINCT FROM s.tenant_id
-          AND n.status = 'completed' AND n.completed_at >= ${queuedAt}::timestamptz) AS newer_completed_at
-    FROM scan_results s WHERE s.scan_id = ${scanId}`))
+        WHERE n.scan_type = s.scan_type AND n.subnet = s.subnet AND n.tenant_id IS s.tenant_id
+          AND n.status = 'completed' AND n.completed_at >= ${new Date(queuedAt).toISOString()}) AS newer_completed_at
+    FROM scan_results s WHERE s.scan_id = ${scanId}`)
   if (!job) return fail('The re-check job was removed before it ran.')
   const waitedMs = now - (Date.parse(step.started_at ?? '') || now)
   const decision = scanWait({
@@ -174,12 +174,12 @@ interface Facts {
 }
 
 async function checkStillDetected({ db, run, steps, now }: StepContext): Promise<StepOutcome> {
-  const f = first<Facts>(await db.execute(sql`
-    SELECT e.status::text AS alert_status, e.resolved_at, e.event_type::text AS alert_type, e.details->>'port' AS port,
+  const f = await row<Facts>(db, sql`
+    SELECT e.status AS alert_status, e.resolved_at, e.event_type AS alert_type, e.details->>'port' AS port,
       a.hostname, a.ip_address, a.last_scanned, ${sql.raw(lastSbomColumn('a'))},
       EXISTS (SELECT 1 FROM events o WHERE ${sql.raw(sameProblemOpen('o', 'e'))}) AS open
     FROM events e JOIN assets a ON a.asset_id = e.asset_id
-    WHERE e.event_id = ${run.event_id} AND a.tenant_id = ${run.tenant_id}`))
+    WHERE e.event_id = ${run.event_id} AND a.tenant_id = ${run.tenant_id}`)
   if (!f) return fail(GONE)
   const evidence: Output = {
     alert_status: f.alert_status, resolved_at: iso(f.resolved_at),
@@ -194,9 +194,9 @@ async function checkStillDetected({ db, run, steps, now }: StepContext): Promise
 
 // ── 4. approval ────────────────────────────────────────────────────
 async function approval({ db, run }: StepContext): Promise<StepOutcome> {
-  const n = Number(first<{ n: number }>(await db.execute(sql`
-    SELECT count(*)::int AS n FROM advisories v
-    WHERE v.event_id = ${run.event_id} AND v.status::text IN ${ACTIVE_ADVISORY}`))?.n ?? 0)
+  const n = Number((await row<{ n: number }>(db, sql`
+    SELECT count(*) AS n FROM advisories v
+    WHERE v.event_id = ${run.event_id} AND ${inJson(sql`v.status`, ACTIVE_ADVISORY)}`))?.n ?? 0)
   const summary = n === 0
     ? 'There is no open advisory for this alert. Approving finishes the run; nothing is closed.'
     : `Approving closes ${n} open advisor${n === 1 ? 'y' : 'ies'} of this alert.`
@@ -206,46 +206,49 @@ async function approval({ db, run }: StepContext): Promise<StepOutcome> {
 // ── 5. close_advisory ──────────────────────────────────────────────
 async function closeAdvisory({ db, run, steps }: StepContext): Promise<StepOutcome> {
   const approver = stepOf(steps, 'approval')?.approval_by ?? null
-  const r = first<{
-    found: number; still_detected: boolean; advisory_ids: string[] | null
-    hostname: string | null; ip_address: string | null; last_scanned: unknown; last_sbom: unknown; alert_type: string | null; port: string | null
-  }>(await db.execute(sql`
-    WITH target AS (
-      SELECT e.event_id, e.asset_id, e.event_type, e.details, a.hostname, a.ip_address, a.last_scanned, ${sql.raw(lastSbomColumn('a'))}
-      FROM events e JOIN assets a ON a.asset_id = e.asset_id
-      WHERE e.event_id = ${run.event_id} AND a.tenant_id = ${run.tenant_id}
-    ), live AS (
-      SELECT o.event_id FROM events o JOIN target t ON ${sql.raw(sameProblemOpen('o', 't'))} LIMIT 1
-    ), prev AS (
-      SELECT v.advisory_id, v.status::text AS prev_status FROM advisories v JOIN target t ON v.event_id = t.event_id
-      WHERE v.status::text IN ${ACTIVE_ADVISORY}
-    ), upd AS (
-      UPDATE advisories v SET status = 'resolved', resolved_at = now()
-      FROM prev p
-      WHERE v.advisory_id = p.advisory_id AND v.status::text IN ${ACTIVE_ADVISORY} AND NOT EXISTS (SELECT 1 FROM live)
-        -- A cancel that landed after this step was claimed wins: nothing is closed.
+  const t = await row<{
+    event_id: string; hostname: string | null; ip_address: string | null; last_scanned: unknown; last_sbom: unknown
+    alert_type: string | null; port: string | null
+  }>(db, sql`
+    SELECT e.event_id, a.hostname, a.ip_address, a.last_scanned, ${sql.raw(lastSbomColumn('a'))},
+           e.event_type AS alert_type, e.details->>'port' AS port
+    FROM events e JOIN assets a ON a.asset_id = e.asset_id
+    WHERE e.event_id = ${run.event_id} AND a.tenant_id = ${run.tenant_id}`)
+  if (!t) return fail(GONE)
+  // Is the same problem still open? Read here for the answer, and tested again inside the UPDATE below.
+  const liveSql = sql`EXISTS (SELECT 1 FROM events o JOIN events t ON t.event_id = ${t.event_id} AND ${sql.raw(sameProblemOpen('o', 't'))})`
+  const live = await row<{ live: number }>(db, sql`SELECT ${liveSql} AS live`)
+  if (live?.live) return { kind: 'end', outcome: 'still_detected', output: { message: stillDetectedMessage(t), closed: 0 } }
+
+  const prev = await rows<{ advisory_id: string; prev: string }>(db, sql`
+    SELECT advisory_id, status AS prev FROM advisories v
+    WHERE v.event_id = ${t.event_id} AND ${inJson(sql`v.status`, ACTIVE_ADVISORY)}`)
+  if (!prev.length) return { kind: 'end', outcome: 'nothing_to_close', output: { closed: 0 } }
+
+  // One batch (a transaction): the UPDATE closes only while no live alert exists and the run is still running (a cancel
+  // that landed after this step was claimed wins), then the audit rows are written for the advisories it closed (marked
+  // by the timestamp of this call).
+  const at = new Date().toISOString()
+  const results = await db.batch([
+    rawStatement(db, sql`
+      UPDATE advisories SET status = 'resolved', resolved_at = ${at}
+      WHERE ${inJson(sql`advisory_id`, prev.map(p => p.advisory_id))}
+        AND ${inJson(sql`status`, ACTIVE_ADVISORY)} AND NOT ${liveSql}
         AND EXISTS (SELECT 1 FROM playbook_runs pr WHERE pr.run_id = ${run.run_id} AND pr.status = 'running')
-      RETURNING v.advisory_id, p.prev_status
-    ), aud AS (
+      RETURNING advisory_id`),
+    rawStatement(db, sql`
       INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
-      SELECT ${approver}::uuid, ${run.tenant_id}::uuid, 'advisory_status_update', upd.advisory_id::text,
-             jsonb_build_object('status', upd.prev_status),
-             jsonb_build_object('status', 'resolved', 'via', 'playbook', 'run_id', ${run.run_id}::text,
-                                'last_scanned', (SELECT last_scanned FROM target), 'last_sbom', (SELECT last_sbom FROM target))
-      FROM upd
-      RETURNING 1
-    )
-    SELECT (SELECT count(*) FROM target)::int AS found,
-           EXISTS (SELECT 1 FROM live) AS still_detected,
-           (SELECT json_agg(advisory_id) FROM upd) AS advisory_ids,
-           (SELECT count(*) FROM aud)::int AS audited,
-           t.hostname, t.ip_address, t.last_scanned, t.last_sbom, t.event_type::text AS alert_type, t.details->>'port' AS port
-    FROM (SELECT 1) one LEFT JOIN target t ON true`))
-  if (!r || !r.found) return fail(GONE)
-  if (r.still_detected) {
-    return { kind: 'end', outcome: 'still_detected', output: { message: stillDetectedMessage(r), closed: 0 } }
-  }
-  const ids = r.advisory_ids ?? []
+      SELECT ${approver}, ${run.tenant_id}, 'advisory_status_update', json_extract(j.value, '$.advisory_id'),
+             json_object('status', json_extract(j.value, '$.prev')),
+             json_object('status', 'resolved', 'via', 'playbook', 'run_id', ${run.run_id},
+                         'last_scanned', ${iso(t.last_scanned)}, 'last_sbom', ${iso(t.last_sbom)})
+      FROM json_each(${JSON.stringify(prev)}) j
+      WHERE EXISTS (SELECT 1 FROM advisories v WHERE v.advisory_id = json_extract(j.value, '$.advisory_id')
+                    AND v.status = 'resolved' AND v.resolved_at = ${at})`),
+  ] as unknown as Parameters<typeof db.batch>[0])
+  const first = results[0] as unknown
+  const closed = (Array.isArray(first) ? first : (first as { results?: unknown[] }).results ?? []) as { advisory_id: string }[]
+  const ids = closed.map(r => r.advisory_id)
   return ids.length
     ? { kind: 'end', outcome: 'closed', output: { closed: ids.length, advisory_ids: ids } }
     : { kind: 'end', outcome: 'nothing_to_close', output: { closed: 0 } }

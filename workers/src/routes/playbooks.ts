@@ -13,7 +13,8 @@ import { eq, sql, type SQL } from 'drizzle-orm'
 import type { AuthUser, Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
-import { users } from '../db/schema'
+import { users } from '../db/schema.d1'
+import { inJson, row, rows } from '../db/d1Sql'
 import { stepUp } from '../services/mfaStepUp'
 import { approveGate, cancelRun, nudgeStalledRuns, rejectGate, startRun, type Caller, type Result } from '../playbooks/engine'
 import { rejectSchema, startRunSchema } from '../playbooks/logic'
@@ -30,25 +31,26 @@ const caller = (u: AuthUser): Caller => ({ userId: u.userId, role: u.role, tenan
 
 /** Tenant users see their own tenant's runs; the Platform Superadmin sees all. */
 function scope(u: AuthUser): SQL | null {
-  if (u.role === 'superadmin') return sql`TRUE`
+  if (u.role === 'superadmin') return sql`1 = 1`
   return u.tenantId ? sql`r.tenant_id = ${u.tenantId}` : null
 }
 
 async function loadRuns(db: DB, filter: SQL, limit: number) {
-  const r = await db.execute(sql`
+  const runs = await rows<RunIn>(db, sql`
     SELECT r.run_id, r.playbook_id, r.playbook_name, r.target_id, r.status, r.outcome, r.error, r.current_step,
-           r.started_at, r.completed_at, u.username AS started_by_name,
-           (SELECT json_agg(json_build_object(
-              'step_index', s.step_index, 'kind', s.kind, 'name', s.name, 'status', s.status, 'output', s.output,
-              'approval_by_name', au.username, 'approval_at', s.approval_at, 'approval_note', s.approval_note,
-              'started_at', s.started_at, 'finished_at', s.finished_at) ORDER BY s.step_index)
-            FROM playbook_run_steps s LEFT JOIN users au ON au.user_id = s.approval_by
-            WHERE s.run_id = r.run_id) AS steps
+           r.started_at, r.completed_at, u.username AS started_by_name
     FROM playbook_runs r LEFT JOIN users u ON u.user_id = r.started_by
     WHERE ${filter}
     ORDER BY r.started_at DESC
     LIMIT ${limit}`)
-  return (r.rows as RunIn[]).map(toRunView)
+  if (!runs.length) return []
+  const steps = await rows<NonNullable<RunIn['steps']>[number] & { run_id: string }>(db, sql`
+    SELECT s.run_id, s.step_index, s.kind, s.name, s.status, s.output,
+           au.username AS approval_by_name, s.approval_at, s.approval_note, s.started_at, s.finished_at
+    FROM playbook_run_steps s LEFT JOIN users au ON au.user_id = s.approval_by
+    WHERE ${inJson(sql`s.run_id`, runs.map(r => r.run_id))}
+    ORDER BY s.step_index`, { output: 'json' })
+  return runs.map(r => toRunView({ ...r, steps: steps.filter(s => s.run_id === r.run_id) }))
 }
 
 /** After answering, re-send any shown run whose step stalled (a lost queue message). Never fails the read. */
@@ -72,7 +74,7 @@ app.get('/runs', authMiddleware, requireAction('advisory.view'), zValidator('que
   if (!s) return c.json({ detail: NO_TENANT }, 403)
   const q = c.req.valid('query')
   const filter = q.advisory_id ? sql`${s} AND r.target_type = 'advisory' AND r.target_id = ${q.advisory_id}` : s
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const runs = await loadRuns(db, filter, q.limit)
   nudge(c, db, runs)
   return c.json({ runs })
@@ -83,7 +85,7 @@ app.get('/runs/:runId', authMiddleware, requireAction('advisory.view'), zValidat
   const user = c.get('user')
   const s = scope(user)
   if (!s) return c.json({ detail: NO_TENANT }, 403)
-  const db = getDb(c.env.DATABASE_URL)
+  const db = getDb(c.env)
   const [run] = await loadRuns(db, sql`${s} AND r.run_id = ${c.req.valid('param').runId}`, 1)
   if (!run) return c.json({ detail: 'Run not found' }, 404)
   nudge(c, db, [run])
@@ -95,7 +97,7 @@ app.post('/runs', authMiddleware, requireAction('advisory.generate'), zValidator
   const user = c.get('user')
   if (!user.tenantId) return c.json({ detail: NO_TENANT }, 403)
   if (!c.env.PLAYBOOK_QUEUE) return c.json({ detail: NOT_SET_UP }, 503)
-  const r = await startRun(getDb(c.env.DATABASE_URL), c.env.PLAYBOOK_QUEUE, caller(user), c.req.valid('json'))
+  const r = await startRun(getDb(c.env), c.env.PLAYBOOK_QUEUE, caller(user), c.req.valid('json'))
   return r.ok ? c.json({ run_id: r.runId }, 201) : refusal(c, r)
 })
 
@@ -107,14 +109,13 @@ app.post('/runs/:runId/steps/:index/approve', authMiddleware, requireAction('adv
     if (!c.env.PLAYBOOK_QUEUE) return c.json({ detail: NOT_SET_UP }, 503)
     const { runId, index } = c.req.valid('param')
     const body = c.req.valid('json')
-    const db = getDb(c.env.DATABASE_URL)
+    const db = getDb(c.env)
 
     // Check the gate before asking for the code, so a stale or foreign run never uses up a code.
-    const gate = (await db.execute(sql`
+    const gate = await row<{ status: string; current_step: number; step_status: string | null }>(db, sql`
       SELECT r.status, r.current_step, s.status AS step_status FROM playbook_runs r
       LEFT JOIN playbook_run_steps s ON s.run_id = r.run_id AND s.step_index = ${index}
-      WHERE r.run_id = ${runId} AND r.tenant_id = ${user.tenantId}`)).rows[0] as
-      { status: string; current_step: number; step_status: string | null } | undefined
+      WHERE r.run_id = ${runId} AND r.tenant_id = ${user.tenantId}`)
     if (!gate) return c.json({ detail: 'Run not found' }, 404)
     if (gate.status !== 'waiting_approval' || gate.current_step !== index || gate.step_status !== 'awaiting_approval') {
       return c.json({ detail: 'This approval was already answered, or the run is no longer waiting.' }, 409)
@@ -135,7 +136,7 @@ app.post('/runs/:runId/steps/:index/reject', authMiddleware, requireAction('advi
     const user = c.get('user')
     if (!user.tenantId) return c.json({ detail: NO_TENANT }, 403)
     const { runId, index } = c.req.valid('param')
-    const r = await rejectGate(getDb(c.env.DATABASE_URL), caller(user), runId, index, c.req.valid('json').reason)
+    const r = await rejectGate(getDb(c.env), caller(user), runId, index, c.req.valid('json').reason)
     return r.ok ? c.json({ ok: true }) : refusal(c, r)
   })
 
@@ -143,7 +144,7 @@ app.post('/runs/:runId/steps/:index/reject', authMiddleware, requireAction('advi
 app.post('/runs/:runId/cancel', authMiddleware, requireAction('advisory.generate'), zValidator('param', runIdParam), async (c) => {
   const user = c.get('user')
   if (!user.tenantId) return c.json({ detail: NO_TENANT }, 403)
-  const r = await cancelRun(getDb(c.env.DATABASE_URL), caller(user), c.req.valid('param').runId)
+  const r = await cancelRun(getDb(c.env), caller(user), c.req.valid('param').runId)
   return r.ok ? c.json({ ok: true }) : refusal(c, r)
 })
 

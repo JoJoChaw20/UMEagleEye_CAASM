@@ -6,10 +6,11 @@
  * A malformed message is dropped (acked) instead of retried. A step that throws is retried by the
  * queue; runStep gives the step back first and fails it on the third delivery.
  */
-import { sql } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
+import { playbookRunsD1 } from '../db/schema.d1'
 import { signalKgSyncSafe } from '../kg/sync'
 import { runStep } from '../playbooks/engine'
 import type { PlaybookStepMessage } from '../playbooks/types'
@@ -30,7 +31,7 @@ export function parseStepMessage(body: unknown): PlaybookStepMessage | null {
 }
 
 export async function handlePlaybookBatch(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-  const db = getDb(env.DATABASE_URL)
+  const db = getDb(env)
   for (const m of batch.messages) {
     const msg = parseStepMessage(m.body)
     if (!msg) { console.warn('[playbook] dropped malformed message'); m.ack(); continue }
@@ -39,8 +40,8 @@ export async function handlePlaybookBatch(batch: MessageBatch<unknown>, env: Env
       const ran = await runStep(db, env.PLAYBOOK_QUEUE, msg, { deliveryAttempt: m.attempts })
       if (ran === 'ran') {
         // A run that closed advisories changed what the knowledge graph shows.
-        const r = await db.execute(sql`SELECT outcome FROM playbook_runs WHERE run_id = ${msg.runId}`)
-        if ((r.rows[0] as { outcome?: string } | undefined)?.outcome === 'closed') await signalKgSyncSafe(env)
+        const [r] = await db.select({ outcome: playbookRunsD1.outcome }).from(playbookRunsD1).where(eq(playbookRunsD1.run_id, msg.runId))
+        if (r?.outcome === 'closed') await signalKgSyncSafe(env)
       }
       m.ack()
     } catch (err) {
