@@ -63,3 +63,22 @@ test('modelOptionText: about how many AI answers are left today, or why the mode
   assert.equal(modelOptionText({ label: 'X', available: false, reason: 'cooling_down', left_estimate: 0 }), 'X · busy, try again later')
   assert.equal(modelOptionText({ label: 'X', available: true, left_estimate: null }), 'X')
 })
+
+import { proposalExpiresAt } from './chatStream.js'
+
+test('a proposal card expires expires_in seconds after it arrived, else after its chat message', () => {
+  assert.equal(proposalExpiresAt({ received_at: 1000, expires_in: 600 }, 5), 1000 + 600_000)
+  assert.equal(proposalExpiresAt({ expires_in: 600 }, 2000), 2000 + 600_000)
+  assert.equal(proposalExpiresAt({ expires_in: 600 }, undefined), null)
+  assert.equal(proposalExpiresAt({ received_at: 1000 }, 5), null)
+  assert.equal(proposalExpiresAt({ received_at: 1000, expires_in: 0 }, 5), null)
+  assert.equal(proposalExpiresAt(null, 5), null)
+})
+
+test('a streamed proposal is stamped with its arrival time', async () => {
+  const before = Date.now()
+  let last
+  await readChatStream(new Response(`data: ${JSON.stringify({ proposal: { type: 'resolve_advisory', confirm_token: 't', expires_in: 600 } })}\n\ndata: ${JSON.stringify({ sources: [] })}\n\n`), (u) => { last = u })
+  assert.ok(last.proposals[0].received_at >= before && last.proposals[0].received_at <= Date.now())
+  assert.equal(last.proposals[0].expires_in, 600)
+})

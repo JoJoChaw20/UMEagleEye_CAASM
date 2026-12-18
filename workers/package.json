@@ -37,7 +37,8 @@
     "d1:postload": "esbuild scripts/d1/postload.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/d1-postload.mjs --log-level=warning && node node_modules/.cache/d1-postload.mjs",
     "msrc:build": "node scripts/msrc/build-msrc.mjs --out .msrc-out",
     "msrc:upload:staging": "node scripts/msrc/upload-msrc.mjs .msrc-out staging",
-    "msrc:upload:prod": "node scripts/msrc/upload-msrc.mjs .msrc-out production"
+    "msrc:upload:prod": "node scripts/msrc/upload-msrc.mjs .msrc-out production",
+    "d1:backup": "node scripts/d1/backup.mjs"
   },
   "dependencies": {
     "@cfworker/json-schema": "4.1.1",

@@ -11,7 +11,7 @@ import { useChatbot, makeWelcome, MAX_MSG } from '../../context/ChatbotContext'
 import { useTheme } from '../../context/ThemeContext'
 import { checkWithOf, confidenceOf, isSafeRefusal, parseCitations, safeSourceUrl, sourcesByRef } from '../../utils/chatAnswer'
 import { inputBoxSize } from '../../utils/chatInput'
-import { readChatStream, titleFor, modelOptionText, CUT_OFF_TEXT, STOPPED_TEXT, TIMEOUT_TEXT } from '../../utils/chatStream'
+import { readChatStream, titleFor, modelOptionText, CUT_OFF_TEXT, STOPPED_TEXT, TIMEOUT_TEXT, PROPOSAL_EXPIRED_TEXT, proposalExpiresAt } from '../../utils/chatStream'
 
 // Sessions keep their stored emoji for compatibility, but the page draws icons:
 // a speech bubble for chats, the Advisories icon for advisory debug sessions.
@@ -330,7 +330,7 @@ function BotContent({ msg, onConfirm, canConfirm }) {
         <div role="alert" className="rounded-lg border border-accent-red/40 bg-accent-red/10 px-3 py-2 text-xs text-dark-100">{error}</div>
       )}
       {(proposals ?? []).map((p) => (
-        <ProposalCard key={p.confirm_token ?? p.advisory_id} proposal={p} onConfirm={onConfirm} canConfirm={canConfirm} />
+        <ProposalCard key={p.confirm_token ?? p.advisory_id} proposal={p} messageTs={msg.ts} onConfirm={onConfirm} canConfirm={canConfirm} />
       ))}
       {sources?.length > 0 && <Sources sources={sources} />}
       {model?.label && <p className="text-[10px] text-dark-500">Answered by {model.label}</p>}
@@ -380,10 +380,19 @@ function ToolSteps({ tools }) {
 // A change the assistant proposed. Only the Confirm click makes it: it calls
 // POST /chatbot/confirm, which checks the person, role and company again and audits it.
 // Cancel only hides the card; the token expires on its own.
-function ProposalCard({ proposal, onConfirm, canConfirm }) {
+function ProposalCard({ proposal, messageTs, onConfirm, canConfirm }) {
   const [state, setState] = useState('idle') // idle | pending | done | dismissed
   const busy = useRef(false)
+  // A card restored from browser storage can outlive its token: it turns into a note when the token runs out.
+  const expiresAt = proposalExpiresAt(proposal, messageTs)
+  const [expired, setExpired] = useState(() => expiresAt !== null && Date.now() >= expiresAt)
+  useEffect(() => {
+    if (expiresAt === null || expired) return undefined
+    const t = setTimeout(() => setExpired(true), Math.min(expiresAt - Date.now(), 2 ** 31 - 1))
+    return () => clearTimeout(t)
+  }, [expiresAt, expired])
   if (proposal.type !== 'resolve_advisory') return null
+  if (expired && state === 'idle') return <p className="text-xs text-dark-500">{PROPOSAL_EXPIRED_TEXT}</p>
   if (state === 'dismissed') return <p className="text-xs text-dark-500">Proposal dismissed. Nothing was changed.</p>
   if (state === 'done') return null
   const confirm = async () => {

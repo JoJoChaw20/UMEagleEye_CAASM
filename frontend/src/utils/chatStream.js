@@ -45,7 +45,7 @@ export async function readChatStream(res, onUpdate) {
           if (Array.isArray(parsed.notices)) state.notices = parsed.notices.filter(n => typeof n === 'string')
         }
         if (Array.isArray(parsed.sources)) { state.sources = parsed.sources; complete = true }
-        if (parsed.proposal) state.proposals.push(parsed.proposal)
+        if (parsed.proposal) state.proposals.push({ ...parsed.proposal, received_at: Date.now() })
         if (!(parsed.error || parsed.token || parsed.tool || parsed.sources || parsed.proposal || 'model' in parsed)) continue
         onUpdate({ content: state.content, error: state.error, tools: [...state.tools], proposals: [...state.proposals], sources: [...state.sources], model: state.model, notices: [...state.notices] })
       }
@@ -57,6 +57,20 @@ export async function readChatStream(res, onUpdate) {
 }
 
 /** A chat name from the advisory summary alone (the same rule as the server's): its CVE id, or its first four words. */
+export const PROPOSAL_EXPIRED_TEXT = 'This proposal has expired. Ask again to get a new one.'
+
+/**
+ * When a proposal's confirm token stops working: the server's lifetime (expires_in, seconds) from when the card arrived.
+ * A card saved by an older version has no arrival time, so the time of its chat message is used (a little early, never late).
+ * Null when it cannot be told, so the card stays and the server decides.
+ */
+export function proposalExpiresAt(proposal, messageTs) {
+  const from = Number.isFinite(proposal?.received_at) ? proposal.received_at : messageTs
+  const life = Number(proposal?.expires_in)
+  if (!Number.isFinite(from) || !Number.isFinite(life) || life <= 0) return null
+  return from + life * 1000
+}
+
 export function titleFor(summary) {
   const cve = String(summary ?? '').match(/CVE-\d{4}-\d{4,}/i)?.[0]
   if (cve) return { name: cve.toUpperCase(), category: 'CVE Vulnerability', emoji: '🔴' }

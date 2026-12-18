@@ -241,7 +241,7 @@ test('refreshPerf: HTTP failure, bad body and network error all return ok:false 
 
 // ── Fix round 1 ─────────────────────────────────────────────────────
 
-import { askedTimeNote, gapRanges, resolveAskedTime } from './perf'
+import { datasetFor, askedTimeNote, gapRanges, resolveAskedTime } from './perf'
 
 const secretsEnv = () => envWith(undefined, { CF_ACCOUNT_ID: 'a', CF_ANALYTICS_TOKEN: 't' })
 const dataRow = (hour: number, name = '/api/v1/events') => ({ bucket: `2026-11-09 ${String(hour).padStart(2, '0')}:00:00`, kind: 'req', name, n: '10', errors: '0', total_ms: '1000', db_ms: '100', max_ms: 200 })
@@ -414,4 +414,14 @@ test('round 3: the server facts add no loose numbers', () => {
   for (let n = 0; n <= 40; n++) if (verifyAnswer(`There were ${n} hosts [S1].`, serverFacts, 'system').length === 0) loose.push(String(n))
   for (const n of ['2026', '2025']) if (verifyAnswer(`There were ${n} hosts [S1].`, serverFacts, 'system').length === 0) loose.push(n)
   assert.deepEqual(loose, [])
+})
+
+test('the dataset the Worker writes to (wrangler.toml) is the one the timing report reads (datasetFor)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const toml = readFileSync(join(process.cwd(), 'wrangler.toml'), 'utf8')
+  const prod = /^\[\[analytics_engine_datasets\]\]\s*\r?\nbinding = "PERF"\s*\r?\ndataset = "([^"]+)"/m.exec(toml)?.[1]
+  const staging = /^\[\[env\.staging\.analytics_engine_datasets\]\]\s*\r?\nbinding = "PERF"\s*\r?\ndataset = "([^"]+)"/m.exec(toml)?.[1]
+  assert.equal(prod, datasetFor({ APP_ENV: 'production' } as never))
+  assert.equal(staging, datasetFor({ APP_ENV: 'staging' } as never))
 })

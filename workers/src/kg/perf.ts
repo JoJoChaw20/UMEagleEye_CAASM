@@ -198,7 +198,7 @@ export const HISTORY_DAYS = 14
 export const PERF_LIMITS_NOTE =
   'Performance history limits: nothing was recorded before recording was switched on; it measures the UMEagleEye API and background jobs, not the speed of a person\'s browser or network; and history is kept for about 3 months (summaries here cover the last ' + HISTORY_DAYS + ' days).'
 
-const datasetFor = (env: Env) => (env.APP_ENV === 'staging' ? 'umeagleeye_perf_staging' : 'umeagleeye_perf')
+export const datasetFor = (env: Env) => (env.APP_ENV === 'staging' ? 'umeagleeye_perf_staging' : 'umeagleeye_perf')
 
 /** The Analytics Engine SQL query: one row per hour and route or job, weighted by sampling. */
 export const ROW_LIMIT = 10_000
