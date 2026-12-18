@@ -94,6 +94,32 @@ test('startRun refuses a second run for the same advisory (409 with the run id),
   assert.equal((await w.db.select().from(playbookRunStepsD1)).length, 50)
 })
 
+test('open mcp-fix runs do not count toward the tenant cap, real playbook runs still do', async () => {
+  const w = await world()
+  for (let i = 0; i < 10; i++) {
+    const a = await seedAsset(w.db, { tenantId: w.tenantId, hostname: `m${i}`, ipAddress: `10.3.0.${i}` })
+    const e = await seedEvent(w.db, { assetId: a, eventType: 'cve_detected' })
+    const [ad] = await w.db.insert(advisories).values({ eventId: e, summary: 's', recommendedAction: 'r' }).returning()
+    await w.db.insert(playbookRunsD1).values({
+      run_id: newId(), tenant_id: w.tenantId, playbook_id: 'mcp-fix', playbook_name: 'Advisory fix (MCP)', steps_snapshot: [{}] as never,
+      target_type: 'advisory', target_id: ad!.advisoryId, event_id: e, asset_id: a, status: i % 2 ? 'running' : 'awaiting_detection', started_by: w.userId,
+    } as never)
+  }
+  const ok = await startRun(w.db, w.queue, w.user, { advisory_id: w.advisoryId })
+  assert.equal(ok.ok, true, 'ten open mcp-fix runs do not block a verification start')
+  for (let i = 0; i < 9; i++) {
+    const a = await seedAsset(w.db, { tenantId: w.tenantId, hostname: `v${i}`, ipAddress: `10.4.0.${i}` })
+    const e = await seedEvent(w.db, { assetId: a, eventType: 'cve_detected' })
+    const [ad] = await w.db.insert(advisories).values({ eventId: e, summary: 's', recommendedAction: 'r' }).returning()
+    assert.equal((await startRun(w.db, w.queue, w.user, { advisory_id: ad!.advisoryId })).ok, true)
+  }
+  const a = await seedAsset(w.db, { tenantId: w.tenantId, hostname: 'vx', ipAddress: '10.5.0.1' })
+  const e = await seedEvent(w.db, { assetId: a, eventType: 'cve_detected' })
+  const [ad] = await w.db.insert(advisories).values({ eventId: e, summary: 's', recommendedAction: 'r' }).returning()
+  const capped = await startRun(w.db, w.queue, w.user, { advisory_id: ad!.advisoryId })
+  assert.equal(capped.ok === false && capped.status, 429)
+})
+
 test('startRun marks the run failed when the first step cannot be queued', async () => {
   const w = await world()
   await assert.rejects(startRun(w.db, failingQueue, w.user, { advisory_id: w.advisoryId }), /queue unavailable/)

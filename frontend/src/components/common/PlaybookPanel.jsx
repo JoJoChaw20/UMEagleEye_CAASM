@@ -5,7 +5,7 @@ import { useAuth } from '../../context/AuthContext'
 import { ConfirmDialog } from './PageParts'
 import StepUpDialog from '../auth/StepUpDialog'
 import { errorText } from '../auth/AuthParts'
-import { canStartPlaybook, gateStep, isLive, runHeadline, stepResult, stepTone } from '../../utils/playbookView.js'
+import { canStartPlaybook, fixRunLine, gateStep, isLive, playbooksAvailable, runHeadline, stepResult, stepTone, verificationRuns } from '../../utils/playbookView.js'
 
 const TONE = {
   ok: 'border-green-500/40 text-green-400',
@@ -22,6 +22,7 @@ const when = (v) => (v ? new Date(v).toLocaleString() : '')
 export default function PlaybookPanel({ advisory, onAdvisoryChanged }) {
   const { can, isPlatformSuperadmin } = useAuth()
   const [runs, setRuns] = useState([])
+  const [available, setAvailable] = useState(false) // the server has no playbook queue: show nothing
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState(null) // 'approve' | 'reject' | 'cancel'
@@ -35,8 +36,9 @@ export default function PlaybookPanel({ advisory, onAdvisoryChanged }) {
     try {
       const { data } = await client.get('/playbooks/runs', { params: { advisory_id: advisoryId, limit: 5 } })
       const list = data?.runs || []
+      setAvailable(playbooksAvailable(data))
       setRuns(list)
-      const latest = list[0]
+      const latest = verificationRuns(list)[0]
       if (latest?.outcome === 'closed' && !closedSeen.current.has(latest.run_id)) {
         closedSeen.current.add(latest.run_id)
         if (latest.completed_at && Date.now() - Date.parse(latest.completed_at) < 10 * 60_000) onAdvisoryChanged?.()
@@ -46,15 +48,16 @@ export default function PlaybookPanel({ advisory, onAdvisoryChanged }) {
     }
   }, [advisoryId, onAdvisoryChanged])
 
-  useEffect(() => { setRuns([]); setError(''); load() }, [load])
+  useEffect(() => { setRuns([]); setAvailable(false); setError(''); load() }, [load])
 
-  const run = runs[0] || null
+  const run = verificationRuns(runs)[0] || null
   const live = isLive(run)
+  const fixLine = fixRunLine(runs)
   useEffect(() => {
-    if (!live) return undefined
+    if (!live || !available) return undefined
     const t = setInterval(load, 5000)
     return () => clearInterval(t)
-  }, [live, load])
+  }, [live, available, load])
 
   const act = async (fn) => {
     setBusy(true)
@@ -73,6 +76,8 @@ export default function PlaybookPanel({ advisory, onAdvisoryChanged }) {
   const gate = gateStep(run)
   const mayAnswer = can('advisory.generate') && !isPlatformSuperadmin
   const showStart = canStartPlaybook({ can, isPlatformSuperadmin, advisory, runs })
+
+  if (!available) return null
 
   return (
     <div>
@@ -107,6 +112,7 @@ export default function PlaybookPanel({ advisory, onAdvisoryChanged }) {
             </ol>
           </>
         )}
+        {fixLine && <p className="text-xs text-dark-400">{fixLine}</p>}
         {error && <p className="text-red-400" role="alert">{error}</p>}
         <div className="flex flex-wrap gap-2">
           {showStart && <button type="button" className="btn-primary" disabled={busy} onClick={start}>{run ? 'Verify again' : 'Verify fix'}</button>}

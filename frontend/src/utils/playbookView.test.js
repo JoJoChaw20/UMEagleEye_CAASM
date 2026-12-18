@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canStartPlaybook, gateStep, isLive, runHeadline, stepTone, stepResult } from './playbookView.js'
+import { canStartPlaybook, fixRunLine, gateStep, isFixRun, isLive, playbooksAvailable, runHeadline, stepTone, stepResult, verificationRuns } from './playbookView.js'
 
 const can = (...keys) => (k) => keys.includes(k)
 const open = { advisoryId: 'A', status: 'open' }
@@ -60,4 +60,35 @@ test('stepResult picks the step text the server wrote, as plain text', () => {
   assert.equal(stepResult({ output: { scan_status: 'pending', checks: 2 } }), 'Scan pending (checked 2 times).')
   assert.equal(stepResult({ output: {} }), '')
   assert.equal(stepResult({}), '')
+})
+
+test('mcp-fix runs never count as a live verification run', () => {
+  assert.equal(isFixRun({ playbook_id: 'mcp-fix' }), true)
+  assert.equal(isLive({ playbook_id: 'mcp-fix', status: 'running' }), false)
+  assert.equal(isLive({ playbook_id: 'mcp-fix', status: 'awaiting_detection' }), false)
+  assert.equal(isLive({ playbook_id: 'verify', status: 'running' }), true)
+  const args = { can: can('advisory.generate'), isPlatformSuperadmin: false, advisory: open }
+  assert.equal(canStartPlaybook({ ...args, runs: [{ playbook_id: 'mcp-fix', status: 'running' }] }), true)
+  assert.equal(canStartPlaybook({ ...args, runs: [{ playbook_id: 'mcp-fix', status: 'running' }, { playbook_id: 'verify', status: 'running' }] }), false)
+  assert.deepEqual(verificationRuns([{ playbook_id: 'mcp-fix' }, { playbook_id: 'verify' }]), [{ playbook_id: 'verify' }])
+})
+
+test('fixRunLine is a read-only line about the open mcp-fix run', () => {
+  assert.equal(fixRunLine([]), '')
+  assert.equal(fixRunLine([{ playbook_id: 'verify', status: 'running' }]), '')
+  assert.equal(fixRunLine([{ playbook_id: 'mcp-fix', status: 'completed', steps: [] }]), '')
+  assert.equal(fixRunLine([{ playbook_id: 'mcp-fix', status: 'running', steps: [{}], steps_total: 3 }]), 'Fix steps reported: 1 of 3 \u2014 in progress')
+  assert.equal(fixRunLine([{ playbook_id: 'mcp-fix', status: 'awaiting_detection', steps: [{}, {}, {}], steps_total: 3 }]), 'Fix steps reported: 3 of 3 \u2014 awaiting detection')
+  assert.equal(fixRunLine([{ playbook_id: 'mcp-fix', status: 'running', steps: [{}] }]), 'Fix steps reported: 1 \u2014 in progress')
+})
+
+test('awaiting_detection has a friendly headline', () => {
+  assert.equal(runHeadline({ status: 'awaiting_detection' }), 'Waiting for the next scan to confirm the fix')
+})
+
+test('the panel needs the server to say playbooks are available', () => {
+  assert.equal(playbooksAvailable({ runs: [], available: true }), true)
+  assert.equal(playbooksAvailable({ runs: [], available: false }), false)
+  assert.equal(playbooksAvailable({ runs: [] }), false)
+  assert.equal(playbooksAvailable(undefined), false)
 })

@@ -43,3 +43,10 @@ test('content with no steps array gives an empty plan', () => {
   const p = buildFixPlan({ ...content([]), steps: undefined as never }, 'linux')
   assert.deepEqual(p.steps, [])
 })
+
+test('a udp port block carries the protocol into the command and the rollback', () => {
+  const p = buildFixPlan(content([{ id: 's1', text: 'Block 5353', kind: 'auto', risk: 'medium', action: { key: 'firewall.block_port', params: { port: 5353, protocol: 'udp', direction: 'inbound' } } }]), 'linux')
+  assert.equal(p.steps[0]!.params!.protocol, 'udp')
+  assert.deepEqual(p.steps[0]!.command, ['sudo ufw deny in 5353/udp'])
+  assert.equal(p.steps[0]!.rollback, 'sudo ufw delete deny in 5353/udp')
+})

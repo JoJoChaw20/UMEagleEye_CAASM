@@ -103,3 +103,21 @@ test('handlePlaybookBatch acks a bad message, runs a good one and retries one th
   await handlePlaybookBatch({ messages: [m('boom', { type: 'playbook_step', runId: run_id, stepIndex: 0 })] } as never, broken)
   assert.deepEqual(retried, ['boom'])
 })
+
+test('the runs list says whether verification playbooks are available (a queue is bound)', async () => {
+  const w = await world()
+  assert.equal((await json(await w.call('GET', `/runs?advisory_id=${w.advisoryId}`))).available, true)
+  const noQueueEnv = testEnv(w.t)
+  const res = await callApi(noQueueEnv, 'GET', `/api/v1/playbooks/runs?advisory_id=${w.advisoryId}`, { headers: w.headers })
+  assert.equal(res.status, 200)
+  const body = await json(res)
+  assert.equal(body.available, false)
+  assert.deepEqual(body.runs, [])
+})
+
+test('the runs list carries the planned step total of a run', async () => {
+  const w = await world()
+  await w.call('POST', '/runs', { advisory_id: w.advisoryId })
+  const list = await json(await w.call('GET', `/runs?advisory_id=${w.advisoryId}`))
+  assert.equal(list.runs[0].steps_total, 5)
+})

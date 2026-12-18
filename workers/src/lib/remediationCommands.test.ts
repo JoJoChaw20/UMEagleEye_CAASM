@@ -15,6 +15,30 @@ test('firewall.block_port linux and windows', () => {
   })
 })
 
+test('firewall.block_port honours the protocol', () => {
+  const run = (protocol: unknown, os: 'linux' | 'windows') => commandForAction('firewall.block_port', { port: 5353, ...(protocol === undefined ? {} : { protocol }) } as never, os)
+  for (const proto of ['tcp', 'TCP', undefined]) {
+    assert.deepEqual(run(proto, 'linux'), { run: ['sudo ufw deny in 5353/tcp'], rollback: 'sudo ufw delete deny in 5353/tcp' })
+    assert.deepEqual(run(proto, 'windows'), {
+      run: ['New-NetFirewallRule -DisplayName "EagleEye block 5353" -Direction Inbound -Protocol TCP -LocalPort 5353 -Action Block'],
+      rollback: 'Remove-NetFirewallRule -DisplayName "EagleEye block 5353"',
+    })
+  }
+  for (const proto of ['udp', 'UDP', 'Udp']) {
+    assert.deepEqual(run(proto, 'linux'), { run: ['sudo ufw deny in 5353/udp'], rollback: 'sudo ufw delete deny in 5353/udp' })
+    assert.deepEqual(run(proto, 'windows'), {
+      run: ['New-NetFirewallRule -DisplayName "EagleEye block 5353 udp" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Block'],
+      rollback: 'Remove-NetFirewallRule -DisplayName "EagleEye block 5353 udp"',
+    })
+  }
+  for (const proto of ['icmp', 'tcp;x', ' udp', 'tcp ', '', 17, null]) {
+    for (const os of ['linux', 'windows'] as const) {
+      const r = run(proto, os)
+      assert.ok('refused' in r && /protocol/i.test(r.refused), `${String(proto)} ${os}`)
+    }
+  }
+})
+
 test('check.port and check.service', () => {
   assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'linux'), { run: ['ss -ltn "sport = :8080"'], rollback: null })
   assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'windows'), { run: ['Get-NetTCPConnection -LocalPort 8080 -State Listen'], rollback: null })

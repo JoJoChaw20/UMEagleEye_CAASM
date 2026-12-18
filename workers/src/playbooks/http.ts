@@ -45,6 +45,7 @@ export function toRunView(r: RunIn) {
     outcome: r.outcome,
     error: r.error,
     current_step: r.current_step,
+    steps_total: typeof r.steps_total === 'number' ? r.steps_total : null,
     started_by_name: r.started_by_name,
     started_at: r.started_at,
     completed_at: r.completed_at,

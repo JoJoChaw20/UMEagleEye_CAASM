@@ -4,9 +4,32 @@
 const LIVE = ['running', 'waiting_approval']
 const JOB = { sbom: 'a software scan (SBOM)', active: 'an active scan', inventory: 'an inventory' }
 
+const FIX = 'mcp-fix'
+const FIX_OPEN = ['running', 'awaiting_detection']
+
+/** An MCP fix run (an outside agent reporting fix steps): not a verification playbook, so it is shown apart. */
+export const isFixRun = (run) => !!run && run.playbook_id === FIX
+
+/** A verification playbook that is going: MCP fix runs never count, they must not hide "Verify fix" or drive polling. */
 export function isLive(run) {
-  return !!run && LIVE.includes(run.status)
+  return !!run && !isFixRun(run) && LIVE.includes(run.status)
 }
+
+/** The runs the verification panel shows (MCP fix runs left out). */
+export const verificationRuns = (runs) => (runs || []).filter(r => !isFixRun(r))
+
+/** One read-only line about the open MCP fix run, or '' when there is none. */
+export function fixRunLine(runs) {
+  const r = (runs || []).find(x => isFixRun(x) && FIX_OPEN.includes(x.status))
+  if (!r) return ''
+  const n = (r.steps || []).length
+  const m = typeof r.steps_total === 'number' ? r.steps_total : null
+  const count = m == null ? `${n}` : `${n} of ${m}`
+  return `Fix steps reported: ${count} \u2014 ${r.status === 'awaiting_detection' ? 'awaiting detection' : 'in progress'}`
+}
+
+/** The panel is shown only when the server says verification playbooks can run (an old server omits the field). */
+export const playbooksAvailable = (data) => data?.available === true
 
 /** The engineer who may generate advisories verifies them; the Platform Superadmin never does. */
 export function canStartPlaybook({ can, isPlatformSuperadmin, advisory, runs }) {
@@ -24,6 +47,7 @@ export function runHeadline(run) {
   }
   if (run.status === 'waiting_approval') return 'Waiting for your approval'
   if (run.status === 'running') return 'Running'
+  if (run.status === 'awaiting_detection') return 'Waiting for the next scan to confirm the fix'
   if (run.status === 'failed') return `Failed: ${run.error || 'unknown reason'}`
   if (run.status === 'rejected') return `Rejected: ${run.error || 'no reason given'}`
   if (run.status === 'cancelled') return 'Cancelled'

@@ -38,7 +38,8 @@ function scope(u: AuthUser): SQL | null {
 async function loadRuns(db: DB, filter: SQL, limit: number) {
   const runs = await rows<RunIn>(db, sql`
     SELECT r.run_id, r.playbook_id, r.playbook_name, r.target_id, r.status, r.outcome, r.error, r.current_step,
-           r.started_at, r.completed_at, u.username AS started_by_name
+           r.started_at, r.completed_at, u.username AS started_by_name,
+           json_array_length(r.steps_snapshot) AS steps_total
     FROM playbook_runs r LEFT JOIN users u ON u.user_id = r.started_by
     WHERE ${filter}
     ORDER BY r.started_at DESC
@@ -77,7 +78,8 @@ app.get('/runs', authMiddleware, requireAction('advisory.view'), zValidator('que
   const db = getDb(c.env)
   const runs = await loadRuns(db, filter, q.limit)
   nudge(c, db, runs)
-  return c.json({ runs })
+  // available: verification playbooks can start here (a queue is bound). Lets the panel hide "Verify fix" otherwise.
+  return c.json({ runs, available: !!c.env.PLAYBOOK_QUEUE })
 })
 
 // ── GET /runs/:runId ──────────────────────────────────────────────

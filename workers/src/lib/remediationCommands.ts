@@ -44,12 +44,17 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
   const p = params ?? {}
 
   // parameters first, so a bad value is refused whatever the OS is
-  let port = 0; let service = ''
+  let port = 0; let service = ''; let proto: 'tcp' | 'udp' = 'tcp'
   if (key === 'check.port' || key === 'firewall.block_port') {
     const n = portOf(p.port)
     if (n == null) return refuse('The port must be a whole number from 1 to 65535.')
     if (key === 'firewall.block_port' && isProtectedPort(n)) return refuse(`Port ${n} is protected and cannot be blocked automatically.`)
     port = n
+    if (key === 'firewall.block_port' && p.protocol !== undefined) {
+      const v = typeof p.protocol === 'string' ? p.protocol.toLowerCase() : ''
+      if (v !== 'tcp' && v !== 'udp') return refuse('The protocol must be tcp or udp.')
+      proto = v
+    }
   }
   if (key === 'check.service' || key === 'service.stop_disable') {
     const s = serviceOf(p.service, os)
@@ -66,11 +71,13 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
       return { run: [win ? `Get-NetTCPConnection -LocalPort ${port} -State Listen` : `ss -ltn "sport = :${port}"`], rollback: null }
     case 'check.service':
       return { run: [win ? `Get-Service -Name ${service}` : `systemctl is-active ${service}`], rollback: null }
-    case 'firewall.block_port':
+    case 'firewall.block_port': {
+      const name = proto === 'udp' ? `EagleEye block ${port} udp` : `EagleEye block ${port}`
       return win
-        ? { run: [`New-NetFirewallRule -DisplayName "EagleEye block ${port}" -Direction Inbound -Protocol TCP -LocalPort ${port} -Action Block`],
-            rollback: `Remove-NetFirewallRule -DisplayName "EagleEye block ${port}"` }
-        : { run: [`sudo ufw deny in ${port}/tcp`], rollback: `sudo ufw delete deny in ${port}/tcp` }
+        ? { run: [`New-NetFirewallRule -DisplayName "${name}" -Direction Inbound -Protocol ${proto.toUpperCase()} -LocalPort ${port} -Action Block`],
+            rollback: `Remove-NetFirewallRule -DisplayName "${name}"` }
+        : { run: [`sudo ufw deny in ${port}/${proto}`], rollback: `sudo ufw delete deny in ${port}/${proto}` }
+    }
     case 'service.stop_disable':
       return win
         ? { run: [`Stop-Service -Name ${service}; Set-Service -Name ${service} -StartupType Disabled`],

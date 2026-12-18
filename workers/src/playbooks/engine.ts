@@ -85,7 +85,7 @@ export async function startRun(
                'advisory', ${input.advisory_id}, ${target.event_id}, ${target.asset_id},
                ${input.context || null}, ${user.userId}
         WHERE (SELECT count(*) FROM playbook_runs
-               WHERE tenant_id = ${user.tenantId} AND status IN ${jsonList(ACTIVE_RUN)}) < ${MAX_ACTIVE_RUNS_PER_TENANT}`),
+               WHERE tenant_id = ${user.tenantId} AND playbook_id <> 'mcp-fix' AND status IN ${jsonList(ACTIVE_RUN)}) < ${MAX_ACTIVE_RUNS_PER_TENANT}`),
       rawStatement(db, sql`
         INSERT INTO playbook_run_steps (run_id, step_index, kind, name)
         SELECT ${runId}, CAST(s.key AS INTEGER), json_extract(s.value, '$.kind'), json_extract(s.value, '$.name')
