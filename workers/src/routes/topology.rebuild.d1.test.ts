@@ -195,3 +195,14 @@ test('rebuildAllTopologies: a failure after the first tenant leaves the other te
     assert.equal((first === w.tenantId ? curA : curB).length, first === w.tenantId ? 20 : 10, 'first tenant not emptied')
   } finally { w.t.close() }
 })
+
+test('rebuildAllTopologies: a legacy NULL-tenant node holding a tenant asset_id does not block the rebuild', async () => {
+  const w = await world(5)
+  try {
+    const assetId = (w.t.raw.prepare('SELECT asset_id FROM assets WHERE tenant_id = ? LIMIT 1').get(w.tenantId) as { asset_id: string }).asset_id
+    w.t.raw.prepare("INSERT INTO topology_nodes (tenant_id, asset_id, node_type, layer, label) VALUES (NULL, ?, 'host', 4, 'legacy')").run(assetId)
+    await rebuildAllTopologies(w.t.db)
+    assert.equal(rows(w.t, w.tenantId).length, 5)
+    assert.equal((w.t.raw.prepare('SELECT count(*) AS n FROM topology_nodes WHERE tenant_id IS NULL').get() as { n: number }).n, 0)
+  } finally { w.t.close() }
+})

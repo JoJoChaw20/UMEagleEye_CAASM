@@ -176,7 +176,8 @@ function buildTree(rows: typeof topologyNodes.$inferSelect[]): TreeNode[] {
   return roots
 }
 
-/** D1 allows 1000 queries per request: a rebuild that would need more than this many statements takes the stepwise path. */
+/** D1 allows 1000 queries per request. A rebuild needs 1 DELETE + one INSERT per jsonChunks chunk (many nodes each, see insertNodes), so this cap is
+ *  reached only by an enormous tenant: the stepwise path is a theoretical safeguard, not the usual case. */
 const MAX_BATCH_STATEMENTS = 800
 
 /** The tenant's topology built again from all its devices (My Assets and Discovered alike: the
@@ -185,7 +186,7 @@ const MAX_BATCH_STATEMENTS = 800
  *  The old rows are replaced in ONE db.batch (D1 runs a batch as a single transaction): the DELETE and every INSERT chunk
  *  commit together or not at all, so a D1 reset or a cancelled waitUntil leaves the whole old topology or the whole new
  *  one, never a tenant with none. kg triggers still fire once per deleted and inserted row, as before.
- *  When the statements would not fit one request, the stepwise path never leaves the tenant empty (see replaceStepwise). */
+ *  In the theoretical case of more statements than the cap, the stepwise path never leaves the tenant empty (see replaceStepwise). */
 export async function rebuildTopology(
   db: ReturnType<typeof getDb>, tenantId: string, opts: { maxBatchStatements?: number } = {},
 ): Promise<number> {
@@ -402,16 +403,18 @@ router.delete(
 )
 
 /** Every tenant's topology rebuilt (each atomically, see rebuildTopology: a tenant with no addressable device ends empty).
- *  Rows of no tenant are removed only after all rebuilds succeeded, never before: an interruption never empties the others. */
+ *  Rows of no tenant are removed FIRST: they are nobody's topology, so removing them cannot empty a tenant, and a legacy one holding
+ *  a device's asset_id would otherwise violate the unique asset_id index when that device's tenant is rebuilt. If a rebuild then
+ *  fails, only these orphans are gone: every tenant keeps its old topology. */
 export async function rebuildAllTopologies(db: ReturnType<typeof getDb>): Promise<{ totalNodes: number; tenantsProcessed: number }> {
   let totalNodes = 0
   let tenantsProcessed = 0
+  await db.delete(topologyNodes).where(isNull(topologyNodes.tenantId))
   for (const tenant of await db.select().from(tenants)) {
     const count = await rebuildTopology(db, tenant.tenantId)
     if (count > 0) tenantsProcessed++
     totalNodes += count
   }
-  await db.delete(topologyNodes).where(isNull(topologyNodes.tenantId))
   return { totalNodes, tenantsProcessed }
 }
 

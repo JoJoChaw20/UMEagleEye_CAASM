@@ -174,8 +174,9 @@ export async function matchIocs(db: DB, scope: MatchScope, opts: { chunk?: numbe
 export async function findMatches(db: DB, scope: MatchScope, chunk: number): Promise<Matched[]> {
   const ids = await rows<{ asset_id: string }>(db, sql`SELECT a.asset_id FROM assets a WHERE ${assetScope(scope)} ORDER BY a.asset_id`)
   const out: Matched[] = []
-  for (let i = 0; i < ids.length; i += chunk) {
-    out.push(...await rows<Matched>(db, matchSql(scope, ids.slice(i, i + chunk).map((r) => r.asset_id)), MATCHED_DECODE))
+  const size = Number.isFinite(chunk) ? Math.max(1, Math.floor(chunk)) : MATCH_CHUNK // 0, negative or NaN would never advance
+  for (let i = 0; i < ids.length; i += size) {
+    out.push(...await rows<Matched>(db, matchSql(scope, ids.slice(i, i + size).map((r) => r.asset_id)), MATCHED_DECODE))
   }
   return out
 }

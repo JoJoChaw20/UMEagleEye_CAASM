@@ -567,3 +567,12 @@ test('plan: the URL host list is built once and the asset side drives the join; 
     assert.ok(newDomain.some((r) => /SEARCH c USING INDEX idx_cti_type_value \(indicator_type=\? AND value=\?\)/.test(r)) && newDomain.indexOf('SCAN sx') < newDomain.findIndex((r) => /SEARCH c USING INDEX/.test(r)), 'new domain: ' + newDomain.join(' | '))
   } finally { w.t.close() }
 })
+
+test('findMatches: a chunk of 0, a negative or NaN behaves like a chunk of 1 and terminates', async () => {
+  const w = await edgeWorld()
+  try {
+    const scope: MatchScope = { assetIds: [w.ids.web, w.ids.again] }
+    const expected = norm(await findMatches(w.d, scope, 1))
+    for (const chunk of [0, -5, Number.NaN]) assert.deepEqual(norm(await findMatches(w.d, scope, chunk)), expected, `chunk ${chunk}`)
+  } finally { w.t.close() }
+})
