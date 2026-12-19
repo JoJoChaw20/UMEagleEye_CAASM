@@ -5,7 +5,8 @@
  * lookup_integration and list_integration answer only the Tenant Superadmin: anyone else gets a permission error and no cloud API is reached.
  */
 import { z } from 'zod'
-import { FRAMEWORK_IDS, frameworksRunner, SECTION_NAMES, sectionsRunner } from '../kg/sections'
+import { frameworksRunner, sectionsRunner } from '../kg/sections'
+import { FRAMEWORK_IDS, SECTION_NAMES } from '../kg/sectionNames'
 import { integrationRunner } from '../kg/integrationLookup'
 import { integrationListRunner } from '../kg/integrationList'
 import type { ToolContext, ToolDef } from './tools'

@@ -18,9 +18,11 @@ import { gather } from '../services/frameworkMeasures'
 import { listPublicAddresses } from '../services/publicAddresses'
 import type { Env } from '../types'
 import { intelTenant } from './intelRunner'
+import { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName } from './sectionNames'
 
-export const SECTION_NAMES = ['alert_rules', 'report_history', 'integrations', 'threat_feed', 'public_addresses'] as const
-export type SectionName = typeof SECTION_NAMES[number]
+/** Re-exported so existing importers keep working; the values live in the leaf module sectionNames.ts. */
+export { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName }
+
 /** The most database queries one section makes (the Worker's subrequest budget is shared with the chat). */
 export const SECTION_SUBREQUESTS = 3
 
@@ -183,10 +185,6 @@ export function loadFrameworksNoKv(env: Env) {
     }
   }
 }
-
-/** The frameworks get_frameworks can be narrowed to. */
-export const FRAMEWORK_IDS = ['rmit', 'pdpa'] as const
-export type FrameworkId = typeof FRAMEWORK_IDS[number]
 
 /**
  * The chat's view of a frameworks result: the breach counts first, then per framework its counts and each row's
