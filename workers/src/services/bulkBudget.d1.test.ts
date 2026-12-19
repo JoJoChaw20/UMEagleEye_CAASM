@@ -8,7 +8,7 @@ import { testDb } from '../db/testing/sqliteDb'
 import { seedTenant } from '../db/testing/seed'
 import { catchErrors } from '../db/testing/pending'
 import { auditLogs, ctiIndicators, cveFindings, events, tiEvents } from '../db/schema.d1'
-import { matchIocs } from './iocMatch'
+import { MATCH_CHUNK, matchIocs } from './iocMatch'
 import { MYCERT_PER_RUN, ingestMycert } from './mycert'
 import { EPSS_MAX_PER_RUN, refreshEpss } from './epss'
 import { checkMaliciousPackages } from './maliciousPackages'
@@ -51,7 +51,8 @@ test('matchIocs over every asset: 3,000 matches open, then 1,000 resolve, in a f
     assert.equal(Number(links.n), 3000)
     from = t.stats.statements
     assert.deepEqual(await matchIocs(t.db, { all: true }), { created: 0, reopened: 0, resolved: 0 }, 'nothing changed: nothing written')
-    assert.ok(used(t, from) < 10, `${used(t, from)} statements for a run that changes nothing`)
+    // the read runs a slice of MATCH_CHUNK assets at a time (D1's CPU limit), so it adds one statement per slice; the writes stay a few
+    assert.ok(used(t, from) < 10 + Math.ceil(3000 / MATCH_CHUNK), `${used(t, from)} statements for a run that changes nothing`)
     // 1,000 values leave the feed: their alerts resolve
     t.raw.prepare(`DELETE FROM cti_indicators WHERE rowid IN (SELECT rowid FROM cti_indicators ORDER BY value LIMIT 1000)`).run()
     from = t.stats.statements

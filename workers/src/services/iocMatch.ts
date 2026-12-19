@@ -94,116 +94,12 @@ function sameJson(a: unknown, b: unknown): boolean {
 
 const keyOf = (assetId: string, itype: string, ivalue: string) => JSON.stringify([assetId, itype, ivalue])
 
-export async function matchIocs(db: DB, scope: MatchScope): Promise<MatchResult> {
-  const inScope = assetScope(scope)
-  const visibleTo = (alias: string) => matchableSql(sql.raw(`${alias}.tenant_id`))
-  const sharedBy = (alias: string) => sharedBySql(sql.raw(`${alias}.tenant_id`))
+/** Assets matched per statement. The query's cost grows with the assets it covers, so a big scope runs in slices (D1 resets a database whose query runs too long). */
+export const MATCH_CHUNK = 200
 
-  // the name followed by a space and more ("MOVEit Transfer 2023"): a pattern made of the indicator's own value, with the escape Postgres read it with.
-  // D1 refuses a LIKE pattern over 50 bytes (and the whole statement with it), so a longer name is compared as plain text: the
-  // name and a space, any case (a _ or % in such a name is then a literal). CASE evaluates only the branch it picks.
-  const likeThenMore = sql`lower(so.name) LIKE lower(c.sw_name) || ' %' ESCAPE '\\'` // d1-lint-ok: the pattern is the indicator's value, not a column
-  const nameThenMore = sql`(CASE WHEN length(CAST(lower(c.sw_name) || ' %' AS BLOB)) <= ${sql.raw(String(MAX_LIKE_PATTERN_BYTES))} THEN ${likeThenMore}
-    ELSE substr(lower(so.name), 1, length(c.sw_name) + 1) = lower(c.sw_name) || ' ' END)`
-  // What matches now. Public IPv4 is checked on the result (isPublicIpv4): an `ip` match's value is the address itself.
-  const found = await rows<Matched>(db, sql`
-    WITH RECURSIVE s AS (
-      SELECT a.asset_id, a.tenant_id, a.ip_address, a.hostname FROM assets a WHERE ${inScope}
-    ),
-    -- What each asset shows: IPs, full hostnames (and their parent domains), software.
-    ips AS (
-      SELECT DISTINCT asset_id, tenant_id, ip FROM (
-        SELECT s.asset_id, s.tenant_id, s.ip_address AS ip FROM s
-        UNION ALL
-        SELECT s.asset_id, s.tenant_id, ad.ip_address FROM s
-        JOIN asset_addresses ad ON ad.asset_id = s.asset_id AND ad.ended_at IS NULL
-      ) x
-      WHERE ip IS NOT NULL
-    ),
-    -- a name of letters, digits and hyphens in two or more dot-separated labels, with one dot at the end at most
-    hosts AS (
-      SELECT h.asset_id, h.tenant_id, lower(h.name) AS host FROM (
-        SELECT s.asset_id, s.tenant_id, s.hostname,
-               CASE WHEN s.hostname GLOB '*.' THEN substr(s.hostname, 1, length(s.hostname) - 1) ELSE s.hostname END AS name
-        FROM s
-      ) h
-      WHERE h.hostname NOT GLOB '*[^A-Za-z0-9.-]*' AND h.hostname NOT GLOB '.*' AND h.hostname NOT GLOB '*..*' AND h.name GLOB '*.*'
-    ),
-    suffixes(asset_id, tenant_id, host, name) AS (            -- mail.company.my -> mail.company.my, company.my
-      SELECT asset_id, tenant_id, host, host FROM hosts
-      UNION ALL
-      SELECT asset_id, tenant_id, host, substr(name, instr(name, '.') + 1) FROM suffixes
-      WHERE instr(substr(name, instr(name, '.') + 1), '.') > 0
-    ),
-    soft AS (
-      SELECT s.asset_id, s.tenant_id, 'software' AS matched_on, sw.name AS name, sw.version AS version FROM s
-      JOIN asset_software sw ON sw.asset_id = s.asset_id
-      UNION ALL
-      SELECT s.asset_id, s.tenant_id, 'package', d.name, d.version FROM s
-      JOIN dependencies d ON d.asset_id = s.asset_id
-    ),
-    url_iocs AS (
-      SELECT c.*, ${urlHostSql(sql`c.value`)} AS url_host
-      FROM cti_indicators c WHERE c.indicator_type = 'url'
-    ),
-    -- "name" or "@scope/name", then an optional "@version" (the rest of the value)
-    sw_parts AS (
-      SELECT c.*, CASE WHEN substr(c.value, 1, 1) = '@' THEN '@' ELSE '' END AS pre,
-             CASE WHEN substr(c.value, 1, 1) = '@' THEN substr(c.value, 2) ELSE c.value END AS body
-      FROM cti_indicators c WHERE c.indicator_type = 'software'
-    ),
-    sw_iocs AS (
-      SELECT p.*,
-             CASE WHEN instr(p.body, '@') = 0 THEN (CASE WHEN p.body <> '' THEN p.pre || p.body END)
-                  WHEN instr(p.body, '@') > 1 THEN p.pre || substr(p.body, 1, instr(p.body, '@') - 1) END AS sw_name,
-             CASE WHEN instr(p.body, '@') > 1 THEN NULLIF(substr(p.body, instr(p.body, '@') + 1), '') END AS sw_version
-      FROM sw_parts p
-    ),
-    hit AS (
-      SELECT ips.asset_id, ips.tenant_id, c.indicator_type AS itype, c.value AS ivalue,
-             'ip' AS matched_on, ips.ip AS observed, 'ioc' AS kind, c.source, c.ti_event_id, te.title, te.threat_level AS level,
-             ${CONF} AS conf_level, ${sharedBy('ips')} AS shared_by
-      FROM ips JOIN cti_indicators c ON c.indicator_type = 'ip' AND c.value = ips.ip
-      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-      WHERE ${visibleTo('ips')}
-      UNION ALL
-      SELECT sx.asset_id, sx.tenant_id, 'domain', c.value, 'hostname', sx.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('sx')}
-      FROM suffixes sx JOIN cti_indicators c ON c.indicator_type = 'domain' AND c.value = sx.name
-      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-      WHERE ${visibleTo('sx')}
-      UNION ALL
-      SELECT h.asset_id, h.tenant_id, 'url', c.value, 'hostname', h.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('h')}
-      FROM hosts h JOIN url_iocs c ON c.url_host = h.host
-      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-      WHERE ${visibleTo('h')}
-      UNION ALL
-      SELECT so.asset_id, so.tenant_id, 'software', c.value, so.matched_on,
-             so.name || COALESCE(' ' || so.version, ''), 'watchlist', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('so')}
-      FROM soft so
-      JOIN sw_iocs c ON c.indicator_type = 'software'
-        AND (lower(so.name) = lower(c.sw_name) OR ${nameThenMore})
-        -- a version is the value's version or a release under it (2.14 covers 2.14.1); compared case-sensitively
-        AND (c.sw_version IS NULL
-             OR so.version = c.sw_version
-             OR substr(so.version, 1, length(c.sw_version) + 1) = c.sw_version || '.')
-      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
-      WHERE ${visibleTo('so')}
-    )
-    -- One alert per (asset, indicator): its severity is the highest any source gives it
-    -- (feed entries by their confidence, lib/confidence.ts: high, medium or low; events: their
-    -- threat level, one step up for IOCs).
-    SELECT asset_id, itype, ivalue,
-           min(matched_on) AS matched_on, min(observed) AS observed, min(kind) AS kind,
-           max(CASE WHEN ti_event_id IS NULL THEN conf_level
-                    ELSE (CASE level WHEN 'high' THEN 4 WHEN 'medium' THEN 3 ELSE 2 END) END
-               - CASE WHEN kind = 'watchlist' AND ti_event_id IS NOT NULL AND level = 'high' THEN 1 ELSE 0 END) AS sev,
-           json_group_array(DISTINCT COALESCE(title, source)) AS sources,
-           json_group_array(DISTINCT title) FILTER (WHERE title IS NOT NULL) AS titles,
-           json_group_array(DISTINCT ti_event_id) FILTER (WHERE ti_event_id IS NOT NULL) AS event_ids,
-           -- the other tenants whose shared events name it ("Shared by", services/threatIntel.ts)
-           json_group_array(DISTINCT shared_by) FILTER (WHERE shared_by IS NOT NULL) AS shared_by
-    FROM hit GROUP BY asset_id, itype, ivalue
-  `, MATCHED_DECODE)
+export async function matchIocs(db: DB, scope: MatchScope, opts: { chunk?: number } = {}): Promise<MatchResult> {
+  const inScope = assetScope(scope)
+  const found = await findMatches(db, scope, opts.chunk ?? MATCH_CHUNK)
 
   const wanted = new Map<string, { m: Matched; severity: string; details: Record<string, unknown> }>()
   for (const m of found) {
@@ -269,6 +165,136 @@ export async function matchIocs(db: DB, scope: MatchScope): Promise<MatchResult>
   await runStatements(db, stmts)
   await linkMatchIndicators(db, inScope)
   return { created: create.length, reopened: reopened.length, resolved: close.length }
+}
+
+/**
+ * What matches now, for the assets in `scope`, read `chunk` assets at a time (one asset's rows are never split, so each one's matches are
+ * complete). Exported for the differential test; callers use matchIocs.
+ */
+export async function findMatches(db: DB, scope: MatchScope, chunk: number): Promise<Matched[]> {
+  const ids = await rows<{ asset_id: string }>(db, sql`SELECT a.asset_id FROM assets a WHERE ${assetScope(scope)} ORDER BY a.asset_id`)
+  const out: Matched[] = []
+  for (let i = 0; i < ids.length; i += chunk) {
+    out.push(...await rows<Matched>(db, matchSql(scope, ids.slice(i, i + chunk).map((r) => r.asset_id)), MATCHED_DECODE))
+  }
+  return out
+}
+
+/** The matching query for these assets (all of them in `scope`, narrowed to `assetIds`). Exported for the plan test. */
+export function matchSql(scope: MatchScope, assetIds: string[]): SQL {
+  const inScope = sql`${assetScope(scope)} AND a.asset_id IN ${jsonList(assetIds)}`
+  const visibleTo = (alias: string) => matchableSql(sql.raw(`${alias}.tenant_id`))
+  const sharedBy = (alias: string) => sharedBySql(sql.raw(`${alias}.tenant_id`))
+
+  // the name followed by a space and more ("MOVEit Transfer 2023"): a pattern made of the indicator's own value, with the escape Postgres read it with.
+  // D1 refuses a LIKE pattern over 50 bytes (and the whole statement with it), so a longer name is compared as plain text: the
+  // name and a space, any case (a _ or % in such a name is then a literal). CASE evaluates only the branch it picks.
+  const likeThenMore = sql`lower(so.name) LIKE lower(c.sw_name) || ' %' ESCAPE '\\'` // d1-lint-ok: the pattern is the indicator's value, not a column
+  const nameThenMore = sql`(CASE WHEN length(CAST(lower(c.sw_name) || ' %' AS BLOB)) <= ${sql.raw(String(MAX_LIKE_PATTERN_BYTES))} THEN ${likeThenMore}
+    ELSE substr(lower(so.name), 1, length(c.sw_name) + 1) = lower(c.sw_name) || ' ' END)`
+  // What matches now. Public IPv4 is checked on the result (isPublicIpv4): an `ip` match's value is the address itself.
+  return sql`
+    WITH RECURSIVE s AS (
+      SELECT a.asset_id, a.tenant_id, a.ip_address, a.hostname FROM assets a WHERE ${inScope}
+    ),
+    -- What each asset shows: IPs, full hostnames (and their parent domains), software.
+    ips AS (
+      SELECT DISTINCT asset_id, tenant_id, ip FROM (
+        SELECT s.asset_id, s.tenant_id, s.ip_address AS ip FROM s
+        UNION ALL
+        SELECT s.asset_id, s.tenant_id, ad.ip_address FROM s
+        JOIN asset_addresses ad ON ad.asset_id = s.asset_id AND ad.ended_at IS NULL
+      ) x
+      WHERE ip IS NOT NULL
+    ),
+    -- a name of letters, digits and hyphens in two or more dot-separated labels, with one dot at the end at most
+    hosts AS (
+      SELECT h.asset_id, h.tenant_id, lower(h.name) AS host FROM (
+        SELECT s.asset_id, s.tenant_id, s.hostname,
+               CASE WHEN s.hostname GLOB '*.' THEN substr(s.hostname, 1, length(s.hostname) - 1) ELSE s.hostname END AS name
+        FROM s
+      ) h
+      WHERE h.hostname NOT GLOB '*[^A-Za-z0-9.-]*' AND h.hostname NOT GLOB '.*' AND h.hostname NOT GLOB '*..*' AND h.name GLOB '*.*'
+    ),
+    suffixes(asset_id, tenant_id, host, name) AS (            -- mail.company.my -> mail.company.my, company.my
+      SELECT asset_id, tenant_id, host, host FROM hosts
+      UNION ALL
+      SELECT asset_id, tenant_id, host, substr(name, instr(name, '.') + 1) FROM suffixes
+      WHERE instr(substr(name, instr(name, '.') + 1), '.') > 0
+    ),
+    soft AS (
+      SELECT s.asset_id, s.tenant_id, 'software' AS matched_on, sw.name AS name, sw.version AS version FROM s
+      JOIN asset_software sw ON sw.asset_id = s.asset_id
+      UNION ALL
+      SELECT s.asset_id, s.tenant_id, 'package', d.name, d.version FROM s
+      JOIN dependencies d ON d.asset_id = s.asset_id
+    ),
+    -- The host of every URL indicator, worked out ONCE (MATERIALIZED: the host read is a long expression, and left inline SQLite ran it
+    -- again for every (URL, asset) pair). The join below starts from the hosts of the assets and looks the URLs up by host.
+    url_hosts AS MATERIALIZED (
+      SELECT c.indicator_id AS indicator_id, ${urlHostSql(sql`c.value`)} AS url_host
+      FROM cti_indicators c WHERE c.indicator_type = 'url'
+    ),
+    -- "name" or "@scope/name", then an optional "@version" (the rest of the value)
+    sw_parts AS (
+      SELECT c.*, CASE WHEN substr(c.value, 1, 1) = '@' THEN '@' ELSE '' END AS pre,
+             CASE WHEN substr(c.value, 1, 1) = '@' THEN substr(c.value, 2) ELSE c.value END AS body
+      FROM cti_indicators c WHERE c.indicator_type = 'software'
+    ),
+    sw_iocs AS (
+      SELECT p.*,
+             CASE WHEN instr(p.body, '@') = 0 THEN (CASE WHEN p.body <> '' THEN p.pre || p.body END)
+                  WHEN instr(p.body, '@') > 1 THEN p.pre || substr(p.body, 1, instr(p.body, '@') - 1) END AS sw_name,
+             CASE WHEN instr(p.body, '@') > 1 THEN NULLIF(substr(p.body, instr(p.body, '@') + 1), '') END AS sw_version
+      FROM sw_parts p
+    ),
+    hit AS (
+      SELECT ips.asset_id, ips.tenant_id, c.indicator_type AS itype, c.value AS ivalue,
+             'ip' AS matched_on, ips.ip AS observed, 'ioc' AS kind, c.source, c.ti_event_id, te.title, te.threat_level AS level,
+             ${CONF} AS conf_level, ${sharedBy('ips')} AS shared_by
+      FROM ips JOIN cti_indicators c ON c.indicator_type = 'ip' AND c.value = ips.ip
+      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+      WHERE ${visibleTo('ips')}
+      UNION ALL
+      SELECT sx.asset_id, sx.tenant_id, 'domain', c.value, 'hostname', sx.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('sx')}
+      -- CROSS JOIN: start from the asset's own few names and look each up in idx_cti_type_value (the other way round scanned them per domain)
+      FROM suffixes sx CROSS JOIN cti_indicators c ON c.indicator_type = 'domain' AND c.value = sx.name
+      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+      WHERE ${visibleTo('sx')}
+      UNION ALL
+      SELECT h.asset_id, h.tenant_id, 'url', c.value, 'hostname', h.host, 'ioc', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('h')}
+      FROM hosts h CROSS JOIN url_hosts uh ON uh.url_host = h.host
+      JOIN cti_indicators c ON c.indicator_id = uh.indicator_id
+      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+      WHERE ${visibleTo('h')}
+      UNION ALL
+      SELECT so.asset_id, so.tenant_id, 'software', c.value, so.matched_on,
+             so.name || COALESCE(' ' || so.version, ''), 'watchlist', c.source, c.ti_event_id, te.title, te.threat_level, ${CONF}, ${sharedBy('so')}
+      FROM soft so
+      JOIN sw_iocs c ON c.indicator_type = 'software'
+        AND (lower(so.name) = lower(c.sw_name) OR ${nameThenMore})
+        -- a version is the value's version or a release under it (2.14 covers 2.14.1); compared case-sensitively
+        AND (c.sw_version IS NULL
+             OR so.version = c.sw_version
+             OR substr(so.version, 1, length(c.sw_version) + 1) = c.sw_version || '.')
+      LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
+      WHERE ${visibleTo('so')}
+    )
+    -- One alert per (asset, indicator): its severity is the highest any source gives it
+    -- (feed entries by their confidence, lib/confidence.ts: high, medium or low; events: their
+    -- threat level, one step up for IOCs).
+    SELECT asset_id, itype, ivalue,
+           min(matched_on) AS matched_on, min(observed) AS observed, min(kind) AS kind,
+           max(CASE WHEN ti_event_id IS NULL THEN conf_level
+                    ELSE (CASE level WHEN 'high' THEN 4 WHEN 'medium' THEN 3 ELSE 2 END) END
+               - CASE WHEN kind = 'watchlist' AND ti_event_id IS NOT NULL AND level = 'high' THEN 1 ELSE 0 END) AS sev,
+           json_group_array(DISTINCT COALESCE(title, source)) AS sources,
+           json_group_array(DISTINCT title) FILTER (WHERE title IS NOT NULL) AS titles,
+           json_group_array(DISTINCT ti_event_id) FILTER (WHERE ti_event_id IS NOT NULL) AS event_ids,
+           -- the other tenants whose shared events name it ("Shared by", services/threatIntel.ts)
+           json_group_array(DISTINCT shared_by) FILTER (WHERE shared_by IS NOT NULL) AS shared_by
+    FROM hit GROUP BY asset_id, itype, ivalue
+  `
 }
 
 /** The activity rows of alerts matching changed: one INSERT ... SELECT per chunk, written only for an alert updated by this run (its updated_at is `stamp`). */
