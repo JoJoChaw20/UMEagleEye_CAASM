@@ -24,10 +24,10 @@ client.interceptors.response.use(
     // A read that fails because the database is busy (503/502/504/429) or the network blinked is
     // tried again, quietly, up to 3 times with growing waits: the first load after sign-in often
     // lands while D1 is busy, and the user used to have to press Refresh to get the data.
-    // Reads only: a write is never repeated.
+    // Many routes answer a busy-database failure with a plain 500, so 500 is retried too. Reads only: a write is never repeated.
     const cfg = error.config
     const st = error.response?.status
-    const transient = !error.response ? error.code !== 'ERR_CANCELED' : [429, 502, 503, 504].includes(st)
+    const transient = !error.response ? error.code !== 'ERR_CANCELED' : [429, 500, 502, 503, 504].includes(st)
     if (cfg && transient && String(cfg.method || 'get').toLowerCase() === 'get' && !cfg.signal?.aborted) {
       cfg.__retries = (cfg.__retries || 0) + 1
       if (cfg.__retries <= 3) {
