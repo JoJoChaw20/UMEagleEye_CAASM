@@ -176,12 +176,51 @@ function buildTree(rows: typeof topologyNodes.$inferSelect[]): TreeNode[] {
   return roots
 }
 
+/** D1 allows 1000 queries per request: a rebuild that would need more than this many statements takes the stepwise path. */
+const MAX_BATCH_STATEMENTS = 800
+
 /** The tenant's topology built again from all its devices (My Assets and Discovered alike: the
- *  Network page shows a device the moment an agent sees it). Returns the nodes created. */
-export async function rebuildTopology(db: ReturnType<typeof getDb>, tenantId: string): Promise<number> {
-  await db.delete(topologyNodes).where(eq(topologyNodes.tenantId, tenantId))
+ *  Network page shows a device the moment an agent sees it). Returns the nodes created.
+ *
+ *  The old rows are replaced in ONE db.batch (D1 runs a batch as a single transaction): the DELETE and every INSERT chunk
+ *  commit together or not at all, so a D1 reset or a cancelled waitUntil leaves the whole old topology or the whole new
+ *  one, never a tenant with none. kg triggers still fire once per deleted and inserted row, as before.
+ *  When the statements would not fit one request, the stepwise path never leaves the tenant empty (see replaceStepwise). */
+export async function rebuildTopology(
+  db: ReturnType<typeof getDb>, tenantId: string, opts: { maxBatchStatements?: number } = {},
+): Promise<number> {
+  const cap = opts.maxBatchStatements ?? MAX_BATCH_STATEMENTS
   const tenantAssets = await db.select().from(assets).where(eq(assets.tenantId, tenantId))
-  return inferForTenant(db, tenantAssets, tenantId)
+  const del = db.delete(topologyNodes).where(eq(topologyNodes.tenantId, tenantId))
+  const built = buildNodeRows(tenantAssets, tenantId)
+  if (built.length === 0) { await del; return 0 }
+  const inserts = insertNodes(db, built)
+  if (1 + inserts.length <= cap) {
+    await db.batch([del, ...inserts] as unknown as Parameters<typeof db.batch>[0])
+    return built.length
+  }
+  return replaceStepwise(db, tenantAssets, tenantId, cap)
+}
+
+/** Over-cap path: the new rows reuse the node id the device already has (new id for a new device) and are upserted in
+ *  batches under the cap; the LAST batch deletes the tenant's rows that are not in the new set. Every batch is atomic and
+ *  the tenant always has a topology: the old one, then old and new mixed by device, then the new one. */
+async function replaceStepwise(db: DB, tenantAssets: (typeof assets.$inferSelect)[], tenantId: string, cap: number): Promise<number> {
+  const existing = await db.select({ nodeId: topologyNodes.nodeId, assetId: topologyNodes.assetId })
+    .from(topologyNodes).where(eq(topologyNodes.tenantId, tenantId))
+  const idByAsset = new Map(existing.filter(e => e.assetId).map(e => [e.assetId as string, e.nodeId]))
+  const rows = buildNodeRows(tenantAssets, tenantId, a => idByAsset.get(a.assetId))
+  const upserts = insertNodes(db, rows, true)
+  const keep = rawStatement(db, sql`
+    DELETE FROM topology_nodes WHERE tenant_id = ${tenantId}
+      AND node_id NOT IN (SELECT value FROM json_each(${JSON.stringify(rows.map(r => r.nodeId))}))`)
+  const size = Math.max(1, cap - 1)
+  for (let i = 0; i < upserts.length; i += size) {
+    const part = upserts.slice(i, i + size)
+    const last = i + size >= upserts.length
+    await db.batch((last ? [...part, keep] : part) as unknown as Parameters<typeof db.batch>[0])
+  }
+  return rows.length
 }
 
 // ── Infer topology for a single tenant's assets ───────────────────
@@ -190,14 +229,24 @@ export async function inferForTenant(
   allAssets: (typeof assets.$inferSelect)[],
   tenantId: string | null,
 ): Promise<number> {
-  // Only assets with an address can be placed (a listed-only asset has none yet)
+  const rows = buildNodeRows(allAssets, tenantId)
+  if (rows.length === 0) return 0
+  await db.batch(insertNodes(db, rows) as unknown as Parameters<typeof db.batch>[0])
+  return rows.length
+}
+
+/** The rows to write for the assets that have an address (a listed-only asset has none yet). */
+function buildNodeRows(
+  allAssets: (typeof assets.$inferSelect)[], tenantId: string | null,
+  idFor: (a: typeof assets.$inferSelect) => string | undefined = () => undefined,
+): NodeRow[] {
   const tenantAssets = allAssets.filter((a): a is typeof a & { ipAddress: string } => !!a.ipAddress)
-  if (tenantAssets.length === 0) return 0
+  if (tenantAssets.length === 0) return []
 
   // The nodes get their ids here, so each is written once with its parent (no insert, read back, update round trip)
   const nodes = tenantAssets.map(asset => {
     const { nodeType, layer } = classifyAsset(asset)
-    return { nodeId: newId(), asset, nodeType, layer }
+    return { nodeId: idFor(asset) ?? newId(), asset, nodeType, layer }
   })
   const flatNodes: FlatNode[] = nodes.map(n => ({
     nodeId: n.nodeId, nodeType: n.nodeType, layer: n.layer, ip: n.asset.ipAddress, subnet: getSubnet(n.asset.ipAddress),
@@ -211,7 +260,7 @@ export async function inferForTenant(
 
   // One INSERT ... SELECT per few hundred nodes, the rows as one JSON parameter each (D1 binds 100 values a statement and
   // counts every statement of a batch toward its 1000 queries a request): 560 nodes are two statements.
-  const rows = nodes.map(({ nodeId, asset, nodeType, layer }) => ({
+  return nodes.map(({ nodeId, asset, nodeType, layer }) => ({
     nodeId, assetId: asset.assetId, tenantId, parentNodeId: parentOf.get(nodeId) ?? null, nodeType, layer,
     label: asset.hostname ?? asset.ipAddress,
     metadata: JSON.stringify({
@@ -221,19 +270,20 @@ export async function inferForTenant(
       is_internet_facing: asset.isInternetFacing,
     }),
   }))
-  await db.batch(insertNodes(db, rows) as unknown as Parameters<typeof db.batch>[0])
-  return nodes.length
 }
 
 interface NodeRow {
   nodeId: string; assetId: string | null; tenantId: string | null; parentNodeId: string | null
   nodeType: string; layer: number; label: string | null; metadata: string
 }
-function insertNodes(db: DB, rows: NodeRow[]) {
+function insertNodes(db: DB, rows: NodeRow[], upsert = false) {
+  const onConflict = upsert ? sql.raw(`WHERE true ON CONFLICT(node_id) DO UPDATE SET asset_id = excluded.asset_id,
+    tenant_id = excluded.tenant_id, parent_node_id = excluded.parent_node_id, node_type = excluded.node_type,
+    layer = excluded.layer, label = excluded.label, metadata = excluded.metadata`) : sql.raw('')
   return jsonChunks(rows).map((chunk) => rawStatement(db, sql`
     INSERT INTO topology_nodes (node_id, asset_id, tenant_id, parent_node_id, node_type, layer, label, metadata)
     SELECT ${jx('nodeId')}, ${jx('assetId')}, ${jx('tenantId')}, ${jx('parentNodeId')}, ${jx('nodeType')}, ${jx('layer')}, ${jx('label')}, ${jx('metadata')}
-    FROM json_each(${chunk}) j`))
+    FROM json_each(${chunk}) j ${onConflict}`))
 }
 
 // ── GET / — Topology tree for current user ────────────────────────
