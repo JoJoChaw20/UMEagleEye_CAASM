@@ -41,6 +41,17 @@ max_batch_size = 5
 max_batch_timeout = 60
 max_retries = 2
 
+# Playbook steps: one per message, so each step gets a whole invocation (queues/playbooks.ts).
+[[queues.producers]]
+queue = "playbook-queue"
+binding = "PLAYBOOK_QUEUE"
+
+[[queues.consumers]]
+queue = "playbook-queue"
+max_batch_size = 1
+max_batch_timeout = 5
+max_retries = 3
+
 # ── Cron triggers ──
 # Times are UTC; Malaysia (MYT) = UTC+8
 [triggers]
