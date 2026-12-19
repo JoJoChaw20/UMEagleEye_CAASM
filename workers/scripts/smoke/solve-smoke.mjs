@@ -19,7 +19,7 @@ const D1_ENV = { ...process.env, WRANGLER_WRITE_LOGS: 'false' }
 const lit = (v) => v === null || v === undefined ? 'null' : Array.isArray(v) ? '(' + v.map(lit).join(',') + ')' : typeof v === 'number' ? String(v) : "'" + String(v).replace(/'/g, "''") + "'"
 async function sql(text, params = []) {
   const command = text.replace(/\$(\d+)/g, (_, n) => lit(params[Number(n) - 1]))
-  const r = spawnSync(process.execPath, [WRANGLER, 'd1', 'execute', 'umeagleeye-staging', '--remote', '--json', '--config', D1_CONFIG, '--command', command], { cwd: WORKERS, env: D1_ENV, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const r = spawnSync(process.execPath, [WRANGLER, 'd1', 'execute', (process.env.SMOKE_TARGET === 'production' ? 'umeagleeye-prod' : 'umeagleeye-staging'), '--remote', '--json', '--config', D1_CONFIG, '--command', command], { cwd: WORKERS, env: D1_ENV, encoding: 'utf8', maxBuffer: 1 << 28 })
   let out = null; try { out = JSON.parse(r.stdout) } catch {}
   if (r.status !== 0 || !Array.isArray(out)) {
     const line = String(r.stderr || r.stdout || r.error?.message || '').split('\n').find((l) => /error/i.test(l)) ?? 'wrangler failed'
@@ -27,7 +27,7 @@ async function sql(text, params = []) {
   }
   return out.flatMap((x) => x.results ?? [])
 }
-const V1 = 'https://umeagleeye-api-staging.syntaxch404.workers.dev/api/v1'
+const V1 = process.env.SMOKE_TARGET === 'production' ? 'https://umeagleeye-api.syntaxch404.workers.dev/api/v1' : 'https://umeagleeye-api-staging.syntaxch404.workers.dev/api/v1'
 const hash = (p) => { const s = randomBytes(16); return s.toString('base64') + ':' + pbkdf2Sync(p, s, 100000, 32, 'sha256').toString('base64') }
 const STEP = 30000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
