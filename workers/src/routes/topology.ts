@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, sql } from 'drizzle-orm'
+import { eq, isNull, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
@@ -279,7 +279,8 @@ interface NodeRow {
 function insertNodes(db: DB, rows: NodeRow[], upsert = false) {
   const onConflict = upsert ? sql.raw(`WHERE true ON CONFLICT(node_id) DO UPDATE SET asset_id = excluded.asset_id,
     tenant_id = excluded.tenant_id, parent_node_id = excluded.parent_node_id, node_type = excluded.node_type,
-    layer = excluded.layer, label = excluded.label, metadata = excluded.metadata`) : sql.raw('')
+    layer = excluded.layer, label = excluded.label, metadata = excluded.metadata,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`) : sql.raw('')
   return jsonChunks(rows).map((chunk) => rawStatement(db, sql`
     INSERT INTO topology_nodes (node_id, asset_id, tenant_id, parent_node_id, node_type, layer, label, metadata)
     SELECT ${jx('nodeId')}, ${jx('assetId')}, ${jx('tenantId')}, ${jx('parentNodeId')}, ${jx('nodeType')}, ${jx('layer')}, ${jx('label')}, ${jx('metadata')}
@@ -400,6 +401,20 @@ router.delete(
   }
 )
 
+/** Every tenant's topology rebuilt (each atomically, see rebuildTopology: a tenant with no addressable device ends empty).
+ *  Rows of no tenant are removed only after all rebuilds succeeded, never before: an interruption never empties the others. */
+export async function rebuildAllTopologies(db: ReturnType<typeof getDb>): Promise<{ totalNodes: number; tenantsProcessed: number }> {
+  let totalNodes = 0
+  let tenantsProcessed = 0
+  for (const tenant of await db.select().from(tenants)) {
+    const count = await rebuildTopology(db, tenant.tenantId)
+    if (count > 0) tenantsProcessed++
+    totalNodes += count
+  }
+  await db.delete(topologyNodes).where(isNull(topologyNodes.tenantId))
+  return { totalNodes, tenantsProcessed }
+}
+
 // ── POST /infer — Rebuild topology from assets ────────────────────
 router.post(
   '/infer',
@@ -417,13 +432,7 @@ router.post(
     let tenantsProcessed = 0
 
     if (user.role === 'superadmin') {
-      // Clear ALL topology nodes then re-infer per tenant
-      await db.delete(topologyNodes)
-      for (const tenant of await db.select().from(tenants)) {
-        const count = await rebuildTopology(db, tenant.tenantId)
-        if (count > 0) tenantsProcessed++
-        totalNodes += count
-      }
+      ;({ totalNodes, tenantsProcessed } = await rebuildAllTopologies(db))
     } else {
       totalNodes = await rebuildTopology(db, user.tenantId!)
       tenantsProcessed = 1

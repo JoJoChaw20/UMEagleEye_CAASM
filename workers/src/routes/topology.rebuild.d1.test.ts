@@ -3,7 +3,7 @@ import test, { after, before, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { testDb } from '../db/testing/sqliteDb'
 import { seedAsset, seedTenant } from '../db/testing/seed'
-import { rebuildTopology } from './topology'
+import { rebuildAllTopologies, rebuildTopology } from './topology'
 
 before(() => { mock.method(console, 'log', () => {}) })
 after(() => { mock.restoreAll() })
@@ -141,5 +141,57 @@ test('over the cap, a failure part way never leaves the tenant without topology'
     const left = rows(w.t, w.tenantId).map((r) => r.node_id)
     assert.equal(left.length, 1200)
     assert.deepEqual(left.sort(), [...ids].sort())
+  } finally { w.t.close() }
+})
+
+test('fallback upsert refreshes updated_at', async () => {
+  const w = await world(30)
+  try {
+    await rebuildTopology(w.t.db, w.tenantId)
+    w.t.raw.prepare("UPDATE topology_nodes SET updated_at = '2000-01-01T00:00:00.000Z'").run()
+    await rebuildTopology(w.t.db, w.tenantId, { maxBatchStatements: 1 })
+    const n = w.t.raw.prepare("SELECT count(*) AS n FROM topology_nodes WHERE updated_at < '2001-01-01'").get() as { n: number }
+    assert.equal(n.n, 0)
+  } finally { w.t.close() }
+})
+
+test('rebuildAllTopologies: end state as the old delete-all (all rebuilt, deviceless tenant empty, NULL-tenant rows gone)', async () => {
+  const w = await world(20)
+  try {
+    const b = await seedTenant(w.t.db, { name: 'B' })
+    const c = await seedTenant(w.t.db, { name: 'C' })
+    bulk(w.t, b, 10, 'b')
+    await seedAsset(w.t.db, { tenantId: c, hostname: 'x', ipAddress: '10.7.0.1', deviceType: 'server' })
+    for (const id of [w.tenantId, b, c]) await rebuildTopology(w.t.db, id)
+    w.t.raw.prepare('UPDATE assets SET ip_address = NULL WHERE tenant_id = ?').run(c) // old rows, zero addressable devices now
+    w.t.raw.prepare("INSERT INTO topology_nodes (tenant_id, node_type, layer, label) VALUES (NULL, 'host', 4, 'orphan')").run()
+    assert.deepEqual(await rebuildAllTopologies(w.t.db), { totalNodes: 30, tenantsProcessed: 2 })
+    assert.equal(rows(w.t, w.tenantId).length, 20)
+    assert.equal(rows(w.t, b).length, 10)
+    assert.equal(rows(w.t, c).length, 0)
+    assert.equal((w.t.raw.prepare('SELECT count(*) AS n FROM topology_nodes').get() as { n: number }).n, 30)
+  } finally { w.t.close() }
+})
+
+test('rebuildAllTopologies: a failure after the first tenant leaves the other tenants old topology intact', async () => {
+  const w = await world(20)
+  try {
+    const b = await seedTenant(w.t.db, { name: 'B' })
+    bulk(w.t, b, 10, 'b')
+    const all = [w.tenantId, b]
+    for (const id of all) await rebuildTopology(w.t.db, id)
+    const [oldA, oldB] = [rows(w.t, w.tenantId), rows(w.t, b)]
+    w.t.raw.prepare("INSERT INTO topology_nodes (tenant_id, node_type, layer, label) VALUES (NULL, 'host', 4, 'orphan')").run()
+    // the tenants are rebuilt in table order; the one that fails is the second of the two
+    const failing = (w.t.raw.prepare('SELECT tenant_id FROM tenants ORDER BY rowid').all() as { tenant_id: string }[]).map((r) => r.tenant_id)
+    const second = failing.filter((id) => all.includes(id))[1]!
+    w.t.raw.prepare("UPDATE assets SET hostname = 'boom' WHERE tenant_id = ? AND hostname LIKE '%1'").run(second)
+    boom(w.t, 'boom')
+    await assert.rejects(rebuildAllTopologies(w.t.db), /boom/)
+    const first = failing.find((id) => all.includes(id))!
+    const [curA, curB] = [rows(w.t, w.tenantId), rows(w.t, b)]
+    assert.equal((second === b ? curB : curA).length, (second === b ? oldB : oldA).length)
+    assert.deepEqual(second === b ? curB : curA, second === b ? oldB : oldA, 'failed tenant: old rows intact')
+    assert.equal((first === w.tenantId ? curA : curB).length, first === w.tenantId ? 20 : 10, 'first tenant not emptied')
   } finally { w.t.close() }
 })
