@@ -349,6 +349,8 @@ export const dependencies = sqliteTable('dependencies', {
   licenses: text('licenses', { mode: 'json' }),
   createdAt: isoTimestamp('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
 }, (t) => ({
+    idx_dependencies_asset: index('idx_dependencies_asset').on(t.assetId),
+    idx_dependencies_sbom: index('idx_dependencies_sbom').on(t.sbomId),
     idx_deps_name: index('idx_deps_name').on(t.name),
 }))
 
@@ -400,6 +402,7 @@ export const eventCtiIndicators = sqliteTable('event_cti_indicators', {
   indicatorId: text('indicator_id').notNull().references(() => ctiIndicators.indicatorId, { onDelete: 'cascade' }),
 }, (t) => ({
     pk: primaryKey({ columns: [t.eventId, t.indicatorId] }),
+    idx_event_cti_indicator: index('idx_event_cti_indicator').on(t.indicatorId),
 }))
 
 export const events = sqliteTable('events', {

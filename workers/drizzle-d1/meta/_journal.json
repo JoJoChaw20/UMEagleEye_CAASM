@@ -15,6 +15,13 @@
       "when": 1797488441511,
       "tag": "0001_tenant_solve_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797920441511,
+      "tag": "0002_overload_indexes",
+      "breakpoints": true
     }
   ]
 }
