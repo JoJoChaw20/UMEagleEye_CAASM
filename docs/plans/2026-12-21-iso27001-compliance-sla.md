@@ -185,6 +185,82 @@ teammate applies it: `npx wrangler d1 migrations apply umeagleeye-staging --env 
 
 ---
 
+## Step 4 — Custom API connector (Integrations)
+
+Asked: "let the end user decide what tool to connect, then with the key being fed, our system connects to that tool
+and starts reading and feeding data". Today only the built-in connectors exist (Snipe-IT, Azure, AWS, plus the
+spreadsheet upload). The built-in ones stay as the one-click way; a **Custom API** connector covers any other tool
+that has a REST API answering JSON.
+
+### What it reuses (no migration)
+
+- `integrations` row: `kind = 'custom'`, `settings` (JSON, not secret), `secret` (the key or password, sealed by
+  `lib/secretBox.ts` like Snipe-IT's token, shown back only as a hint).
+- Every connector turns its tool's data into `SourceRecord` (`lib/integrations/types.ts`); from there the nightly
+  sync, matching to assets, "Seen by", the four cross-checks, records list and Compliance figures are unchanged.
+- The spreadsheet's column-name aliases (`lib/spreadsheet.ts` ALIASES, STATUS, TYPES: "Serial No.", "Assigned to",
+  "Deployed"…) move to a shared `lib/integrations/fieldMap.ts` and serve both: the custom connector suggests a
+  mapping from the tool's own key names the same way.
+
+### What a person enters (Integrations › Add › Custom API)
+
+1. **Connection**: a name; the URL of the list endpoint (`https://assets.example.com/api/v2/assets`); how to sign
+   in: **Bearer token**, **API key in a header** (header name + key), or **Basic** (user name + password).
+2. **Test and map**: UMEagleEye reads the first page and shows what came back:
+   - where the list of devices is in the answer (auto-detected: the top-level array, or the first array of objects
+     such as `data`, `results`, `assets`; editable as a path like `data.items`);
+   - each of our fields (name, serial, asset tag, MAC, IP, owner, location, status, OS, model, manufacturer, device
+     type, last seen, ID) with the tool's key suggested from the aliases, changeable from a dropdown of the keys
+     found (nested ones shown as `assigned_to.name`);
+   - a preview of 5 devices as UMEagleEye will store them, and which field is the record's **ID** (required: it is
+     what makes "the same device" across syncs).
+3. **Pages**: none / `page` + page size / `offset` + `limit` / "next link" in the answer (path such as
+   `links.next`, `next`) / RFC 8288 `Link` header. Auto-detected where obvious.
+4. **What the list means** (`settings.category`): *Asset register* (lists everything the organisation owns: a device
+   missing from it is "Not in any register", as Snipe-IT) or *Other source* (a partial list: adds evidence, no
+   absence finding). Then save; it syncs nightly with the others, or now with Sync.
+
+### Safety (the Worker fetches a URL a person typed)
+
+- `https://` only; a host name, never an IP literal, `localhost` or internal suffixes (the same rule as
+  `snipeUrlError`, moved to a shared `urlRules.ts`); no user name or password in the URL; redirects refused.
+- GET only; the header name allow-listed (letters, digits, `-`; never `Host`, `Cookie`, `Content-*`, `X-Forwarded-*`).
+- Per page: `readCapped` (8 MB); in all: `MAX_RECORDS` (20,000) and at most 40 pages a sync (the Worker's
+  subrequest budget), with "stopped at 40 pages" said in the sync result, never silently.
+- Only the mapped fields are kept; the raw answer is never stored or shown beyond the 5-device preview.
+- Only the Tenant Superadmin adds or edits one (as today); every change is audited (`integration.*`).
+
+### Server work
+
+- `lib/integrations/custom.ts` (pure where possible): settings check and clean, records-path and key discovery,
+  value at a path, mapping a JSON object to a `SourceRecord`, pagination step, `fetchCustom` / `previewCustom`.
+- `lib/integrations/fieldMap.ts`: the aliases and value parsers shared with `spreadsheet.ts` (which keeps its tests).
+- `registry.ts`: `custom` connector entry; `category` read from the row's settings where today it is per kind
+  (`registerKinds()` becomes a SQL condition on kind + settings, used by the cross-checks).
+- `routes/integrations.ts`: `kind: 'custom'` in create/patch; `POST /integrations/preview` (a connection + mapping
+  not yet saved → first page: detected path, keys with sample values, 5 mapped devices, errors).
+- `services/integrationSync.ts`: `custom` in `fetchRecords`; live lookups for the assistant: `list` reads the first
+  page; `find` says "this tool cannot be searched live" (no search parameter is known for an arbitrary API).
+- Tests: mapping (nested keys, arrays of MACs/IPs, numbers as text), every pagination kind against a fake fetch,
+  the URL and header rules, caps (40 pages, 20,000 records, 8 MB), secrets never in settings or responses, the
+  register/other category in the cross-checks, a D1 route test for create → preview → sync.
+
+### Page work
+
+- Integrations › Add: a **Custom API** tile beside Snipe-IT / Azure / AWS / Spreadsheet, a 3-step form
+  (Connection → Test and map → Save) in the side panel, and the custom connector's card shows its mapping and the
+  pagination in its details.
+
+### Evaluation (FYP)
+
+- A small public JSON asset list (no sign-in) and NetBox's REST API (token header, `results` + `next` link) as two
+  real shapes; each mapped from the form alone, synced, and its devices matched to the inventory on staging.
+
+### Not in step 4 (said on the page)
+
+OAuth 2.0 sign-in (client credentials), GraphQL or POST-only APIs, XML answers, tools only on the internal network
+(they need the network agent). Each is a later step if asked for.
+
 ## Order, tests, release
 
 1. Step 1 (ISO) → tests, typecheck, build, staging deploy, probe → user commits.

@@ -171,26 +171,29 @@ export default function SlaPerformancePage() {
 
           <section className="glass-card p-5 space-y-3">
             <h2 className="text-base font-semibold text-dark-100">Resolution SLA, last 12 weeks</h2>
-            <div className="flex items-end gap-2 h-40" role="img" aria-label="Alerts resolved per week, and the share within SLA">
+            <div className="flex items-end gap-2" role="img" aria-label="Alerts resolved per week, and the share within SLA">
               {data.weekly.map((w) => (
                 <div key={w.week_end} className="flex flex-1 flex-col items-center gap-1 min-w-0">
                   <span className={`text-[10px] tabular-nums ${pctCls[pctTone(w.pct)]}`}>{pctText(w.pct)}</span>
-                  <div className="relative w-full flex-1 flex items-end" title={`Week to ${w.week_end}: ${fmt(w.within)} of ${fmt(w.resolved)} resolved within SLA`}>
-                    <div className="flex w-full flex-col justify-end overflow-hidden rounded-t bg-dark-700/70" style={{ height: `${(w.resolved / maxWeek) * 100}%` }}>
-                      <div className="w-full bg-eagle-500/70" style={{ height: `${w.resolved ? (w.within / w.resolved) * 100 : 0}%` }} />
+                  {/* a fixed-height track, so the bar's height is a share of it */}
+                  <div className="flex h-28 w-full flex-col justify-end" title={`Week to ${w.week_end}: ${fmt(w.within)} of ${fmt(w.resolved)} resolved within SLA`}>
+                    <div className="flex w-full flex-col justify-end overflow-hidden rounded-t bg-dark-600/70"
+                      style={{ height: w.resolved ? `${Math.max(4, (w.resolved / maxWeek) * 100)}%` : '2px' }}>
+                      <div className="w-full bg-eagle-500/80" style={{ height: `${w.resolved ? (w.within / w.resolved) * 100 : 0}%` }} />
                     </div>
                   </div>
                   <span className="text-[10px] text-dark-500 truncate">{w.week_end.slice(5)}</span>
+                  <span className="text-[10px] text-dark-600 tabular-nums">{w.resolved ? fmt(w.resolved) : ''}</span>
                 </div>
               ))}
             </div>
-            <p className="text-xs text-dark-500">Bar height: alerts resolved that week. Filled part: resolved within SLA. Label: SLA compliance.</p>
+            <p className="text-xs text-dark-500">Bar height: alerts resolved that week (the number under it). Filled part: resolved within SLA. Label: SLA compliance.</p>
           </section>
 
           <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
             <AlertList kind="breached" tenantId={listTenant} title="Resolution SLA breached" icon={AlertTriangle} due="resolve" empty="No open alert is past its resolution SLA." />
             <AlertList kind="no_response" tenantId={listTenant} title="No response in time" icon={UserX} due="ack" empty="Every open alert has had a response, or is still within its response SLA." />
-            <AlertList kind="at_risk" tenantId={listTenant} title="Resolution SLA at risk, next 24 hours" icon={Hourglass} due="resolve" empty="Nothing falls due in the next 24 hours." />
+            <AlertList kind="at_risk" tenantId={listTenant} title="Resolution SLA at risk" icon={Hourglass} due="resolve" empty="No open alert is in the last quarter of its resolution window." />
           </div>
         </>
       )}

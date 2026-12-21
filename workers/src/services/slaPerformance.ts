@@ -198,13 +198,14 @@ export async function slaPerformance(db: DB, tenantId: string | undefined, days:
 }
 
 /** One page of a list (SLA_LISTS) with its total: resolution SLA breached, no response in time, or resolution
- *  SLA at risk in the next 24 hours. Two statements. */
+ *  SLA at risk (the last quarter of its window, as the page's at-risk count). Two statements. */
 export async function slaAlertList(db: DB, tenantId: string | undefined, kind: SlaList, page: number, pageSize: number) {
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const { where, order } = {
     breached: { where: sql`${dueStatusExpr} = 'overdue'`, order: ascPg(dueAtExpr) },
     no_response: { where: sql`${ackStatusExpr} = 'overdue'`, order: ascPg(ackDueAtExpr) },
-    at_risk: { where: sql`${dueStatusExpr} = 'due_soon' AND ${dueAtExpr} <= ${isoShift('+24 hours')}`, order: ascPg(dueAtExpr) },
+    // the same as the at-risk count: in the last quarter of its resolution window
+    at_risk: { where: sql`${dueStatusExpr} = 'due_soon'`, order: ascPg(dueAtExpr) },
   }[kind]
   const cond = and(scope, isOpenEvent(), where)
   const [rows, [count]] = await Promise.all([
