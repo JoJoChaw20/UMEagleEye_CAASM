@@ -12,6 +12,7 @@ import type { DB } from '../db/client'
 import { NOW_ISO, notInJson, rows } from '../db/d1Sql'
 import { agents, assets, breachRegister, events, scanResults, tenants } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
+import { monthlyReportName } from '../lib/monthlyReport'
 import { KEV_ALERT } from '../lib/alertSignals'
 import { DEFAULT_TARGET } from '../lib/baseline'
 import { buildNetworks } from '../lib/discoveryNetworks'
@@ -48,7 +49,12 @@ export async function frameworkMeasures(kv: KVNamespace | null, db: DB, tenantId
   return m
 }
 
-export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefined, now: Date): Promise<Measures> {
+/** opts.monthlyReport 'quick': instead of the Monthly reports' listing (up to 3 KV lists and 200 reads, too many for
+ *  the chat's subrequest budget), read only the two automatic reports of the 1st (this month's and last month's run,
+ *  2 KV reads). Found: the same answer as the listing in the usual case. Not found: a report made by hand may still
+ *  exist, so the rows say it was not checked, never that no report exists. */
+export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | undefined, now: Date, opts: { monthlyReport?: 'full' | 'quick' } = {}): Promise<Measures> {
+  const quick = opts.monthlyReport === 'quick'
   const inTenant = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const tenantSql = tenantId ? sql`a.tenant_id = ${tenantId}` : sql`true`
   const since = new Date(now.getTime() - ASSESSMENT_DAYS * DAY)
@@ -111,7 +117,7 @@ export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | 
     db.select({ kind: agents.kind, policy: agents.policy, reported: agents.reported, tenantId: agents.tenantId })
       .from(agents).where(and(eq(agents.kind, 'host'), isNull(agents.retiredAt), tenantId ? eq(agents.tenantId, tenantId) : undefined)),
     kv ? kv.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null) : Promise.resolve(null),
-    kv ? lastMonthlyReport(kv, tenantId) : Promise.resolve(null),
+    !kv ? Promise.resolve(null) : quick ? lastAutomaticMonthlyReport(kv, tenantId, now) : lastMonthlyReport(kv, tenantId),
     db.select({ n: sql<number>`count(*)` }).from(assets).where(and(inTenant, sourceCheckSql('retired_active'))),
   ])
 
@@ -175,7 +181,8 @@ export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | 
       source, ok: lastIngest?.feeds?.[source]?.ok ?? null, last_ok_at: lastIngest?.feeds?.[source]?.last_ok_at ?? null,
     })),
     sightings: { open: alertRow?.sightings ?? 0, host_agents: hostAgents.length, agents_on: agentsOn },
-    monthly_report: { last_at: monthlyAt },
+    // without KV nothing was read; the quick read proves only a report it found
+    monthly_report: { last_at: monthlyAt, checked: !!kv && (!quick || monthlyAt != null) },
   }
 }
 
@@ -257,6 +264,21 @@ async function gatherPdpa(db: DB, tenantId: string | undefined, now: Date, targe
 }
 
 /** When the tenant's newest completed Monthly report was made (made by hand or on the 1st), or null. */
+/** The newest of the two automatic Monthly reports (this month's run on the 1st and last month's), by their names
+ *  (lib/monthlyReport.ts monthlyReportName); null when neither is there, or for all tenants at once. */
+export async function lastAutomaticMonthlyReport(kv: KVNamespace, tenantId: string | undefined, now: Date): Promise<string | null> {
+  if (!tenantId) return null
+  const my = new Date(now.getTime() + 8 * 3600_000)
+  const monthAgo = new Date(Date.UTC(my.getUTCFullYear(), my.getUTCMonth() - 1, 15))   // mid last month, any time zone
+  try {
+    const metas = await Promise.all([now, monthAgo].map((d) =>
+      kv.get<{ tenant_id: string | null; status: string; created_at: string }>(`report:${monthlyReportName(d, tenantId)}`, 'json')))
+    return metas.filter((m) => m && m.status === 'completed' && m.tenant_id === tenantId).map((m) => m!.created_at).sort().pop() ?? null
+  } catch {
+    return null
+  }
+}
+
 async function lastMonthlyReport(kv: KVNamespace, tenantId: string | undefined): Promise<string | null> {
   try {
     const names: string[] = []

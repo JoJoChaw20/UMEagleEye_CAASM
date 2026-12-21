@@ -102,7 +102,7 @@ export const REPORT_TEXT = {
     fw: {
       status: { attention: 'Needs attention', partial: 'Partial evidence', ok: 'No open issues', info: 'Measured' },
       needAttention: 'Need attention', partial: 'Partial evidence', ok: 'No open issues', empty: 'No requirement needs attention.',
-      evidence: (exec) => `Evidence from live data for the organisation's own assessment, not a compliance rating: there is no overall score. ${exec ? 'The full list is in the Monthly report and on the Frameworks page. ' : ''}`,
+      evidence: (exec) => `Evidence from live data for the organisation's own assessment, not a compliance rating: there is no overall score. ${exec ? 'The full list is in the Monthly report and on the Compliance page. ' : ''}`,
       rowsInEnglish: '',
       rmitHeading: 'BNM RMiT at organisation level: what UMEagleEye shows for each requirement',
       rmitOutside: 'Outside UMEagleEye (governance, backup, third parties, incident drills, audits, training and others) is not shown.',
@@ -244,7 +244,7 @@ export const REPORT_TEXT = {
     fw: {
       status: { attention: 'Perlu perhatian', partial: 'Bukti separa', ok: 'Tiada isu terbuka', info: 'Diukur' },
       needAttention: 'Perlu perhatian', partial: 'Bukti separa', ok: 'Tiada isu terbuka', empty: 'Tiada keperluan yang memerlukan perhatian.',
-      evidence: (exec) => `Bukti daripada data langsung untuk penilaian organisasi sendiri, bukan penarafan pematuhan: tiada skor keseluruhan. ${exec ? 'Senarai penuh terdapat dalam Laporan Bulanan dan di halaman Frameworks. ' : ''}`,
+      evidence: (exec) => `Bukti daripada data langsung untuk penilaian organisasi sendiri, bukan penarafan pematuhan: tiada skor keseluruhan. ${exec ? 'Senarai penuh terdapat dalam Laporan Bulanan dan di halaman Compliance. ' : ''}`,
       rowsInEnglish: 'Butiran setiap keperluan dalam bahasa Inggeris. ',
       rmitHeading: 'BNM RMiT di peringkat organisasi: apa yang ditunjukkan UMEagleEye bagi setiap keperluan',
       rmitOutside: 'Perkara di luar UMEagleEye (tadbir urus, sandaran, pihak ketiga, latihan insiden, audit, latihan kakitangan dan lain-lain) tidak ditunjukkan.',

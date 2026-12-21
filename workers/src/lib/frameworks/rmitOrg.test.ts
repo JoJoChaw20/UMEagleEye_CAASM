@@ -73,6 +73,13 @@ test('the edges: 36 hours and 31 days still count as current, the target itself 
   assert.equal(rowOf(m, 'baseline').status, 'ok')
 })
 
+test('a Monthly report not checked (the assistant found no automatic one) is shown as such, never as missing', () => {
+  const m = clean()
+  m.monthly_report = { last_at: null, checked: false }
+  assert.equal(rowOf(m, 'monthly_report').status, 'info')
+  assert.equal(rowOf(m, 'monthly_report').figure, 'Not checked here')
+})
+
 test('Partial where UMEagleEye lacks the evidence, never ok', () => {
   const m = clean()
   m.sources = { tools: 0, confirmed: 0, confirmed_percent: null, listed_only: 0, not_seen: 0, not_in_register: 0, retired_active: 0 }

@@ -26,9 +26,9 @@ export default function BreachNotice({ event: e }) {
       </p>
       <div className="mt-2">
         {e.breach_id
-          ? <Link to="/frameworks?framework=breaches" className="text-eagle-400 hover:underline">Assessed: open the breach register</Link>
+          ? <Link to="/compliance?framework=breaches"className="text-eagle-400 hover:underline">Assessed: open the breach register</Link>
           : can('breach.edit')
-            ? <Link to={`/frameworks?framework=breaches&event=${e.event_id}`} className="btn-secondary inline-flex items-center px-2.5 py-1 text-xs">Record in breach register</Link>
+            ? <Link to={`/compliance?framework=breaches&event=${e.event_id}`} className="btn-secondary inline-flex items-center px-2.5 py-1 text-xs">Record in breach register</Link>
             : <span className="text-xs text-dark-500">Recording it needs the Record breaches action.</span>}
       </div>
     </div>

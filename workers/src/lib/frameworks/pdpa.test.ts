@@ -84,7 +84,7 @@ test('the DPO: not recorded is partial; not required needs its reason', () => {
 })
 
 test('rows: unique ids, cited, linked to a real page, never a compliance claim, and the Standard\'s gaps said plainly', () => {
-  const pages = ['/inventory', '/alerts', '/frameworks']
+  const pages = ['/inventory', '/alerts', '/compliance']
   const ids = PDPA.rows.map((r) => r.id)
   assert.equal(new Set(ids).size, ids.length)
   for (const r of PDPA.rows) {

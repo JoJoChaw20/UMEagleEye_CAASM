@@ -74,7 +74,7 @@ test('coverage: 23 of the 93 Annex A controls, and those only from partial rows 
 test('rows: unique ids across all frameworks, cited, linked to a real page, never a compliance claim', () => {
   const ids = [...RMIT_ORG.rows, ...PDPA.rows, ...ISO27001.rows].map((r) => r.id)
   assert.equal(new Set(ids).size, ids.length)
-  const pages = ['/inventory', '/alerts', '/alerts/rules', '/sbom', '/threat-intel', '/threat-intel/matches', '/network-map', '/frameworks']
+  const pages = ['/inventory', '/alerts', '/alerts/rules', '/sbom', '/threat-intel', '/threat-intel/matches', '/network-map', '/compliance']
   for (const r of ISO27001.rows) {
     assert.ok(r.ref && r.title && r.asks && r.rule, r.id)
     assert.ok(pages.includes(r.link.split('?')[0]!), `${r.id} links to ${r.link}`)

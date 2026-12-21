@@ -310,7 +310,7 @@ const ROWS: FrameworkRow[] = [
     title: 'Privacy and protection of personal data',
     asks: 'Identify and meet the requirements for protecting personal data under the laws that apply (in Malaysia, the PDPA).',
     rule: 'Needs attention when personal-data suggestions are waiting, or a system holding personal data has an exploited or critical vulnerability, an alert past its SLA, or is below the baseline target. Partial when no system is marked. The PDPA tab has the detail.',
-    link: '/frameworks?framework=pdpa',
+    link: '/compliance?framework=pdpa',
     evaluate: (m) => {
       const p = m.pdpa
       if (!p.marked) return { status: p.suggested ? 'attention' : 'partial', figure: 'No system marked as holding personal data yet', detail: p.suggested ? `${plural(p.suggested, 'suggestion')} waiting for review` : undefined }
@@ -336,7 +336,8 @@ const ROWS: FrameworkRow[] = [
         figure: m.fix.on_time_pct != null
           ? `${m.fix.on_time_pct}% of alerts resolved within SLA in the last 30 days (${plural(m.fix.on_time_resolved, 'alert')})`
           : 'No alert resolved in the last 30 days',
-        detail: `${plural(m.fix.overdue, 'alert')} past SLA, ${n(m.fix.due_7d)} due in 7 days · ${age <= MONTHLY_REPORT_DAYS * 24 ? 'Monthly report current' : 'No Monthly report in the last month'}`,
+        detail: `${plural(m.fix.overdue, 'alert')} past SLA, ${n(m.fix.due_7d)} due in 7 days${
+          !m.monthly_report.checked ? '' : age <= MONTHLY_REPORT_DAYS * 24 ? ' · Monthly report current' : ' · No Monthly report in the last month'}`,
       }
     },
   },

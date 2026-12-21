@@ -104,7 +104,8 @@ export interface Measures {
   feeds: { source: string; ok: boolean | null; last_ok_at: string | null }[]
   /** open threat sightings (R7), and computer agents with Threat sightings on */
   sightings: { open: number; host_agents: number; agents_on: number }
-  monthly_report: { last_at: string | null }
+  /** checked false: the Monthly reports' listing was not read (the assistant's lookup), so last_at says nothing */
+  monthly_report: { last_at: string | null; checked: boolean }
 }
 
 export interface RowResult {

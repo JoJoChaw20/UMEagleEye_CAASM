@@ -9,7 +9,7 @@ same thing the same way. Build 4 (docs/plans/2026-11-29-frameworks-pdpa-bm.md). 
 - **Official terms first.** For data protection, the words of the BM Act 709 reprint (15 Sep 2026), the
   Commissioner's BM guidelines and the BM PDP Standard 2015. For IT, the words Malaysian government and MyCERT /
   NACSA BM texts use, with the Dewan Bahasa dan Pustaka (DBP) term where it reads naturally.
-- **Kept in English:** product and feature names (UMEagleEye, EagleEye, My Assets, Alerts, Frameworks, Clear
+- **Kept in English:** product and feature names (UMEagleEye, EagleEye, My Assets, Alerts, Compliance (was Frameworks), Clear
   inventory, Tenant Superadmin), standards and IDs (CVE, CVSS, EPSS, CISA KEV, SBOM, CIS Benchmarks, BNM RMiT,
   MyCERT), protocols and commands (HTTPS, DNS, RDP, SMB, `apt upgrade`), and words Malaysian IT staff use as is
   (port, rollback, sinkhole, banner). Firewall is "tembok api" and patch is "tampalan", as in government texts.

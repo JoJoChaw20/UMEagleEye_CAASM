@@ -125,6 +125,26 @@ test('framework measures equal the counts of the seed, as numbers', async () => 
   } finally { s.t.close() }
 })
 
+test('the assistant\'s quick read: feeds from KV, the automatic Monthly report by name, never "no report" when it found none', async () => {
+  const s = await seedMeasures()
+  try {
+    const now = new Date('2026-12-21T04:00:00Z')
+    await s.env.KV_CACHE.put(LAST_INGEST_KEY, JSON.stringify({ feeds: { [ACTIVE_FEEDS[0]!]: { ok: true, last_ok_at: '2026-12-20T22:00:00.000Z' } } }))
+    // a report made by hand only: the quick read does not see it, so it is "not checked", not "missing"
+    await s.env.KV_CACHE.put('report:report_monthly_1', JSON.stringify({ tenant_id: s.tenantId, status: 'completed', created_at: '2026-12-05T00:00:00.000Z' }))
+    const manual = await gather(s.env.KV_CACHE as never, s.t.db, s.tenantId, now, { monthlyReport: 'quick' })
+    assert.equal(manual.feeds[0]!.ok, true)
+    assert.deepEqual(manual.monthly_report, { last_at: null, checked: false })
+    // the run of 1 December (it reports November) and of 1 November; another tenant's is not counted
+    await s.env.KV_CACHE.put(`report:report_monthly_2026-11_${s.tenantId.slice(0, 8)}.pdf`, JSON.stringify({ tenant_id: s.tenantId, status: 'completed', created_at: '2026-12-01T00:00:00.000Z' }))
+    await s.env.KV_CACHE.put(`report:report_monthly_2026-10_${s.tenantId.slice(0, 8)}.pdf`, JSON.stringify({ tenant_id: s.tenantId, status: 'completed', created_at: '2026-11-01T00:00:00.000Z' }))
+    const quick = await gather(s.env.KV_CACHE as never, s.t.db, s.tenantId, now, { monthlyReport: 'quick' })
+    assert.deepEqual(quick.monthly_report, { last_at: '2026-12-01T00:00:00.000Z', checked: true })
+    // without KV nothing was checked
+    assert.equal((await gather(null, s.t.db, s.tenantId, now)).monthly_report.checked, false)
+  } finally { s.t.close() }
+})
+
 test('framework measures for a large tenant stay within D1 limits and a statement budget (3000 assets, 6000 alerts, 5000 scan records)', async () => {
   const t = testDb()
   try {

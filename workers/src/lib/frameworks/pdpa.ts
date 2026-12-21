@@ -34,7 +34,7 @@ const ROWS: FrameworkRow[] = [
     evaluate: (m) => {
       const p = m.pdpa
       const figure = p.marked ? `${plural(p.marked, 'system')} marked as holding personal data (${n(p.sensitive)} sensitive)` : 'No system marked as holding personal data yet'
-      const detail = p.suggested ? `${plural(p.suggested, 'suggestion')} waiting for review (Frameworks › PDPA, this requirement)` : 'Mark the systems that keep customer or staff data on their asset page'
+      const detail = p.suggested ? `${plural(p.suggested, 'suggestion')} waiting for review (Compliance › PDPA, this requirement)` : 'Mark the systems that keep customer or staff data on their asset page'
       return { status: p.suggested ? 'attention' : p.marked ? 'ok' : 'partial', figure, detail }
     },
   },
@@ -156,7 +156,7 @@ const ROWS: FrameworkRow[] = [
     title: 'Ready to notify a breach in time',
     asks: `Notify the Commissioner of a breach likely to cause significant harm, as the Commissioner’s guideline puts it within ${COMMISSIONER_HOURS} hours; tell the people affected within 7 days after; keep a register of every breach.`,
     rule: 'Needs attention when a possible compromise is open and not yet assessed in the breach register, or a register entry has a notice past its deadline.',
-    link: '/frameworks?framework=breaches',
+    link: '/compliance?framework=breaches',
     evaluate: (m) => {
       const p = m.pdpa
       const status = p.compromise_unassessed || p.breaches_overdue ? 'attention' : 'ok'
@@ -175,7 +175,7 @@ const ROWS: FrameworkRow[] = [
     title: 'Data Protection Officer',
     asks: 'Appoint a DPO when processing personal data of more than 20,000 people, sensitive or financial data of more than 10,000, or regularly and systematically monitoring personal data; register the DPO with the Commissioner within 21 days.',
     rule: 'Partial until a DPO is recorded, or recorded as not required with the reason (the DPO guideline suggests keeping that reason). UMEagleEye cannot count the people whose data you hold.',
-    link: '/frameworks?framework=pdpa',
+    link: '/compliance?framework=pdpa',
     evaluate: (m) => {
       const d = m.pdpa.dpo
       if (!d) return { status: 'partial', figure: 'No DPO recorded', detail: 'Record the DPO, or why one is not required (Tenant Superadmin)' }

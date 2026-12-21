@@ -7,5 +7,5 @@ export const SECTION_NAMES = ['alert_rules', 'report_history', 'integrations', '
 export type SectionName = typeof SECTION_NAMES[number]
 
 /** The frameworks get_frameworks can be narrowed to. */
-export const FRAMEWORK_IDS = ['rmit', 'pdpa'] as const
+export const FRAMEWORK_IDS = ['rmit', 'pdpa', 'iso27001'] as const
 export type FrameworkId = typeof FRAMEWORK_IDS[number]

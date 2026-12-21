@@ -74,6 +74,13 @@ function LegacyAssetsRedirect({ scope }) {
   return <Navigate to={`/inventory${qs ? `?${qs}` : ''}`} replace />
 }
 
+// The Frameworks page is called Compliance now (/compliance). Old /frameworks links, report
+// texts and bookmarks keep their tab: the query is carried over.
+function LegacyFrameworksRedirect() {
+  const { search } = useLocation()
+  return <Navigate to={`/compliance${search}`} replace />
+}
+
 // The assistant is a bubble in the bottom-right corner now, not a page. An old /chatbot
 // link or bookmark opens the bubble's panel over the dashboard.
 function ChatbotRedirect() {
@@ -123,7 +130,8 @@ export default function App() {
 
         {/* REPORTS */}
         <Route path="reports" element={<ProtectedRoute action="report.view"><ReportsPage /></ProtectedRoute>} />
-        <Route path="frameworks" element={<ProtectedRoute action="report.view"><FrameworksPage /></ProtectedRoute>} />
+        <Route path="compliance" element={<ProtectedRoute action="report.view"><FrameworksPage /></ProtectedRoute>} />
+        <Route path="frameworks" element={<LegacyFrameworksRedirect />} />
 
         {/* SYSTEM */}
         <Route path="agents/install" element={<ProtectedRoute action="agent.view"><AgentsPage view="install" /></ProtectedRoute>} />

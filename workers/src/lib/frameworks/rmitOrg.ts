@@ -237,6 +237,7 @@ const ROWS: FrameworkRow[] = [
     rule: `Needs attention when no Monthly report was made in the last ${MONTHLY_REPORT_DAYS} days (one is made automatically on the 1st).`,
     link: '/reports',
     evaluate: (m, now) => {
+      if (!m.monthly_report.checked) return { status: 'info', figure: 'Not checked here', detail: 'The Compliance page and Reports show when the last Monthly report was made' }
       const at = m.monthly_report.last_at
       const age = hoursSince(at, now)
       return {
