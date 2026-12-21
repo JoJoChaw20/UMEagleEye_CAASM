@@ -424,6 +424,9 @@ export const events = sqliteTable('events', {
   updatedAt: isoTimestamp('updated_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
   reopenedAt: isoTimestamp('reopened_at'),
   reopenCount: integer('reopen_count').notNull().default(sql`0`),
+  // When a person first responded (changed status, assignee or note) since the SLA clock started (first seen or
+  // reopened): the response SLA (lib/alertRank.ts ack_p1..ack_p4). Set by routes/events.ts, never by automatic closes.
+  acknowledgedAt: isoTimestamp('acknowledged_at'),
 }, (t) => ({
     idx_events_asset_status: index('idx_events_asset_status').on(t.assetId, t.status),
     idx_events_status: index('idx_events_status').on(t.status),

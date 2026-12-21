@@ -288,13 +288,14 @@ export const TONE = {
   good:     { text: 'text-emerald-400', bg: 'bg-emerald-500/5', border: 'border-dark-700/50',  bar: 'rgb(var(--sev-low))' },
 }
 
-// The tiers of backend lib/alertRank.ts: why an alert is urgent. The priority number is
-// (5 - tier) x 1000 + a 0-100 score, so the tier is read back from it.
+// The tiers of backend lib/alertRank.ts: why an alert is urgent, shown as SOC priorities P1 (most urgent) to P4.
+// The priority number is (5 - tier) x 1000 + a 0-100 score, so the tier is read back from it. The hints give the
+// default SLA targets (the SLA policy page has the tenant's own).
 export const TIERS = {
-  1: { tier: 1, label: 'Compromise', hint: 'Threat intelligence seen on this device: investigate within 24 hours', cls: 'bg-red-500/20 text-red-300 border-red-500/50' },
-  2: { tier: 2, label: 'Exploited',  hint: 'A vulnerability attackers are exploiting (CISA KEV or a MyCERT advisory): 7 days if internet-facing, otherwise 14', cls: 'bg-orange-500/15 text-orange-300 border-orange-500/40' },
-  3: { tier: 3, label: 'Fix',        hint: 'Fix by its target: critical 15, high 30, medium 90, low 180 days', cls: 'bg-yellow-500/10 text-yellow-300 border-yellow-500/30' },
-  4: { tier: 4, label: 'Review',     hint: 'A change or new device to confirm within 7 days', cls: 'bg-dark-700 text-dark-300 border-dark-600' },
+  1: { tier: 1, p: 'P1', label: 'Compromise', hint: 'P1, possible compromise: threat intelligence seen on this device. Default SLA: respond within 1 hour, resolve within 24 hours', cls: 'bg-red-500/20 text-red-300 border-red-500/50' },
+  2: { tier: 2, p: 'P2', label: 'Exploited',  hint: 'P2, known exploited: a vulnerability attackers are exploiting (CISA KEV or a MyCERT advisory). Default SLA: respond within 4 hours, resolve within 7 days if internet-facing, otherwise 14', cls: 'bg-orange-500/15 text-orange-300 border-orange-500/40' },
+  3: { tier: 3, p: 'P3', label: 'Fix',        hint: 'P3, fix by severity. Default SLA: respond within 24 hours, resolve critical 15, high 30, medium 90, low 180 days', cls: 'bg-yellow-500/10 text-yellow-300 border-yellow-500/30' },
+  4: { tier: 4, p: 'P4', label: 'Review',     hint: 'P4, review: a change or new device to confirm. Default SLA: respond within 72 hours, resolve within 7 days', cls: 'bg-dark-700 text-dark-300 border-dark-600' },
 }
 
 export function tierOfPriority(score) {
@@ -374,14 +375,14 @@ export function isCtiHit(e) {
 
 // Deadline from the playbook urgency, measured from first_seen.
 export function dueInfo(e) {
-  // The server's fix-time target (lib/alertRank.ts, the tenant's own targets) when it sent one
+  // The server's resolution SLA (lib/alertRank.ts, the tenant's own targets) when it sent one
   if (e.due_at) {
     const left = new Date(e.due_at).getTime() - Date.now()
     const h = Math.abs(left) / 3600000
     const t = h < 48 ? `${Math.max(1, Math.round(h))}h` : `${Math.round(h / 24)}d`
     return left < 0
-      ? { label: `Overdue ${t}`, overdue: true, soon: false }
-      : { label: `Due in ${t}`, overdue: false, soon: e.due_status === 'due_soon' }
+      ? { label: `SLA breached ${t}`, overdue: true, soon: false }
+      : { label: `SLA due in ${t}`, overdue: false, soon: e.due_status === 'due_soon' }
   }
   const hours = playbook(e).hours
   if (hours == null || !e.first_seen) return null
@@ -392,6 +393,17 @@ export function dueInfo(e) {
     return h < 48 ? `${Math.max(1, Math.round(h))}h` : `${Math.round(h / 24)}d`
   }
   return left < 0 ? { label: `Overdue ${fmt(left)}`, overdue: true } : { label: `Due in ${fmt(left)}`, overdue: false }
+}
+
+/** The response SLA of an open alert (the server's ack_status / ack_due_at): nothing once a person has responded. */
+export function responseInfo(e) {
+  if (!e.ack_due_at || !e.ack_status || e.ack_status === 'acknowledged') return null
+  const left = new Date(e.ack_due_at).getTime() - Date.now()
+  const h = Math.abs(left) / 3600000
+  const t = h < 1 ? `${Math.max(1, Math.round(h * 60))}m` : h < 48 ? `${Math.round(h)}h` : `${Math.round(h / 24)}d`
+  return e.ack_status === 'overdue'
+    ? { label: `No response, ${t} late`, overdue: true, soon: false }
+    : { label: `Respond in ${t}`, overdue: false, soon: e.ack_status === 'due_soon' }
 }
 
 export const DRIFT_TYPES = new Set([

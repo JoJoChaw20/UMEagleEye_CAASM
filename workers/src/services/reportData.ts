@@ -19,6 +19,7 @@ import { compareWeeks, isoWeek } from '../lib/weekly'
 import { evaluateFramework } from '../lib/frameworks/measures'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import { PDPA } from '../lib/frameworks/pdpa'
+import { ISO27001 } from '../lib/frameworks/iso27001'
 import { frameworkMeasures } from './frameworkMeasures'
 import { inService } from '../lib/assetLifecycle'
 import type { Lang } from '../lib/language'
@@ -164,5 +165,6 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
     week_over_week:    weekOverWeek,
     rmit_org:          rmitMeasures ? evaluateFramework(RMIT_ORG, rmitMeasures, now) : null,
     pdpa_org:          rmitMeasures ? evaluateFramework(PDPA, rmitMeasures, now) : null,
+    iso_org:           rmitMeasures ? evaluateFramework(ISO27001, rmitMeasures, now) : null,
   }
 }

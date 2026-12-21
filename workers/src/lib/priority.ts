@@ -90,3 +90,20 @@ export const dueStatusExpr = sql<string>`(CASE
   WHEN ${NOW_ISO} > ${dueAtExpr} THEN 'overdue'
   WHEN ${NOW_ISO} > strftime('%Y-%m-%dT%H:%M:%fZ', ${dueAtExpr}, '-' || (${slaHoursExpr} * 900) || ' seconds') THEN 'due_soon'
   ELSE 'on_track' END)`
+
+// ── Response SLA: time until a person first acts on the alert (lib/alertRank.ts ack_p1..ack_p4, by priority) ──
+/** The response target that applies: ack_p1 .. ack_p4 by tier (lib/alertRank.ts ackKeyOf). */
+export const ackKeyExpr = sql<string>`('ack_p' || ${tierExpr})`
+/** Hours: the tenant's own response target or the default. */
+export const ackHoursExpr = sql<number>`COALESCE(
+  (SELECT CAST(t.sla_policy->>${ackKeyExpr} AS INTEGER) FROM tenants t WHERE t.tenant_id = ${assets.tenantId}),
+  (CASE ${ackKeyExpr} ${DEFAULT_WHENS} END))`
+export const ackDueAtExpr = sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', ${clockStartExpr}, '+' || ${ackHoursExpr} || ' hours')`
+/** Acknowledged since the clock started (a response before a reopen does not count for the new clock). */
+export const acknowledgedExpr = sql<boolean>`(${events.acknowledgedAt} IS NOT NULL AND ${events.acknowledgedAt} >= ${clockStartExpr})`
+/** acknowledged / overdue (no response by the target) / due_soon (last quarter of the window) / on_track */
+export const ackStatusExpr = sql<string>`(CASE
+  WHEN ${acknowledgedExpr} THEN 'acknowledged'
+  WHEN ${NOW_ISO} > ${ackDueAtExpr} THEN 'overdue'
+  WHEN ${NOW_ISO} > strftime('%Y-%m-%dT%H:%M:%fZ', ${ackDueAtExpr}, '-' || (${ackHoursExpr} * 900) || ' seconds') THEN 'due_soon'
+  ELSE 'on_track' END)`

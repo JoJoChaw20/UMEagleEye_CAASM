@@ -9,10 +9,11 @@ import { getDb } from '../db/client'
 import { descPg } from '../db/d1Sql'
 import { breachRegister, ctiIndicators, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
 import { decide } from '../lib/actions'
-import { SLA_DEFAULTS, cleanSlaPolicy, type SlaKey } from '../lib/alertRank'
+import { ACK_KEYS, SLA_DEFAULTS, cleanSlaPolicy, type ResolutionKey, type SlaKey } from '../lib/alertRank'
 import { evaluateFramework } from '../lib/frameworks/measures'
 import { PDPA } from '../lib/frameworks/pdpa'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
+import { ISO27001 } from '../lib/frameworks/iso27001'
 import type { ToolUser } from '../mcp/tools'
 import { gather } from '../services/frameworkMeasures'
 import { listPublicAddresses } from '../services/publicAddresses'
@@ -31,13 +32,20 @@ export type SectionLoaders = Record<SectionName, SectionLoader>
 
 const PERMISSION = { alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view' } as const
 
-/** The fix-time targets in force: the defaults with the tenant's own values over them (unknown keys ignored), in
- *  hours and in days (hours / 24, to one decimal) so an answer can read "7 days". */
-export function slaTargets(policy: Record<string, unknown>): { targets_hours: Record<SlaKey, number>; targets_days: Record<SlaKey, number>; custom: SlaKey[] } {
+/** The SLA targets in force: the defaults with the tenant's own values over them (unknown keys ignored). Resolution
+ *  targets (time to fix) in hours and in days (hours / 24, to one decimal) so an answer can read "7 days"; response
+ *  targets (time until a person first acts, per priority P1-P4) in hours only, since they are hours long. */
+export function slaTargets(policy: Record<string, unknown>): {
+  targets_hours: Record<ResolutionKey, number>; targets_days: Record<ResolutionKey, number>
+  response_hours: Record<'P1' | 'P2' | 'P3' | 'P4', number>; custom: SlaKey[]
+} {
   const own = cleanSlaPolicy(policy)
-  const targets_hours = { ...SLA_DEFAULTS, ...own }
-  const targets_days = Object.fromEntries(Object.entries(targets_hours).map(([k, h]) => [k, Math.round((h / 24) * 10) / 10])) as Record<SlaKey, number>
-  return { targets_hours, targets_days, custom: Object.keys(own) as SlaKey[] }
+  const all = { ...SLA_DEFAULTS, ...own }
+  const resolution = Object.entries(all).filter(([k]) => !(ACK_KEYS as readonly string[]).includes(k))
+  const targets_hours = Object.fromEntries(resolution) as Record<ResolutionKey, number>
+  const targets_days = Object.fromEntries(resolution.map(([k, h]) => [k, Math.round((h / 24) * 10) / 10])) as Record<ResolutionKey, number>
+  const response_hours = { P1: all.ack_p1, P2: all.ack_p2, P3: all.ack_p3, P4: all.ack_p4 }
+  return { targets_hours, targets_days, response_hours, custom: Object.keys(own) as SlaKey[] }
 }
 
 /** The figures report_history sends per week (lib/weekly.ts WeekMetrics): score, devices and alerts. The whole
@@ -152,27 +160,30 @@ export function sectionsRunner(env: Env, user: ToolUser, pickedTenant: string | 
 
 /**
  * The most database queries one frameworks lookup makes, from gather() and every helper it calls, one each
- * (no KV: the chat passes kv = null, so the sources line and the last monthly report read as unknown):
+ * (KV reads count too):
  *   gather: assets 1, open alerts 1, fixTimeSummary 3, baselineSummary 1 (+1 tenantTarget when it finds no rows),
  *     tenantTarget 1, sourceSummary 1 (+3 when a tool is connected), SBOM computers 1, discovery records 1,
  *     host agents 1, retired-but-active count 1, tenantPolicies 1  = 17
+ *   KV: the feeds' last run 1, the two automatic Monthly reports 2  =  3
  *   gatherPdpa: assets 1, alerts 1, breach register 1, DPO 1      =  4
- *   17 + 4 = 21, plus 1 for the breach-count query, plus 1 margin.
+ *   17 + 3 + 4 = 24, plus 1 for the breach-count query, plus 1 margin.
  */
-export const FRAMEWORKS_SUBREQUESTS = 23
+export const FRAMEWORKS_SUBREQUESTS = 26
 
 export type FrameworksResult = {
   frameworks: ReturnType<typeof evaluateFramework>[]
   breaches: { total: number; commissioner_notified: number; subjects_notified: number }
 }
 
-/** gather() directly with no KV, not frameworkMeasures: the KV-less figures stay out of the 5-minute cache the
- *  Frameworks page shares, so the page never shows "unknown" because of the chat. */
-export function loadFrameworksNoKv(env: Env) {
+/** gather() directly, not frameworkMeasures, so the chat's figures stay out of the 5-minute cache the Compliance page
+ *  shares. It reads the feeds' last run from KV (one read: without it every source looked "never loaded" and the
+ *  assistant said threat intelligence needed attention when the page did not), and the Monthly report the quick way
+ *  (the two automatic ones by name), never the full listing that would spend the budget. */
+export function loadFrameworksForChat(env: Env) {
   return async (tenantId: string | undefined): Promise<FrameworksResult> => {
     const db = getDb(env)
     const now = new Date()
-    const m = await gather(null, db, tenantId, now)
+    const m = await gather(env.KV_CACHE ?? null, db, tenantId, now, { monthlyReport: 'quick' })
     // Counts only: never a breach's title, people affected, chronology or any other column.
     const [b] = await db.select({
       total: sql<number>`count(*)`,
@@ -180,7 +191,7 @@ export function loadFrameworksNoKv(env: Env) {
       subjects: sql<number>`count(${breachRegister.subjectsNotifiedAt})`,
     }).from(breachRegister).where(tenantId ? eq(breachRegister.tenantId, tenantId) : undefined)
     return {
-      frameworks: [evaluateFramework(RMIT_ORG, m, now), evaluateFramework(PDPA, m, now)],
+      frameworks: [evaluateFramework(RMIT_ORG, m, now), evaluateFramework(PDPA, m, now), evaluateFramework(ISO27001, m, now)],
       breaches: { total: b?.total ?? 0, commissioner_notified: b?.commissioner ?? 0, subjects_notified: b?.subjects ?? 0 },
     }
   }
@@ -225,12 +236,12 @@ export function frameworksChatView(result: unknown, maxChars = 5800): unknown {
   return view(5)
 }
 
-/** The chat's frameworks lookup (RMiT and PDPA rows, breach counts). Needs report.view. Scope as sectionsRunner:
+/** The chat's frameworks lookup (RMiT, PDPA and ISO 27001 rows, breach counts). Needs report.view. Scope as sectionsRunner:
  *  the user's own company; the Platform Superadmin the picked one, or none and then each framework's counts only.
  *  framework narrows the result to one of them (the same queries run either way). */
 export function frameworksRunner(
   env: Env, user: ToolUser, pickedTenant: string | null | undefined,
-  load: (tenantId: string | undefined) => Promise<FrameworksResult> = loadFrameworksNoKv(env),
+  load: (tenantId: string | undefined) => Promise<FrameworksResult> = loadFrameworksForChat(env),
 ) {
   return async (framework?: FrameworkId): Promise<unknown> => {
     const platform = user.role === 'superadmin'

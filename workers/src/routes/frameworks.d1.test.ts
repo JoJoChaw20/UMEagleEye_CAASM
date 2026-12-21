@@ -23,11 +23,11 @@ async function world() {
   return { t, env, tenantId, other, admin, headers, saHeaders, call }
 }
 
-test('GET /frameworks lists both; GET /frameworks/:id evaluates the rows; an unknown one is 404', async () => {
+test('GET /frameworks lists all three; GET /frameworks/:id evaluates the rows; an unknown one is 404', async () => {
   const w = await world()
   try {
-    assert.deepEqual((await json(await w.call('GET', ''))).frameworks.map((f: any) => f.id), ['rmit', 'pdpa'])
-    for (const id of ['rmit', 'pdpa']) {
+    assert.deepEqual((await json(await w.call('GET', ''))).frameworks.map((f: any) => f.id), ['rmit', 'pdpa', 'iso27001'])
+    for (const id of ['rmit', 'pdpa', 'iso27001']) {
       const res = await w.call('GET', `/${id}`)
       assert.equal(res.status, 200)
       const b = await json(res)

@@ -81,10 +81,11 @@ import { RESULT_CHARS } from './agent'
 import { evaluateFramework } from '../lib/frameworks/measures'
 import { PDPA } from '../lib/frameworks/pdpa'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
+import { ISO27001 } from '../lib/frameworks/iso27001'
 import { NOW, cleanMeasures } from '../lib/frameworks/testMeasures'
 
 const realFrameworks = (only?: string) => {
-  const all = [evaluateFramework(RMIT_ORG, cleanMeasures(), NOW), evaluateFramework(PDPA, cleanMeasures(), NOW)]
+  const all = [RMIT_ORG, PDPA, ISO27001].map(f => evaluateFramework(f, cleanMeasures(), NOW))
   return { frameworks: only ? all.filter(f => f.framework === only) : all, breaches: { total: 1, commissioner_notified: 1, subjects_notified: 0 } }
 }
 
@@ -105,12 +106,13 @@ async function frameworksToolMessage(args: string): Promise<{ content: string; a
   return { content: String(tool?.content ?? ''), asked }
 }
 
-test('get_frameworks: the realistic result for both frameworks reaches the model untruncated', async () => {
+test('get_frameworks: the realistic result for all three frameworks reaches the model untruncated', async () => {
   const before = JSON.stringify(realFrameworks()).length
   const { content } = await frameworksToolMessage('{}')
   assert.ok(content.length > 0)
   assert.equal(content.includes('"truncated":true'), false, `truncated (full result ${before} chars, limit ${RESULT_CHARS})`)
   assert.ok(content.includes('pdpa'))
+  assert.ok(content.includes('iso27001'))
   assert.ok(content.includes('commissioner_notified'))
   // breaches first, so even a cut would keep it
   assert.ok(content.indexOf('breaches') < content.indexOf('"frameworks"'))

@@ -42,7 +42,7 @@ export interface StoryText {
 
 const EN: StoryText = {
   unknownAsset: 'unknown asset',
-  overdue: (d) => `${d} day${s(d)} overdue`,
+  overdue: (d) => `SLA breached ${d} day${s(d)} ago`,
   inHours: (h) => `in ${h} hours`,
   upgrade: (pkg, to, n) => `Upgrade ${pkg} to ${to} (fixes ${n} CVE${s(n)})`,
   mitigate: (pkg, n) => `Mitigate ${pkg}: no fixed version yet (${n} CVE${s(n)})`,
@@ -77,7 +77,7 @@ const EN: StoryText = {
 
 const MS: StoryText = {
   unknownAsset: 'aset tidak dikenali',
-  overdue: (d) => `${d} hari lewat`,
+  overdue: (d) => `SLA dilanggar ${d} hari lalu`,
   inHours: (h) => `dalam ${h} jam`,
   upgrade: (pkg, to, n) => `Naik taraf ${pkg} kepada ${to} (membetulkan ${n} CVE)`,
   mitigate: (pkg, n) => `Kurangkan risiko ${pkg}: belum ada versi yang membetulkannya (${n} CVE)`,

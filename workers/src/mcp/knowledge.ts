@@ -26,7 +26,7 @@ const getSection: ToolDef<{ section: z.ZodEnum<[typeof SECTION_NAMES[number], ..
 const getFrameworks: ToolDef<{ framework: z.ZodOptional<z.ZodEnum<[typeof FRAMEWORK_IDS[number], ...typeof FRAMEWORK_IDS[number][]]>> }> = {
   name: 'get_frameworks',
   title: 'Compliance frameworks',
-  description: 'RMiT and PDPA requirements with the UMEagleEye figure and status for each, and the breach register counts. Pass framework "rmit" or "pdpa" for one of them; leave it out for both.',
+  description: 'BNM RMiT, PDPA and ISO 27001 (Annex A) requirements with the UMEagleEye figure and status for each, and the breach register counts. Pass framework "rmit", "pdpa" or "iso27001" for one of them; leave it out for all three.',
   input: {
     framework: z.enum(FRAMEWORK_IDS).optional(),
   },

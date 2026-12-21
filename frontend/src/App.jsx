@@ -10,6 +10,8 @@ import AssetDetailPage from './pages/AssetDetailPage'
 import DiscoveryPage from './pages/DiscoveryPage'
 import AlertsPage from './pages/AlertsPage'
 import AlertRulesPage from './pages/AlertRulesPage'
+import SlaPolicyPage from './pages/SlaPolicyPage'
+import SlaPerformancePage from './pages/SlaPerformancePage'
 import AdvisoriesPage from './pages/AdvisoriesPage'
 import ThreatIntelPage from './pages/ThreatIntelPage'
 import SBOMPage from './pages/SBOMPage'
@@ -74,6 +76,13 @@ function LegacyAssetsRedirect({ scope }) {
   return <Navigate to={`/inventory${qs ? `?${qs}` : ''}`} replace />
 }
 
+// The Frameworks page is called Compliance now (/compliance). Old /frameworks links, report
+// texts and bookmarks keep their tab: the query is carried over.
+function LegacyFrameworksRedirect() {
+  const { search } = useLocation()
+  return <Navigate to={`/compliance${search}`} replace />
+}
+
 // The assistant is a bubble in the bottom-right corner now, not a page. An old /chatbot
 // link or bookmark opens the bubble's panel over the dashboard.
 function ChatbotRedirect() {
@@ -110,10 +119,13 @@ export default function App() {
 
         {/* SECURITY */}
         <Route path="alerts"       element={<ProtectedRoute action="alert.view"><AlertsPage /></ProtectedRoute>} />
-        {/* what raises an alert, the tiers, and the fix-time targets (the Tenant Superadmin edits them) */}
+        {/* the SLA (priorities, response and resolution targets; the Tenant Superadmin edits them), how it is kept,
+            and the detection rules that raise alerts */}
+        <Route path="alerts/sla" element={<ProtectedRoute action="alert.view"><SlaPolicyPage /></ProtectedRoute>} />
+        <Route path="alerts/sla/performance" element={<ProtectedRoute action="alert.view"><SlaPerformancePage /></ProtectedRoute>} />
         <Route path="alerts/rules" element={<ProtectedRoute action="alert.view"><AlertRulesPage /></ProtectedRoute>} />
-        {/* weekly history is a card on the Alerts page now */}
-        <Route path="alerts/weekly" element={<Navigate to="/alerts" replace />} />
+        {/* the weekly history became SLA performance's trend */}
+        <Route path="alerts/weekly" element={<Navigate to="/alerts/sla/performance" replace />} />
         <Route path="advisories"   element={<ProtectedRoute action="advisory.view"><AdvisoriesPage /></ProtectedRoute>} />
         <Route path="threat-intel" element={<ProtectedRoute action="cti.view"><ThreatIntelPage /></ProtectedRoute>} />
         {/* sub-pages: matches are alerts (alert.view), events are threat events (ti_event.view) */}
@@ -123,7 +135,8 @@ export default function App() {
 
         {/* REPORTS */}
         <Route path="reports" element={<ProtectedRoute action="report.view"><ReportsPage /></ProtectedRoute>} />
-        <Route path="frameworks" element={<ProtectedRoute action="report.view"><FrameworksPage /></ProtectedRoute>} />
+        <Route path="compliance" element={<ProtectedRoute action="report.view"><FrameworksPage /></ProtectedRoute>} />
+        <Route path="frameworks" element={<LegacyFrameworksRedirect />} />
 
         {/* SYSTEM */}
         <Route path="agents/install" element={<ProtectedRoute action="agent.view"><AgentsPage view="install" /></ProtectedRoute>} />

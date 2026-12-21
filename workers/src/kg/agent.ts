@@ -617,7 +617,7 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": fix-time targets (SLA) per severity, for "how fast must we fix". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
+    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
       value: stringProp('An IP, domain or hash to look up. Only for threat_feed.'),
@@ -641,9 +641,9 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_frameworks', title: 'Checking compliance frameworks',
-    description: 'RMiT and PDPA requirements with the UMEagleEye figure and status for each, and the breach register counts. Call it for compliance, RMiT, PDPA or breach questions. Pass framework "rmit" or "pdpa" for one of them; leave it out for both.',
+    description: 'BNM RMiT, PDPA and ISO 27001 (Annex A) requirements with the UMEagleEye figure and status for each, and the breach register counts. Call it for compliance, RMiT, PDPA, ISO 27001 or breach questions. Pass framework "rmit", "pdpa" or "iso27001" for one of them; leave it out for all three.',
     parameters: { type: 'object', additionalProperties: false, properties: {
-      framework: { type: 'string', enum: [...FRAMEWORK_IDS], description: 'Only this framework. Leave out for both.' },
+      framework: { type: 'string', enum: [...FRAMEWORK_IDS], description: 'Only this framework. Leave out for all three.' },
     } },
     args: z.object({ framework: z.enum(FRAMEWORK_IDS).optional() }).strict(),
     cost: FRAMEWORKS_SUBREQUESTS,
@@ -653,10 +653,10 @@ const TOOLS: ToolSpec[] = [
       if (!s.ctx.frameworks) return { error: 'Frameworks are not available here.' }
       const result = args.framework ? await s.ctx.frameworks(args.framework) : await s.ctx.frameworks()
       const plain = plainOutcome(result)
-      if (plain) return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), outcome: plain }
+      if (plain) return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance (RMiT, PDPA, ISO 27001)', 'frameworks'), outcome: plain }
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       // The chat view: the full rows (about 16,000 characters) would be cut at RESULT_CHARS before PDPA and the breaches.
-      return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance frameworks (RMiT, PDPA)', 'frameworks'), ...(frameworksChatView(result, RESULT_CHARS - 100) as Record<string, unknown>) }
+      return { ref: s.book.add(`frameworks:${s.countAccess.tenantId ?? 'all'}`, 'Compliance (RMiT, PDPA, ISO 27001)', 'frameworks'), ...(frameworksChatView(result, RESULT_CHARS - 100) as Record<string, unknown>) }
     },
   },
   {

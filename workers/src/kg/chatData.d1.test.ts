@@ -14,7 +14,7 @@ import { eq } from 'drizzle-orm'
 import { PRESETS } from '../lib/actions'
 import { sealSecret } from '../lib/secretBox'
 import { loadOverview, OVERVIEW_SUBREQUESTS } from './overview'
-import { frameworksRunner, loadFrameworksNoKv, sectionsRunner, SECTION_SUBREQUESTS } from './sections'
+import { frameworksRunner, loadFrameworksForChat, sectionsRunner, SECTION_SUBREQUESTS } from './sections'
 import { integrationListRunner } from './integrationList'
 import { integrationRunner } from './integrationLookup'
 import { fetchAdvisoryRows, loadAdvisoryContext } from './advisoryContext'
@@ -124,6 +124,7 @@ test('get_section returns the same text for a fixed seed', async () => {
     assert.deepEqual(await run('alert_rules', {}), {
       targets_hours: { compromise: 24, kev_exposed: 168, kev: 336, critical: 48, high: 720, medium: 2160, low: 4320, review: 168 },
       targets_days: { compromise: 1, kev_exposed: 7, kev: 14, critical: 2, high: 30, medium: 90, low: 180, review: 7 },
+      response_hours: { P1: 1, P2: 4, P3: 24, P4: 72 },
       custom: ['critical'],
     })
     assert.deepEqual(await run('report_history', {}), { weeks: [
@@ -158,9 +159,9 @@ test('get_section returns the same text for a fixed seed', async () => {
     // a second run says the same
     assert.deepEqual(await run('alert_rules', {}), await run('alert_rules', {}))
     // frameworks breach counts are numbers
-    const fw = await loadFrameworksNoKv(w.env)(w.A)
+    const fw = await loadFrameworksForChat(w.env)(w.A)
     assert.deepEqual(fw.breaches, { total: 2, commissioner_notified: 2, subjects_notified: 1 })
-    assert.equal((await loadFrameworksNoKv(w.env)(undefined)).breaches.total, 3)
+    assert.equal((await loadFrameworksForChat(w.env)(undefined)).breaches.total, 3)
     const fr = await frameworksRunner(w.env, w.admin, null)('pdpa') as any
     assert.equal(fr.frameworks.length, 1)
   } finally { w.t.close() }

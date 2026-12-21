@@ -36,7 +36,7 @@ function values(v: unknown): string[] {
 test('the Malay report text is Malay: no English sentence left behind', () => {
   const words = values(REPORT_TEXT.ms).join(' ')
   assert.doesNotMatch(words, /\b(the|alerts are|has been|days ago|overdue|Generated|Page \d|Week \d)\b/)
-  assert.match(values(REPORT_TEXT.en).join(' '), /\boverdue\b/)      // the check itself can find English
+  assert.match(values(REPORT_TEXT.en).join(' '), /\bthe\b/)      // the check itself can find English
 })
 
 test('story sentences: both languages have every sentence, and English reads as it always did', () => {
@@ -53,10 +53,10 @@ test('story sentences: both languages have every sentence, and English reads as 
 
 test('due dates and report dates in Malay use Malay month names and Malaysia time', () => {
   const now = new Date('2026-12-01T00:00:00Z')
-  assert.equal(dueLabel('2026-11-28T00:00:00Z', 'overdue', now, 'ms'), '3 hari lewat')
+  assert.equal(dueLabel('2026-11-28T00:00:00Z', 'overdue', now, 'ms'), 'SLA dilanggar 3 hari lalu')
   assert.equal(dueLabel('2026-12-01T10:00:00Z', 'due_soon', now, 'ms'), 'dalam 10 jam')
   assert.equal(dueLabel('2026-12-20T00:00:00Z', 'open', now, 'ms'), '20 Dis')
-  assert.equal(dueLabel('2026-11-28T00:00:00Z', 'overdue', now), '3 days overdue')
+  assert.equal(dueLabel('2026-11-28T00:00:00Z', 'overdue', now), 'SLA breached 3 days ago')
   assert.equal(reportDate('2026-08-31T20:00:00Z', 'ms'), '1 Sep 2026')            // already 1 September in Malaysia
   assert.equal(reportDateTime('2026-12-01T01:05:00Z', 'ms'), '1 Dis 2026, 09:05')
 })

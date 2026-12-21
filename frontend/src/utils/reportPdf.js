@@ -346,7 +346,7 @@ export function buildPdf(data, reportType, lang = data?.language ?? 'en') {
     y += 2
   }
 
-  // The Frameworks page's tabs (workers/src/lib/frameworks/rmitOrg.ts, pdpa.ts): every row in the Monthly
+  // The Frameworks page's tabs (workers/src/lib/frameworks/rmitOrg.ts, pdpa.ts, iso27001.ts): every row in the Monthly
   // report, only those needing attention in the Executive briefing
   const frameworkSection = (fw, heading, outsideNote) => {
     if (!fw || (reportType !== 'monthly' && reportType !== 'executive')) return
@@ -368,6 +368,7 @@ export function buildPdf(data, reportType, lang = data?.language ?? 'en') {
   }
   frameworkSection(data.rmit_org, t.fw.rmitHeading, t.fw.rmitOutside)
   frameworkSection(data.pdpa_org, t.fw.pdpaHeading, t.fw.pdpaOutside)
+  frameworkSection(data.iso_org, t.fw.isoHeading, data.iso_org?.coverage ? t.fw.isoOutside(data.iso_org.coverage) : '')
 
   // ════ Appendix (weekly / monthly) ════
   if (reportType !== 'executive') {

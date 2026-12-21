@@ -69,15 +69,17 @@ test('notifications: advisories, agent status, overdue alerts; count returns num
     assert.equal(res.status, 200)
     const out = (await json(res)).items as Record<string, any>[]
     const types = out.map((i) => i.type).sort()
-    assert.deepEqual(types, ['advisory_generated', 'advisory_resolved', 'agent_offline', 'sla_breach'])
+    // the 2020 alert is past both SLAs: nobody responded, nobody fixed it; the fresh one is within both
+    assert.deepEqual(types, ['advisory_generated', 'advisory_resolved', 'agent_offline', 'sla_breach', 'sla_breach'])
     for (const i of out) assert.match(i.timestamp, ISO)
-    const breach = out.find((i) => i.type === 'sla_breach')!
+    const breach = out.find((i) => i.type === 'sla_breach' && i.metadata.sla === 'resolution')!
     assert.equal(breach.metadata.breach_count, 1)
     assert.equal(typeof breach.metadata.breach_count, 'number')
+    assert.equal(out.find((i) => i.type === 'sla_breach' && i.metadata.sla === 'response')!.metadata.breach_count, 1)
     assert.equal(out.find((i) => i.type === 'advisory_generated')!.severity, 'warning')
 
     const count = await json(await callApi(w.env, 'GET', '/api/v1/notifications/count', { headers: w.headers }))
-    assert.deepEqual(count, { recent_advisories: 1, sla_breaches: 1 })
+    assert.deepEqual(count, { recent_advisories: 1, sla_breaches: 1, sla_response_breaches: 1 })
     assert.equal(typeof count.recent_advisories, 'number')
   } finally { w.t.close() }
 })

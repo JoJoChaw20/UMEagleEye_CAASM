@@ -90,7 +90,7 @@ function chain(e) {
         evidence: tr(`${where} passes ${d.passed} of ${d.judged} security-baseline checks (${d.percent}%), from the settings its EagleEye agent read`,
           `${where} lulus ${d.passed} daripada ${d.judged} semakan garis dasar keselamatan (${d.percent}%), daripada tetapan yang dibaca oleh ejen EagleEye-nya`),
         knowledge: [
-          tr(`The organisation's target is ${d.target}% (Alert rules page)`, `Sasaran organisasi ialah ${d.target}% (halaman Alert rules)`),
+          tr(`The organisation's target is ${d.target}% (Detection rules page)`, `Sasaran organisasi ialah ${d.target}% (halaman Detection rules)`),
           ...(failed.length ? [tr(`Failed: ${list}${failed.length > 6 ? ` and ${failed.length - 6} more` : ''}`, `Gagal: ${list}${failed.length > 6 ? ` dan ${failed.length - 6} lagi` : ''}`)] : []),
         ],
         rule: tr('R10 · A computer below its organisation\'s security-baseline target (checks aligned with BNM RMiT, settings from the CIS Benchmarks: 31 on Windows and Linux, 30 on macOS)',

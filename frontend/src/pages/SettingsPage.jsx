@@ -397,8 +397,8 @@ export default function SettingsPage() {
             <p className="text-dark-50 font-mono">Every 6 hours, and after each scan and agent upload</p>
           </div>
           <div>
-            <p className="text-dark-400 mb-1">Fix-time targets</p>
-            <p className="text-dark-50 font-mono">Per alert tier, set on <Link to="/alerts/rules" className="text-eagle-400 hover:underline">Alert rules</Link></p>
+            <p className="text-dark-400 mb-1">SLA targets</p>
+            <p className="text-dark-50 font-mono">Response and resolution per priority, set on <Link to="/alerts/sla" className="text-eagle-400 hover:underline">SLA policy</Link></p>
           </div>
           <div>
             <p className="text-dark-400 mb-1">CTI Ingestion</p>

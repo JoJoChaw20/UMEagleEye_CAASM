@@ -19,7 +19,7 @@ function RemediationProgress({ remediation, loading, onManage, tenantId }) {
   const counts = Object.fromEntries(STATUSES.map(s => [s.id, Number(remediation?.by_status?.[s.id] ?? 0)]))
   const total = Object.values(counts).reduce((sum, value) => sum + value, 0)
   return <div className="glass-card p-5 lg:p-6">
-    <PanelHeading title="Remediation progress" detail="Advisory lifecycle and overdue response work."
+    <PanelHeading title="Remediation progress" detail="Advisory lifecycle and work past its SLA."
       action={<button type="button" onClick={onManage} className="inline-flex items-center gap-1 text-xs font-medium text-eagle-400 hover:text-eagle-300">Manage advisories <ArrowRight className="h-3.5 w-3.5" /></button>} />
     {loading ? <div className="h-3 animate-pulse rounded-full bg-dark-700/50" /> : !remediation ? <p className="py-8 text-center text-sm text-dark-400">Advisory status data unavailable.</p> : <>
       <div className="flex h-2.5 gap-px overflow-hidden rounded-full bg-dark-700/50" role="img" aria-label={`${fmt(total)} advisories by lifecycle status`}>
@@ -33,8 +33,8 @@ function RemediationProgress({ remediation, loading, onManage, tenantId }) {
       <div className="mt-4 flex items-center justify-between border-t border-dark-700/50 pt-4">
         <Link to={dashboardHref('/advisories', { status: 'open' }, tenantId)} className="text-xs text-dark-400 hover:text-eagle-400">Unassigned: <span className="font-semibold text-dark-100">{fmt(remediation.unassigned)}</span></Link>
         <Link to={dashboardHref('/alerts', { view: 'overdue' }, tenantId)} className={`inline-flex items-center gap-1.5 text-sm ${remediation.sla_breaches > 0 ? 'text-red-400' : 'text-dark-300'}`}
-          title="Open alerts past their fix-time target">
-          <Clock3 className="h-4 w-4" />{fmt(remediation.sla_breaches)} alerts overdue
+          title="Open alerts past their resolution SLA">
+          <Clock3 className="h-4 w-4" />{fmt(remediation.sla_breaches)} past SLA
         </Link>
       </div>
     </>}

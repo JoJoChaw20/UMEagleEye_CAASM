@@ -6,7 +6,7 @@ import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { NOW_ISO, descPg, inJson, isoShift } from '../db/d1Sql'
 import { advisories, agents, assets, events } from '../db/schema.d1'
-import { dueAtExpr } from '../lib/priority'
+import { ackStatusExpr, dueAtExpr } from '../lib/priority'
 import { advisoryScope } from '../lib/advisoryScope'
 import { agentLiveness, livenessMinutes } from '../lib/agentLiveness'
 
@@ -29,10 +29,15 @@ const agentStatus = (lastHeartbeat: Date | null, kind: string | null) => agentLi
 
 /** Open alerts past their fix-time target, in the user's tenant (the platform superadmin: all). */
 function overdueAlerts(db: ReturnType<typeof getDb>, user: { role: string; tenantId?: string | null }) {
-  return db.select({ count: sql<number>`count(*)` })
+  return db.select({
+      // the resolution SLA: past the time to fix
+      count: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
+      // the response SLA: nobody has acted on it and its response target has passed
+      noResponse: sql<number>`count(*) filter (where ${ackStatusExpr} = 'overdue')`,
+    })
     .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
     .where(and(
-      inJson(events.status, ['open', 'in_progress']), sql`${NOW_ISO} > ${dueAtExpr}`,
+      inJson(events.status, ['open', 'in_progress']),
       user.role === 'superadmin' ? undefined : eq(assets.tenantId, user.tenantId ?? '00000000-0000-0000-0000-000000000000'),
     ))
 }
@@ -83,20 +88,32 @@ app.get('/', authMiddleware, requireAction('dashboard.view'), async (c) => {
       }
     }
 
-    // 2. SLA breach: open alerts past their fix-time target (lib/alertRank.ts, the same rule as
-    //    the Alerts page and the report)
+    // 2. SLA breaches: open alerts past their resolution target, and those nobody has responded to in time
+    //    (lib/alertRank.ts, the same rules as the Alerts page, SLA performance and the report)
     const [breachRow] = await overdueAlerts(db, user)
 
+    const noResponse = breachRow?.noResponse ?? 0
+    if (noResponse > 0) {
+      items.push({
+        id: 'sla-response-breach-current',
+        type: 'sla_breach',
+        title: '⚠️ Alerts with no response in time',
+        message: `${noResponse} ${noResponse === 1 ? 'alert has' : 'alerts have'} had no response within the response SLA. Open Alerts › SLA performance to see them.`,
+        timestamp: new Date().toISOString(),
+        severity: 'critical',
+        metadata: { breach_count: noResponse, sla: 'response' },
+      })
+    }
     const breachCount = breachRow?.count ?? 0
     if (breachCount > 0) {
       items.push({
         id: 'sla-breach-current',
         type: 'sla_breach',
-        title: '⚠️ Alerts past their fix-time target',
-        message: `${breachCount} ${breachCount === 1 ? 'alert is' : 'alerts are'} past the fix-time target. Filter Alerts by "Overdue" to see them.`,
+        title: '⚠️ Alerts past their resolution SLA',
+        message: `${breachCount} ${breachCount === 1 ? 'alert is' : 'alerts are'} past the resolution SLA. Filter Alerts by "SLA breached" to see them.`,
         timestamp: new Date().toISOString(),
         severity: 'critical',
-        metadata: { breach_count: breachCount },
+        metadata: { breach_count: breachCount, sla: 'resolution' },
       })
     }
 
@@ -156,6 +173,7 @@ app.get('/count', authMiddleware, requireAction('dashboard.view'), async (c) => 
     return c.json({
       recent_advisories: recent[0]?.count ?? 0,
       sla_breaches: breach[0]?.count ?? 0,
+      sla_response_breaches: breach[0]?.noResponse ?? 0,
     })
   } catch (err) {
     console.error('notifications GET /count error:', err)

@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Bell, FileSearch, Globe, FileText,
   Settings, Radar, Bot, Building2, Package, Boxes, Users, Share2, Crown, ListChecks, Crosshair, BookOpen, Download, SlidersHorizontal, Plug,
-  Landmark,
+  Landmark, ScrollText, Gauge,
 } from 'lucide-react'
 
 // One source for the sidebar and the command palette. Items are filtered by the same
@@ -21,9 +21,13 @@ export function buildNavSections(can, role) {
     { label: 'Security', items: [
       // end: Alerts is not lit while its sub-page is open
       ...item('alert.view', { to: '/alerts', end: true, icon: Bell, label: 'Alerts', keywords: 'events findings cve drift' }),
-      // a sub-page of Alerts (sub: drawn indented under it): what raises an alert, the tiers, fix-time targets
-      ...item('alert.view', { to: '/alerts/rules', sub: true, icon: ListChecks, label: 'Alert rules',
-        keywords: 'fix-time targets sla tiers ranking what alerts rules due deadline policy' }),
+      // sub-pages of Alerts (sub: drawn indented under it): the SLA, how it is kept, and the detection rules
+      ...item('alert.view', { to: '/alerts/sla', end: true, sub: true, icon: ScrollText, label: 'SLA policy',
+        keywords: 'sla service level response resolution targets priority p1 p2 p3 p4 fix-time due deadline escalation policy' }),
+      ...item('alert.view', { to: '/alerts/sla/performance', sub: true, icon: Gauge, label: 'SLA performance',
+        keywords: 'sla compliance mtta mttr breached at risk response resolution trend soc metrics' }),
+      ...item('alert.view', { to: '/alerts/rules', sub: true, icon: ListChecks, label: 'Detection rules',
+        keywords: 'alert rules detection what raises alerts sources priority tiers ranking' }),
       ...item('advisory.view', { to: '/advisories', icon: FileSearch, label: 'Advisories', keywords: 'remediation ai sla' }),
       ...item('cti.view', { to: '/threat-intel', end: true, icon: Globe, label: 'Threat Intel', keywords: 'ioc feeds kev mitre attack coverage indicators' }),
       // its sub-pages (sub: drawn indented under it), each with its own view action too
@@ -35,8 +39,8 @@ export function buildNavSections(can, role) {
     ]},
     { label: 'Reports', items: [
       ...item('report.view', { to: '/reports', icon: FileText, label: 'Reports', keywords: 'pdf export' }),
-      ...item('report.view', { to: '/frameworks', icon: Landmark, label: 'Frameworks',
-        keywords: 'rmit bnm bank negara pdpa regulation requirements evidence organisation' }),
+      ...item('report.view', { to: '/compliance', icon: Landmark, label: 'Compliance',
+        keywords: 'frameworks rmit bnm bank negara pdpa iso 27001 isms annex a regulation standard requirements evidence organisation breach register dpo' }),
     ]},
     { label: 'System', items: [
       ...item('agent.view', { to: '/agents', end: true, icon: Bot, label: 'Agents', keywords: 'eagleeye agent heartbeat status online' }),

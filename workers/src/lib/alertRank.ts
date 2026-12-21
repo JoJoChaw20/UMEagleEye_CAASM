@@ -22,12 +22,18 @@ import { RISKY_PORTS } from './exposure'
 
 export type Tier = 1 | 2 | 3 | 4
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
-export type SlaKey = 'compromise' | 'kev_exposed' | 'kev' | 'critical' | 'high' | 'medium' | 'low' | 'review'
+/** Resolution SLA keys (time to fix), then the response SLA keys (time until a person first acts), one per priority. */
+export type ResolutionKey = 'compromise' | 'kev_exposed' | 'kev' | 'critical' | 'high' | 'medium' | 'low' | 'review'
+export type AckKey = 'ack_p1' | 'ack_p2' | 'ack_p3' | 'ack_p4'
+export type SlaKey = ResolutionKey | AckKey
 
 export const TIER_LABEL: Record<Tier, string> = { 1: 'Compromise', 2: 'Exploited', 3: 'Fix', 4: 'Review' }
+/** How the tiers are shown to people: SOC priorities P1 (most urgent) to P4. */
+export const PRIORITY_LABEL: Record<Tier, string> = { 1: 'P1', 2: 'P2', 3: 'P3', 4: 'P4' }
 
 const H = 1, D = 24
-/** Default fix-time targets in hours. */
+/** Default SLA targets in hours: resolution (CISA BOD 22-01, PCI DSS 6.3.3, common practice), then response
+ *  (common SOC practice: P1 within the hour, P2 within 4 hours, P3 the next day, P4 within 3 days). */
 export const SLA_DEFAULTS: Record<SlaKey, number> = {
   compromise: 24 * H,
   kev_exposed: 7 * D,
@@ -37,7 +43,13 @@ export const SLA_DEFAULTS: Record<SlaKey, number> = {
   medium: 90 * D,
   low: 180 * D,
   review: 7 * D,
+  ack_p1: 1 * H,
+  ack_p2: 4 * H,
+  ack_p3: 24 * H,
+  ack_p4: 72 * H,
 }
+export const ACK_KEYS: readonly AckKey[] = ['ack_p1', 'ack_p2', 'ack_p3', 'ack_p4']
+export const ackKeyOf = (tier: Tier): AckKey => `ack_p${tier}` as AckKey
 export const SLA_KEYS = Object.keys(SLA_DEFAULTS) as SlaKey[]
 /** The range a tenant may set, in hours: 1 hour to 1 year. */
 export const SLA_MIN_HOURS = 1
@@ -127,7 +139,7 @@ export function tierOfPriority(priority: number): Tier {
   return (t >= 1 && t <= 4 ? t : 4) as Tier
 }
 
-export function slaKeyOf(tier: Tier, severity: Severity, internetFacing: boolean): SlaKey {
+export function slaKeyOf(tier: Tier, severity: Severity, internetFacing: boolean): ResolutionKey {
   if (tier === 1) return 'compromise'
   if (tier === 2) return internetFacing ? 'kev_exposed' : 'kev'
   if (tier === 4) return 'review'

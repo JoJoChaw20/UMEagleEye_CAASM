@@ -14,12 +14,13 @@ import { assets, tenants } from '../db/schema.d1'
 import { evaluateFramework, type Framework } from '../lib/frameworks/measures'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import { PDPA } from '../lib/frameworks/pdpa'
+import { ISO27001 } from '../lib/frameworks/iso27001'
 import { readDpo } from '../lib/breach'
 import { personalDataReasons, portsOf } from '../lib/personalData'
 import { audit } from '../services/audit'
 import { clearFrameworkCache, frameworkMeasures } from '../services/frameworkMeasures'
 
-const FRAMEWORKS: Record<string, Framework> = { rmit: RMIT_ORG, pdpa: PDPA }
+const FRAMEWORKS: Record<string, Framework> = { rmit: RMIT_ORG, pdpa: PDPA, iso27001: ISO27001 }
 const NO_TENANT = '00000000-0000-0000-0000-000000000000'
 
 const router = new Hono<{ Bindings: Env }>()

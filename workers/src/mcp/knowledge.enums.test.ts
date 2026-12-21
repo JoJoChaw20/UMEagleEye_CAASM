@@ -14,7 +14,7 @@ const src = (rel: string): string => readFileSync(join(process.cwd(), 'src', rel
 
 test('the name lists are defined and re-exported by kg/sections', () => {
   assert.deepEqual([...SECTION_NAMES], ['alert_rules', 'report_history', 'integrations', 'threat_feed', 'public_addresses'])
-  assert.deepEqual([...FRAMEWORK_IDS], ['rmit', 'pdpa'])
+  assert.deepEqual([...FRAMEWORK_IDS], ['rmit', 'pdpa', 'iso27001'])
   assert.equal(sections.SECTION_NAMES, SECTION_NAMES)
   assert.equal(sections.FRAMEWORK_IDS, FRAMEWORK_IDS)
 })

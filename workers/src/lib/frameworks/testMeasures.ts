@@ -6,7 +6,7 @@ export const NOW = new Date('2026-11-29T08:00:00Z')
 export function cleanMeasures(): Measures {
   return {
     generated_at: NOW.toISOString(),
-    assets: { total: 20, computers: 5, computers_with_agent: 5, my_assets: 12, my_assets_no_owner: 0 },
+    assets: { total: 20, computers: 5, computers_with_agent: 5, my_assets: 12, my_assets_no_owner: 0, my_assets_importance_auto: 0 },
     sources: { tools: 2, confirmed: 8, confirmed_percent: 40, listed_only: 3, not_seen: 0, not_in_register: 0, retired_active: 0 },
     new_devices_open: 0,
     baseline: {
@@ -28,6 +28,6 @@ export function cleanMeasures(): Measures {
     networks: { active: 2, mapped_by_network_agent: 1, not_assessed: [] },
     feeds: ['MyCERT', 'CISA KEV', 'ThreatFox'].map((source) => ({ source, ok: true, last_ok_at: '2026-11-28T22:10:00Z' })),
     sightings: { open: 0, host_agents: 5, agents_on: 5 },
-    monthly_report: { last_at: '2026-11-01T00:05:00Z' },
+    monthly_report: { last_at: '2026-11-01T00:05:00Z', checked: true },
   }
 }
