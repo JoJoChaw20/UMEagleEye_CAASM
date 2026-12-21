@@ -86,7 +86,7 @@ test('integration list is ordered by creation time and scoped to the tenant; kin
     ])
     assert.deepEqual((await json(await w.call('GET', ''))).integrations.map((i: any) => i.name), ['oldest', 'middle', 'newest'])
     const kinds = (await json(await w.call('GET', '/kinds'))).kinds
-    assert.deepEqual(kinds.map((k: any) => k.kind).sort(), ['aws', 'azure', 'snipeit', 'spreadsheet'])
+    assert.deepEqual(kinds.map((k: any) => k.kind).sort(), ['aws', 'azure', 'custom', 'snipeit', 'spreadsheet'])
     assert.deepEqual(Object.keys(kinds[0]).sort(), ['category', 'has_secret', 'kind', 'label'])
     // a user who is not a tenant superadmin is refused
     const uid = await seedUser(w.t.db, { tenantId: w.tenantId, role: 'tenant_user', username: 'plain' } as never)

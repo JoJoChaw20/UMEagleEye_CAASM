@@ -1,6 +1,7 @@
 // Checks and cleans one kind's settings from the Integrations form. Pure: tested in settings.test.ts.
 import { awsSettingsError, cleanRegions } from './aws'
 import { azureSettingsError } from './azure'
+import { cleanCustomSettings } from './custom'
 import { snipeBase, snipeUrlError } from './snipeit'
 
 export type CleanedSettings = { ok: true; settings: Record<string, unknown> } | { ok: false; error: string }
@@ -28,6 +29,10 @@ export function cleanSettings(kind: string, raw: Record<string, unknown>, previo
       if (typeof previous['regions_checked_at'] === 'string') settings['regions_checked_at'] = previous['regions_checked_at']
     }
     return { ok: true, settings }
+  }
+  if (kind === 'custom') {
+    const c = cleanCustomSettings(raw)
+    return c.ok ? { ok: true, settings: c.value as unknown as Record<string, unknown> } : { ok: false, error: c.error }
   }
   if (kind === 'snipeit') {
     const url = String(raw['url'] ?? '').trim()

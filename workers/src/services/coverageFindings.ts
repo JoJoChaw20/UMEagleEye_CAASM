@@ -16,6 +16,7 @@ import { buildNetworks } from '../lib/discoveryNetworks'
 import { coverageOf, countIn, withLeft } from '../lib/agentRouting'
 import { inService } from '../lib/assetLifecycle'
 import { COMPUTER_TYPES, REGISTER_KINDS } from '../lib/sourceChecks'
+import { CUSTOM_REGISTER_SQL } from '../lib/integrations/registry'
 import { sourceCheckSql } from './sourceChecks'
 import { routeAgents } from './agentRouting'
 
@@ -69,7 +70,7 @@ export async function coverageFindings(db: DB, tenantId: string | undefined, now
       mine: sql<number>`count(*) filter (where ${MINE} and ${inService()})`,
       confirmed: sql<number>`count(*) filter (where ${MINE} and ${inService()} and ${sources2})`,
       register: sql<boolean>`EXISTS (SELECT 1 FROM integrations i WHERE ${tenantId ? sql`i.tenant_id = ${tenantId} AND ` : sql``}i.enabled AND i.last_sync_ok
-        AND i.kind IN (${registers}))`,
+        AND (i.kind IN (${registers}) OR ${sql.raw(CUSTOM_REGISTER_SQL)}))`,
     }).from(assets).where(scope),
     tenantId ? uncoveredNetworks(db, tenantId, now) : Promise.resolve([]),
   ])

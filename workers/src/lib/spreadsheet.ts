@@ -14,7 +14,8 @@
  */
 import { normalizeMac } from './mac'
 import { normalizeSerial } from './identityEvidence'
-import { emptyRecord, MAX_RECORDS, type RecordDeviceType, type RecordStatus, type SourceRecord } from './integrations/types'
+import { emptyRecord, MAX_RECORDS, type SourceRecord } from './integrations/types'
+import { deviceTypeOf, fieldOfName, ipOf, statusOf } from './integrations/fieldMap'
 
 export const MAX_FILE_BYTES = 8 * 1024 * 1024
 
@@ -45,43 +46,8 @@ export function parseCsv(text: string, delimiter = ','): string[][] {
   return rows
 }
 
-/** The column names people use, by field. Matched without case, spaces, dots or underscores. */
-const ALIASES: Record<string, string[]> = {
-  name: ['name', 'hostname', 'host', 'devicename', 'computername', 'assetname', 'computer', 'device'],
-  ip: ['ip', 'ipaddress', 'ipv4'],
-  mac: ['mac', 'macaddress', 'physicaladdress'],
-  serial: ['serial', 'serialnumber', 'serialno', 'sn', 'servicetag'],
-  asset_tag: ['assettag', 'tag', 'tagnumber', 'assetid', 'assetno', 'assetnumber', 'inventorynumber'],
-  model: ['model', 'modelname'],
-  manufacturer: ['manufacturer', 'vendor', 'make', 'brand', 'hardwarevendor'],
-  owner: ['owner', 'assignedto', 'user', 'assigneduser', 'custodian', 'employee'],
-  location: ['location', 'site', 'office', 'room', 'building'],
-  department: ['department', 'dept', 'division', 'unit', 'costcentre', 'costcenter'],
-  status: ['status', 'state', 'lifecycle', 'condition'],
-  device_type: ['devicetype', 'type', 'category', 'assettype', 'class'],
-  os: ['os', 'osname', 'operatingsystem'],
-  os_version: ['osversion', 'version'],
-  tags: ['tags', 'labels', 'tag list'],
-}
-const key = (h: string) => h.toLowerCase().replace(/[\s._\-/#]/g, '')
-const FIELD_OF = new Map<string, string>()
-for (const [field, names] of Object.entries(ALIASES)) for (const n of names) FIELD_OF.set(key(n), field)
-
-const STATUS: [RegExp, RecordStatus][] = [
-  [/^(lost|stolen|lost ?(or|\/|&) ?stolen|missing)$/, 'lost'],
-  [/^(retired|archived|decommissioned|disposed|written ?off|scrapped|end of life|eol)$/, 'retired'],
-  [/^(in ?stock|stock|spare|storage|inactive|available|pending|ready to deploy|unassigned|not in use)$/, 'inactive'],
-  [/^(in ?use|active|deployed|assigned|in ?service|in ?repair|repair|maintenance|operational)$/, 'active'],
-]
-const TYPES: [RegExp, RecordDeviceType][] = [
-  [/server|vm|virtual machine/, 'server'],
-  [/laptop|notebook|desktop|workstation|pc\b|computer|thin client|macbook|imac/, 'workstation'],
-  [/phone|mobile|tablet|ipad|android/, 'mobile'],
-  [/router|switch|firewall|access point|\bap\b|gateway|network/, 'network'],
-  [/printer|camera|cctv|iot|sensor|scanner|projector|tv|ups/, 'iot'],
-]
-const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
-const IPV6 = /^[0-9a-f:]+$/i
+// Column names, statuses, device types and IPs are read as the custom API connector reads a tool's keys
+// (lib/integrations/fieldMap.ts). A spreadsheet has no "last seen": that column, if any, is ignored.
 
 export interface ParsedSheet {
   records: SourceRecord[]
@@ -102,8 +68,8 @@ export function parseSpreadsheet(text: string): ParsedSheet {
   const header = table[0]!.map((h) => h.trim())
   const colOf: Record<string, number> = {}
   header.forEach((h, i) => {
-    const f = FIELD_OF.get(key(h))
-    if (f && colOf[f] === undefined) { colOf[f] = i; out.columns[f] = h } else if (h) out.ignored.push(h)
+    const f = fieldOfName(h)
+    if (f && f !== 'last_seen' && colOf[f] === undefined) { colOf[f] = i; out.columns[f] = h } else if (h) out.ignored.push(h)
   })
   if (!Object.keys(colOf).length) {
     out.errors.push('No column was recognised: the first row must name the columns (for example Name, Serial number, Asset tag, IP address)')
@@ -123,7 +89,7 @@ export function parseSpreadsheet(text: string): ParsedSheet {
     const mac = rawMac ? normalizeMac(rawMac) : null
     if (rawMac && !mac) out.errors.push(`Row ${rowNo}: "${rawMac}" is not a MAC address; the rest of the row was read`)
     const rawIp = cell('ip', 45)
-    const ip = rawIp && (IPV4.test(rawIp) || (rawIp.includes(':') && IPV6.test(rawIp))) ? rawIp : null
+    const ip = rawIp ? ipOf(rawIp) : null
     if (rawIp && !ip) out.errors.push(`Row ${rowNo}: "${rawIp}" is not an IP address; the rest of the row was read`)
     const serial = normalizeSerial(cell('serial', 64))
     const tag = cell('asset_tag', 64)
@@ -134,7 +100,7 @@ export function parseSpreadsheet(text: string): ParsedSheet {
     if (seen.has(id)) { out.errors.push(`Row ${rowNo}: the same ${id.split(':')[0] === 'tag' ? 'asset tag' : id.split(':')[0]} as row ${seen.get(id)}, so it was skipped`); continue }
     seen.set(id, rowNo)
     const statusText = cell('status')
-    const status = statusText ? STATUS.find(([re]) => re.test(statusText.toLowerCase()))?.[1] ?? null : null
+    const status = statusText ? statusOf(statusText) : null
     if (statusText && !status) out.errors.push(`Row ${rowNo}: status "${statusText}" is not one UMEagleEye knows (In use, In stock, In repair, Retired, Lost); it was left empty`)
     const typeText = cell('device_type')?.toLowerCase() ?? ''
     const tags = (cell('tags', 1000) ?? '').split(/[;,|]/).map((t) => t.trim().slice(0, 40)).filter(Boolean).slice(0, 20)
@@ -144,7 +110,7 @@ export function parseSpreadsheet(text: string): ParsedSheet {
       owner: cell('owner'), location: cell('location', 128), department: cell('department', 128),
       macs: mac ? [mac] : [], ips: ip ? [ip] : [], os: cell('os'), os_version: cell('os_version', 64),
       status, status_label: statusText,
-      device_type: typeText ? (TYPES.find(([re]) => re.test(typeText))?.[1] ?? 'unknown') : null,
+      device_type: typeText ? deviceTypeOf(typeText) : null,
       tags,
     })
   }

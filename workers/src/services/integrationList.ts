@@ -16,6 +16,7 @@ import { listAzure, type AzureSettings } from '../lib/integrations/azure'
 import { listInstances } from '../lib/integrations/awsClient'
 import { accountOf, regionsToRead, type AwsSettings } from '../lib/integrations/aws'
 import { listSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
+import { listCustom, type CustomSettings } from '../lib/integrations/custom'
 import { regionOrder } from '../lib/integrations/liveQuery'
 import type { ListFilter, SourceRecord } from '../lib/integrations/types'
 import { awsCredentials } from './awsRegions'
@@ -74,6 +75,13 @@ export async function listRecords(env: Env, row: IntegrationRow, filter: ListFil
       const reasons = r.total === null ? ['Snipe-IT did not say how many assets it has']
         : r.total > r.records.length ? [`Snipe-IT has ${r.total} assets; only the first ${r.records.length} were read`] : []
       return { ok: true, records: r.records, publicIps: {}, ...incomplete(reasons) }
+    }
+    if (row.kind === 'custom') {
+      if (!row.secret) return { ok: false, error: 'No key stored' }
+      const r = await listCustom(row.settings as unknown as CustomSettings, await openSecret(row.secret, env.INTEGRATION_KEY))
+      if (!r.ok) return r
+      // the first page only: an arbitrary API seldom says how many it has
+      return { ok: true, records: r.records, publicIps: {}, ...incomplete(['only the first page of the tool\'s list was read']) }
     }
     if (connectorOf(row.kind)?.uploaded) return { ok: false, error: 'A spreadsheet is not read live: its rows are the uploaded file' }
     return { ok: false, error: `Unknown integration kind ${row.kind}` }

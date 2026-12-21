@@ -19,6 +19,7 @@ import { findInstances, readInstances } from '../lib/integrations/awsClient'
 import { accountOf, regionsToRead, type AwsSettings } from '../lib/integrations/aws'
 import { awsCredentials } from './awsRegions'
 import { fetchSnipe, findSnipe, type SnipeSettings } from '../lib/integrations/snipeit'
+import { fetchCustom, type CustomSettings } from '../lib/integrations/custom'
 import { regionOrder, type LiveQuery } from '../lib/integrations/liveQuery'
 import type { FetchResult, SourceRecord } from '../lib/integrations/types'
 import { RECORD_LISTED_ONLY, RECORD_MATCHED, syncRetiredAlerts, type RetiredAlertCounts } from './sourceChecks'
@@ -58,6 +59,10 @@ export async function fetchRecords(env: Env, row: IntegrationRow, limit?: number
       if (!row.secret) return { ok: false, error: 'No API token stored' }
       return await fetchSnipe(row.settings as SnipeSettings, await openSecret(row.secret, env.INTEGRATION_KEY), limit)
     }
+    if (row.kind === 'custom') {
+      if (!row.secret) return { ok: false, error: 'No key stored' }
+      return await fetchCustom(row.settings as unknown as CustomSettings, await openSecret(row.secret, env.INTEGRATION_KEY), limit)
+    }
     if (connectorOf(row.kind)?.uploaded) return { ok: false, error: 'A spreadsheet has nothing to sign in to: upload a new version of the file to update it' }
     return { ok: false, error: `Unknown integration kind ${row.kind}` }
   } catch (err) {
@@ -92,6 +97,8 @@ export async function findRecords(env: Env, row: IntegrationRow, q: LiveQuery, r
       if (!row.secret) return { ok: false, error: 'No API token stored' }
       return await findSnipe(row.settings as SnipeSettings, await openSecret(row.secret, env.INTEGRATION_KEY), q)
     }
+    // an arbitrary API has no search UMEagleEye knows: its devices are in the inventory after a sync instead
+    if (row.kind === 'custom') return { ok: false, error: 'A custom API cannot be searched live: look in the Inventory (its devices are there after a sync)' }
     if (connectorOf(row.kind)?.uploaded) return { ok: false, error: 'A spreadsheet is not read live: its rows are the uploaded file' }
     return { ok: false, error: `Unknown integration kind ${row.kind}` }
   } catch (err) {
@@ -298,7 +305,8 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
       if (old.removedAt) set.removedAt = null
       if (Object.keys(set).length) updates.push({ recordId: old.recordId, set })
     }
-    const goneIds = goneRecordIds(stored, new Set(records.keys()), fetched.skippedRegions ?? [])
+    // a partial read (a custom API stopped at its page cap) says nothing about the records it did not reach
+    const goneIds = fetched.partial ? [] : goneRecordIds(stored, new Set(records.keys()), fetched.skippedRegions ?? [])
     // The preview of an upload: what applying would do, nothing written
     if (opts.dryRun) {
       // "matched" as applying will count it (RECORD_MATCHED): tied to a device UMEagleEye has seen
@@ -384,7 +392,7 @@ export async function syncIntegration(env: Env, db: DB, integrationId: string,
     // to the inventory is listed only until a sensor sees it)
     const [seen] = await db.select({ n: sql<number>`count(*)` }).from(sourceRecords)
       .where(and(eq(sourceRecords.integrationId, integrationId), RECORD_MATCHED))
-    const warnings = (fetched.skippedRegions ?? []).map((r) => `Skipped ${r}: access denied`)
+    const warnings = [...(fetched.skippedRegions ?? []).map((r) => `Skipped ${r}: access denied`), ...(fetched.notes ?? [])]
     const counts = { records: records.size, matched: seen?.n ?? 0, added: inserts.length, changed, removed: goneIds.length, assets_created: created.length, assets_updated: enriched,
       ...(warnings.length ? { warnings } : {}) }
     await db.update(integrations).set({ lastSyncAt: now, lastSyncOk: true, lastError: null, lastCounts: counts, updatedAt: now })

@@ -12,11 +12,16 @@ import { EmptyState, FilterBar, FilterChip, ListTotal, PanelList, plural } from 
 import { Badge } from '../components/threatintel/tiParts'
 import { matchedByText } from '../components/assets/ListedOnly'
 import { PERMISSIONS_POLICY, accountFromArn, trustPolicy } from '../utils/awsPolicy'
+import CustomApiForm, { customReady } from '../components/integrations/CustomApiForm'
+
+const CUSTOM_START = { auth: 'bearer', mapping: {}, paging: { type: 'none' }, category: 'register' }
 
 const KINDS = {
   azure: { label: 'Azure virtual machines', short: 'Azure', icon: Cloud, hint: 'Your cloud servers, from Azure Resource Graph' },
   aws: { label: 'Amazon EC2', short: 'AWS', icon: Cloud, hint: 'Your cloud servers, from the EC2 API' },
   snipeit: { label: 'Snipe-IT asset register', short: 'Snipe-IT', icon: Archive, hint: 'Your asset register: tags, owners, status' },
+  // any other tool with a REST API (components/integrations/CustomApiForm.jsx)
+  custom: { label: 'Custom API', short: 'Custom API', icon: Plug, hint: 'Any other tool with a REST API that answers JSON: you map its fields' },
   // made by uploading a list on Inventory (Add asset → Import your asset list), not connected here
   spreadsheet: { label: 'Spreadsheet', short: 'Spreadsheet', icon: FileSpreadsheet, hint: 'Your own asset list, uploaded from Excel', uploaded: true },
 }
@@ -275,7 +280,9 @@ function IntegrationForm({ existing, trust, awsTrust, onSaved, onClose, showToas
     ? ['directory_id', 'client_id', 'subscription_id'].every((k) => (form.settings[k] ?? '').trim())
     : form.kind === 'aws'
       ? !!accountFromArn(form.settings.role_arn)
-      : (form.settings.url ?? '').trim() && (existing || form.secret.trim())
+      : form.kind === 'custom'
+        ? customReady(form, existing)
+        : (form.settings.url ?? '').trim() && (existing || form.secret.trim())
 
   return (
     <SidePanel title={existing ? `Edit ${existing.name}` : 'Connect a tool'} subtitle={existing ? meta.label : 'UMEagleEye only reads: nothing is written back'}
@@ -292,7 +299,7 @@ function IntegrationForm({ existing, trust, awsTrust, onSaved, onClose, showToas
         <Section title="Tool">
           <div className="grid gap-2 sm:grid-cols-2">
             {Object.entries(KINDS).filter(([, m]) => !m.uploaded).map(([k, m]) => (
-              <button key={k} type="button" onClick={() => setForm({ ...form, kind: k, settings: {}, secret: '' })} aria-pressed={form.kind === k}
+              <button key={k} type="button" onClick={() => setForm({ ...form, kind: k, settings: k === 'custom' ? CUSTOM_START : {}, secret: '' })} aria-pressed={form.kind === k}
                 className={`rounded-lg border p-3 text-left transition-colors ${form.kind === k ? 'border-eagle-500/50 bg-eagle-600/10' : 'border-dark-700 hover:border-dark-500'}`}>
                 <span className="flex items-center gap-2 text-sm font-medium text-dark-100"><m.icon className="h-4 w-4 text-accent-cyan" />{m.label}</span>
                 <span className="mt-0.5 block text-xs text-dark-400">{m.hint}</span>
@@ -363,6 +370,7 @@ function IntegrationForm({ existing, trust, awsTrust, onSaved, onClose, showToas
           </label>
         </>
       )}
+      {form.kind === 'custom' && <CustomApiForm form={form} setForm={setForm} existing={existing} />}
       {error && <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
     </SidePanel>
   )
@@ -420,6 +428,20 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
           <>
             <dt className="text-dark-400">File</dt><dd className="break-all text-dark-100">{i.settings?.file_name ?? 'Not uploaded yet'}</dd>
             <dt className="text-dark-400">Updated by</dt><dd className="text-dark-100">Uploading a new version on Inventory (Add asset, Import your asset list)</dd>
+          </>
+        ) : i.kind === 'custom' ? (
+          <>
+            <dt className="text-dark-400">Address</dt><dd className="break-all font-mono text-xs text-dark-100">{i.settings?.url}</dd>
+            <dt className="text-dark-400">Sign-in</dt>
+            <dd className="text-dark-100">{({ bearer: 'Bearer token', header: `Key in the ${i.settings?.header_name} header`, basic: `User ${i.settings?.username} and password` })[i.settings?.auth] ?? '—'}
+              {i.has_secret && <span className="text-dark-500"> · stored, ends …{i.secret_hint}</span>}</dd>
+            <dt className="text-dark-400">What it is</dt><dd className="text-dark-100">{i.category === 'source' ? 'Another source (a partial list)' : 'An asset register'}</dd>
+            <dt className="text-dark-400">List at</dt><dd className="font-mono text-xs text-dark-100">{i.settings?.records_path || '(the answer itself)'}</dd>
+            <dt className="text-dark-400">Device ID</dt><dd className="font-mono text-xs text-dark-100">{i.settings?.id_path}</dd>
+            <dt className="text-dark-400">Fields</dt>
+            <dd className="font-mono text-xs text-dark-100">{Object.entries(i.settings?.mapping ?? {}).map(([f, p]) => `${f} ← ${p}`).join(' · ') || '—'}</dd>
+            <dt className="text-dark-400">Pages</dt>
+            <dd className="text-dark-100">{({ none: 'One page', next: `Next link at ${i.settings?.paging?.path}`, link: 'Link header', page: `Page parameter ${i.settings?.paging?.param}`, offset: `Offset ${i.settings?.paging?.offset_param} / limit ${i.settings?.paging?.limit_param}` })[i.settings?.paging?.type] ?? '—'}</dd>
           </>
         ) : i.kind === 'azure' ? (
           <>
