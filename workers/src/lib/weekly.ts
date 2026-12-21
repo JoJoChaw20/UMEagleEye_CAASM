@@ -77,12 +77,12 @@ export interface WeekMetrics {
 /** The numbers compared week to week, and which way is better. */
 export const COMPARED: Array<{ key: keyof WeekMetrics | 'tier12'; label: string; better: 'down' | 'up' }> = [
   { key: 'open_end', label: 'Open alerts', better: 'down' },
-  { key: 'tier12', label: 'Compromise or exploited (tier 1-2)', better: 'down' },
-  { key: 'overdue_end', label: 'Overdue', better: 'down' },
+  { key: 'tier12', label: 'Compromise or exploited (P1-P2)', better: 'down' },
+  { key: 'overdue_end', label: 'SLA breached', better: 'down' },
   { key: 'new', label: 'New alerts', better: 'down' },
   { key: 'resolved', label: 'Resolved', better: 'up' },
-  { key: 'on_time_pct', label: 'Fixed on time (%)', better: 'up' },
-  { key: 'median_resolve_hours', label: 'Median time to resolve (h)', better: 'down' },
+  { key: 'on_time_pct', label: 'Resolved within SLA (%)', better: 'up' },
+  { key: 'median_resolve_hours', label: 'MTTR, median (h)', better: 'down' },
   { key: 'kev_open_end', label: 'Open exploited (KEV / MyCERT)', better: 'down' },
   { key: 'mycert_touching', label: 'MyCERT advisories touching our devices', better: 'down' },
   { key: 'assets_total', label: 'Devices', better: 'up' },

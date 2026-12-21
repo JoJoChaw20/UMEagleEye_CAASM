@@ -5,8 +5,9 @@ const isDirectThreatIntel = (item) => {
 }
 
 // The tier of backend lib/alertRank.ts, read from the priority number ((5 - tier) x 1000 + score)
-const TIER_IDS = { 1: { id: 'T1', label: 'Compromise', tone: 'critical' }, 2: { id: 'T2', label: 'Exploited', tone: 'critical' },
-  3: { id: 'T3', label: 'Fix', tone: 'high' }, 4: { id: 'T4', label: 'Review', tone: 'routine' } }
+// shown as SOC priorities P1-P4
+const TIER_IDS = { 1: { id: 'T1', label: 'P1 · Compromise', tone: 'critical' }, 2: { id: 'T2', label: 'P2 · Exploited', tone: 'critical' },
+  3: { id: 'T3', label: 'P3 · Fix', tone: 'high' }, 4: { id: 'T4', label: 'P4 · Review', tone: 'routine' } }
 
 export function operationalTier(item) {
   const t = item.tier ?? 5 - Math.floor(Number(item.priority_score ?? 0) / 1000)

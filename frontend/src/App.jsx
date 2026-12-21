@@ -10,6 +10,8 @@ import AssetDetailPage from './pages/AssetDetailPage'
 import DiscoveryPage from './pages/DiscoveryPage'
 import AlertsPage from './pages/AlertsPage'
 import AlertRulesPage from './pages/AlertRulesPage'
+import SlaPolicyPage from './pages/SlaPolicyPage'
+import SlaPerformancePage from './pages/SlaPerformancePage'
 import AdvisoriesPage from './pages/AdvisoriesPage'
 import ThreatIntelPage from './pages/ThreatIntelPage'
 import SBOMPage from './pages/SBOMPage'
@@ -117,7 +119,10 @@ export default function App() {
 
         {/* SECURITY */}
         <Route path="alerts"       element={<ProtectedRoute action="alert.view"><AlertsPage /></ProtectedRoute>} />
-        {/* what raises an alert, the tiers, and the fix-time targets (the Tenant Superadmin edits them) */}
+        {/* the SLA (priorities, response and resolution targets; the Tenant Superadmin edits them), how it is kept,
+            and the detection rules that raise alerts */}
+        <Route path="alerts/sla" element={<ProtectedRoute action="alert.view"><SlaPolicyPage /></ProtectedRoute>} />
+        <Route path="alerts/sla/performance" element={<ProtectedRoute action="alert.view"><SlaPerformancePage /></ProtectedRoute>} />
         <Route path="alerts/rules" element={<ProtectedRoute action="alert.view"><AlertRulesPage /></ProtectedRoute>} />
         {/* weekly history is a card on the Alerts page now */}
         <Route path="alerts/weekly" element={<Navigate to="/alerts" replace />} />

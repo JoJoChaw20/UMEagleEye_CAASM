@@ -617,7 +617,7 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": fix-time targets (SLA) per severity, for "how fast must we fix". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
+    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
       value: stringProp('An IP, domain or hash to look up. Only for threat_feed.'),

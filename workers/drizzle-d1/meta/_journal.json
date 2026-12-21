@@ -22,6 +22,13 @@
       "when": 1797920441511,
       "tag": "0002_overload_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797831967747,
+      "tag": "0003_event_acknowledged_at",
+      "breakpoints": true
     }
   ]
 }

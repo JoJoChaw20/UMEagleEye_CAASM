@@ -8,7 +8,7 @@ import {
 } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
 import { tenants, users, assets, auditLogs } from '../db/schema.d1'
-import { rawStatement } from '../db/d1Sql'
+import { descPg, rawStatement } from '../db/d1Sql'
 import { AGENT_KINDS, DEFAULTS, POLICY_SPECS, ROLE_KEYS, applyChange, kindKeys, tenantDefaultsFor, type PolicyKey, type PolicyValue } from '../lib/agentPolicy'
 import { actionChanges, addRefusal, parseActionList, type Refusal } from '../lib/userAdmin'
 import { defaultsChangeActions, tenantPatchRefusal } from '../lib/policyChange'
@@ -336,16 +336,29 @@ router.patch(
 // How long each kind of alert may stay open: the defaults, the tenant's own values (hours), and
 // what is in force. Shown on the Alerts page's Alert rules, so anyone who may view alerts (or the
 // tenant's settings) sees them; the tenant's Tenant Superadmin changes them (the platform superadmin only reads).
-function slaPolicyOut(stored: unknown, canEdit: boolean) {
+function slaPolicyOut(stored: unknown, canEdit: boolean, lastChanged: { by: string | null; at: Date } | null = null) {
   return { defaults: SLA_DEFAULTS, overrides: cleanSlaPolicy(stored), effective: slaPolicy(stored), can_edit: canEdit,
-    min_hours: SLA_MIN_HOURS, max_hours: SLA_MAX_HOURS }
+    min_hours: SLA_MIN_HOURS, max_hours: SLA_MAX_HOURS, last_changed: lastChanged }
+}
+
+/** The SLA policy's version line: who changed it last and when (audit log tenant.sla_policy), null when never. */
+async function slaLastChanged(db: ReturnType<typeof getDb>, tenantId: string) {
+  const [row] = await db.select({ by: sql<string | null>`COALESCE(${users.username}, ${auditLogs.actorUsername})`, at: auditLogs.timestamp })
+    .from(auditLogs).leftJoin(users, eq(auditLogs.userId, users.userId))
+    .where(and(eq(auditLogs.tenantId, tenantId), eq(auditLogs.actionType, 'tenant.sla_policy')))
+    .orderBy(descPg(auditLogs.timestamp)).limit(1)
+  return row ? { by: row.by, at: row.at } : null
 }
 
 router.get('/:tenantId/sla-policy', authMiddleware, requireAction('alert.view', 'settings.view'), requireOwnTenant, async (c) => {
   const db = getDb(c.env)
-  const [tenant] = await db.select({ slaPolicy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, c.req.param('tenantId'))).limit(1)
+  const tenantId = c.req.param('tenantId')
+  const [[tenant], lastChanged] = await Promise.all([
+    db.select({ slaPolicy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1),
+    slaLastChanged(db, tenantId),
+  ])
   if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
-  return c.json(slaPolicyOut(tenant.slaPolicy, c.get('user').role === 'tenant_superadmin'))
+  return c.json(slaPolicyOut(tenant.slaPolicy, c.get('user').role === 'tenant_superadmin', lastChanged))
 })
 
 // {targets: {key: hours | null}}: null goes back to the default
@@ -365,7 +378,7 @@ router.put(
     const next: Record<string, number> = { ...cleanSlaPolicy(tenant.slaPolicy) }
     const errors: string[] = []
     for (const [key, hours] of Object.entries(c.req.valid('json').targets)) {
-      if (!(SLA_KEYS as readonly string[]).includes(key)) { errors.push(`${key}: not a fix-time target`); continue }
+      if (!(SLA_KEYS as readonly string[]).includes(key)) { errors.push(`${key}: not an SLA target`); continue }
       if (hours === null || hours === SLA_DEFAULTS[key as SlaKey]) { delete next[key]; continue }
       if (hours < SLA_MIN_HOURS || hours > SLA_MAX_HOURS) { errors.push(`${key}: must be between 1 hour and 365 days`); continue }
       next[key] = hours
@@ -377,7 +390,7 @@ router.put(
       userId: user.userId, tenantId, actionType: 'tenant.sla_policy', targetEntity: tenantId,
       previousState: { sla_policy: cleanSlaPolicy(tenant.slaPolicy) }, newState: { sla_policy: next },
     })
-    return c.json(slaPolicyOut(next, true))
+    return c.json(slaPolicyOut(next, true, { by: user.username ?? null, at: new Date() }))
   }
 )
 

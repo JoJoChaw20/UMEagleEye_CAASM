@@ -9,7 +9,7 @@ const fmt = (v) => (v == null ? '—' : Number(v).toLocaleString())
 const weekDate = (ws) => new Date(`${ws}T00:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' })
 // the measures the card compares (keys of lib/weekly.ts COMPARED)
 const SHOWN = ['open_end', 'tier12', 'overdue_end', 'new', 'resolved', 'on_time_pct', 'median_resolve_hours', 'baseline_pct', 'baseline_at_target']
-const SHORT = { open_end: 'Open', tier12: 'Compromise or exploited', overdue_end: 'Overdue', new: 'New', resolved: 'Resolved', on_time_pct: 'Fixed on time', median_resolve_hours: 'Median time to fix',
+const SHORT = { open_end: 'Open', tier12: 'P1-P2 (compromise or exploited)', overdue_end: 'SLA breached', new: 'New', resolved: 'Resolved', on_time_pct: 'Resolved within SLA', median_resolve_hours: 'MTTR',
   baseline_pct: 'Security baseline', baseline_at_target: 'Computers at baseline target' }
 const PCT = new Set(['on_time_pct', 'baseline_pct'])
 const show = (key, v) => (v == null ? '—' : PCT.has(key) ? `${v}%` : key === 'median_resolve_hours' ? hoursText(v) : fmt(v))
@@ -43,7 +43,7 @@ export default function WeeklyCard({ tenantId }) {
         <div>
           <h3 className="text-lg font-semibold text-dark-100 flex items-center gap-2"><CalendarRange className="w-4 h-4 text-eagle-400" /> Week by week</h3>
           <p className="text-sm text-dark-400 mt-1">
-            {last ? <>Week {last.iso_week} (from {weekDate(last.week_start)}) against the week before{last.backfilled && <span className="text-dark-500" title="Rebuilt from alert dates: alerts counted with today's severity and tier"> · rebuilt</span>}.</>
+            {last ? <>Week {last.iso_week} (from {weekDate(last.week_start)}) against the week before{last.backfilled && <span className="text-dark-500" title="Rebuilt from alert dates: alerts counted with today's severity and priority"> · rebuilt</span>}.</>
               : 'Each finished week (Monday to Monday) against the week before.'}
             {data?.current?.metrics && <span className="text-dark-500"> This week so far: {fmt(data.current.metrics.new)} new, {fmt(data.current.metrics.resolved)} resolved.</span>}
           </p>
@@ -66,9 +66,9 @@ export default function WeeklyCard({ tenantId }) {
             <table className="w-full text-xs">
               <thead><tr className="text-dark-400 border-b border-dark-700/60">
                 <th className="py-1.5 text-left font-medium">Week</th><th className="py-1.5 text-right font-medium">Open</th>
-                <th className="py-1.5 text-right font-medium" title="Possible compromise or exploited (tier 1-2)">Tier 1-2</th>
-                <th className="py-1.5 text-right font-medium">Overdue</th><th className="py-1.5 text-right font-medium">New</th>
-                <th className="py-1.5 text-right font-medium">Resolved</th><th className="py-1.5 text-right font-medium">On time</th>
+                <th className="py-1.5 text-right font-medium" title="Possible compromise or known exploited (P1-P2)">P1-P2</th>
+                <th className="py-1.5 text-right font-medium" title="Open and past the resolution SLA when the week ended">SLA breached</th><th className="py-1.5 text-right font-medium">New</th>
+                <th className="py-1.5 text-right font-medium">Resolved</th><th className="py-1.5 text-right font-medium" title="Resolved within the resolution SLA">Within SLA</th>
                 <th className="py-1.5 text-right font-medium">Devices</th>
               </tr></thead>
               <tbody>

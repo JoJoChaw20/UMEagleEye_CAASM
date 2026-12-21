@@ -147,6 +147,6 @@ export function buildOverview(rows: OverviewRows, scope: OverviewScope, now = Da
         }
       }),
     } : { note: 'Counts only for this role: device names and individual alerts are not shown.' }),
-    tiers_explained: 'compromise = threat intelligence seen on a device (investigate within 24 hours); exploited = a CVE on CISA KEV (fix within 7 days if internet-facing, otherwise 14); fix = other vulnerabilities and exposures (15/30/90/180 days by severity); review = changes and new devices to confirm (7 days). priority_score is 0-100 within the tier; due is the fix-time target.',
+    tiers_explained: 'Tiers are shown to people as priorities P1-P4. P1 compromise = threat intelligence seen on a device (investigate within 24 hours); P2 exploited = a CVE on CISA KEV (fix within 7 days if internet-facing, otherwise 14); P3 fix = other vulnerabilities and exposures (15/30/90/180 days by severity); P4 review = changes and new devices to confirm (7 days). These are the default resolution SLA targets; the response SLA (a person first acts) is by default P1 1 hour, P2 4 hours, P3 24 hours, P4 72 hours. priority_score is 0-100 within the tier; due is the resolution SLA due date.',
   }
 }

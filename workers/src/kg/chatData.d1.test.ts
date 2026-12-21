@@ -124,6 +124,7 @@ test('get_section returns the same text for a fixed seed', async () => {
     assert.deepEqual(await run('alert_rules', {}), {
       targets_hours: { compromise: 24, kev_exposed: 168, kev: 336, critical: 48, high: 720, medium: 2160, low: 4320, review: 168 },
       targets_days: { compromise: 1, kev_exposed: 7, kev: 14, critical: 2, high: 30, medium: 90, low: 180, review: 7 },
+      response_hours: { P1: 1, P2: 4, P3: 24, P4: 72 },
       custom: ['critical'],
     })
     assert.deepEqual(await run('report_history', {}), { weeks: [

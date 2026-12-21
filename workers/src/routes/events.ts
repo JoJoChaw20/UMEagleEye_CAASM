@@ -23,7 +23,11 @@ import {
 import { agentBaseline, buildBaseline, baselinePackagesKnown, extractPorts, type AssetBaseline } from '../services/drift'
 import { driftField, driftValues } from '../lib/driftFacts'
 import { OPEN_STATUSES, CLOSED_STATUSES, isOpenEvent, type EventStatus } from '../lib/eventStatus'
-import { dueAtExpr, dueStatusExpr, effortHoursExpr, effortKeyExpr, priorityExpr, rankScoreExpr, slaHoursExpr, tierExpr } from '../lib/priority'
+import { slaPerformance } from '../services/slaPerformance'
+import {
+  ackDueAtExpr, ackStatusExpr, acknowledgedExpr, dueAtExpr, dueStatusExpr, effortHoursExpr, effortKeyExpr, priorityExpr,
+  rankScoreExpr, slaHoursExpr, tierExpr,
+} from '../lib/priority'
 import { expectedTimeToResolve } from '../services/fixTime'
 import { EFFORT_LABEL, slaPolicy, type EffortKey } from '../lib/alertRank'
 import { softwareName, techniqueName, techniquesFor } from '../lib/attack'
@@ -235,6 +239,9 @@ app.get('/', authMiddleware, requireAction('alert.view'), async (c) => {
           slaHours:           slaHoursExpr,
           reopenedAt:         events.reopenedAt,
           reopenCount:        events.reopenCount,
+          acknowledgedAt:     events.acknowledgedAt,
+          ackDueAt:           ackDueAtExpr,
+          ackStatus:          ackStatusExpr,
         })
         .from(events)
         .innerJoin(assets, eq(events.assetId, assets.assetId))
@@ -283,6 +290,7 @@ function serializeEvent(
     assetInternetFacing: boolean | null; priority: number | null
     tier?: number | null; rankScore?: number | null; dueAt?: string | Date | null; dueStatus?: string | null
     slaHours?: number | null; reopenedAt?: Date | null; reopenCount?: number | null
+    acknowledgedAt?: Date | null; ackDueAt?: string | Date | null; ackStatus?: string | null
   },
   advisory?: { advisoryId: string; status: string },
 ) {
@@ -309,20 +317,39 @@ function serializeEvent(
     asset_criticality:     row.assetCriticality,
     asset_internet_facing: row.assetInternetFacing ?? false,
     priority_score:        row.priority != null ? Number(row.priority) : null,
-    // tier 1 Compromise / 2 Exploited / 3 Fix / 4 Review, the 0-100 score within it, and the
-    // fix-time target (due only while the alert is open)
+    // tier 1 Compromise / 2 Exploited / 3 Fix / 4 Review (shown as P1-P4), the 0-100 score within it, and the
+    // resolution SLA (due only while the alert is open)
     tier:                  row.tier != null ? Number(row.tier) : null,
+    priority:              row.tier != null ? `P${Number(row.tier)}` : null,
     rank_score:            row.rankScore != null ? Number(row.rankScore) : null,
     due_at:                open && row.dueAt ? new Date(row.dueAt).toISOString() : null,
     due_status:            open ? row.dueStatus ?? null : null,
     sla_hours:             row.slaHours != null ? Number(row.slaHours) : null,
     reopened_at:           row.reopenedAt ?? null,
     reopen_count:          row.reopenCount ?? 0,
+    // the response SLA: when a person first acted since the clock started; due and status only while open
+    acknowledged_at:       row.ackStatus === 'acknowledged' ? row.acknowledgedAt ?? null : null,
+    ack_due_at:            open && row.ackDueAt ? new Date(row.ackDueAt).toISOString() : null,
+    ack_status:            open ? row.ackStatus ?? null : null,
     has_advisory:          !!advisory,
     advisory_id:           advisory?.advisoryId ?? null,
     advisory_status:       advisory?.status ?? null,
   }
 }
+
+// ── GET /sla-performance ─────────────────────────────────────────
+// Must be before /:eventId. The Alerts › SLA performance page (services/slaPerformance.ts): response and resolution
+// SLA per priority over the last 30 or 90 days.
+app.get('/sla-performance', authMiddleware, requireAction('alert.view'), async (c) => {
+  try {
+    const user = c.get('user') as User
+    const days = Number(c.req.query('days')) === 90 ? 90 : 30
+    return c.json(await slaPerformance(getDb(c.env), scopeTenant(user, c.req.query('tenant_id')), days))
+  } catch (err) {
+    console.error('events GET /sla-performance error:', err)
+    return c.json({ detail: 'Could not gather the SLA figures' }, 500)
+  }
+})
 
 // ── GET /stats/summary ───────────────────────────────────────────
 // Must be before /:eventId. All headline counts are OPEN alerts only.
@@ -548,7 +575,7 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
     const [[rank], expected, [breach]] = await Promise.all([
       db.select({
         priority: priorityExpr, tier: tierExpr, rankScore: rankScoreExpr, dueAt: dueAtExpr, dueStatus: dueStatusExpr, slaHours: slaHoursExpr,
-        effortKey: effortKeyExpr, effortHours: effortHoursExpr,
+        effortKey: effortKeyExpr, effortHours: effortHoursExpr, ackDueAt: ackDueAtExpr, ackStatus: ackStatusExpr,
       }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(eq(events.eventId, event.eventId)).limit(1),
       // how long this kind of alert takes to resolve here (services/fixTime.ts), when enough are resolved
       expectedTimeToResolve(db, asset.tenantId, event.eventType),
@@ -560,10 +587,14 @@ app.get('/:eventId', authMiddleware, requireAction('alert.view'), async (c) => {
     return c.json({
       priority_score:       rank ? Number(rank.priority) : null,
       tier:                 rank ? Number(rank.tier) : null,
+      priority:             rank ? `P${Number(rank.tier)}` : null,
       rank_score:           rank ? Number(rank.rankScore) : null,
       due_at:               open && rank?.dueAt ? new Date(rank.dueAt).toISOString() : null,
       due_status:           open ? rank?.dueStatus ?? null : null,
       sla_hours:            rank ? Number(rank.slaHours) : null,
+      acknowledged_at:      rank?.ackStatus === 'acknowledged' ? event.acknowledgedAt : null,
+      ack_due_at:           open && rank?.ackDueAt ? new Date(rank.ackDueAt).toISOString() : null,
+      ack_status:           open ? rank?.ackStatus ?? null : null,
       effort:               rank ? { key: rank.effortKey, label: EFFORT_LABEL[rank.effortKey as EffortKey] ?? rank.effortKey, hours: Number(rank.effortHours) } : null,
       expected_resolve:     expected,          // {median_hours, resolved} or null (fewer than 10 resolved)
       reopened_at:          event.reopenedAt,
@@ -757,6 +788,9 @@ async function applyUpdate(
   }
 
   const set: Partial<typeof events.$inferInsert> = { assignedTo, updatedAt: now }
+  // The response SLA: the first change a person makes since the clock started (first seen, or reopened)
+  const clockStart = event.reopenedAt ?? event.firstSeen
+  if (!event.acknowledgedAt || event.acknowledgedAt < clockStart) set.acknowledgedAt = now
   if (body.status !== undefined) {
     set.status = body.status as EventStatus
     if (closing) {
@@ -815,6 +849,8 @@ export async function applyUpdateMany(
       : body.status === 'in_progress' && !current ? user.userId   // starting work takes ownership
       : current
   const set: Record<string, unknown> = { updatedAt: now }
+  // The response SLA: kept when already acknowledged since the clock started, else now
+  set.acknowledgedAt = sql`CASE WHEN ${acknowledgedExpr} THEN ${events.acknowledgedAt} ELSE ${now.toISOString()} END`
   if (body.assigned_to !== undefined) set.assignedTo = body.assigned_to
   else if (body.status === 'in_progress') set.assignedTo = sql`COALESCE(${events.assignedTo}, ${user.userId})`
   if (body.status !== undefined) {

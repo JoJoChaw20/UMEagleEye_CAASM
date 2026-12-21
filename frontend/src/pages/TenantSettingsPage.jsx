@@ -412,7 +412,7 @@ export default function TenantSettingsPage() {
         </div>
       )}
 
-      {/* Fix-time targets moved to Alerts > Alert rules (pages/AlertRulesPage.jsx) */}
+      {/* SLA targets moved to Alerts > SLA policy (pages/SlaPolicyPage.jsx) */}
 
       {/* ── Users ── */}
       <div className="glass-card overflow-hidden">

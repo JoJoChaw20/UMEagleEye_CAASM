@@ -36,9 +36,9 @@ const DRIFT_CSV = [...DRIFT_TYPES].join(',')
 const VIEWS = [
   { id: 'open',      label: 'All open',                   params: { status: 'open' } },
   { id: 'mine',      label: 'My queue',                   params: { status: 'open', assigned_to: 'me' } },
-  { id: 'overdue',   label: 'Overdue',                    params: { status: 'open', overdue: 'true' } },
-  // due in the next 7 days, not yet overdue: the same count as the Dashboard's Fix-time card
-  { id: 'due-soon',  label: 'Due in 7 days',              params: { status: 'open', due: '7d' } },
+  { id: 'overdue',   label: 'SLA breached',               params: { status: 'open', overdue: 'true' } },
+  // due in the next 7 days, not yet breached: the same count as the Dashboard's SLA card
+  { id: 'due-soon',  label: 'SLA due in 7 days',          params: { status: 'open', due: '7d' } },
   { id: 'exposed',   label: 'Critical or high on internet-facing', params: { status: 'open', severity: 'critical,high', internet_facing: 'true' } },
   { id: 'drift',     label: 'Drift to review',            params: { status: 'open', event_type: DRIFT_CSV } },
   // one alert per vulnerable package (its CVEs inside): each row is one upgrade
@@ -280,8 +280,9 @@ export default function AlertsPage() {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <TenantSelector value={tenantFilter} onChange={resetPage(setTenantFilter)} />
-          {/* what raises an alert, how it is ranked, and the fix-time targets */}
-          <Link to="/alerts/rules" className="btn-secondary flex items-center gap-2 text-sm"><ListChecks className="w-4 h-4" /> Alert rules</Link>
+          {/* the SLA (priorities, response and resolution targets) and how the organisation keeps it */}
+          <Link to="/alerts/sla" className="btn-secondary flex items-center gap-2 text-sm"><ListChecks className="w-4 h-4" /> SLA policy</Link>
+          <Link to="/alerts/sla/performance" className="btn-secondary flex items-center gap-2 text-sm"><Timer className="w-4 h-4" /> SLA performance</Link>
           {canDriftAudit && (
             <button onClick={triggerDriftAudit} disabled={auditing} className="btn-secondary flex items-center gap-2 text-sm disabled:opacity-60">
               <RefreshCw className={`w-4 h-4 ${auditing ? 'animate-spin' : ''}`} />
@@ -298,7 +299,7 @@ export default function AlertsPage() {
           { label: 'Open alerts', value: stats?.open_total, tone: '', sub: 'Current active queue' },
           { label: 'Critical', value: stats?.by_severity?.critical, tone: 'text-red-400', sub: 'Open, critical severity' },
           { label: 'High', value: stats?.by_severity?.high, tone: 'text-orange-400', sub: 'Open, high severity' },
-          { label: 'Overdue', value: stats?.sla_breaches, tone: 'text-red-400', sub: 'Past their fix-time target' },
+          { label: 'SLA breached', value: stats?.sla_breaches, tone: 'text-red-400', sub: 'Open past their resolution SLA' },
         ].map(metric => (
           <div key={metric.label} className="glass-card p-5 xl:p-6">
             <p className="flex items-center gap-2.5 text-sm font-medium text-dark-200"><span aria-hidden="true" className="trace-node" />{metric.label}</p>
@@ -319,8 +320,8 @@ export default function AlertsPage() {
             <Timer className="w-4 h-4 text-eagle-400" /> How long has open work been waiting?
           </h3>
           <p className="text-sm text-dark-400 mt-2 mb-5">
-            Older critical and high alerts are past their response target.
-            {stats?.sla_breaches > 0 && <> <button onClick={() => pickView('overdue')} className="text-red-400 hover:underline">{fmtNum(stats.sla_breaches)} overdue<ArrowRight aria-hidden="true" className="ml-1 inline h-3.5 w-3.5 align-[-3px]" /></button></>}
+            Older critical and high alerts are past their resolution SLA.
+            {stats?.sla_breaches > 0 && <> <button onClick={() => pickView('overdue')} className="text-red-400 hover:underline">{fmtNum(stats.sla_breaches)} SLA breached<ArrowRight aria-hidden="true" className="ml-1 inline h-3.5 w-3.5 align-[-3px]" /></button></>}
           </p>
           <AgingHeatmap aging={stats?.aging} onCell={pickCell} />
         </div>
@@ -394,12 +395,12 @@ export default function AlertsPage() {
           <input value={search} onChange={e => { setSearch(e.target.value); setPage(1) }}
             placeholder="Host, IP, CVE or package…" className="input-field text-sm py-1.5 pl-9 w-64" />
         </div>
-        {/* the tiers the queue is ordered by (workers/src/lib/alertRank.ts); severity still splits work within one */}
-        <select value={tier} onChange={e => resetPage(setTier)(e.target.value)} className="input-field text-sm py-1.5 w-44" aria-label="Tier"
-          title="Tier 1 Compromise, 2 Exploited, 3 Fix, 4 Review (Alert rules explains each)">
-          <option value="">All tiers</option>
+        {/* the priorities the queue is ordered by (workers/src/lib/alertRank.ts tiers); severity still splits work within one */}
+        <select value={tier} onChange={e => resetPage(setTier)(e.target.value)} className="input-field text-sm py-1.5 w-44" aria-label="Priority"
+          title="P1 Compromise, P2 Exploited, P3 Fix, P4 Review (SLA policy explains each)">
+          <option value="">All priorities</option>
           {Object.values(TIERS).map(t => (
-            <option key={t.tier} value={t.tier}>{t.tier} · {t.label}{stats?.by_tier ? ` (${fmtNum(stats.by_tier[t.tier] ?? 0)})` : ''}</option>
+            <option key={t.tier} value={t.tier}>{t.p} · {t.label}{stats?.by_tier ? ` (${fmtNum(stats.by_tier[t.tier] ?? 0)})` : ''}</option>
           ))}
         </select>
         <select value={severity} onChange={e => resetPage(setSeverity)(e.target.value)} className="input-field text-sm py-1.5 w-36">
@@ -507,7 +508,7 @@ export default function AlertsPage() {
             <thead>
               <tr>
                 {canBulk && <th className="w-8"><input type="checkbox" checked={allOnPageSelected} onChange={toggleAll} aria-label="Select all" /></th>}
-                <th title="Compromise (threat intel seen on the device), Exploited (CISA KEV or MyCERT), Fix, Review. The number is the risk score within the tier.">Priority</th>
+                <th title="P1 Compromise (threat intel seen on the device), P2 Exploited (CISA KEV or MyCERT), P3 Fix, P4 Review. The number is the risk score within the priority.">Priority</th>
                 <th>Alert &amp; why it matters</th>
                 <th>Evidence</th>
                 <th>Asset</th>
@@ -794,12 +795,14 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
               <p className="text-xs text-dark-400 mt-1">
                 First seen {new Date(e.first_seen).toLocaleString()} · last seen {timeAgo(e.last_seen)}
                 {e.occurrences > 1 ? ` · detected ${e.occurrences}×` : ''}
-                {e.reopen_count > 0 ? ` · reopened ${e.reopen_count}×, the fix-time clock restarted ${timeAgo(e.reopened_at)}` : ''}
+                {e.reopen_count > 0 ? ` · reopened ${e.reopen_count}×, the SLA clocks restarted ${timeAgo(e.reopened_at)}` : ''}
               </p>
               {(e.tier || e.due_at) && (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <PriorityTier score={e.priority_score} tier={e.tier} />
                   <DueLabel e={e} />
+                  {/* the response SLA, once met: when a person first acted (workers/src/routes/events.ts) */}
+                  {e.acknowledged_at && <span className="text-[11px] text-emerald-400" title={new Date(e.acknowledged_at).toLocaleString()}>Responded {timeAgo(e.acknowledged_at)}</span>}
                   {/* estimated hands-on work, and how long this kind takes here (workers/src/services/fixTime.ts) */}
                   {e.effort && (
                     <span className="text-[11px] text-dark-400" title={e.effort.label}>
@@ -821,7 +824,7 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
               <div className="rounded-lg border border-eagle-500/30 bg-eagle-500/5 p-3">
                 <div className="flex items-center gap-2 text-sm font-semibold text-eagle-300 mb-1">
                   <Lightbulb className="w-4 h-4" /> {tr('Next step', 'Langkah seterusnya')}
-                  {/* the fix-time target when the server sent one; the playbook's own hint otherwise */}
+                  {/* the resolution SLA when the server sent one; the playbook's own hint otherwise */}
                   {!e.due_at && <span className="ml-auto text-[11px] font-mono px-1.5 py-0.5 rounded bg-dark-800 text-dark-200">{urgencyLabel(guide.urgency)}</span>}
                 </div>
                 <p className="text-sm text-dark-200">{guide.text}</p>

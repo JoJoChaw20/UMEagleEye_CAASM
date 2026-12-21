@@ -9,7 +9,7 @@ import { getDb } from '../db/client'
 import { descPg } from '../db/d1Sql'
 import { breachRegister, ctiIndicators, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
 import { decide } from '../lib/actions'
-import { SLA_DEFAULTS, cleanSlaPolicy, type SlaKey } from '../lib/alertRank'
+import { ACK_KEYS, SLA_DEFAULTS, cleanSlaPolicy, type ResolutionKey, type SlaKey } from '../lib/alertRank'
 import { evaluateFramework } from '../lib/frameworks/measures'
 import { PDPA } from '../lib/frameworks/pdpa'
 import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
@@ -32,13 +32,20 @@ export type SectionLoaders = Record<SectionName, SectionLoader>
 
 const PERMISSION = { alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view' } as const
 
-/** The fix-time targets in force: the defaults with the tenant's own values over them (unknown keys ignored), in
- *  hours and in days (hours / 24, to one decimal) so an answer can read "7 days". */
-export function slaTargets(policy: Record<string, unknown>): { targets_hours: Record<SlaKey, number>; targets_days: Record<SlaKey, number>; custom: SlaKey[] } {
+/** The SLA targets in force: the defaults with the tenant's own values over them (unknown keys ignored). Resolution
+ *  targets (time to fix) in hours and in days (hours / 24, to one decimal) so an answer can read "7 days"; response
+ *  targets (time until a person first acts, per priority P1-P4) in hours only, since they are hours long. */
+export function slaTargets(policy: Record<string, unknown>): {
+  targets_hours: Record<ResolutionKey, number>; targets_days: Record<ResolutionKey, number>
+  response_hours: Record<'P1' | 'P2' | 'P3' | 'P4', number>; custom: SlaKey[]
+} {
   const own = cleanSlaPolicy(policy)
-  const targets_hours = { ...SLA_DEFAULTS, ...own }
-  const targets_days = Object.fromEntries(Object.entries(targets_hours).map(([k, h]) => [k, Math.round((h / 24) * 10) / 10])) as Record<SlaKey, number>
-  return { targets_hours, targets_days, custom: Object.keys(own) as SlaKey[] }
+  const all = { ...SLA_DEFAULTS, ...own }
+  const resolution = Object.entries(all).filter(([k]) => !(ACK_KEYS as readonly string[]).includes(k))
+  const targets_hours = Object.fromEntries(resolution) as Record<ResolutionKey, number>
+  const targets_days = Object.fromEntries(resolution.map(([k, h]) => [k, Math.round((h / 24) * 10) / 10])) as Record<ResolutionKey, number>
+  const response_hours = { P1: all.ack_p1, P2: all.ack_p2, P3: all.ack_p3, P4: all.ack_p4 }
+  return { targets_hours, targets_days, response_hours, custom: Object.keys(own) as SlaKey[] }
 }
 
 /** The figures report_history sends per week (lib/weekly.ts WeekMetrics): score, devices and alerts. The whole
