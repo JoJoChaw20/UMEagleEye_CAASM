@@ -23,7 +23,7 @@ import {
 import { agentBaseline, buildBaseline, baselinePackagesKnown, extractPorts, type AssetBaseline } from '../services/drift'
 import { driftField, driftValues } from '../lib/driftFacts'
 import { OPEN_STATUSES, CLOSED_STATUSES, isOpenEvent, type EventStatus } from '../lib/eventStatus'
-import { slaPerformance } from '../services/slaPerformance'
+import { SLA_LISTS, SLA_LIST_PAGE_MAX, slaAlertList, slaPerformance, type SlaList } from '../services/slaPerformance'
 import {
   ackDueAtExpr, ackStatusExpr, acknowledgedExpr, dueAtExpr, dueStatusExpr, effortHoursExpr, effortKeyExpr, priorityExpr,
   rankScoreExpr, slaHoursExpr, tierExpr,
@@ -348,6 +348,21 @@ app.get('/sla-performance', authMiddleware, requireAction('alert.view'), async (
   } catch (err) {
     console.error('events GET /sla-performance error:', err)
     return c.json({ detail: 'Could not gather the SLA figures' }, 500)
+  }
+})
+
+// One page of an SLA performance list: kind=breached | no_response | at_risk, page (from 1), page_size (up to 100)
+app.get('/sla-performance/list', authMiddleware, requireAction('alert.view'), async (c) => {
+  const kind = c.req.query('kind') as SlaList
+  if (!(SLA_LISTS as readonly string[]).includes(kind)) return c.json({ detail: `kind must be one of ${SLA_LISTS.join(', ')}` }, 400)
+  try {
+    const user = c.get('user') as User
+    const page = Math.max(1, parseInt(c.req.query('page') ?? '1') || 1)
+    const pageSize = Math.min(SLA_LIST_PAGE_MAX, Math.max(1, parseInt(c.req.query('page_size') ?? '25') || 25))
+    return c.json(await slaAlertList(getDb(c.env), scopeTenant(user, c.req.query('tenant_id')), kind, page, pageSize))
+  } catch (err) {
+    console.error('events GET /sla-performance/list error:', err)
+    return c.json({ detail: 'Could not list the alerts' }, 500)
   }
 })
 

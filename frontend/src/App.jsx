@@ -124,8 +124,8 @@ export default function App() {
         <Route path="alerts/sla" element={<ProtectedRoute action="alert.view"><SlaPolicyPage /></ProtectedRoute>} />
         <Route path="alerts/sla/performance" element={<ProtectedRoute action="alert.view"><SlaPerformancePage /></ProtectedRoute>} />
         <Route path="alerts/rules" element={<ProtectedRoute action="alert.view"><AlertRulesPage /></ProtectedRoute>} />
-        {/* weekly history is a card on the Alerts page now */}
-        <Route path="alerts/weekly" element={<Navigate to="/alerts" replace />} />
+        {/* the weekly history became SLA performance's trend */}
+        <Route path="alerts/weekly" element={<Navigate to="/alerts/sla/performance" replace />} />
         <Route path="advisories"   element={<ProtectedRoute action="advisory.view"><AdvisoriesPage /></ProtectedRoute>} />
         <Route path="threat-intel" element={<ProtectedRoute action="cti.view"><ThreatIntelPage /></ProtectedRoute>} />
         {/* sub-pages: matches are alerts (alert.view), events are threat events (ti_event.view) */}

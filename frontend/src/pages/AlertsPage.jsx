@@ -24,7 +24,6 @@ import AdvisoryBody from '../components/common/AdvisoryBody'
 import { historyActor } from '../utils/users'
 import { hoursText, workText } from '../utils/fixTime'
 import { osLabel } from '../utils/osLabel'
-import WeeklyCard from '../components/alerts/WeeklyCard'
 import { importanceLabel } from '../utils/importance'
 
 const PAGE_SIZE = 20
@@ -363,9 +362,6 @@ export default function AlertsPage() {
           })()}
         </div>
       </div>
-
-      {/* ── Week by week (a tenant's: the platform superadmin picks one above) ── */}
-      {(!isPlatformSuperadmin || tenantFilter) && <WeeklyCard tenantId={isPlatformSuperadmin ? tenantFilter : null} />}
 
       {/* ── Saved views ── */}
       <div className="flex gap-1 overflow-x-auto border-b border-dark-700 -mb-2">

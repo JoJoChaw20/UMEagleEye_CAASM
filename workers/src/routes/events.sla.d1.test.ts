@@ -126,13 +126,34 @@ test('SLA performance: per priority counts, compliance, MTTR / MTTA, lists, tena
     assert.equal(p3.mtta_hours, 12, 'median of 2, 12 and 30 hours')
     const p4 = b.by_priority.find((r: any) => r.priority === 'P4')
     assert.deepEqual([p4.open, p4.at_risk], [1, 1])
-    assert.deepEqual(b.breached.map((a: any) => a.event_id), [late])
-    assert.deepEqual(b.at_risk.map((a: any) => a.event_id), [soon])
-    assert.deepEqual(b.no_response.map((a: any) => a.event_id), [silent])
+    const list = async (kind: string, q = '') => json(await w.call('GET', `/sla-performance/list?kind=${kind}${q}`))
+    assert.deepEqual((await list('breached')).items.map((a: any) => a.event_id), [late])
+    assert.deepEqual((await list('at_risk')).items.map((a: any) => a.event_id), [soon])
+    const nr = await list('no_response')
+    assert.deepEqual([nr.total, nr.page, nr.page_size, nr.items.map((a: any) => a.event_id)], [1, 1, 25, [silent]])
+    assert.equal((await w.call('GET', '/sla-performance/list?kind=nope')).status, 400)
     assert.equal(b.weekly.length, 12)
     assert.equal(b.weekly.reduce((s: number, x: any) => s + x.resolved, 0), 3)
     assert.equal(b.totals.open, 3)
     assert.equal((await json(await w.call('GET', '/sla-performance?days=7'))).days, 30, 'only 30 or 90')
+    assert.deepEqual(errors.messages, [])
+  } finally { errors.restore(); w.t.close() }
+})
+
+test('SLA lists are paged: every breached alert reachable, oldest due first, pages do not overlap', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    // 60 P4 new devices past their 7-day resolution SLA, first seen 8 to 67 days ago
+    const ids: string[] = []
+    for (let i = 0; i < 60; i++) ids.push(await ev(w, (8 + i) * DAY, { eventType: 'new_device', severity: 'low', acknowledgedAt: ago((8 + i) * DAY - HOUR) }))
+    const page = async (p: number) => json(await w.call('GET', `/sla-performance/list?kind=breached&page=${p}&page_size=25`))
+    const [p1, p2, p3] = [await page(1), await page(2), await page(3)]
+    assert.deepEqual([p1.total, p1.items.length, p2.items.length, p3.items.length], [60, 25, 25, 10])
+    const seen = [...p1.items, ...p2.items, ...p3.items].map((a: any) => a.event_id)
+    assert.equal(new Set(seen).size, 60)
+    assert.deepEqual(seen, [...ids].reverse(), 'the oldest due first')
+    assert.equal((await json(await w.call('GET', '/sla-performance/list?kind=breached&page_size=500'))).page_size, 100)
     assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })

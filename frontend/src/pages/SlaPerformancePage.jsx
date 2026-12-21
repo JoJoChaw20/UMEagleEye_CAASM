@@ -8,7 +8,7 @@ import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
 import { Spinner, StatTile } from '../components/common/PageParts'
-import { EmptyState, FilterBar, FilterChip } from '../components/common/ListParts'
+import { EmptyState, FilterBar, FilterChip, ListPager } from '../components/common/ListParts'
 import { EVENT_TYPE_LABELS, TIERS } from '../components/common/alertMeta'
 import { hoursText, onTimeBand } from '../utils/fixTime'
 
@@ -30,13 +30,33 @@ function PriorityBadge({ p }) {
   return tier ? <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded border font-semibold whitespace-nowrap ${tier.cls}`}>{tier.p}<span className="font-normal">{tier.label}</span></span> : p
 }
 
-function AlertList({ title, icon: Icon, rows, due, empty }) {
+const PAGE_SIZE = 25
+
+// One list (GET /events/sla-performance/list): every alert of its kind, a page at a time, the oldest due first
+function AlertList({ kind, title, icon: Icon, due, empty, tenantId }) {
+  const [page, setPage] = useState(1)
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => { setPage(1) }, [tenantId])
+  useEffect(() => {
+    let live = true
+    setError('')
+    client.get('/events/sla-performance/list', { params: { kind, page, page_size: PAGE_SIZE, ...(tenantId ? { tenant_id: tenantId } : {}) } })
+      .then(({ data: d }) => { if (live) setData(d) })
+      .catch((err) => { if (live) setError(err?.response?.data?.detail || 'Could not list the alerts') })
+    return () => { live = false }
+  }, [kind, page, tenantId])
+  const rows = data?.items ?? []
+
   return (
-    <section className="glass-card p-5 space-y-3">
-      <h2 className="text-base font-semibold text-dark-100 flex items-center gap-2"><Icon className="w-4 h-4 text-eagle-400" />{title}
-        <span className="text-xs font-normal text-dark-500">({fmt(rows.length)}{rows.length === 50 ? '+' : ''})</span></h2>
-      {rows.length === 0 ? <p className="text-sm text-dark-500">{empty}</p> : (
-        <div className="overflow-x-auto">
+    <section className="glass-card overflow-hidden">
+      <h2 className="px-5 pt-5 pb-3 text-base font-semibold text-dark-100 flex items-center gap-2"><Icon className="w-4 h-4 text-eagle-400" />{title}
+        {data && <span className="text-xs font-normal text-dark-500">({fmt(data.total)})</span>}</h2>
+      {error ? <p className="px-5 pb-5 text-sm text-red-400">{error}</p>
+        : !data ? <Spinner className="py-10" />
+        : rows.length === 0 ? <p className="px-5 pb-5 text-sm text-dark-500">{empty}</p> : (
+        <>
+        <div className="overflow-x-auto px-5 pb-3">
           <table className="w-full text-sm">
             <thead><tr className="text-xs text-dark-400 border-b border-dark-700/60">
               <th className="py-1.5 text-left font-medium">Priority</th><th className="py-1.5 text-left font-medium">Alert</th>
@@ -57,6 +77,8 @@ function AlertList({ title, icon: Icon, rows, due, empty }) {
             </tbody>
           </table>
         </div>
+        <ListPager page={page} pageSize={PAGE_SIZE} total={data.total} one="alert" onChange={setPage} />
+        </>
       )}
     </section>
   )
@@ -81,6 +103,7 @@ export default function SlaPerformancePage() {
   }, [days, tenantFilter, isPlatformSuperadmin])
 
   const tot = data?.totals
+  const listTenant = isPlatformSuperadmin && tenantFilter ? tenantFilter : null
   const maxWeek = Math.max(1, ...(data?.weekly ?? []).map((w) => w.resolved))
 
   return (
@@ -165,9 +188,9 @@ export default function SlaPerformancePage() {
           </section>
 
           <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
-            <AlertList title="Resolution SLA breached" icon={AlertTriangle} rows={data.breached} due="resolve" empty="No open alert is past its resolution SLA." />
-            <AlertList title="No response in time" icon={UserX} rows={data.no_response} due="ack" empty="Every open alert has had a response, or is still within its response SLA." />
-            <AlertList title="Resolution SLA at risk, next 24 hours" icon={Hourglass} rows={data.at_risk} due="resolve" empty="Nothing falls due in the next 24 hours." />
+            <AlertList kind="breached" tenantId={listTenant} title="Resolution SLA breached" icon={AlertTriangle} due="resolve" empty="No open alert is past its resolution SLA." />
+            <AlertList kind="no_response" tenantId={listTenant} title="No response in time" icon={UserX} due="ack" empty="Every open alert has had a response, or is still within its response SLA." />
+            <AlertList kind="at_risk" tenantId={listTenant} title="Resolution SLA at risk, next 24 hours" icon={Hourglass} due="resolve" empty="Nothing falls due in the next 24 hours." />
           </div>
         </>
       )}

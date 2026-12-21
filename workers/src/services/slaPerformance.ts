@@ -11,7 +11,7 @@
  *   due date), plus those still open with no response past it (breached). An alert closed automatically before
  *   anyone responded is left out: nobody was asked to respond to it in time.
  * - MTTR / MTTA: medians, in hours, of the same alerts.
- * Eleven statements (counts 4, medians 4, lists 3) whatever the tenant's size.
+ * Eight statements (counts 4, medians 4) whatever the tenant's size; each list is paged by slaAlertList.
  */
 import { and, eq, gte, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
@@ -27,7 +27,6 @@ export const SLA_PERIODS = [30, 90] as const
 export type SlaPeriod = typeof SLA_PERIODS[number]
 const TIERS = [1, 2, 3, 4] as const
 const WEEKS = 12
-const LIST_MAX = 50
 
 const pct = (part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : null)
 const round1 = (n: number | null) => (n == null ? null : Math.round(n * 10) / 10)
@@ -63,10 +62,12 @@ export interface SlaPerformance {
   by_priority: PriorityRow[]
   /** resolution SLA compliance per week, oldest first (week_start: Monday-less, the 7 days ending week_end) */
   weekly: { week_end: string; resolved: number; within: number; pct: number | null }[]
-  breached: SlaAlert[]
-  at_risk: SlaAlert[]
-  no_response: SlaAlert[]
 }
+
+/** The open alerts behind the page's three lists (slaAlertList), each in the order a SOC works it: the oldest due first. */
+export const SLA_LISTS = ['breached', 'no_response', 'at_risk'] as const
+export type SlaList = typeof SLA_LISTS[number]
+export const SLA_LIST_PAGE_MAX = 100
 
 /** Medians per tier of `hours` over the rows `where` selects: the two middle ranks read in SQL (D1 has no percentile_cont). */
 async function mediansByTier(db: DB, scope: SQL | undefined, where: SQL, hours: SQL<number>): Promise<Map<number, number>> {
@@ -119,16 +120,7 @@ export async function slaPerformance(db: DB, tenantId: string | undefined, days:
   const resolveHours = hoursBetween(clockStartExpr, sql`${events.resolvedAt}`)
   const ackHours = hoursBetween(clockStartExpr, sql`${events.acknowledgedAt}`)
 
-  const listCols = {
-    eventId: events.eventId, eventType: events.eventType, severity: events.severity, tier: tierExpr,
-    hostname: assets.hostname, ip: assets.ipAddress, assignee: users.username,
-    dueAt: dueAtExpr, ackDueAt: ackDueAtExpr, ackStatus: ackStatusExpr,
-  }
-  const list = (where: SQL, order: SQL) => db.select(listCols).from(events)
-    .innerJoin(assets, eq(events.assetId, assets.assetId)).leftJoin(users, eq(events.assignedTo, users.userId))
-    .where(and(scope, isOpenEvent(), where)).orderBy(order).limit(LIST_MAX)
-
-  const [openRows, resolvedRows, responseRows, weekRows, mttr, mtta, mttrAll, mttaAll, breached, atRisk, noResponse] = await Promise.all([
+  const [openRows, resolvedRows, responseRows, weekRows, mttr, mtta, mttrAll, mttaAll] = await Promise.all([
     db.select({
         tier: sql<number>`${tierExpr}`,
         open: sql<number>`count(*)`,
@@ -169,9 +161,6 @@ export async function slaPerformance(db: DB, tenantId: string | undefined, days:
     mediansByTier(db, scope, respondedInPeriod, ackHours),
     medianAll(db, scope, resolvedInPeriod, resolveHours),
     medianAll(db, scope, respondedInPeriod, ackHours),
-    list(sql`${dueStatusExpr} = 'overdue'`, ascPg(dueAtExpr)),
-    list(sql`${dueStatusExpr} = 'due_soon' AND ${dueAtExpr} <= ${isoShift('+24 hours')}`, ascPg(dueAtExpr)),
-    list(sql`${ackStatusExpr} = 'overdue'`, ascPg(ackDueAtExpr)),
   ])
 
   const by_priority: PriorityRow[] = TIERS.map((t) => {
@@ -205,11 +194,34 @@ export async function slaPerformance(db: DB, tenantId: string | undefined, days:
     return { week_end: new Date(now - w * 7 * 86_400_000).toISOString().slice(0, 10), resolved, within, pct: pct(within, resolved) }
   })
 
-  const out = (rows: Awaited<typeof breached>): SlaAlert[] => rows.map((r) => ({
+  return { days, totals, by_priority, weekly }
+}
+
+/** One page of a list (SLA_LISTS) with its total: resolution SLA breached, no response in time, or resolution
+ *  SLA at risk in the next 24 hours. Two statements. */
+export async function slaAlertList(db: DB, tenantId: string | undefined, kind: SlaList, page: number, pageSize: number) {
+  const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
+  const { where, order } = {
+    breached: { where: sql`${dueStatusExpr} = 'overdue'`, order: ascPg(dueAtExpr) },
+    no_response: { where: sql`${ackStatusExpr} = 'overdue'`, order: ascPg(ackDueAtExpr) },
+    at_risk: { where: sql`${dueStatusExpr} = 'due_soon' AND ${dueAtExpr} <= ${isoShift('+24 hours')}`, order: ascPg(dueAtExpr) },
+  }[kind]
+  const cond = and(scope, isOpenEvent(), where)
+  const [rows, [count]] = await Promise.all([
+    db.select({
+        eventId: events.eventId, eventType: events.eventType, severity: events.severity, tier: tierExpr,
+        hostname: assets.hostname, ip: assets.ipAddress, assignee: users.username,
+        dueAt: dueAtExpr, ackDueAt: ackDueAtExpr, ackStatus: ackStatusExpr,
+      })
+      .from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).leftJoin(users, eq(events.assignedTo, users.userId))
+      .where(cond).orderBy(order, ascPg(events.eventId)).limit(pageSize).offset((page - 1) * pageSize),
+    db.select({ n: sql<number>`count(*)` }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(cond),
+  ])
+  const items: SlaAlert[] = rows.map((r) => ({
     event_id: r.eventId, event_type: r.eventType, severity: r.severity, priority: `P${Number(r.tier)}`,
     hostname: r.hostname ?? null, ip: r.ip ?? null, assignee: r.assignee ?? null,
     due_at: r.dueAt ? new Date(r.dueAt).toISOString() : null,
     ack_due_at: r.ackDueAt ? new Date(r.ackDueAt).toISOString() : null, ack_status: r.ackStatus ?? null,
   }))
-  return { days, totals, by_priority, weekly, breached: out(breached), at_risk: out(atRisk), no_response: out(noResponse) }
+  return { kind, total: Number(count?.n ?? 0), page, page_size: pageSize, items }
 }
