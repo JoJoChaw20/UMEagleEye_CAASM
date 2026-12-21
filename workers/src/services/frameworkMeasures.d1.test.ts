@@ -80,7 +80,8 @@ test('framework measures equal the counts of the seed, as numbers', async () => 
     const now = new Date()
     const m = await gather(s.env.KV_CACHE as never, s.t.db, s.tenantId, now)
     // C4 is retired: the asset counts leave it
-    assert.deepEqual(m.assets, { total: 4, computers: 3, computers_with_agent: 2, my_assets: 2, my_assets_no_owner: 1 })
+    // neither asset in My Assets has an importance level set by a person (ISO A.5.12)
+    assert.deepEqual(m.assets, { total: 4, computers: 3, computers_with_agent: 2, my_assets: 2, my_assets_no_owner: 1, my_assets_importance_auto: 2 })
     assert.equal(m.new_devices_open, 1)
     assert.deepEqual(m.vulns, { open_cve_alerts: 1, exploited_open: 1, unsupported_os: 1 })
     assert.equal(m.sources.retired_active, 1, 'the retired asset seen since it was marked')

@@ -36,7 +36,7 @@ export function buildNavSections(can, role) {
     { label: 'Reports', items: [
       ...item('report.view', { to: '/reports', icon: FileText, label: 'Reports', keywords: 'pdf export' }),
       ...item('report.view', { to: '/frameworks', icon: Landmark, label: 'Frameworks',
-        keywords: 'rmit bnm bank negara pdpa regulation requirements evidence organisation' }),
+        keywords: 'rmit bnm bank negara pdpa iso 27001 isms annex a regulation standard requirements evidence organisation' }),
     ]},
     { label: 'System', items: [
       ...item('agent.view', { to: '/agents', end: true, icon: Bot, label: 'Agents', keywords: 'eagleeye agent heartbeat status online' }),

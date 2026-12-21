@@ -1,0 +1,165 @@
+# ISO/IEC 27001 tab, Frameworks → Compliance, and the SLA pages under Alerts (21 Dec 2026)
+
+Asked by the lecturer: ISO/IEC 27001 beside BNM RMiT and the PDPA. Asked by the user: a better name for the
+Frameworks page, and Alert rules rewritten in the wording a SOC analyst or manager expects (SLA), not
+"fix-time targets". Plan only; no code until the user says go. Three steps, one commit each.
+
+---
+
+## Step 1 — ISO/IEC 27001:2022 tab
+
+### What it is and how it is shown
+
+- ISO/IEC 27001:2022 (with Amendment 1:2024, climate wording only) has clauses 4–10 (the ISMS) and Annex A:
+  93 controls in four themes (5 Organisational 37, 6 People 8, 7 Physical 14, 8 Technological 34).
+- Certification is an auditor's decision against the organisation's own risk assessment and **Statement of
+  Applicability (SoA)**. The tab follows the RMiT and PDPA rule: evidence from live data, no score, never "compliant".
+- The standard is paid and copyrighted: controls are cited by number and a short title in our own words, and
+  what each asks is paraphrased, never quoted (as for RMiT). Numbers and titles are checked against ISO's public
+  Annex A listing before the build, and the date of that check goes in the file header.
+- Same mechanism as RMiT and PDPA: a new `workers/src/lib/frameworks/iso27001.ts` exporting `ISO27001: Framework`
+  (rows over `Measures`), registered in `routes/frameworks.ts` `FRAMEWORKS`. The page needs no change to show
+  the tab (it lists `GET /frameworks`).
+
+### Rows (21 drafted, 16–18 after merging), each over figures we already hold unless marked NEW
+
+| id | Control(s) | Title (ours) | Needs attention when | Link |
+|---|---|---|---|---|
+| iso_inventory | A.5.9 | Inventory of assets | a computer has no agent, or a connected tool lists a device not seen in 30 days | /inventory?scope=any&gap=no_agent |
+| iso_owners | A.5.9 | Each asset has an owner | an asset in My Assets has no owner | /inventory?scope=mine&gap=owner |
+| iso_classification | A.5.12 | Assets classified by importance and data | NEW `assets.importance_unset` in My Assets > 0 → partial; PDPA suggestions waiting → attention | /inventory?scope=mine |
+| iso_unapproved | A.5.9, A.8.1 | Unknown devices found | a new device is waiting, or a device is missing from the register | /alerts?view=new_devices |
+| iso_disposal | A.5.11, A.7.14 | Returned and disposed equipment | a device marked retired, lost or disposed was seen in the last 7 days; partial without a register | /inventory?scope=any&finding=retired_active |
+| iso_endpoints | A.8.1 | User endpoint devices protected | a computer has no agent, or the baseline is below target | /inventory?scope=any&gap=settings_issues |
+| iso_privileged | A.8.2, A.8.5 | Privileged access and secure sign-in | baseline groups privilege or passwords below target | same |
+| iso_malware | A.8.7 | Protection against malware | baseline group endpoint below target | same |
+| iso_vulns | A.8.8 | Technical vulnerabilities managed | an exploited vulnerability is open, an OS is unsupported, or an alert is past its SLA | /alerts?view=exploitable |
+| iso_vuln_scan | A.8.8 | Networks assessed for vulnerabilities | a network had no full scan in 90 days | /discovery |
+| iso_config | A.8.9 | Secure configuration kept | the organisation's baseline is below its target | /inventory?scope=any&gap=settings_issues |
+| iso_media | A.7.10 | Removable storage controlled | some computers allow USB storage → partial (as PDPA) | /inventory?scope=any&gap=no_agent |
+| iso_crypto | A.8.24 | Disks encrypted | baseline group disk below target | /inventory?scope=any&gap=settings_issues |
+| iso_logging | A.8.15, A.8.17 | Logging and clock synchronisation | baseline group logging below target; otherwise partial (device logs, not a central log) | same |
+| iso_monitoring | A.8.16 | Monitoring for anomalies | a threat sighting is open; partial when some agents have sightings off | /threat-intel/matches |
+| iso_threat_intel | A.5.7 | Threat intelligence | a source failed or is older than 36 h | /threat-intel |
+| iso_software | A.8.19 | Software on operational systems known | a computer has no SBOM from the last 2 days | /sbom |
+| iso_network | A.8.20, A.8.22 | Network security and segregation | always partial: we map networks, not the intended zones | /network-map |
+| iso_incidents | A.5.24–A.5.26 | Security events assessed and handled | a possible compromise is open and not assessed, or past its SLA | /alerts?view=compromise |
+| iso_pii | A.5.34 | Privacy and protection of PII | PDPA rows say attention (systems unmarked, suggestions waiting) | /frameworks?framework=pdpa |
+| iso_measurement | Clause 9.1 | Monitoring and measurement | info only: % resolved within SLA (30 d), median time to resolve, last Monthly report | /alerts/sla/performance |
+
+(That is 21 lines but iso_inventory/iso_owners and iso_vulns/iso_vuln_scan may be merged at build time if the
+table reads too long; target 16–18 rows.)
+
+Header figure, from the rows' controls: **"UMEagleEye shows evidence for N of the 93 Annex A controls"**,
+with "partial" counted separately. Adds an optional `controls?: string[]` to `FrameworkRow` (ISO only); the
+RMiT and PDPA rows are unchanged.
+
+### Outside UMEagleEye (listed, so the tab is never read as full coverage)
+
+Clauses 4–10 (context, leadership, risk assessment and treatment, SoA, internal audit, management review,
+improvement) · A.5.1–5.6 policies, roles, segregation of duties, contacts · A.5.15–5.18 access control and
+identity as a process · A.5.19–5.23 suppliers and cloud services · A.5.29–5.30 continuity and ICT readiness ·
+A.5.31–5.33, 5.35–5.37 legal, records, independent review, procedures · A.6 all people controls (screening,
+awareness, discipline, remote working…) · A.7 physical controls except 7.10 and 7.14 · A.8.11–8.14 masking,
+DLP, backup, redundancy · A.8.25–8.34 secure development and testing.
+
+### NEW measure
+
+- `assets.importance_unset`: in My Assets with `criticality_override IS NULL` (automatic importance only).
+  One `count(*) filter` in the existing assets query of `services/frameworkMeasures.ts`. No migration.
+
+### Also in this step
+
+- `iso27001.test.ts` (as `pdpa.test.ts`): every row evaluates on `testMeasures`, each status reachable, ids unique
+  across all three frameworks (the report's BM titles are keyed by row id).
+- Monthly report: an ISO section after PDPA (`reportData.ts` `iso_org`, `reportPdf.js` `frameworkSection`),
+  headings and the outside line in EN and BM (`reportText.js` `fw.isoHeading`, `fw.isoOutside`), BM row titles in
+  `frameworkRow`. Terms per docs/i18n/glossary-ms.md.
+- `scripts/frameworks-probe.ts` prints the ISO tab too.
+- Chatbot / knowledge graph: none needed (it reads alerts and assets, not framework rows) — confirm at build.
+
+---
+
+## Step 2 — Frameworks → **Compliance**
+
+- Nav label, page title and page intro say **Compliance**; the tabs stay `BNM RMiT · PDPA · ISO 27001 · Breach register`.
+  Intro: "What UMEagleEye can show for the requirements of the regulations and standards you follow…" and keeps
+  "evidence for your own assessment, not a compliance rating".
+- Route `/compliance`; `/frameworks` (and `?framework=…`) redirects so old links, reports and bookmarks work.
+  Every in-app link to `/frameworks…` (PDPA row links, BreachNotice, PersonalDataField, InventoryPage) moves to
+  `/compliance…`. The API stays `/frameworks` (internal, no reason to break it).
+- Search keywords keep `frameworks rmit pdpa iso 27001 bnm`.
+- Report and alert texts that say "Frameworks page" → "Compliance page" / "halaman Pematuhan".
+
+---
+
+## Step 3 — SLA pages under Alerts
+
+Today: one page, "Alert rules", with tiers, a catalogue and "fix-time targets". Nothing says SLA, priority,
+breach, response or resolution, which is what a SOC analyst and their manager look for.
+
+### Vocabulary (display only; `lib/alertRank.ts` tiers and `sla_policy` keys unchanged)
+
+| Now | Becomes |
+|---|---|
+| Tier 1 · Possible compromise | **P1 · Critical** — possible compromise |
+| Tier 2 · Exploited | **P2 · High** — known exploited vulnerability |
+| Tier 3 · Fix | **P3 · Medium** — fix by severity (critical / high / medium / low targets) |
+| Tier 4 · Review | **P4 · Low** — review |
+| Fix-time target | **Resolution SLA** |
+| Due soon (last quarter of the window) | **SLA at risk** |
+| Overdue | **SLA breached** |
+| On time % | **SLA compliance** |
+| Time to resolve (median) | **MTTR** |
+
+Applied on the Alerts page (badges, the Overdue view → "SLA breached", due column → "SLA due"), the alert side
+panel, the Dashboard FixTimeCard, notifications/emails, and both report languages (BM: "SLA" kept;
+"Melanggar SLA", "SLA berisiko", "Pematuhan SLA").
+
+### Three sub-pages (nav under Alerts)
+
+1. **SLA policy** — `/alerts/sla`. Reads like a written SLA:
+   - Purpose and scope (which alerts, which tenants, who it binds: Tenant Superadmin sets it, analysts work to it).
+   - **Priority matrix**: P1–P4 × definition × examples × response target × resolution target × escalation.
+   - **Clock rules**: starts when first seen or reopened; stops when resolved; false positive and accepted risk
+     are decisions, not fixes, and are left out of SLA compliance; a reopened alert restarts its clock.
+   - **Status definitions**: within SLA, at risk (last 25 % of the window), breached.
+   - **Escalation**: what UMEagleEye does on breach today (Dashboard, notifications, weekly email, reports) — only
+     what really happens, nothing invented.
+   - **Targets** (the existing editable card, renamed "Resolution targets"), with the source of each default
+     (CISA BOD 22-01, PCI DSS v4.0 6.3.3, RMiT 10.18(b), ISO A.8.8).
+   - Policy version line: "Last changed by X on date" from the audit log (`tenant.sla_policy`).
+2. **SLA performance** — `/alerts/sla/performance`. The SOC manager's view:
+   - Tiles: SLA compliance (30 d), breached now, at risk (next 24 h / 7 d), MTTR, MTTA (if response SLA is in).
+   - Per priority table: open, at risk, breached, resolved in period, % within SLA, MTTR.
+   - Trend: SLA compliance per week, last 12 weeks.
+   - Lists: breached alerts (oldest first) and at-risk alerts, each linking to the alert.
+   - Period selector 30 / 90 days. Backed by an extended `services/fixTime.ts` (group by sla key) and a new
+     `GET /alerts/sla-performance`.
+3. **Detection rules** — `/alerts/rules` (the existing catalogue). Each rule gets a stable ID (e.g. `UEE-CVE-01`),
+   default priority, source, auto-resolve behaviour and estimated effort; the tier text moves to SLA policy.
+
+### Response (acknowledge) SLA — needs a decision
+
+Today only resolution is timed. SOC SLAs usually have both. Adding response needs:
+- migration: `events.acknowledged_at`, set by a trigger the first time status leaves `open` or the alert is
+  assigned (back-filled from the audit log where it exists, else NULL);
+- `sla_policy` keys `ack_p1…ack_p4`, defaults P1 1 h, P2 8 h, P3 3 days, P4 7 days, editable like the others;
+- MTTA on SLA performance.
+Without it, the pages show resolution SLA only and say so.
+
+---
+
+## Order, tests, release
+
+1. Step 1 (ISO) → tests, typecheck, build, staging deploy, probe → user commits.
+2. Step 2 (rename) → same.
+3. Step 3 (SLA) → same; migration only if the response SLA is chosen.
+Production only after the user approves.
+
+## Open questions for the user
+
+1. Name: **Compliance** (recommended) or "Standards & regulations"?
+2. ISO row count: ~18 rows (recommended) or a shorter ~12?
+3. Priority labels **P1–P4** replacing "Tier 1–4" everywhere (recommended), or keep tiers and add the SLA wording only?
+4. Response SLA (acknowledge) with its migration, or resolution SLA only for now?

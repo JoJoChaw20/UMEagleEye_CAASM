@@ -1,4 +1,4 @@
-// Frameworks: the organisation-level requirements of a framework (BNM RMiT, the PDPA) with the live figure
+// Frameworks: the organisation-level requirements of a framework (BNM RMiT, the PDPA, ISO 27001) with the live figure
 // UMEagleEye holds for each, a status, and a link to the list behind it (backend routes/frameworks.ts,
 // lib/frameworks/*), plus the PDPA breach register (routes/breaches.ts). Built like the Threat Intel and
 // Integrations pages: summary tiles that filter, one filter bar, one table, details in the side panel. No overall
@@ -109,7 +109,7 @@ export default function FrameworksPage() {
       <div>
         <h1 className="page-title">Frameworks</h1>
         <p className="mt-1 max-w-3xl text-sm text-dark-400">
-          What UMEagleEye can show for the requirements of Malaysian frameworks, from live data, with a link to the list behind each
+          What UMEagleEye can show for the requirements of Malaysian regulations and international standards, from live data, with a link to the list behind each
           figure. It is evidence for your own assessment, not a compliance rating: there is no overall score.
         </p>
       </div>
@@ -127,6 +127,12 @@ export default function FrameworksPage() {
       ) : !data || data.framework !== active ? <Spinner className="py-20" /> : (
         <>
           <p className="max-w-3xl text-sm text-dark-300">{data.intro}</p>
+          {data.coverage && (
+            <p className="max-w-3xl text-sm text-dark-400">
+              Evidence for <b className="text-dark-100">{data.coverage.evidenced}</b> of the {data.coverage.total} Annex A controls
+              {data.coverage.partial_only > 0 && <> ({data.coverage.partial_only} of them partial only)</>}; the others are listed under Outside UMEagleEye.
+            </p>
+          )}
 
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {ORDER.map((s) => (

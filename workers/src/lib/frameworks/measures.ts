@@ -35,6 +35,8 @@ export interface Measures {
     computers_with_agent: number
     my_assets: number
     my_assets_no_owner: number
+    /** in My Assets with the importance level left automatic (no person set it: assets.criticality_override) */
+    my_assets_importance_auto: number
   }
   /** connected tools (services/sourceChecks.ts sourceSummary); tools 0 = none connected */
   sources: {
@@ -124,6 +126,8 @@ export interface FrameworkRow {
   rule: string
   /** the list behind the figure, a frontend path */
   link: string
+  /** the numbered controls the row gives evidence for ("5.9", "8.8"), for a framework with a control set (ISO) */
+  controls?: string[]
   evaluate: (m: Measures, now: Date) => RowResult
 }
 
@@ -135,6 +139,16 @@ export interface Framework {
   rows: FrameworkRow[]
   /** requirements UMEagleEye cannot evidence, listed so the page never implies full coverage */
   outside: { ref: string; title: string }[]
+  /** how many controls the framework has (ISO 27001 Annex A: 93), to say how many the rows cover */
+  controlCount?: number
+}
+
+/** Controls a framework's rows give evidence for: all of them, and those only from rows that are partial now. */
+export function controlCoverage(f: Framework, rows: { controls?: string[]; status: RowStatus }[]) {
+  if (!f.controlCount) return null
+  const all = new Set(rows.flatMap((r) => r.controls ?? []))
+  const full = new Set(rows.filter((r) => r.status !== 'partial').flatMap((r) => r.controls ?? []))
+  return { total: f.controlCount, evidenced: all.size, partial_only: [...all].filter((c) => !full.has(c)).length }
 }
 
 export const n = (v: number) => v.toLocaleString('en-MY')
@@ -147,9 +161,12 @@ export function hoursSince(ts: string | null, now: Date): number {
 /** A framework's rows evaluated against the figures, and how many rows have each status. */
 export function evaluateFramework(f: Framework, m: Measures, now: Date) {
   const rows = f.rows.map((r) => {
-    const { id, ref, title, asks, rule, link } = r
-    return { id, ref, title, asks, rule, link, ...r.evaluate(m, now) }
+    const { id, ref, title, asks, rule, link, controls } = r
+    return { id, ref, title, asks, rule, link, ...(controls ? { controls } : {}), ...r.evaluate(m, now) }
   })
   const counts = Object.fromEntries(ROW_STATUSES.map((s) => [s, rows.filter((r) => r.status === s).length])) as Record<RowStatus, number>
-  return { framework: f.id, title: f.title, issue: f.issue, intro: f.intro, generated_at: m.generated_at, counts, rows, outside: f.outside }
+  return {
+    framework: f.id, title: f.title, issue: f.issue, intro: f.intro, generated_at: m.generated_at, counts, rows, outside: f.outside,
+    coverage: controlCoverage(f, rows),
+  }
 }

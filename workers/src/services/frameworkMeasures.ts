@@ -64,6 +64,8 @@ export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | 
       myAssets: sql<number>`count(*) filter (where ${assets.inMyAssets})`,
       // the Inventory gap owner, inside My Assets
       myAssetsNoOwner: sql<number>`count(*) filter (where ${assets.inMyAssets} and nullif(trim(${assets.owner}), '') is null)`,
+      // ISO A.5.12: importance left automatic, no person classified it
+      myAssetsImportanceAuto: sql<number>`count(*) filter (where ${assets.inMyAssets} and ${assets.criticalityOverride} is null)`,
       // a computer whose stored baseline fails "OS still supported" (win/linux/mac.os_supported)
       unsupportedOs: sql<number>`count(*) filter (where exists (
         select 1 from json_each(case when json_type(${assets.securityBaseline}, '$.checks') = 'array'
@@ -133,6 +135,7 @@ export async function gather(kv: KVNamespace | null, db: DB, tenantId: string | 
       computers_with_agent: assetRow?.computersWithAgent ?? 0,
       my_assets: assetRow?.myAssets ?? 0,
       my_assets_no_owner: assetRow?.myAssetsNoOwner ?? 0,
+      my_assets_importance_auto: assetRow?.myAssetsImportanceAuto ?? 0,
     },
     sources: {
       tools: sources.integrations,

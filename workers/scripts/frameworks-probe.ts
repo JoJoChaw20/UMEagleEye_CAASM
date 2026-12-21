@@ -13,6 +13,7 @@ import { buildPdf } from '../../frontend/src/utils/reportPdf.js'
 import { evaluateFramework } from '../src/lib/frameworks/measures'
 import { RMIT_ORG } from '../src/lib/frameworks/rmitOrg'
 import { PDPA } from '../src/lib/frameworks/pdpa'
+import { ISO27001 } from '../src/lib/frameworks/iso27001'
 import { frameworkMeasures } from '../src/services/frameworkMeasures'
 
 const [target, name = 'lab network', pdfOut, pdfLang = 'en'] = process.argv.slice(2)
@@ -28,15 +29,16 @@ const t = tenant.tenant_id
 
 const m = await frameworkMeasures(null, db, t)
 console.log('measures', JSON.stringify(m, null, 1))
-for (const f of [RMIT_ORG, PDPA]) {
+for (const f of [RMIT_ORG, PDPA, ISO27001]) {
   const r = evaluateFramework(f, m, new Date())
-  console.log(`== ${f.title} counts`, JSON.stringify(r.counts))
+  console.log(`== ${f.title} counts`, JSON.stringify(r.counts), r.coverage ? `coverage ${JSON.stringify(r.coverage)}` : '')
   for (const row of r.rows) console.log(`${row.status.padEnd(9)} ${row.id.padEnd(25)} ${row.figure}${row.detail ? `  [${row.detail}]` : ''}`)
 }
 
 // Independent counts (the Inventory gap filters, written out again here)
 const one = async (q: ReturnType<typeof sql>) => Number(((await db.execute(q)).rows[0] as { n: number }).n)
 console.log('check: no_agent gap', await one(sql`SELECT count(*)::int n FROM assets WHERE tenant_id = ${t}::uuid AND device_type IN ('server','workstation') AND endpoint_inventory IS NULL`))
+console.log('check: importance automatic in My Assets', await one(sql`SELECT count(*)::int n FROM assets WHERE tenant_id = ${t}::uuid AND in_my_assets AND criticality_override IS NULL AND lifecycle NOT IN ('retired','lost','disposed')`))
 console.log('check: owner gap in My Assets', await one(sql`SELECT count(*)::int n FROM assets WHERE tenant_id = ${t}::uuid AND in_my_assets AND NULLIF(btrim(owner), '') IS NULL`))
 console.log('check: open new-device alerts', await one(sql`SELECT count(*)::int n FROM events e JOIN assets a USING (asset_id) WHERE a.tenant_id = ${t}::uuid AND e.event_type = 'new_device' AND e.status IN ('open','in_progress')`))
 console.log('check: open sightings', await one(sql`SELECT count(*)::int n FROM events e JOIN assets a USING (asset_id) WHERE a.tenant_id = ${t}::uuid AND e.event_type = 'cti_match' AND e.details->>'match_kind' = 'sighting' AND e.status IN ('open','in_progress')`))
