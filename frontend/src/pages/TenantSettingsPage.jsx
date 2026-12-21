@@ -177,7 +177,7 @@ function InvitePanel({ tenantId, onClose, onDone }) {
                   </div>
                   <div>
                     <label htmlFor="invite-username" className="mb-1 block text-xs text-dark-400">
-                      Username <span className="text-dark-600">(optional)</span>
+                      Username <span className="text-dark-500">(optional)</span>
                     </label>
                     <input id="invite-username" type="text" value={username} onChange={(e) => setUsername(e.target.value)}
                       placeholder="From the email" className="input-field w-full text-sm" minLength={3} maxLength={100} />
@@ -464,7 +464,7 @@ export default function TenantSettingsPage() {
                     <tr key={u.user_id}>
                       <td>
                         <span className="font-medium text-dark-50">{u.username}</span>
-                        {isSelf && <span className="ml-2 rounded bg-dark-700 px-1 py-0.5 text-[11px] text-dark-400">you</span>}
+                        {isSelf && <span className="ml-2 rounded bg-dark-700 px-1 py-0.5 text-[11px] text-dark-300">you</span>}
                       </td>
                       <td className="text-sm text-dark-300">{u.email || <span className="text-dark-500">No email yet</span>}</td>
                       <td>

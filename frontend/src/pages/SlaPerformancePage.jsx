@@ -183,7 +183,7 @@ export default function SlaPerformancePage() {
                     </div>
                   </div>
                   <span className="text-[10px] text-dark-500 truncate">{w.week_end.slice(5)}</span>
-                  <span className="text-[10px] text-dark-600 tabular-nums">{w.resolved ? fmt(w.resolved) : ''}</span>
+                  <span className="text-[10px] text-dark-500 tabular-nums">{w.resolved ? fmt(w.resolved) : ''}</span>
                 </div>
               ))}
             </div>

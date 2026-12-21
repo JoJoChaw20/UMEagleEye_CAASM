@@ -351,7 +351,9 @@ export default function AlertsPage() {
                       <XAxis dataKey="date" tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
                       <YAxis allowDecimals={false} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
                       <Tooltip contentStyle={CHART_TOOLTIP_STYLE} cursor={{ fill: 'rgb(var(--dark-700) / 0.3)' }} />
-                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="square" iconSize={9} />
+                      {/* the swatch carries the series colour; the label stays readable text in both themes */}
+                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="square" iconSize={9}
+                        formatter={(value) => <span style={{ color: 'rgb(var(--dark-300))' }}>{value}</span>} />
                       <Bar name="New" dataKey="new" fill="rgb(var(--sev-high))" radius={[4, 4, 0, 0]} maxBarSize={14} />
                       <Bar name="Closed" dataKey="resolved" fill="rgb(var(--sev-low))" radius={[4, 4, 0, 0]} maxBarSize={14} />
                     </BarChart>

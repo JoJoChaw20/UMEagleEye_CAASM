@@ -124,7 +124,7 @@ export default function BaselineSection({ baseline }) {
             <div key={g}>
               <div className="mb-0.5 flex items-baseline justify-between gap-2" title={groups[g]?.about}>
                 <p className="text-[11px] uppercase tracking-wide text-dark-500">{groups[g]?.title ?? g}
-                  <span className="ml-1.5 normal-case tracking-normal text-dark-600">RMiT {groups[g]?.paras}</span></p>
+                  <span className="ml-1.5 normal-case tracking-normal text-dark-500">RMiT {groups[g]?.paras}</span></p>
                 {j > 0 && <span className={`whitespace-nowrap text-[11px] tabular-nums ${p < j ? 'text-amber-400' : 'text-green-400'}`}>{p} of {j}</span>}
               </div>
               <ul className="divide-y divide-dark-700/40">{list.map((c) => <Check key={c.id} c={c} />)}</ul>

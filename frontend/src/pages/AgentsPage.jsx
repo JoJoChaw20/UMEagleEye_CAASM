@@ -78,7 +78,7 @@ function ConnectionModal({ agentName, agentId, apiKey, rotated, installer, onClo
     <Modal title={rotated ? `New key for ${agentName}` : `${agentName} is registered`} onClose={onClose} wide>
       <div className="flex items-start gap-3 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-xl">
         <AlertCircle className="w-5 h-5 text-yellow-400 flex-shrink-0 mt-0.5" />
-        <p className="text-xs text-yellow-200">
+        <p className="text-xs text-yellow-300">
           The API key inside this code is shown <strong>only now</strong>. Copy the code before closing.
           {rotated && ' The old key has stopped working: the agent disconnects until the new code is pasted.'}
         </p>
