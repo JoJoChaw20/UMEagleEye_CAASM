@@ -1,8 +1,10 @@
 // Integrations: other tools' inventories read through their APIs (backend routes/integrations.ts). Built
 // like the Threat Intelligence pages: summary tiles, one table of connections, and the side panel for a
 // connection's details and records (a short paged list inside it) and for the connect / edit form, which
-// asks before discarding changes. The Tenant Superadmin connects Azure VMs (no stored secret: Azure trusts
-// UMEagleEye's token issuer) and Snipe-IT (API token, stored encrypted, never shown again). Read-only.
+// asks before discarding changes. The Tenant Superadmin connects Azure VMs and Amazon EC2 (no stored secret: they
+// trust UMEagleEye's token issuer), Snipe-IT and any other REST/JSON tool (Custom API; key stored encrypted, never
+// shown again). An uploaded spreadsheet is listed here too. Read-only. Statuses: synced, out of date (missed the
+// nightly sync), failed, paused, uploaded.
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Archive, Check, Cloud, Copy, Database, ExternalLink, FileSpreadsheet, FlaskConical, Link2, ListX, Pause, Pencil, Play, Plug, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
@@ -42,8 +44,24 @@ const STATUS = {
   failed:  { label: 'Last sync failed', cls: 'border-red-500/40 bg-red-500/10 text-red-300' },
   paused:  { label: 'Paused', cls: 'border-amber-500/40 bg-amber-500/10 text-amber-300' },
   never:   { label: 'Not synced yet', cls: 'border-dark-600 bg-dark-700/60 text-dark-300' },
+  // synced fine once, but the nightly sync has not run for it since (a failing nightly job, or no job at all)
+  stale:   { label: 'Out of date', cls: 'border-amber-500/40 bg-amber-500/10 text-amber-300' },
+  // a spreadsheet is never synced: it is as current as its last upload
+  uploaded: { label: 'Uploaded', cls: 'border-sky-500/40 bg-sky-500/10 text-sky-300' },
 }
-const statusOf = (i) => (!i.enabled ? 'paused' : i.last_sync_at == null ? 'never' : i.last_sync_ok ? 'ok' : 'failed')
+// Synced every night: a connection whose last sync is older than this missed one (the Threat Intel page's 36 h)
+const STALE_HOURS = 36
+const statusOf = (i) => {
+  if (!i.enabled) return 'paused'
+  if (i.last_sync_at == null) return 'never'
+  if (!i.last_sync_ok) return 'failed'
+  if (KINDS[i.kind]?.uploaded) return 'uploaded'
+  return Date.now() - new Date(i.last_sync_at).getTime() > STALE_HOURS * 3_600_000 ? 'stale' : 'ok'
+}
+const statusTitle = (i, s) => (s === 'failed' ? i.last_error ?? ''
+  : s === 'stale' ? `Synced every night, but its last sync was ${ago(i.last_sync_at)}: the nightly sync has not run for it since. Sync now updates it.`
+  : s === 'paused' ? 'Paused: not synced at night until resumed (Sync once now is in the ⋯ menu).'
+  : undefined)
 const RECORD_STATUS = { active: 'text-green-400', inactive: 'text-dark-400', retired: 'text-amber-400', lost: 'text-red-400' }
 
 // ── Shared actions: test, sync, pause / resume (toasts for the result) ──
@@ -423,6 +441,9 @@ function IntegrationDetail({ integration: i, trust, actions, onEdit, onRemove, o
       {i.last_sync_ok === false && i.last_error && (
         <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{i.last_error}</p>
       )}
+      {(statusOf(i) === 'stale' || statusOf(i) === 'paused') && (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-300">{statusTitle(i, statusOf(i))}</p>
+      )}
       <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1.5 text-sm">
         {i.kind === 'spreadsheet' ? (
           <>
@@ -545,7 +566,14 @@ export default function IntegrationsPage() {
   const list = data?.integrations ?? []
   const records = list.reduce((n, i) => n + (i.last_counts?.records ?? 0), 0)
   const matched = list.reduce((n, i) => n + (i.last_counts?.matched ?? 0), 0)
-  const failed = list.filter((i) => statusOf(i) === 'failed').length
+  const byStatus = list.reduce((m, i) => { const s = statusOf(i); m[s] = (m[s] ?? 0) + 1; return m }, {})
+  const failed = byStatus.failed ?? 0
+  // "3 syncing · 1 paused · 1 out of date": what each connection is doing, never "all syncing" when one is not
+  const toolsSub = [
+    (byStatus.ok ?? 0) && `${byStatus.ok} syncing`, byStatus.uploaded && `${byStatus.uploaded} uploaded`,
+    failed && `${failed} failed`, byStatus.stale && `${byStatus.stale} out of date`, byStatus.paused && `${byStatus.paused} paused`,
+    byStatus.never && `${byStatus.never} not synced yet`,
+  ].filter(Boolean).join(' · ')
   const open = panel?.id ? list.find((i) => i.integration_id === panel.id) : null
 
   const remove = async () => {
@@ -573,10 +601,10 @@ export default function IntegrationsPage() {
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Connected tools" icon={Plug} tone={failed ? 'danger' : 'default'}
-          value={data ? list.length : '—'} sub={data ? (failed ? `${failed} with a failed last sync` : list.length ? 'all syncing' : 'none yet') : ' '} />
+        <StatTile label="Connected tools" icon={Plug} tone={failed ? 'danger' : byStatus.stale ? 'warning' : 'default'}
+          value={data ? list.length : '—'} sub={data ? (toolsSub || 'none yet') : ' '} />
         <StatTile label="Records read" icon={Database} value={data ? records.toLocaleString() : '—'}
-          sub={data ? `from ${plural(list.length, 'tool')} at their last sync` : ' '} />
+          sub={data ? `from ${plural(list.length, 'tool')} at their last sync or upload` : ' '} />
         {/* Records, not devices: one device two tools list is two matched records but one asset (the
             dashboard's "confirmed" counts assets, summary.confirmed) */}
         <StatTile label="Records matched to an asset" icon={Link2} tone={matched ? 'good' : 'muted'} value={data ? matched.toLocaleString() : '—'}
@@ -596,8 +624,8 @@ export default function IntegrationsPage() {
         <div className="glass-card overflow-hidden">
           {!data ? <Spinner className="py-20" /> : list.length === 0 ? (
             <EmptyState icon={Plug} title="No tools connected">
-              Connect Azure or Amazon EC2 to bring in your cloud servers, or Snipe-IT to bring in your asset register. Each one is checked against
-              what UMEagleEye's agents and scans see.
+              Connect Azure or Amazon EC2 to bring in your cloud servers, Snipe-IT for your asset register, or any other tool with a REST API
+              (Custom API); or import your own list from Excel on Inventory. Each one is checked against what UMEagleEye's agents and scans see.
             </EmptyState>
           ) : (
             <div className="overflow-x-auto">
@@ -614,7 +642,7 @@ export default function IntegrationsPage() {
                         <td><span className="inline-flex items-center gap-2 text-sm font-medium text-dark-100"><meta.icon className="h-4 w-4 text-accent-cyan" />{i.name}</span>
                           <div className="text-[11px] text-dark-500">{meta.short}</div></td>
                         <td className="max-w-[18rem] break-all text-xs text-dark-300">{where(i)}</td>
-                        <td><Badge cls={st.cls} title={i.last_sync_ok === false ? i.last_error ?? '' : undefined}>{st.label}</Badge>
+                        <td><Badge cls={st.cls} title={statusTitle(i, statusOf(i))}>{st.label}</Badge>
                           {i.last_sync_at && <div className="mt-0.5 text-[11px] text-dark-500">{ago(i.last_sync_at)}</div>}</td>
                         <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.records ?? 0).toLocaleString() : '—'}</td>
                         <td className="text-right text-sm tabular-nums text-dark-100">{i.last_sync_at ? (c.matched ?? 0).toLocaleString() : '—'}
@@ -629,15 +657,25 @@ export default function IntegrationsPage() {
                             </div>
                           ) : (
                           <div className="flex items-center justify-end gap-1">
-                            <button type="button" onClick={() => actions.run('sync', i)} disabled={!!actions.busy}
-                              className="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs disabled:opacity-50">
-                              <RefreshCw className={`h-3.5 w-3.5 ${actions.busy === `sync:${i.integration_id}` ? 'animate-spin' : ''}`} />Sync now
-                            </button>
+                            {/* a paused connection's next step is to resume it, not to sync it once */}
+                            {i.enabled ? (
+                              <button type="button" onClick={() => actions.run('sync', i)} disabled={!!actions.busy}
+                                className="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs disabled:opacity-50">
+                                <RefreshCw className={`h-3.5 w-3.5 ${actions.busy === `sync:${i.integration_id}` ? 'animate-spin' : ''}`} />Sync now
+                              </button>
+                            ) : (
+                              <button type="button" onClick={() => actions.run('toggle', i)} disabled={!!actions.busy}
+                                className="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs disabled:opacity-50">
+                                <Play className="h-3.5 w-3.5" />Resume
+                              </button>
+                            )}
                             <RowMenu items={[
                               { label: 'Test', icon: FlaskConical, onClick: () => actions.run('test', i), disabled: !!actions.busy },
                               { label: 'Edit', icon: Pencil, onClick: () => setPanel({ form: i }) },
                               { label: i.create_assets ? 'Stop adding its devices' : 'Add its devices to the inventory', icon: Plus, onClick: () => actions.run('inventory', i), disabled: !!actions.busy },
-                              { label: i.enabled ? 'Pause' : 'Resume', icon: i.enabled ? Pause : Play, onClick: () => actions.run('toggle', i) },
+                              i.enabled
+                                ? { label: 'Pause', icon: Pause, onClick: () => actions.run('toggle', i) }
+                                : { label: 'Sync once now', icon: RefreshCw, onClick: () => actions.run('sync', i), disabled: !!actions.busy },
                               { label: 'Remove', icon: Trash2, danger: true, onClick: () => setRemoving(i) },
                             ]} />
                           </div>
