@@ -55,8 +55,9 @@ export function parseEntry(raw: unknown): { entry: KnowledgeEntry } | { error: s
   const r = raw as Record<string, unknown>
   if (!(REACHABILITY as readonly unknown[]).includes(r.reachability)) return { error: `reachability "${String(r.reachability)}" is not allowed` }
   const list = (v: unknown, ok: (s: string) => boolean, what: string) => {
-    if (v == null) return { value: null }
-    if (!Array.isArray(v) || v.length === 0 || v.length > 20 || !v.every((s) => typeof s === 'string' && ok(s))) return { error: `${what} must be a list of up to 20 valid strings` }
+    // an empty list says the same as none (a session writes "needs": [] for a package with no listener)
+    if (v == null || (Array.isArray(v) && v.length === 0)) return { value: null }
+    if (!Array.isArray(v) || v.length > 20 || !v.every((s) => typeof s === 'string' && ok(s))) return { error: `${what} must be a list of up to 20 valid strings` }
     return { value: v as string[] }
   }
   const needs = list(r.needs, (s) => NEED.test(s), 'needs')

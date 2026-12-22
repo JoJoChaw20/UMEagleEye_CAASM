@@ -107,6 +107,12 @@
       "note": "a signed kernel image runs only when it is the booted kernel",
       "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
     },
+    "deb::lmdb": {
+      "reachability": "local_only",
+      "binaries_without_vulnerable_code": ["liblmdb0"],
+      "note": "CVEs in the mdb_load/mdb_dump command-line tools live in lmdb-utils; the liblmdb0 library alone does not contain them",
+      "source": "offline run lab-eval-mythos-2 (claude-mythos-5-2)"
+    },
     "deb::modemmanager": {
       "reachability": "vm_hardware",
       "note": "needs a cellular modem to receive Cell Broadcast messages; a virtual machine has no modem",
