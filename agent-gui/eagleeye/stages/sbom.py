@@ -81,7 +81,7 @@ class CveCheckStage(Stage):
         ctx.progress("Checking packages against Grype's vulnerability database" + (
             "" if downloaded else " (downloading it first, about 3 GB: this takes a few minutes)"))
         report = self._grype(ctx, retry=True)
-        findings = sbom.findings_from_grype(report)
+        findings = sbom.attribute_findings(sbom.findings_from_grype(report), ctx.summary["sbom"])
         ctx.summary["findings"] = findings
         ctx.progress(f"{len(findings)} vulnerability finding(s)")
 

@@ -11,7 +11,7 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { ciLike, descPg, inJson, jsonMerge, jx, rawStatement, jsonChunks, rows as sqlRows } from '../db/d1Sql'
-import { sboms, dependencies, assets, scanResults, agents } from '../db/schema.d1'
+import { sboms, dependencies, assets, scanResults, agents, tenants } from '../db/schema.d1'
 import { buildPackageMap, planPackageBaselineCompletion, type AssetBaseline } from '../services/drift'
 import { cveIntelFor, linkCveIndicators, type CveIntel } from '../services/threatIntel'
 import { matchIocs } from '../services/iocMatch'
@@ -20,7 +20,7 @@ import { D1_VALUE_TARGET, jsonBytes } from '../lib/valueSize'
 import { computerState, SBOM_STALE_HOURS } from '../lib/sbomCoverage'
 import { mapSeverity } from '../lib/riskScore'
 import { findingKey, planPackageAlerts, type Finding } from '../lib/packageAlerts'
-import { loadAlerts, loadPresentFindings, planStatements, runBatches } from '../services/packageAlerts'
+import { loadAlerts, loadPresentFindings, planSettings, planStatements, runBatches } from '../services/packageAlerts'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -256,6 +256,15 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
         WHERE f.asset_id IN (SELECT asset_id FROM comp) AND f.fixed_at IS NULL AND NOT f.dismissed AND e.status IN ('open', 'in_progress')
         GROUP BY f.asset_id
       ),
+      -- waiting for a fix: present findings with no alert, or whose alert was resolved until a fix ships (lib/packageAlerts.ts)
+      waiting AS (
+        SELECT f.asset_id, count(DISTINCT f.cve_id) AS n_cves,
+               count(DISTINCT COALESCE(f.source_name, f.package_name)) AS n_packages
+        FROM cve_findings f LEFT JOIN events e ON e.event_id = f.event_id
+        WHERE f.asset_id IN (SELECT asset_id FROM comp) AND f.fixed_at IS NULL AND NOT f.dismissed
+          AND (f.event_id IS NULL OR e.status = 'resolved')
+        GROUP BY f.asset_id
+      ),
       -- packages: those alerts
       pkg AS (
         SELECT e.asset_id, count(*) AS n_open,
@@ -275,6 +284,7 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
                            THEN json_array_length(s.raw_data, '$.components') END) AS component_count,
              cve.n_open AS cve_open, cve.n_critical AS cve_critical, cve.n_high AS cve_high, cve.n_kev AS cve_kev,
              pkg.n_open AS pkg_open, pkg.n_critical AS pkg_critical, pkg.n_high AS pkg_high,
+             waiting.n_cves AS wait_cves, waiting.n_packages AS wait_packages,
              job.scan_id AS job_id, job.status AS job_status, job.failure_reason AS job_failure,
              job.started_at AS job_started_at, job.completed_at AS job_completed_at, job.network_info->>'sbom_mode' AS job_mode
       FROM comp JOIN assets a ON a.asset_id = comp.asset_id
@@ -286,6 +296,7 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
         SELECT s2.sbom_id FROM sboms s2 WHERE s2.asset_id = a.asset_id ORDER BY s2.generated_at DESC NULLS FIRST, s2.sbom_id LIMIT 1)
       LEFT JOIN cve ON cve.asset_id = a.asset_id
       LEFT JOIN pkg ON pkg.asset_id = a.asset_id
+      LEFT JOIN waiting ON waiting.asset_id = a.asset_id
       LEFT JOIN scan_results job ON job.scan_id = (
         SELECT r.scan_id FROM scan_results r
         WHERE r.scan_type = 'sbom' AND r.subnet = a.asset_id
@@ -319,6 +330,8 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
         cves: { open: r.cve_open ?? 0, critical: r.cve_critical ?? 0, high: r.cve_high ?? 0, kev: r.cve_kev ?? 0 },
         // open SBOM alerts: one per vulnerable package
         packages: { open: r.pkg_open ?? 0, critical: r.pkg_critical ?? 0, high: r.pkg_high ?? 0 },
+        // vulnerable packages with no fix yet and nothing exploited: tracked, not alerted
+        awaiting_fix: { packages: r.wait_packages ?? 0, cves: r.wait_cves ?? 0 },
         job,
         state: computerState({
           generatedAt: (r.generated_at as string | null) ?? null,
@@ -326,7 +339,12 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
         }, now),
       }
     })
-    return c.json({ items, stale_hours: SBOM_STALE_HOURS })
+    // The tenant's switch for alerts on packages with no fix (PUT /tenants/:id/no-fix-alerts)
+    const [setting] = tenantId
+      ? await db.select({ on: tenants.noFixAlerts }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+      : []
+    return c.json({ items, stale_hours: SBOM_STALE_HOURS,
+      no_fix_alerts: setting ? setting.on : null, can_set_no_fix: user.role === 'tenant_superadmin' && !!tenantId })
   } catch (err) {
     console.error('sboms GET /computers error:', err)
     return c.json({ detail: 'Failed to fetch computers' }, 500)
@@ -806,11 +824,14 @@ const cveIngestSchema = z.object({
     package_name:    z.string(),
     package_version: z.string().default(''),
     package_type:    z.string().max(40).nullish(),
+    // the source package of a distribution package (Debian `upstream`): the alert is per source
+    source_name:     z.string().max(255).nullish(),
     fix_versions:    z.array(z.string()).default([]),
     cwe_ids:         z.array(z.string()).default([]),
   })).max(MAX_FINDINGS),
-  // Every "cve_id::package_name" Grype reported, when an older agent sent only its top
+  // Every "cve_id::package_name::package_version" Grype reported, when the agent sent only its top
   // findings: a finding left out of `findings` is still present, so it must not be marked fixed.
+  // Older agents send "cve_id::package_name", which also keeps a version that is gone.
   present_keys:   z.array(z.string().max(400)).max(100000).optional(),
   total_findings: z.number().int().nonnegative().optional(),
 })
@@ -860,13 +881,9 @@ app.post('/ingest-cve', zValidator('json', cveIngestSchema), async (c) => {
     if (error) return c.json({ detail: error[0] }, error[1])
     const assetId = agent.hostAssetId!
 
-    // Fetch asset for criticality score
-    const [asset] = await db
-      .select({ criticalityScore: assets.criticalityScore })
-      .from(assets)
-      .where(eq(assets.assetId, assetId))
-      .limit(1)
-    const criticality = asset?.criticalityScore ?? 5
+    // The asset's criticality (score), its tenant's no-fix switch (lib/packageAlerts.ts) and the inventory facts the
+    // package knowledge rules check (lib/packageTriage.ts)
+    const { criticality, noFixAlerts, host } = await planSettings(db, assetId)
 
     // Threat-intel match: CVE IDs named by intel this tenant may use (global feeds such as
     // CISA KEV, its own published events, shared and platform events; services/threatIntel).
@@ -895,7 +912,8 @@ app.post('/ingest-cve', zValidator('json', cveIngestSchema), async (c) => {
       if (!r.cve_id || !r.package_name) continue
       const f: Finding = {
         cveId: r.cve_id, advisoryId: r.advisory_id ?? null, packageType: r.package_type ?? null,
-        packageName: r.package_name, packageVersion: r.package_version, severity: mapSeverity(r.cvss_base_score, r.severity),
+        packageName: r.package_name, sourceName: r.source_name ?? null,
+        packageVersion: r.package_version, severity: mapSeverity(r.cvss_base_score, r.severity),
         // not looked up (over the cap, or FIRST.org failed): null, filled in by the nightly refresh
         cvss: r.cvss_base_score, epss: epssMap.get(r.cve_id) ?? storedByKey.get(`${r.cve_id}::${r.package_name}::${r.package_version}`)?.epss ?? null,
         fixVersions: r.fix_versions, cweIds: r.cwe_ids,
@@ -905,13 +923,25 @@ app.post('/ingest-cve', zValidator('json', cveIngestSchema), async (c) => {
       f.dismissed = storedByKey.get(findingKey(f))?.dismissed ?? false
       if (!uploaded.has(findingKey(f))) uploaded.set(findingKey(f), f)
     }
-    // An older agent that cut its upload names the rest in present_keys ("cve::package"):
-    // those stay present as stored.
-    const named = new Set(present_keys ?? [])
-    const kept = stored.filter(f => !uploaded.has(findingKey(f)) && named.has(`${f.cveId}::${f.packageName}`))
+    // An agent that cut its upload names the rest in present_keys: those stay present as stored.
+    // "cve::package::version::source" (current agents) keeps exactly that finding and says its source
+    // package; "cve::package" (older ones) keeps every version of it.
+    const named = new Set<string>()
+    const sourceOf = new Map<string, string>()
+    for (const key of present_keys ?? []) {
+      const parts = key.split('::')
+      const base = parts.slice(0, 3).join('::')
+      named.add(base)
+      if (parts[3]) sourceOf.set(base, parts[3].slice(0, 255))
+    }
+    // a stored finding from before source names: its package's source from this upload, when it says one
+    const uploadedSource = new Map([...uploaded.values()].flatMap(f => (f.sourceName ? [[f.packageName, f.sourceName] as const] : [])))
+    const kept = stored.filter(f => !uploaded.has(findingKey(f))
+      && (named.has(findingKey(f)) || named.has(`${f.cveId}::${f.packageName}`)))
+      .map(f => ({ ...f, sourceName: sourceOf.get(findingKey(f)) ?? f.sourceName ?? uploadedSource.get(f.packageName) ?? null }))
     const findings = [...uploaded.values(), ...kept]
 
-    const plan = planPackageAlerts({ findings, existing, criticality, newId: () => crypto.randomUUID() })
+    const plan = planPackageAlerts({ findings, existing, criticality, noFixAlerts, host, newId: () => crypto.randomUUID() })
     const now = new Date()
     await runBatches(db, planStatements(db, assetId, plan, findings, now))
 

@@ -197,12 +197,21 @@ test('migrationRebuilds finds the tables a drizzle-kit migration rebuilds (final
   assert.deepEqual(migrationRebuilds('ALTER TABLE `assets` ADD `x` text;'), [])
 })
 
-test('no D1 migration after the first rebuilds a table (it would drop triggers, FTS rowids and FK children)', () => {
+test('no D1 migration after the first rebuilds a table that has triggers, an FTS index or FK children', () => {
+  // A rebuild is the only way SQLite drops a NOT NULL (0004: cve_findings.event_id). It is safe only for a table
+  // nothing hangs off: on D1 a rebuild drops the table's triggers (until npm run d1:postload), renumbers kg_nodes
+  // rowids (FTS rebuild) and can cascade-delete child rows. Checked on the migrated database with postload's triggers.
+  const db = freshDb()
   const files = readdirSync(migrationDir).filter((f) => f.endsWith('.sql')).sort().slice(1)
   for (const f of files) {
-    assert.deepEqual(migrationRebuilds(readFileSync(path.join(migrationDir, f), 'utf8')), [],
-      `${f} rebuilds a table. On D1 that drops the table's triggers (re-run npm run d1:postload), renumbers ` +
-      `kg_nodes rowids (FTS rebuild) and can cascade-delete child rows: hand-write it instead.`)
+    for (const table of migrationRebuilds(readFileSync(path.join(migrationDir, f), 'utf8'))) {
+      const triggers = db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ?`).all(table) as Row[]
+      const children = (db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table'`).all() as Row[])
+        .filter((t) => (db.prepare(`SELECT "table" AS parent FROM pragma_foreign_key_list(?)`).all(t.name) as { parent: string }[])
+          .some((k) => k.parent === table))
+      assert.deepEqual([triggers.map((t) => t.name), children.map((t) => t.name), table === 'kg_nodes'], [[], [], false],
+        `${f} rebuilds ${table}, which has triggers, FK children or the FTS index: hand-write it instead.`)
+    }
   }
 })
 

@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { computeRiskScore } from './riskScore'
 import {
-  chooseKept, findingKey, legacyFindings, packageKey, planPackageAlerts, summarisePackage,
+  chooseKept, findingKey, legacyFindings, NO_FIX_NOTE, packageKey, planPackageAlerts, summarisePackage,
   type ExistingAlert, type Finding,
 } from './packageAlerts'
+import type { HostFacts } from './packageTriage'
 
 const f = (cveId: string, over: Partial<Finding> = {}): Finding => ({
   cveId, advisoryId: null, packageType: 'npm', packageName: 'lodash', packageVersion: '4.17.15', severity: 'medium',
@@ -149,4 +150,152 @@ test('a legacy alert stands for its CVE on every installed version it listed', (
   assert.deepEqual(fs.map((x) => [x.packageVersion, x.fixVersions, x.kev, x.severity]), [['1.1.11', ['1.1.12'], true, 'high'], ['2.0.1', ['2.0.2'], true, 'high']])
   assert.deepEqual(legacyFindings({ package_name: 'x' }, 'low'), [])
   assert.equal(packageKey('NPM', 'lodash'), 'npm::lodash')
+})
+
+// ── fewer alerts (21 Dec 2026): source packages and packages with no fix ──
+const deb = (cveId: string, name: string, over: Partial<Finding> = {}): Finding =>
+  f(cveId, { packageType: 'deb', packageName: name, sourceName: 'linux', packageVersion: '7.0.0-48.48', fixVersions: [], ...over })
+const debAlert = (eventId: string, name: string, over: Partial<ExistingAlert> = {}): ExistingAlert =>
+  alert(eventId, { details: { shape: 'package', package_type: 'deb', package_name: name, package_version: '7.0.0-48.48' }, ...over })
+
+test('binaries of one source package are one alert named after the source, listing the binaries', () => {
+  const plan = planPackageAlerts({
+    findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] }), deb('CVE-1', 'linux-perf', { fixVersions: ['7.0.0-49.49'] }),
+      deb('CVE-2', 'linux-modules-7.0.0-48-generic'), f('CVE-3', { sourceName: 'ignored-for-npm' })],
+    existing: [], criticality: 5, newId: ids, noFixAlerts: false,
+  })
+  const linux = plan.alerts.find((a) => a.details.package_name === 'linux')!
+  assert.equal(plan.alerts.length, 2, 'one linux alert and one lodash alert (npm packages are their own source)')
+  assert.deepEqual(linux.details.binary_packages.map((b) => b.name), ['bpftool', 'linux-modules-7.0.0-48-generic', 'linux-perf'])
+  assert.equal(linux.details.cve_count, 2)
+  assert.equal(linux.key, 'deb::linux')
+})
+
+test('older per-binary alerts fold into the source alert; a person\'s closed decision on the kept row stands', () => {
+  const plan = planPackageAlerts({
+    findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] }), deb('CVE-1', 'linux-perf', { fixVersions: ['7.0.0-49.49'] })],
+    existing: [
+      debAlert('old-bpftool', 'bpftool', { status: 'accepted_risk', firstSeen: new Date('2026-11-01T00:00:00Z'), knownCves: ['CVE-1'] }),
+      debAlert('old-perf', 'linux-perf', { status: 'false_positive', firstSeen: new Date('2026-11-02T00:00:00Z'), knownCves: ['CVE-1'] }),
+    ],
+    criticality: 5, newId: ids, noFixAlerts: false,
+  })
+  assert.equal(plan.alerts.length, 1)
+  assert.equal(plan.alerts[0]!.eventId, 'old-bpftool', 'the oldest row stays the alert')
+  assert.equal(plan.alerts[0]!.status, undefined, 'stays accepted risk: no new KEV')
+  assert.deepEqual(plan.merge, [{ from: 'old-perf', into: 'old-bpftool', moveAdvisory: false }])
+  assert.deepEqual(plan.resolve, [])
+})
+
+test('a package with no fix, no KEV and no intel raises no alert; its findings are kept without an owner', () => {
+  const plan = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool'), deb('CVE-2', 'linux-perf')], existing: [], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.deepEqual(plan.alerts, [])
+  assert.deepEqual([...plan.owner.values()], [null, null])
+})
+
+test('a fix, a KEV CVE or a threat-intel match makes a no-fix package alert again', () => {
+  for (const over of [{ fixVersions: ['7.0.0-49.49'] }, { kev: true }, { hasCtiMatch: true }]) {
+    const plan = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool'), deb('CVE-2', 'linux-perf', over)], existing: [], criticality: 5, newId: ids, noFixAlerts: false })
+    assert.equal(plan.alerts.length, 1, JSON.stringify(over))
+    assert.equal(plan.alerts[0]!.status, 'open')
+  }
+})
+
+test('an open alert whose package has nothing fixable is resolved until a fix ships, then reopens saying so', () => {
+  const open = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool')], existing: [debAlert('ev', 'linux')], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.deepEqual(open.resolve, [{ eventId: 'ev', note: NO_FIX_NOTE }])
+  assert.equal(open.owner.get(findingKey(deb('CVE-1', 'bpftool'))), 'ev', 'the findings stay with the alert')
+
+  const waiting = debAlert('ev', 'linux', { status: 'resolved', resolutionNote: NO_FIX_NOTE })
+  const still = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool')], existing: [waiting], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(still.alerts[0]!.status, undefined, 'still no fix: stays resolved')
+
+  const fixed = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] })], existing: [waiting], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(fixed.alerts[0]!.status, 'open')
+  assert.equal(fixed.alerts[0]!.note, 'Reopened: a fix is available now (upgrade to 7.0.0-49.49)')
+
+  const exploited = planPackageAlerts({ findings: [deb('CVE-9', 'bpftool', { kev: true })], existing: [waiting], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(exploited.alerts[0]!.note, 'Reopened: CVE-9 in this package is exploited in the wild (CISA KEV)')
+
+  const other = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] })],
+    existing: [debAlert('ev', 'linux', { status: 'resolved', resolutionNote: 'Auto-resolved: no known vulnerability left' })], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(other.alerts[0]!.note, 'Reopened: the package is still vulnerable in the latest SBOM')
+})
+
+test('with the tenant switch on (or by default in the pure planner), a no-fix package alerts as before', () => {
+  for (const noFixAlerts of [true, undefined]) {
+    const plan = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool')], existing: [], criticality: 5, newId: ids, noFixAlerts })
+    assert.equal(plan.alerts.length, 1)
+  }
+})
+
+test('malware never waits for a fix: a GitHub malware advisory with no fix and no CWE still raises an alert flagged malware', () => {
+  const mal = f('GHSA-qrq6-47g6-mmq7', { packageName: 'ngllibmanager', packageVersion: '1.26.0', fixVersions: [], cvss: 0, epss: null,
+    description: 'Malware in ngllibmanager', severity: 'critical' })
+  const plan = planPackageAlerts({ findings: [mal], existing: [], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(plan.alerts.length, 1)
+  assert.equal(plan.alerts[0]!.details.malware, true)
+  // no fixed version: the advisory covers every version of the name (Adobe's own "ngllibmanager" matched it)
+  assert.equal(plan.alerts[0]!.details.malware_scope, 'name')
+  const hijacked = f('GHSA-hijack', { packageName: 'ua-parser-js', packageVersion: '0.7.29', fixVersions: ['0.7.30'], description: 'Embedded malicious code in ua-parser-js' })
+  assert.equal(summarisePackage([hijacked], 5).details.malware_scope, 'version', 'an advisory that lists bad releases: this release')
+  const open = planPackageAlerts({ findings: [mal], existing: [alert('ev', { details: { shape: 'package', package_type: 'npm', package_name: 'ngllibmanager' } })],
+    criticality: 5, newId: ids, noFixAlerts: false })
+  assert.deepEqual(open.resolve, [], 'an open malware alert is not resolved as "no fix yet"')
+  // one resolved as "no fix yet" before this rule (JOJOCHAW, 22 Dec 05:16) reopens saying why
+  const waited = planPackageAlerts({ findings: [mal], existing: [alert('ev', { status: 'resolved', resolutionNote: NO_FIX_NOTE,
+    details: { shape: 'package', package_type: 'npm', package_name: 'ngllibmanager' } })], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(waited.alerts[0]!.status, 'open')
+  assert.equal(waited.alerts[0]!.note, 'Reopened: GHSA-qrq6-47g6-mmq7 names a malicious package of this name: check where it comes from')
+  assert.deepEqual([summarisePackage([f('CVE-1')], 5).details.malware, summarisePackage([f('CVE-1')], 5).details.malware_scope], [false, null])
+})
+
+// ── offline AI triage verdicts (lib/aiTriage.ts) ──
+const verdictOf = (closed: boolean) => ({ exploitability: 'unlikely_on_this_host' as const, justification: 'vulnerable_code_not_in_execute_path' as const,
+  confidence: closed ? 'high' as const : 'medium' as const, reason: 'no daemon listening', model: 'm', run: 'r', at: '2026-12-22', input_hash: '0'.repeat(16), cve_count: 1, closed })
+const triaged = (status: ExistingAlert['status'], closed: boolean) =>
+  alert('ev', { status, details: { shape: 'package', package_type: 'npm', package_name: 'lodash', package_version: '4.17.15', ai_triage: verdictOf(closed) } })
+
+test('an AI verdict stays on the alert when the next scan refreshes it', () => {
+  const plan = planPackageAlerts({ findings: [f('CVE-1')], existing: [triaged('open', false)], criticality: 5, newId: ids })
+  assert.deepEqual(plan.alerts[0]!.details.ai_triage, verdictOf(false))
+  assert.equal(plan.alerts[0]!.status, undefined)
+})
+
+test('an alert the AI closed reopens when a CVE in it is exploited or named by intel, and the verdict is dropped', () => {
+  const quiet = planPackageAlerts({ findings: [f('CVE-1')], existing: [triaged('accepted_risk', true)], criticality: 5, newId: ids })
+  assert.equal(quiet.alerts[0]!.status, undefined, 'nothing new: stays closed')
+  for (const [over, words] of [[{ kev: true }, 'exploited in the wild (CISA KEV)'], [{ hasCtiMatch: true }, 'named by threat intelligence']] as const) {
+    const plan = planPackageAlerts({ findings: [f('CVE-1', over)], existing: [triaged('accepted_risk', true)], criticality: 5, newId: ids })
+    assert.equal(plan.alerts[0]!.status, 'open')
+    assert.equal(plan.alerts[0]!.note, `Reopened: AI triage closed it as unlikely to be exploitable here, but CVE-1 is now ${words}`)
+    assert.equal(plan.alerts[0]!.details.ai_triage, undefined)
+  }
+  // a person's accepted risk is not reopened by intel on a CVE it already held (only by a new KEV CVE, as before)
+  const person = alert('ev', { status: 'accepted_risk', knownCves: ['CVE-1'] })
+  assert.equal(planPackageAlerts({ findings: [f('CVE-1', { hasCtiMatch: true })], existing: [person], criticality: 5, newId: ids }).alerts[0]!.status, undefined)
+})
+
+// ── package knowledge rules (lib/packageTriage.ts, step 6) ──
+const vm: HostFacts = { platform: 'linux', virtual: true, runningKernel: '7.0.0-48-generic', listening: [{ port: 22, protocol: 'tcp', process: 'sshd', localOnly: false }] }
+const fw = (cveId: string, over: Partial<Finding> = {}) => f(cveId, { packageType: 'deb', packageName: 'linux-firmware', packageVersion: '20260401', fixVersions: ['20260501'], ...over })
+
+test('a package whose condition the device clearly lacks gets a rule verdict: unlikely, medium, still open', () => {
+  const plan = planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: vm })
+  const t = plan.alerts[0]!.details.ai_triage!
+  assert.deepEqual([plan.alerts[0]!.status, t.run, t.confidence, t.exploitability, t.closed], ['open', 'rule', 'medium', 'unlikely_on_this_host', false])
+  assert.equal(planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: { ...vm, virtual: false } }).alerts[0]!.details.ai_triage, undefined)
+  assert.equal(planPackageAlerts({ findings: [fw('CVE-1', { kev: true })], existing: [], criticality: 5, newId: ids, host: vm }).alerts[0]!.details.ai_triage, undefined, 'never for an exploited package')
+  assert.equal(planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: null }).alerts[0]!.details.ai_triage, undefined, 'no inventory')
+})
+
+test('a model verdict wins over the rule; a rule verdict goes when the condition is met again; no host facts keep what is stored', () => {
+  const stored = (ai: unknown) => alert('ev', { details: { shape: 'package', package_type: 'deb', package_name: 'linux-firmware', package_version: '20260401', ai_triage: ai } })
+  const model = planPackageAlerts({ findings: [fw('CVE-1')], existing: [stored(verdictOf(false))], criticality: 5, newId: ids, host: vm })
+  assert.deepEqual(model.alerts[0]!.details.ai_triage, verdictOf(false))
+  const rule = planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: vm }).alerts[0]!.details.ai_triage
+  const physical = planPackageAlerts({ findings: [fw('CVE-1')], existing: [stored(rule)], criticality: 5, newId: ids, host: { ...vm, virtual: false } })
+  assert.equal(physical.alerts[0]!.details.ai_triage, undefined, 'the machine is not a VM (any more): the rule verdict is gone')
+  const replanned = planPackageAlerts({ findings: [fw('CVE-1')], existing: [stored(rule)], criticality: 5, newId: ids })
+  assert.deepEqual(replanned.alerts[0]!.details.ai_triage, rule, 'a caller without host facts leaves it as stored')
 })

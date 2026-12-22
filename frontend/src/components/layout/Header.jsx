@@ -236,7 +236,7 @@ export default function Header({ onToggleSidebar, onOpenPalette }) {
             aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'} aria-expanded={notifOpen}>
             <Bell className="h-4 w-4" />
             {unreadCount > 0 && (
-              <span className="absolute right-0.5 top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent-red px-1 text-[10px] font-semibold leading-none text-on-brand ring-2 ring-dark-900">
+              <span className="absolute right-0.5 top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-on-brand ring-2 ring-dark-900">
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             )}

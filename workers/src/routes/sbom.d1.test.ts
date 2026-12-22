@@ -526,7 +526,8 @@ test('a CVE upload: alerts and findings are written, the next upload resolves wh
     // second upload: finding 2 gone, 1 dismissed earlier
     await w.t.db.update(cveFindings).set({ dismissed: true }).where(eq(cveFindings.cveId, 'CVE-2024-00001'))
     const r2 = await json(await post([finding(1, { epss: null }), finding(3, { package_name: 'pkg-1', package_version: '2.0' })]))
-    assert.deepEqual([r2.events_created, r2.events_resolved, r2.findings_stored], [0, 1, 2])
+    // pkg-2 is gone; pkg-1 keeps only a CVE whose fix (1.1) is older than 2.0: nothing to do yet, resolved until a fix ships
+    assert.deepEqual([r2.events_created, r2.events_resolved, r2.findings_stored], [0, 2, 2])
     const after = await w.t.db.select().from(cveFindings).where(eq(cveFindings.cveId, 'CVE-2024-00001'))
     assert.equal(after[0]!.dismissed, true)
     // present_keys of an older agent keep a finding left out of the list present
@@ -538,6 +539,73 @@ test('a CVE upload: alerts and findings are written, the next upload resolves wh
     assert.equal((await post(Array.from({ length: 10001 }, (_, i) => finding(i)))).status, 400)
     assert.deepEqual(errors.unexpected([]), [])
   } finally { fetchMock.mock.restore(); errors.restore(); w.t.close() }
+})
+
+test('fewer alerts: one per source package, none for a package with no fix (its findings are kept), the tenant switch brings them back', async () => {
+  const w = await world()
+  const fetchMock = mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ data: [] })))
+  try {
+    const scan = await w.scan()
+    const kernel = (i: number, name: string, over: Record<string, unknown> = {}) =>
+      finding(i, { package_name: name, package_version: '7.0.0-48.48', source_name: 'linux', fix_versions: [], ...over })
+    const upload = [
+      kernel(1, 'bpftool'), kernel(1, 'linux-perf'), kernel(2, 'linux-modules-7.0.0-48-generic'),     // linux: nothing fixable
+      finding(3, { package_name: 'libssl3t64', source_name: 'openssl', package_version: '3.5.5' , fix_versions: ['3.5.6'] }),
+      finding(4, { package_name: 'libssl3t64', source_name: 'openssl', package_version: '3.5.5', fix_versions: [] }),
+    ]
+    const r = await json(await w.asAgent('POST', '/ingest-cve', { agent_id: w.agent.agentId, scan_id: scan.scanId, findings: upload }))
+    assert.deepEqual([r.events_created, r.findings_stored], [1, 5])
+    const [ev] = await w.t.db.select().from(events).where(eq(events.assetId, w.assetId))
+    const d = ev!.details as Record<string, any>
+    assert.equal(d.package_name, 'openssl')
+    assert.deepEqual(d.binary_packages, [{ name: 'libssl3t64', versions: ['3.5.5'] }])
+    const fs = await w.t.db.select().from(cveFindings).where(eq(cveFindings.assetId, w.assetId))
+    assert.deepEqual(fs.filter((x) => x.eventId === null).map((x) => x.packageName).sort(), ['bpftool', 'linux-modules-7.0.0-48-generic', 'linux-perf'])
+    assert.ok(fs.every((x) => x.sourceName !== null))
+
+    const list = await json(await w.asUser('GET', '/computers'))
+    const pc = list.items.find((i: any) => i.asset_id === w.assetId)
+    assert.deepEqual([pc.packages.open, pc.awaiting_fix], [1, { packages: 1, cves: 2 }])
+    assert.deepEqual([list.no_fix_alerts, list.can_set_no_fix], [false, true])
+
+    // the tenant switch: every vulnerable package alerts again, at once
+    const on = await json(await callApi(w.env, 'PUT', `/api/v1/tenants/${w.tenantId}/no-fix-alerts`, { body: { alerts: true }, headers: w.h }))
+    assert.deepEqual(on, { no_fix_alerts: true, alerts_changed: 1 })
+    const linux = (await w.t.db.select().from(events).where(eq(events.assetId, w.assetId))).find((e) => (e.details as any).package_name === 'linux')!
+    assert.equal(linux.status, 'open')
+    const off = await json(await callApi(w.env, 'PUT', `/api/v1/tenants/${w.tenantId}/no-fix-alerts`, { body: { alerts: false }, headers: w.h }))
+    assert.equal(off.alerts_changed, 1)
+    const again = (await w.t.db.select().from(events).where(eq(events.eventId, linux.eventId)))[0]!
+    assert.equal(again.status, 'resolved')
+    assert.match(again.resolutionNote ?? '', /^No fix available yet/)
+  } finally { fetchMock.mock.restore(); w.t.close() }
+})
+
+test('a cut upload keeps exactly the versions its key list names; an old version that is gone is fixed', async () => {
+  const w = await world()
+  const fetchMock = mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ data: [] })))
+  try {
+    const scan = await w.scan()
+    const post = (findings: unknown[], extra: Record<string, unknown> = {}) =>
+      w.asAgent('POST', '/ingest-cve', { agent_id: w.agent.agentId, scan_id: scan.scanId, findings, ...extra })
+    const old = finding(7, { package_name: 'requests', package_type: 'python', package_version: '2.25.0', fix_versions: ['2.33.0'] })
+    const cur = finding(7, { package_name: 'requests', package_type: 'python', package_version: '2.32.5', fix_versions: ['2.33.0'] })
+    await post([old, cur])
+    // 2.25.0 deleted; the agent cut its upload and named what is present, with the version
+    await post([], { present_keys: ['CVE-2024-00007::requests::2.32.5'], total_findings: 10_001 })
+    const fs = await w.t.db.select().from(cveFindings).where(eq(cveFindings.assetId, w.assetId))
+    assert.deepEqual(fs.map((x) => [x.packageVersion, x.fixedAt === null]).sort(), [['2.25.0', false], ['2.32.5', true]])
+
+    // a finding left out of a cut upload takes the source package its key names, and joins that source's alert
+    const ssh = (name: string) => finding(8, { package_name: name, package_version: '10.2', fix_versions: ['10.3'] })
+    await post([ssh('openssh-client'), ssh('openssh-server')])                        // stored without a source
+    const r = await json(await post([], { present_keys: ['CVE-2024-00008::openssh-client::10.2::openssh',
+      'CVE-2024-00008::openssh-server::10.2::openssh', 'CVE-2024-00007::requests::2.32.5::'], total_findings: 10_001 }))
+    assert.deepEqual([r.events_created, r.events_merged], [0, 1], 'the two per-binary alerts fold into one openssh alert')
+    const sshEvents = (await w.t.db.select().from(events).where(eq(events.assetId, w.assetId)))
+      .filter((e) => e.status === 'open' && String((e.details as any).package_name).startsWith('openssh'))
+    assert.deepEqual(sshEvents.map((e) => (e.details as any).package_name), ['openssh'])
+  } finally { fetchMock.mock.restore(); w.t.close() }
 })
 
 test('a CVE upload at the largest size (10,000 findings, 10,000 vulnerable packages) stays inside 1,000 statements', async () => {

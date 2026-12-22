@@ -126,7 +126,8 @@ test('the agent\'s own findings with a malware weakness raise the alert (CWE lis
     const finding = (over: Partial<typeof cveFindings.$inferInsert>) => d.insert(cveFindings).values({
       eventId: alert!.eventId, assetId: asset, cveId: 'GHSA-1', packageType: 'npm', packageName: 'bad-grype', packageVersion: '3.1.0', severity: 'high', ...over,
     })
-    await finding({ cveId: 'CVE-1', advisoryId: 'GHSA-b', cweIds: ['CWE-506'], description: 'second' })
+    // advisories that list bad releases (fixed versions): the installed release is one of them, critical
+    await finding({ cveId: 'CVE-1', advisoryId: 'GHSA-b', cweIds: ['CWE-506'], description: 'second', fixVersions: ['3.1.1'] })
     await finding({ cveId: 'CVE-2', advisoryId: 'GHSA-a', cweIds: ['CWE-79', 'CWE-912'], description: 'first' })
     await finding({ cveId: 'CVE-3', advisoryId: null, cweIds: ['CWE-506'], description: 'third' })                      // no advisory id: the CVE id
     await finding({ cveId: 'CVE-4', packageName: 'fine', cweIds: ['CWE-79'] })                                          // not a malware weakness
@@ -145,6 +146,40 @@ test('the agent\'s own findings with a malware weakness raise the alert (CWE lis
     // the finding is fixed: gone from the device
     await d.update(cveFindings).set({ fixedAt: new Date() }).where(eq(cveFindings.assetId, asset))
     assert.equal((await checkMaliciousPackages(d, kv as never, { assetId: asset, osv: false })).resolved, 1)
+  } finally { osv.restore(); t.close() }
+})
+
+test('a GitHub malware advisory known only by its title joins the OSV match; both cover every version, so it stays a review (Adobe\'s own ngllibmanager, 22 Dec 2026)', async () => {
+  const t = testDb()
+  // the OSV record covers every version of the name: alone it would be a medium review
+  const osv = stubOsv({ ngllibmanager: 'MAL-2022-4848' }, { summary: 'Malicious code in ngllibmanager (npm)', affected: [{ ranges: [{ events: [{ introduced: '0' }] }] }] })
+  try {
+    const d = t.db
+    const tenant = await seedTenant(d)
+    const asset = await seedAsset(d, { tenantId: tenant, hostname: 'laptop' })
+    await d.insert(dependencies).values({ assetId: asset, name: 'ngllibmanager', version: '1.26.0', packageManager: 'npm', purl: 'pkg:npm/ngllibmanager@1.26.0' })
+    const kv = fakeKv()
+    await checkMaliciousPackages(d, kv as never, { assetId: asset })
+    const [alone] = await mal(t)
+    assert.equal(alone!.severity, 'medium', 'name-only match: review')
+    // Grype's finding: GitHub's malware advisory, titled, with no CWE
+    const [pkgAlert] = await d.insert(events).values({ assetId: asset, eventType: 'cve_detected', severity: 'critical', details: {} }).returning()
+    await d.insert(cveFindings).values({ eventId: pkgAlert!.eventId, assetId: asset, cveId: 'GHSA-qrq6-47g6-mmq7', packageType: 'npm',
+      packageName: 'ngllibmanager', packageVersion: '1.26.0', severity: 'critical', cweIds: [], description: 'Malware in ngllibmanager' })
+    const r = await checkMaliciousPackages(d, kv as never, { assetId: asset })
+    assert.deepEqual([r.malicious, r.created], [1, 0], 'still one alert: the same package version')
+    const [ev] = await mal(t)
+    assert.equal(ev!.eventId, alone!.eventId)
+    assert.equal(ev!.severity, 'medium', 'the advisory has no fixed version: every version of the name, a name match')
+    const det = ev!.details as Record<string, any>
+    assert.deepEqual([det.match_scope, det.sources, det.advisory_ids],
+      ['name', ['OSV malicious packages (OpenSSF)', 'Advisory: embedded malicious code'], ['MAL-2022-4848', 'GHSA-qrq6-47g6-mmq7']])
+    // the job after the next CVE upload reads only the agent's findings (osv false): nothing found before is dropped
+    await checkMaliciousPackages(d, kv as never, { assetId: asset, osv: false })
+    const after = (await mal(t))[0]!
+    assert.equal(after.severity, 'medium')
+    assert.deepEqual([(after.details as any).sources, (after.details as any).advisory_ids],
+      [['OSV malicious packages (OpenSSF)', 'Advisory: embedded malicious code'], ['MAL-2022-4848', 'GHSA-qrq6-47g6-mmq7']])
   } finally { osv.restore(); t.close() }
 })
 

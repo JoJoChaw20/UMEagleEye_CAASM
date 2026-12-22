@@ -131,6 +131,8 @@ export const RISKY_PORTS = {
 }
 
 export function alertLabel(e) {
+  // R12 (workers/src/lib/advisoryProducts.ts): a watchlist kind, but about an out-of-date version
+  if (e.event_type === 'cti_match' && e.details?.rule === 'R12') return tr('Outdated Software in an Advisory', 'Perisian Lapuk dalam Nasihat')
   if (e.event_type === 'cti_match' && e.details?.match_kind === 'watchlist') return tr('Watched Software Found', 'Perisian Dipantau Ditemui')
   if (isMaliciousPackage(e)) return e.details?.match_scope === 'name' ? tr('Package Named as Malware', 'Pakej Dinamakan sebagai Perisian Hasad') : tr('Malicious Package', 'Pakej Berniat Jahat')
   if (isSighting(e)) return tr('Threat Contacted', 'Ancaman Dihubungi')
@@ -149,6 +151,11 @@ export function renderDetail(e) {
   if (isPackageAlert(d)) return vulnerablePackageSummary(d)
   if (isSighting(e)) return sightingSummary(d)
   if (isPublicAddressListed(e)) return `${d.indicator_value} on ${(d.sources ?? []).join(', ') || 'a blocklist'}`
+  // R12: the program and the advisory, not the alert's key ("MA-1521.122026:jdk")
+  if (e.event_type === 'cti_match' && d.rule === 'R12') {
+    const n = Array.isArray(d.installed) ? d.installed.length : 1
+    return `${d.installed_name} ${d.installed_version}${n > 1 ? ` +${n - 1} more` : ''} · MyCERT ${String(d.indicator_value ?? '').replace(/\.\d{6}:.*$/, '')}`
+  }
   if (d.cve_id) return d.cve_id
   if (d.indicator_value) return d.indicator_value
   if (e.event_type === 'config_change') {
@@ -216,7 +223,8 @@ export function sightingSummary(d) {
 export function vulnerablePackageSummary(d) {
   const n = d.cve_count ?? 0
   const cves = `${n} CVE${n === 1 ? '' : 's'}${d.kev_count ? ` (${d.kev_count} exploited)` : ''}`
-  const fix = d.fix_to ? `upgrade to ${d.fix_to}` : 'no fix available yet'
+  const fix = d.malware ? (d.malware_scope === 'version' ? 'known malware: remove it' : 'possible malware (name match): check it')
+    : d.fix_to ? `upgrade to ${d.fix_to}` : 'no fix available yet'
   const copies = (d.installed_versions?.length ?? 0) > 1 ? ` (+${d.installed_versions.length - 1} more installed)` : ''
   return [`${d.package_name ?? 'Package'}${d.package_version ? ` ${d.package_version}` : ''}${copies}`, cves, fix].join(' · ')
 }
@@ -322,7 +330,11 @@ export function riskReasons(e) {
   const out = []
   if (isSighting(e)) out.push({ label: 'Contacted by this computer', tone: 'critical' })
   if (isCtiHit(e)) out.push({ label: e.event_type === 'cti_match' ? `On threat intel: ${(d.sources ?? []).join(', ') || 'feed'}` : 'Threat intel hit', tone: 'critical' })
-  if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
+  if (e.event_type === 'cti_match' && d.rule === 'R12') {
+    if (d.exploited) out.push({ label: 'Exploited, per MyCERT', tone: 'critical' })
+    // several copies: each has its own fixed version, listed in the evidence and the next step (no single "update to")
+    if ((d.installed?.length ?? 1) === 1) out.push(d.fixed_version ? { label: `Fix: update to ${d.fixed_version} or later`, tone: 'good' } : { label: `Affected up to ${d.last_affected_version}`, tone: 'serious' })
+  } else if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
     out.push({ label: `Watched by: ${(d.sources ?? []).join(', ') || 'threat intel'}`, tone: 'serious' })
   }
   if (e.event_type === 'cve_detected' && d.has_cti_match) {
@@ -359,9 +371,38 @@ export function riskReasons(e) {
   if (cvss >= 9) out.push({ label: `CVSS ${cvss}`, tone: 'serious' })
   if (crit >= 8) out.push({ label: 'Asset of critical importance', tone: 'serious' })
   if (isPackageAlert(d)) {
-    out.push(d.fix_to ? { label: `Fix: upgrade to ${d.fix_to}`, tone: 'good' } : { label: 'No fix available yet', tone: 'serious' })
+    const malChip = !d.malware ? null : d.malware_scope === 'version'
+      ? { label: 'Known malware: remove it', tone: 'critical' }
+      : { label: 'Possible malware (name match): check it', tone: 'serious', title: 'A malware record covers every version of this name: it may be another product\'s own package of the same name' }
+    // down: the chip lowers the rank (workers/src/lib/alertRank.ts halves a no-fix package's score), shown apart in WhyAlert
+    if (!malChip) out.push(d.fix_to ? { label: `Fix: upgrade to ${d.fix_to}`, tone: 'good' } : { label: 'No fix available yet', tone: 'serious', down: !d.kev && !d.kev_count })
+    const ai = aiTriageChip(d)
+    if (ai) out.unshift(ai)                  // first: the list shows only a few chips
+    if (malChip) out.unshift(malChip)
   } else if (Array.isArray(d.fix_versions) && d.fix_versions.length) out.push({ label: 'Fix available', tone: 'good' })
   return out
+}
+
+// The offline AI triage verdict on a package alert (workers/src/lib/aiTriage.ts), as a chip with its reason.
+export const AI_EXPLOITABILITY = {
+  likely: 'AI: likely exploitable here',
+  needs_review: 'AI: needs review',
+  unlikely_on_this_host: 'AI: unlikely exploitable here',
+}
+// run 'rule': the package knowledge rules (workers/src/lib/packageTriage.ts) judged it from the device's own facts, not a model
+export const isRuleTriage = (t) => t?.run === 'rule'
+export function aiTriageChip(d) {
+  const t = d?.ai_triage
+  if (!t || !AI_EXPLOITABILITY[t.exploitability]) return null
+  const stale = t.cve_count != null && d.cve_count != null && t.cve_count !== d.cve_count
+  const label = isRuleTriage(t) ? AI_EXPLOITABILITY[t.exploitability].replace(/^AI:/, 'Rule:') : AI_EXPLOITABILITY[t.exploitability]
+  return {
+    label: label + (stale && !isRuleTriage(t) ? ' (older than its CVEs)' : ''),
+    tone: t.exploitability === 'likely' ? 'critical' : t.exploitability === 'needs_review' ? 'serious' : 'good',
+    // an "unlikely here" verdict moves the alert to P4 at half score (lib/alertRank.ts), unless it is exploited
+    down: t.exploitability === 'unlikely_on_this_host' && !d.kev && !d.kev_count,
+    title: `${t.reason} (${t.confidence} confidence, ${t.model}, ${String(t.at ?? '').slice(0, 10)})`,
+  }
 }
 
 // A threat feed matched something on the asset itself: possible compromise. A feed
@@ -421,9 +462,26 @@ export function playbook(e) {
   return { ...p, hours: URGENCY_HOURS[p.urgency] ?? null }
 }
 
+// R12's installed copies with their own bound ("JDK 17.0.8 (affected up to 17.0.21) and JDK 21.0.1 (affected up to 21.0.13)")
+export function r12Copies(d) {
+  const list = Array.isArray(d.installed) && d.installed.length ? d.installed
+    : [{ name: d.installed_name, version: d.installed_version, fixed_version: d.fixed_version, last_affected_version: d.last_affected_version }]
+  const one = (c, ms) => `${c.name} ${c.version} (${c.fixed_version
+    ? (ms ? `dibetulkan dalam ${c.fixed_version}` : `fixed in ${c.fixed_version}`)
+    : (ms ? `terjejas sehingga ${c.last_affected_version}` : `affected up to ${c.last_affected_version}`)})`
+  const join = (ms) => list.map((c) => one(c, ms)).join(ms ? ' dan ' : ' and ')
+  return { many: list.length > 1, en: `${join(false)} ${list.length > 1 ? 'are' : 'is'}`, ms: join(true) }
+}
+
 function basePlaybook(e) {
   const d = e.details ?? {}
   const exposed = e.asset_internet_facing ?? e.asset?.internet_facing
+  if (e.event_type === 'cti_match' && d.rule === 'R12') {
+    const copies = r12Copies(d)
+    return { urgency: d.exploited ? '≤72h' : 'Patch cycle', text: tr(
+      `On this device ${copies.en} older than the version the advisory says is fixed. Update ${copies.many ? 'each' : 'it'} (most of these programs update themselves when restarted: check it did), or remove ${copies.many ? 'the ones' : 'it if it is'} not needed.${d.exploited ? ' MyCERT says the flaw is being exploited: do it now.' : ''} If this device runs another edition the advisory does not cover, mark the alert a false positive with that reason.`,
+      `Pada peranti ini ${copies.ms} lebih lama daripada versi yang dinyatakan telah dibetulkan oleh nasihat itu. Kemas kini ${copies.many ? 'setiap satu' : 'program itu'} (kebanyakan program ini mengemas kini sendiri apabila dimulakan semula: pastikan ia berlaku), atau buang yang tidak diperlukan.${d.exploited ? ' MyCERT menyatakan kelemahan ini sedang dieksploitasi: lakukan sekarang.' : ''} Jika peranti ini menjalankan edisi lain yang tidak diliputi nasihat itu, tandakan amaran ini sebagai positif palsu dengan sebab tersebut.`) }
+  }
   if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
     return { urgency: '≤72h', text: tr(
       `Your threat intel watches ${d.indicator_value} and ${d.observed} is on this asset. Read the event's description, then update or remove the software, or mark it accepted risk if this version is not affected.`,
@@ -610,6 +668,18 @@ function packagePlaybook(d, severity, exposed) {
   const rest = d.fix_to && d.no_fix_count
     ? tr(` ${d.no_fix_count} of its CVEs have no fix yet; they stay listed on this alert.`, ` ${d.no_fix_count} daripada CVE-nya belum ada pembetulan; ia kekal tersenarai dalam amaran ini.`) : ''
   const titles = Array.isArray(d.ti_event_titles) ? d.ti_event_titles : []
+  if (d.malware && d.malware_scope !== 'version') {
+    // the record covers every version of the name: maybe another product's own package of that name (Adobe's ngllibmanager)
+    return { urgency: 'Review', text: tr(
+      `A malicious package called ${d.package_name ?? 'this'} exists on a public registry, and something with that name is installed here. The record covers every version of the name, so this may be another product's own internal package of the same name (dependency confusion squats copy such names). Check where it is installed, its publisher and its signature: if it belongs to a product you use, mark this alert a false positive with that reason; if a project installed it from the registry, remove it and treat the computer as possibly compromised.`,
+      `Pakej berniat jahat bernama ${d.package_name ?? 'ini'} wujud di repositori awam, dan sesuatu dengan nama itu dipasang di sini. Rekod itu meliputi setiap versi nama tersebut, jadi ini mungkin pakej dalaman produk lain yang sama nama (serangan dependency confusion meniru nama sebegini). Semak lokasi pemasangan, penerbit dan tandatangannya: jika ia milik produk yang anda gunakan, tandakan amaran ini sebagai positif palsu dengan sebab itu; jika projek memasangnya dari repositori, buang ia dan anggap komputer ini mungkin telah dikompromi.`) }
+  }
+  if (d.malware) {
+    // a listed malicious release never gets a fix: it is removed, and the computer checked
+    return { urgency: '≤24h', text: tr(
+      `${pkg} is known malware: it was published to steal data or run an attacker's code. Remove it now (find which project or tool installed it, delete it and its lockfile entry), then treat this computer as possibly compromised: check for unknown startup items and change passwords used on it.`,
+      `${pkg} ialah perisian hasad yang diketahui: ia diterbitkan untuk mencuri data atau menjalankan kod penyerang. Buang sekarang (cari projek atau alat yang memasangnya, padam ia dan entri lockfile-nya), kemudian anggap komputer ini mungkin telah dikompromi: semak item permulaan yang tidak dikenali dan tukar kata laluan yang digunakan padanya.`) }
+  }
   if (d.kev) {
     return { urgency: '≤72h', text: tr(
       `${d.kev_count > 1 ? `${d.kev_count} of its CVEs are` : 'One of its CVEs is'} on CISA's Known Exploited Vulnerabilities list: attackers are using ${d.kev_count > 1 ? 'them' : 'it'} now. Upgrade ${pkg}${fix} first; if you cannot yet, restrict access to the host or remove the software.${rest}`,

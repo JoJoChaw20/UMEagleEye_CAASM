@@ -30,7 +30,7 @@ function elapsed(from, now) {
 }
 
 export default function SBOMPage() {
-  const { can } = useAuth()
+  const { can, user } = useAuth()
   const canRunSbom = can('sbom.scan')
   const canCancel = can('scan.cancel')
   const canRemoveSbom = can('sbom.delete')
@@ -44,6 +44,8 @@ export default function SBOMPage() {
   const [selected, setSelected] = useState(null)
   const [busy, setBusy] = useState({})                   // asset_id → true while a request runs
   const [now, setNow] = useState(Date.now())
+  // Alerts for packages with no fix yet: off = tracked as findings until a fix ships (PUT /tenants/:id/no-fix-alerts)
+  const [noFix, setNoFix] = useState({ on: null, canSet: false, saving: false })
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -51,6 +53,7 @@ export default function SBOMPage() {
       const res = await client.get('/sboms/computers', { params: tenantFilter ? { tenant_id: tenantFilter } : {} })
       setComputers(res.data.items || [])
       setStaleHours(res.data.stale_hours ?? 48)
+      setNoFix((cur) => ({ ...cur, on: res.data.no_fix_alerts ?? null, canSet: !!res.data.can_set_no_fix }))
     } catch (err) {
       showToast(err?.response?.data?.detail || 'Failed to load computers', 'error')
       setComputers((cur) => cur ?? [])
@@ -121,10 +124,25 @@ export default function SBOMPage() {
     }
   }
 
+  const setNoFixAlerts = async (on) => {
+    setNoFix((cur) => ({ ...cur, saving: true }))
+    try {
+      const { data } = await client.put(`/tenants/${user?.tenantId}/no-fix-alerts`, { alerts: on })
+      showToast(`${on ? 'Packages with no fix now raise alerts' : 'Packages with no fix are tracked without alerts'}`
+        + (data.alerts_changed ? ` (${data.alerts_changed} alert${data.alerts_changed === 1 ? '' : 's'} changed)` : ''), 'success')
+      await load()
+    } catch (err) {
+      showToast(err?.response?.data?.detail || 'Failed to change the setting', 'error')
+    } finally {
+      setNoFix((cur) => ({ ...cur, saving: false }))
+    }
+  }
+
   const summary = useMemo(() => {
     const list = computers ?? []
     const withAgent = list.filter((c) => c.agent)
     return {
+      awaitingPackages: list.reduce((n, c) => n + (c.awaiting_fix?.packages ?? 0), 0),
       agents: withAgent.length,
       covered: withAgent.filter((c) => c.sbom).length,
       packages: list.reduce((n, c) => n + (c.sbom?.component_count ?? 0), 0),
@@ -180,6 +198,22 @@ export default function SBOMPage() {
         { id: 'search', label: 'Package search' },
       ]} />
 
+      {tab !== 'search' && noFix.on !== null && (
+        <div className="flex items-center justify-between flex-wrap gap-2 text-sm text-dark-300">
+          <p className="max-w-3xl">
+            {noFix.on
+              ? 'Every vulnerable package raises an alert, including packages with no fix available yet.'
+              : `Packages with no fix available yet are tracked without alerts${summary.awaitingPackages ? ` (${summary.awaitingPackages} now)` : ''}. Their alert opens when a fix ships, or when a CVE in them is exploited or named by threat intelligence.`}
+          </p>
+          {noFix.canSet && (
+            <label className="flex items-center gap-2 text-dark-200 cursor-pointer select-none">
+              <input type="checkbox" checked={noFix.on} disabled={noFix.saving} onChange={(e) => setNoFixAlerts(e.target.checked)} />
+              Alert on packages with no fix
+            </label>
+          )}
+        </div>
+      )}
+
       {tab === 'search' ? <PackageSearch tenantId={tenantFilter} /> : (
         <div className="glass-card overflow-hidden">
           {computers === null ? <Spinner className="py-20" /> : computers.length === 0 ? (
@@ -192,7 +226,7 @@ export default function SBOMPage() {
             <div className="overflow-x-auto">
               <table className="data-table">
                 <thead>
-                  <tr><th>Computer</th><th>Packages</th><th>Open CVEs</th><th>Last SBOM</th><th>Status</th><th className="w-px" /></tr>
+                  <tr><th>Computer</th><th>Packages</th><th>Open CVEs</th><th>Awaiting a fix</th><th>Last SBOM</th><th>Status</th><th className="w-px" /></tr>
                 </thead>
                 <tbody>
                   {computers.map((c) => {
@@ -225,6 +259,14 @@ export default function SBOMPage() {
                               {c.packages?.critical > 0 && <span className="text-red-400 text-xs ml-1.5">{c.packages.critical} critical</span>}
                               {c.cves.kev > 0 && <span className="text-red-400 text-xs ml-1.5">{c.cves.kev} exploited</span>}
                             </Link>
+                          ) : <span className="text-dark-500 text-sm">{c.sbom ? '0' : '—'}</span>}
+                        </td>
+                        <td title="Vulnerable packages with no fix available yet and nothing exploited: tracked, no alert until a fix ships">
+                          {c.awaiting_fix?.packages > 0 ? (
+                            <span className="text-sm text-dark-300">
+                              {c.awaiting_fix.packages} package{c.awaiting_fix.packages === 1 ? '' : 's'}
+                              <span className="text-dark-400 text-xs ml-1.5">{c.awaiting_fix.cves} CVE{c.awaiting_fix.cves === 1 ? '' : 's'}</span>
+                            </span>
                           ) : <span className="text-dark-500 text-sm">{c.sbom ? '0' : '—'}</span>}
                         </td>
                         <td className={`text-xs whitespace-nowrap ${c.state === 'stale' ? 'text-amber-400' : 'text-dark-400'}`}

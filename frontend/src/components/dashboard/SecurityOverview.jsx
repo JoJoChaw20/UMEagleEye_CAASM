@@ -112,7 +112,7 @@ export default function SecurityOverview({ summary, posture, history, loading, o
           <div className="mt-3 flex items-center justify-between gap-2 text-xs">
             <span className="text-dark-400">
               Open critical <span className="font-semibold tabular-nums text-dark-100">{number(posture?.open_critical_events)}</span>
-              <span className="mx-1.5 text-dark-600">·</span>
+              <span aria-hidden="true" className="mx-1.5 text-dark-600">·</span>
               high <span className="font-semibold tabular-nums text-dark-100">{number(posture?.open_high_events)}</span>
             </span>
             <button type="button" onClick={onPosture} className="font-medium text-eagle-400 hover:text-eagle-300">Trend detail</button>

@@ -7,7 +7,7 @@ import { testDb } from '../db/testing/sqliteDb'
 import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { advisories, assets, cveFindings, events } from '../db/schema.d1'
 import { findingKey, planPackageAlerts, type Finding } from '../lib/packageAlerts'
-import { loadAlerts, loadPresentFindings, planStatements, recomputePackageAlerts, runBatches } from './packageAlerts'
+import { loadAlerts, loadPresentFindings, planSettings, planStatements, recomputePackageAlerts, replanAssets, runBatches } from './packageAlerts'
 import { refreshCveAlertScores } from './alertScores'
 
 const finding = (cveId: string, over: Partial<Finding> = {}): Finding => ({
@@ -231,5 +231,26 @@ test('an alert folded into the kept one takes the live advisory of the legacy al
     const evs = await t.db.select().from(events).where(eq(events.assetId, assetId))
     assert.equal(evs.find((e) => e.eventId === legacy), undefined, 'the legacy alert is deleted')
     assert.ok(evs.find((e) => e.eventId === pkg) && evs.find((e) => e.eventId === other))
+  } finally { t.close() }
+})
+
+test('planSettings reads the inventory facts the package knowledge rules check (step 6); a replan gives a VM\'s firmware alert the rule verdict', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const vm = await seedAsset(t.db, { tenantId, hostname: 'vm', criticalityScore: 5, endpointInventory: {
+      platform: 'linux', os: { build: '7.0.0-48-generic' }, hardware: { manufacturer: 'VMware, Inc.', model: 'VMware Virtual Platform', form_factor: 'virtual' },
+      network: { listening: [{ port: 22, protocol: 'tcp', process: 'sshd', local_only: false }] }, software: [{ name: 'x' }] } })
+    const bare = await seedAsset(t.db, { tenantId, hostname: 'bare', criticalityScore: 5 })
+    const s = await planSettings(t.db, vm)
+    assert.deepEqual(s.host, { platform: 'linux', virtual: true, runningKernel: '7.0.0-48-generic', listening: [{ port: 22, protocol: 'tcp', process: 'sshd', localOnly: false }] })
+    assert.equal((await planSettings(t.db, bare)).host, null, 'no inventory: no facts')
+
+    const fw = finding('CVE-1', { packageName: 'linux-firmware', packageVersion: '20260401', fixVersions: ['20260501'] })
+    await ingest(t, vm, [fw])
+    assert.equal(((await eventsOf(t, vm))[0]!.details as any).ai_triage, undefined, 'the test ingest passes no host facts')
+    await replanAssets(t.db, [vm])
+    const [ev] = await eventsOf(t, vm)
+    assert.deepEqual([ev!.status, (ev!.details as any).ai_triage.run, (ev!.details as any).ai_triage.justification], ['open', 'rule', 'component_not_present'])
   } finally { t.close() }
 })

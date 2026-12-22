@@ -6,3 +6,5 @@ wrangler.test.toml
 .env.production
 .*.cjs
 .msrc-out/
+# offline AI triage exports and verdicts (scripts/ai-triage.ts): tenant data, never committed
+.ai-triage/

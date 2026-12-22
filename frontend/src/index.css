@@ -84,7 +84,7 @@ html.light {
   --dark-200: 30  42  66;
   --dark-300: 55  69  96;
   --dark-400: 75  90  117;
-  --dark-500: 96  111 138;
+  --dark-500: 86  100 126;   /* 4.5:1 on white and on the page grey: muted text, not faint text */
   --dark-600: 190 201 218;
   --dark-700: 219 226 237;
   --dark-800: 255 255 255;
@@ -105,7 +105,7 @@ html.light {
   --eagle-900: 16  55  118;
   --eagle-950: 11  36  82;
 
-  --accent-cyan:   8   120 170;
+  --accent-cyan:   7   104 150;
   --accent-green:  4   128 84;
   --accent-amber:  180 100 0;
   --accent-red:    205 30  45;
@@ -529,19 +529,34 @@ html.light .btn-primary,
 html.light .text-on-brand {
   color: #fff;
 }
-/* Pale status text is tuned for dark surfaces; darken it on white so severity,
-   priority and urgency labels stay readable */
-html.light .text-red-300, html.light .text-red-400 { color: #c81e1e; }
-html.light .text-orange-300, html.light .text-orange-400 { color: #c2410c; }
-html.light .text-yellow-300, html.light .text-yellow-400 { color: #a16207; }
-html.light .text-emerald-300, html.light .text-emerald-400 { color: #047857; }
-html.light .text-amber-300, html.light .text-amber-400 { color: #b45309; }
-html.light .text-green-300, html.light .text-green-400, html.light .text-green-500 { color: #15803d; }
+/* Pale status text is tuned for dark surfaces; darken it on white so severity, priority and urgency labels stay
+   readable. Dark enough for 4.5:1 (WCAG AA) on the 10-20 % tints badges sit on, not only on white. */
+html.light .text-red-300, html.light .text-red-400 { color: #b01818; }
+html.light .text-orange-300, html.light .text-orange-400 { color: #a33a0b; }
+html.light .text-yellow-300, html.light .text-yellow-400 { color: #8a5106; }
+html.light .text-emerald-300, html.light .text-emerald-400 { color: #046c4e; }
+html.light .text-amber-300, html.light .text-amber-400 { color: #9a4608; }
+html.light .text-green-300, html.light .text-green-400, html.light .text-green-500 { color: #13703a; }
 html.light .text-blue-300, html.light .text-blue-400 { color: rgb(var(--eagle-400)); }
 html.light .text-purple-300, html.light .text-purple-400,
 html.light .text-violet-300, html.light .text-violet-400 { color: #6d28d9; }
 html.light .text-cyan-300, html.light .text-cyan-400 { color: #0e7490; }
 html.light .text-indigo-300, html.light .text-indigo-400 { color: #4338ca; }
+/* The shades and hues the list above missed (pale on white in every use): sky badges, the 500 weights, and the
+   hues not used yet, so a new label is readable from the start */
+html.light .text-sky-300, html.light .text-sky-400, html.light .text-sky-500 { color: #075e8c; }
+html.light .text-amber-500, html.light .text-yellow-500 { color: #9a4608; }
+html.light .text-red-500, html.light .text-rose-300, html.light .text-rose-400, html.light .text-rose-500 { color: #b01818; }
+html.light .text-orange-500 { color: #a33a0b; }
+html.light .text-emerald-500 { color: #046c4e; }
+html.light .text-teal-300, html.light .text-teal-400, html.light .text-teal-500 { color: #0f766e; }
+html.light .text-lime-300, html.light .text-lime-400, html.light .text-lime-500 { color: #4d7c0f; }
+html.light .text-pink-300, html.light .text-pink-400, html.light .text-fuchsia-300, html.light .text-fuchsia-400 { color: #be185d; }
+/* Hover and group-hover colours follow the same rule (a red Remove link must not turn pale pink on hover) */
+html.light .hover\:text-red-300:hover, html.light .hover\:text-red-400:hover { color: #991b1b; }
+html.light .hover\:text-amber-300:hover, html.light .hover\:text-amber-400:hover,
+html.light .hover\:text-yellow-300:hover, html.light .hover\:text-yellow-400:hover { color: #92400e; }
+html.light .hover\:text-green-300:hover, html.light .hover\:text-green-400:hover { color: #166534; }
 
 /* Brand logo: the dark-ink lockup on light grounds, the silver one on dark */
 .logo-auto.logo-on-light { display: none; }

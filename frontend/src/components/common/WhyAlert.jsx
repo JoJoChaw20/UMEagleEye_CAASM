@@ -3,7 +3,7 @@
 // details only, so it works for every alert the server stores. In English or Bahasa Melayu
 // (tr, the user's language; terms: docs/i18n/glossary-ms.md). Rule codes (R1…R12) stay as they are.
 import { Eye, BookOpen, Scale, Radar } from 'lucide-react'
-import { RISKY_PORTS, riskReasons, affectedVersions, versionList, isPackageAlert } from './alertMeta'
+import { RISKY_PORTS, riskReasons, affectedVersions, versionList, isPackageAlert, r12Copies } from './alertMeta'
 import { tr } from '../../i18n/lang'
 
 const host = (e) => e.asset?.hostname || e.asset?.ip_address || tr('this asset', 'aset ini')
@@ -29,6 +29,25 @@ function chain(e) {
           `Grype menyenaraikan ${n} CVE bagi ${d.package_name} ${vers}${d.max_cvss ? ` (CVSS terburuk ${d.max_cvss}` : ''}${epss ? `, kemungkinan tertinggi ${epss}% dieksploitasi dalam 30 hari (EPSS))` : d.max_cvss ? ')' : ''}`)]
         if (d.kev_count) known.push(KEV_NOW(d.kev_count))
         for (const t of d.ti_event_titles ?? []) known.push(NAMED_IN(t))
+        if (d.malware) {
+          // a malware advisory: the package itself is the threat, there is nothing to upgrade to
+          const release = d.malware_scope === 'version'
+          known.push(release
+            ? tr('The advisory lists this release as malicious (published to steal data or run an attacker\'s code): there is no fixed version, it is removed',
+              'Nasihat itu menyenaraikan keluaran ini sebagai berniat jahat (diterbitkan untuk mencuri data atau menjalankan kod penyerang): tiada versi yang dibetulkan, ia dibuang')
+            : tr('A malware record covers every version of this name, so the match is by name only: it may be another product\'s own package of the same name',
+              'Rekod perisian hasad meliputi setiap versi nama ini, jadi padanan hanya mengikut nama: ia mungkin pakej produk lain yang sama nama'))
+          return {
+            evidence: tr(`${d.package_name} ${vers} ${copies.length > 1 ? 'are' : 'is'} in ${where}'s SBOM ${SBOM_NOTE()}`,
+              `${d.package_name} ${vers} terdapat dalam SBOM ${where} ${SBOM_NOTE()}`),
+            knowledge: known,
+            rule: release
+              ? tr('R1 · A release an advisory calls malware: as urgent as an exploited CVE (the threat-intel alert R8 for the same package asks to investigate the computer)',
+                'R1 · Keluaran yang dinyatakan sebagai perisian hasad oleh nasihat: sama mendesak seperti CVE yang dieksploitasi (amaran perisikan ancaman R8 bagi pakej yang sama meminta komputer disiasat)')
+              : tr('R1 · A name a malware record covers in full: reviewed, because a product can use the same name for its own package',
+                'R1 · Nama yang diliputi sepenuhnya oleh rekod perisian hasad: disemak, kerana produk boleh menggunakan nama yang sama untuk pakejnya sendiri'),
+          }
+        }
         known.push(d.fix_to
           ? tr(`Upgrading to ${d.fix_to} fixes ${d.fixable_count ?? n} of them${d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}`,
             `Naik taraf kepada ${d.fix_to} membetulkan ${d.fixable_count ?? n} daripadanya${d.no_fix_count ? `; ${d.no_fix_count} belum ada pembetulan` : ''}`)
@@ -124,6 +143,15 @@ function chain(e) {
     }
     case 'cti_match': {
       const sources = (d.sources ?? []).join(', ') || tr('a threat feed', 'suapan ancaman')
+      if (d.rule === 'R12') {
+        const copies = r12Copies(d)
+        return {
+          evidence: tr(`${copies.en} installed on ${where} (agent inventory)`, `${copies.ms} dipasang pada ${where} (inventori ejen)`),
+          knowledge: [tr(`${(d.ti_event_titles ?? [])[0] ?? 'A MyCERT advisory'}: "${d.advisory_line}"`, `${(d.ti_event_titles ?? [])[0] ?? 'Satu nasihat MyCERT'}: "${d.advisory_line}"`)],
+          rule: tr("R12 · A program an advisory names is installed below the advisory's fixed version (vendor-installed programs only; Linux distribution packages are checked by their CVEs)",
+            'R12 · Program yang dinamakan oleh nasihat dipasang di bawah versi yang dibetulkan (program yang dipasang daripada vendor sahaja; pakej pengedaran Linux disemak melalui CVE)'),
+        }
+      }
       if (d.match_kind === 'watchlist') {
         return {
           evidence: d.matched_on === 'package'
@@ -328,8 +356,11 @@ export default function WhyAlert({ event }) {
       {event.event_type === 'new_device' && event.details?.investigation && investigationText(event.details.investigation, event.details.ip) && (
         <Step icon={Radar} label={tr('Investigated', 'Disiasat')}>{investigationText(event.details.investigation, event.details.ip)}</Step>
       )}
-      {reasons.length > 0 && (
-        <p className="text-[11px] text-dark-400">{tr('Ranked up by', 'Dinaikkan kedudukannya oleh')}: {reasons.map(r => r.label).join(' · ')}</p>
+      {reasons.some(r => !r.down) && (
+        <p className="text-[11px] text-dark-400">{tr('Ranked up by', 'Dinaikkan kedudukannya oleh')}: {reasons.filter(r => !r.down).map(r => r.label).join(' · ')}</p>
+      )}
+      {reasons.some(r => r.down) && (
+        <p className="text-[11px] text-dark-400">{tr('Ranked down by', 'Diturunkan kedudukannya oleh')}: {reasons.filter(r => r.down).map(r => r.label).join(' · ')}</p>
       )}
     </div>
   )

@@ -10,6 +10,7 @@ import { insertEvents, resolveEventsWithNotes, runStatements, type NewEvent } fr
 import { assets, events, integrations, sourceRecords } from '../db/schema.d1'
 import { OPEN_STATUSES } from '../lib/eventStatus'
 import { inService } from '../lib/assetLifecycle'
+import { CUSTOM_REGISTER_SQL } from '../lib/integrations/registry'
 import {
   COMPUTER_TYPES, NOT_SEEN_DAYS, OUT_OF_SERVICE_STATUSES, REGISTER_DEVICE_TYPES, REGISTER_KINDS, RETIRED_STATUSES, SEEN_RECENT_DAYS,
   confirmedPercent, lastSeenOf, planRetiredAlert, type LinkedRecord, type SourceCheck,
@@ -41,7 +42,7 @@ export function sourceCheckSql(check: SourceCheck): SQL {
     case 'not_in_register':
       return sql`"assets"."device_type" IN (${list(REGISTER_DEVICE_TYPES)}) AND ${LAST_SEEN} IS NOT NULL AND NOT ${RECORD()}
         AND EXISTS (SELECT 1 FROM integrations i WHERE i.tenant_id = "assets"."tenant_id" AND i.enabled AND i.last_sync_ok
-                    AND i.kind IN (${list(REGISTER_KINDS)}))`
+                    AND (i.kind IN (${list(REGISTER_KINDS)}) OR ${sql.raw(CUSTOM_REGISTER_SQL)}))`
     case 'no_agent':
       return sql`"assets"."device_type" IN (${list(COMPUTER_TYPES)}) AND "assets"."endpoint_inventory" IS NULL AND ${RECORD(ACTIVE)}`
     case 'not_seen':

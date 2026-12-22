@@ -88,14 +88,31 @@ const BASE: Record<Severity, number> = { critical: 85, high: 70, medium: 50, low
 const FIX_TYPES = new Set(['cve_detected', 'vulnerable_service', 'os_patch_missing', 'exposure', 'security_baseline'])
 
 const isKev = (d: Record<string, unknown>) => d.kev === true || Number(d.kev_count ?? 0) > 0
+const aiUnlikely = (d: Record<string, unknown>) => (d.ai_triage as { exploitability?: unknown } | undefined)?.exploitability === 'unlikely_on_this_host'
+// a release an advisory calls malicious (lib/packageAlerts.ts details.malware_scope 'version'): remove it, as urgent as an
+// exploited CVE. A name-only match (every version of the name) may be another product's package of that name: a review.
+const isMalware = (d: Record<string, unknown>) => d.malware === true && d.malware_scope === 'version'
+const isNameMalware = (d: Record<string, unknown>) => d.malware === true && d.malware_scope !== 'version'
+/** The score an AI "likely exploitable here" verdict lifts a package alert to, within its tier (high 85, medium 70). */
+const aiLikelyFloor = (d: Record<string, unknown>) => {
+  const t = d.ai_triage as { exploitability?: unknown; confidence?: unknown } | undefined
+  return t?.exploitability !== 'likely' ? 0 : t.confidence === 'high' ? 85 : t.confidence === 'medium' ? 70 : 0
+}
 
 export function tierOf(a: Pick<RankInput, 'type' | 'severity' | 'details'>): Tier {
   const d = a.details
   if (a.type === 'cti_match') {
+    // R12 (lib/advisoryProducts.ts): an advisory names this program in a vulnerable version, so it is a fix to install,
+    // and exploited per the advisory it is as urgent as a KEV CVE
+    if (d.rule === 'R12') return d.exploited === true ? 2 : 3
     if (d.match_kind === 'watchlist') return 4
     return SEVERE.has(a.severity) ? 1 : 4
   }
-  if (isKev(d) || (a.type === 'os_patch_missing' && Number(d.exploited ?? 0) > 0)) return 2
+  if (isKev(d) || isMalware(d) || (a.type === 'os_patch_missing' && Number(d.exploited ?? 0) > 0)) return 2
+  // offline AI triage, or a package knowledge rule (lib/packageTriage.ts, run 'rule', medium confidence), judged it unlikely
+  // to be exploitable on this host (lib/aiTriage.ts), or a malware record matched
+  // only the name (lib/maliciousPackages.ts malwareFindingScope): review, not fix
+  if (a.type === 'cve_detected' && (aiUnlikely(d) || isNameMalware(d))) return 4
   if (FIX_TYPES.has(a.type)) return 3
   if (a.type === 'port_opened' && Number(d.port) in RISKY_PORTS) return 3
   return 4
@@ -108,8 +125,12 @@ export function baseScore(a: RankInput): number {
   const d = a.details
   if (a.type === 'cve_detected' && a.compositeRiskScore != null) {
     // an SBOM package with nothing to install yet waits behind fixable work, unless exploited
-    const noFix = d.shape === 'package' && Number(d.fixable_count ?? 1) === 0 && !isKev(d)
-    return a.compositeRiskScore * (noFix ? 0.5 : 1)
+    const urgent = isKev(d) || isMalware(d)
+    // malware is not "waiting for a fix": a name match is a review at its own score, not halved
+    const noFix = d.shape === 'package' && Number(d.fixable_count ?? 1) === 0 && !urgent && !isNameMalware(d)
+    const base = a.compositeRiskScore * (noFix || (aiUnlikely(d) && !urgent) ? 0.5 : 1)
+    // malware has no CVSS or EPSS to score it: it starts at 90; an AI "likely" verdict lifts it within its tier
+    return Math.max(base, isMalware(d) ? 90 : 0, aiLikelyFloor(d))
   }
   if (a.type === 'vulnerable_service' && d.max_cvss != null) {
     // the composite formula on its worst CVE (no EPSS from a banner): CVSS, criticality, KEV

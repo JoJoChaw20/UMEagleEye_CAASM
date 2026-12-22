@@ -39,6 +39,23 @@ export function osvQuery(p: PackageRow): OsvQuery | null {
 
 export const isMalwareId = (id: string) => /^MAL-\d{4}-\d+$/.test(id)
 
+/** GitHub's malware advisories reach Grype titled "Malware in <package>" (or "Malicious code in ..."), often with no
+ *  CWE: ngllibmanager on a developer laptop (22 Dec 2026) had GHSA-qrq6-47g6-mmq7 with an empty CWE list. */
+export const MALWARE_TITLE = /^(malware|malicious code|embedded malicious code) in /i
+/** A package finding that says the package itself is malicious, not that it has a flaw. */
+export const isMalwareFinding = (f: { cveId: string; description: string; cweIds: string[] }) =>
+  isMalwareId(f.cveId) || MALWARE_TITLE.test(f.description.trim()) || f.cweIds.some((c) => MALWARE_CWES.includes(c))
+
+/**
+ * What a malware finding from Grype covers. An advisory that lists bad releases (a hijacked version) has fixed
+ * versions: the installed release is one of them ('version', critical). One with no fixed version covers every version
+ * of the name, like OSV's name records: a match may be another product's internal package of the same name ('name',
+ * reviewed). JOJOCHAW, 22 Dec 2026: Adobe Creative Cloud's own signed licensing module @ccx/node-ngl is called
+ * "ngllibmanager" inside; the npm malware of that name (MAL-2022-4848 / GHSA-qrq6-47g6-mmq7) is a dependency-confusion
+ * squat of it, and every version of the name matched.
+ */
+export const malwareFindingScope = (fixVersions: string[]): MalScope => (fixVersions.length > 0 ? 'version' : 'name')
+
 /**
  * What a malicious-package record covers: 'version' = listed releases (a hijacked release such as
  * @ctrl/tinycolor 4.1.1-4.1.2): a match is that release, critical. 'name' = every version of the name

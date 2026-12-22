@@ -29,6 +29,13 @@
       "when": 1797831967747,
       "tag": "0003_event_acknowledged_at",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797906397006,
+      "tag": "0004_sbom_source_no_fix",
+      "breakpoints": true
     }
   ]
 }

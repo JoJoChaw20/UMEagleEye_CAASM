@@ -8,7 +8,8 @@ import {
 } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
 import { tenants, users, assets, auditLogs } from '../db/schema.d1'
-import { descPg, rawStatement } from '../db/d1Sql'
+import { descPg, rawStatement, rows } from '../db/d1Sql'
+import { replanAssets } from '../services/packageAlerts'
 import { AGENT_KINDS, DEFAULTS, POLICY_SPECS, ROLE_KEYS, applyChange, kindKeys, tenantDefaultsFor, type PolicyKey, type PolicyValue } from '../lib/agentPolicy'
 import { actionChanges, addRefusal, parseActionList, type Refusal } from '../lib/userAdmin'
 import { defaultsChangeActions, tenantPatchRefusal } from '../lib/policyChange'
@@ -529,6 +530,38 @@ router.put(
     })
     const change = await refreshIntelAlerts(db, { tenantId })
     return c.json({ shared_event_alerts: alerts, alerts_updated: change.total, alerts_change: change })
+  }
+)
+
+// ── SBOM alerts for packages with no fix yet (lib/packageAlerts.ts) ──
+// Off (the default): such a package is a finding without an alert until a fix ships, a CVE in it
+// is exploited (KEV) or threat intel names it. On: every vulnerable package raises an alert, as
+// before 21 Dec 2026. Changing it re-plans the tenant's SBOM alerts at once.
+router.put(
+  '/:tenantId/no-fix-alerts',
+  authMiddleware,
+  requireTenantSuperadmin,
+  requireOwnTenant,
+  zValidator('json', z.object({ alerts: z.boolean() })),
+  async (c) => {
+    const db = getDb(c.env)
+    const user = c.get('user')
+    const { tenantId } = c.req.param()
+    const { alerts } = c.req.valid('json')
+    const [tenant] = await db.select({ alerts: tenants.noFixAlerts }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+    if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
+    if (tenant.alerts === alerts) return c.json({ no_fix_alerts: alerts, alerts_changed: 0 })
+
+    await db.update(tenants).set({ noFixAlerts: alerts }).where(eq(tenants.tenantId, tenantId))
+    await audit(db, c, {
+      userId: user.userId, tenantId, actionType: 'tenant.no_fix_alerts', targetEntity: tenantId,
+      previousState: { no_fix_alerts: tenant.alerts }, newState: { no_fix_alerts: alerts },
+    })
+    const assetIds = (await rows<{ asset_id: string }>(db, sql`
+      SELECT DISTINCT f.asset_id FROM cve_findings f JOIN assets a ON a.asset_id = f.asset_id
+      WHERE a.tenant_id = ${tenantId} AND f.fixed_at IS NULL`)).map((r) => r.asset_id)
+    const changed = await replanAssets(db, assetIds)
+    return c.json({ no_fix_alerts: alerts, alerts_changed: changed })
   }
 )
 

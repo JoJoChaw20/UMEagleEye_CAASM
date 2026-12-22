@@ -1,0 +1,54 @@
+{
+  "about": "Products an advisory names, and how they appear installed (workers/src/lib/advisoryProducts.ts, rule R12, plan docs/plans/2026-12-21-ai-alert-triage.md step 7). Key: a product id. advisory: lower-case names an affected line starts with (the longest wins). installed: asset_software display names, any case, a trailing * matches the rest. Only vendor-installed programs: a distribution package's version cannot be compared with an upstream fix. Review every entry: it raises alerts for every tenant.",
+  "version": 1,
+  "products": {
+    "firefox": {
+      "advisory": ["mozilla firefox", "firefox"],
+      "installed": ["Mozilla Firefox (*", "Mozilla Firefox", "Firefox"],
+      "note": "Mozilla Firefox (rapid release) for Windows and macOS",
+      "source": "MyCERT advisories MA-1443 (22 Dec 2026), names from staging inventories"
+    },
+    "firefox-esr": {
+      "advisory": ["mozilla firefox esr", "firefox esr"],
+      "installed": ["Mozilla Firefox ESR*"],
+      "note": "Mozilla Firefox Extended Support Release for Windows",
+      "source": "MyCERT advisories MA-1443 (22 Dec 2026)"
+    },
+    "google-chrome": {
+      "advisory": ["google chrome", "chrome"],
+      "installed": ["Google Chrome"],
+      "note": "Google Chrome desktop (Windows, macOS); the Android app is listed as Chrome and is not matched",
+      "source": "MyCERT advisories MA-1442, MA-1456, MA-1505 (22 Dec 2026), names from staging inventories"
+    },
+    "jdk": {
+      "advisory": ["oracle jdk / openjdk", "oracle jdk", "openjdk", "oracle java se", "java se", "jdk"],
+      "installed": ["Java(TM) SE Development Kit *", "Java SE Development Kit *", "Eclipse Temurin JDK*", "Microsoft Build of OpenJDK*"],
+      "note": "Java Development Kit releases by line (17, 21, ...); Java 8 updates (8u...) use another version format and are not compared",
+      "source": "MyCERT advisories MA-1510, MA-1521 (22 Dec 2026), names from staging inventories"
+    },
+    "nodejs": {
+      "advisory": ["node.js", "nodejs"],
+      "installed": ["Node.js"],
+      "note": "Node.js installed from nodejs.org (Windows, macOS)",
+      "source": "MyCERT advisory MA-1489 (22 Dec 2026), names from staging inventories"
+    },
+    "postgresql": {
+      "advisory": ["postgresql"],
+      "installed": ["PostgreSQL *"],
+      "note": "PostgreSQL from the EDB installer on Windows (display name PostgreSQL <major>)",
+      "source": "MyCERT advisory MA-1515 (22 Dec 2026), names from staging inventories"
+    },
+    "zoom-workplace": {
+      "advisory": ["zoom workplace for windows", "zoom workplace desktop app for windows", "zoom workplace for macos", "zoom workplace"],
+      "installed": ["Zoom Workplace*", "Zoom (64-bit)", "Zoom (32-bit)"],
+      "note": "Zoom desktop client on Windows and macOS; the Android app (Zoom) is not matched",
+      "source": "MyCERT advisory MA-1474 (22 Dec 2026)"
+    },
+    "zoom-workplace-vdi": {
+      "advisory": ["zoom workplace vdi client", "zoom vdi"],
+      "installed": ["Zoom Workplace VDI*", "Zoom VDI*"],
+      "note": "Zoom's client for virtual desktops, released in several lines (7.0, 6.6, 6.5) each with its own fix",
+      "source": "MyCERT advisory MA-1474 (22 Dec 2026)"
+    }
+  }
+}

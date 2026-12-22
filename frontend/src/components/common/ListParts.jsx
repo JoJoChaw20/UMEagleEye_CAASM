@@ -20,7 +20,7 @@ export function FilterChip({ pressed, onClick, children, count, icon: Icon, titl
         : 'border-dark-600 text-dark-300 hover:border-dark-500 hover:text-dark-100'}`}>
       {Icon && <Icon className="h-3.5 w-3.5" />}
       {children}
-      {count != null && <span className={`tabular-nums ${pressed ? 'text-eagle-300/80' : 'text-dark-500'}`}>{Number(count).toLocaleString()}</span>}
+      {count != null && <span className={`tabular-nums ${pressed ? 'text-eagle-300' : 'text-dark-500'}`}>{Number(count).toLocaleString()}</span>}
     </button>
   )
 }

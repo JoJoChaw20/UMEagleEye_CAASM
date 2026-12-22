@@ -18,7 +18,9 @@ import { readInstances } from '../lib/integrations/awsClient'
 import { cleanSettings } from '../lib/integrations/settings'
 import { awsCredentials, refreshAwsRegions } from '../services/awsRegions'
 import { INTEGRATION_KINDS } from '../lib/integrations/types'
-import { CONNECTORS, connectorOf } from '../lib/integrations/registry'
+import { CONNECTORS, categoryOf, connectorOf } from '../lib/integrations/registry'
+import { cleanConnection, previewCustom } from '../lib/integrations/custom'
+import { openSecret } from '../lib/secretBox'
 import { fetchRecords, recordState, syncIntegration } from '../services/integrationSync'
 import { syncRetiredAlerts } from '../services/sourceChecks'
 
@@ -30,7 +32,7 @@ type Row = typeof integrations.$inferSelect
 const out = (r: Row) => ({
   integration_id: r.integrationId, kind: r.kind, name: r.name, settings: r.settings,
   has_secret: !!r.secret, secret_hint: r.secretHint, enabled: r.enabled, create_assets: r.createAssets,
-  category: connectorOf(r.kind)?.category ?? null,
+  category: categoryOf(r.kind, r.settings),
   last_sync_at: r.lastSyncAt, last_sync_ok: r.lastSyncOk, last_error: r.lastError, last_counts: r.lastCounts,
   created_at: r.createdAt, updated_at: r.updatedAt,
 })
@@ -80,11 +82,12 @@ router.post('/', zValidator('json', createSchema), async (c) => {
   const cleaned = cleanSettings(body.kind, body.settings)
   if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
   if (body.kind === 'snipeit' && !body.secret) return c.json({ detail: 'Snipe-IT needs an API token' }, 400)
+  if (body.kind === 'custom' && !body.secret) return c.json({ detail: 'A custom API needs its key, token or password' }, 400)
   if ((body.kind === 'azure' || body.kind === 'aws') && !(c.env.OIDC_ISSUER && c.env.OIDC_SIGNING_KEY)) {
     return c.json({ detail: `${body.kind === 'aws' ? 'AWS' : 'Azure'} integrations are not set up on this server` }, 400)
   }
   const db = getDb(c.env)
-  const secret = body.kind === 'snipeit' && body.secret ? await sealSecret(body.secret, c.env.INTEGRATION_KEY) : null
+  const secret = (body.kind === 'snipeit' || body.kind === 'custom') && body.secret ? await sealSecret(body.secret, c.env.INTEGRATION_KEY) : null
   const [row] = await db.insert(integrations).values({
     tenantId: user.tenantId!, kind: body.kind, name: body.name, settings: cleaned.settings,
     secret, secretHint: secret && body.secret ? secretHint(body.secret) : null, createdBy: user.userId,
@@ -119,7 +122,7 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
     if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
     set.settings = cleaned.settings
   }
-  if (body.secret && row.kind === 'snipeit') {
+  if (body.secret && (row.kind === 'snipeit' || row.kind === 'custom')) {
     set.secret = await sealSecret(body.secret, c.env.INTEGRATION_KEY)
     set.secretHint = secretHint(body.secret)
   }
@@ -129,6 +132,33 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
     previousState: { name: row.name, settings: row.settings, enabled: row.enabled, create_assets: row.createAssets },
     newState: { name: updated!.name, settings: updated!.settings, enabled: updated!.enabled, create_assets: updated!.createAssets, secret_changed: !!body.secret } })
   return c.json(out(updated!))
+})
+
+// A custom API before it is saved (or while it is edited): reads the first page and says what came back, where the
+// list is, the keys with sample values, a mapping to start from and 5 devices as they would be stored. Writes nothing.
+// The key: the one typed, or (editing) the stored one of `integration_id`. Audited, since the server fetched a URL.
+const previewSchema = z.object({
+  settings: z.record(z.unknown()),
+  secret: z.string().trim().min(1).max(4096).optional(),
+  integration_id: z.string().uuid().optional(),
+})
+
+router.post('/preview', zValidator('json', previewSchema), async (c) => {
+  const user = c.get('user')
+  const body = c.req.valid('json')
+  const conn = cleanConnection(body.settings)
+  if (!conn.ok) return c.json({ ok: false, error: conn.error })
+  let secret = body.secret ?? null
+  if (!secret && body.integration_id) {
+    const row = await ownIntegration(c, body.integration_id)
+    if (!row || row.kind !== 'custom') return c.json({ detail: 'Integration not found' }, 404)
+    if (row.secret) secret = await openSecret(row.secret, c.env.INTEGRATION_KEY)
+  }
+  if (!secret) return c.json({ ok: false, error: 'Give the key, token or password to sign in with' })
+  const r = await previewCustom(conn.value, secret, body.settings)
+  await audit(getDb(c.env), c, { userId: user.userId, tenantId: user.tenantId!, actionType: 'integration.preview', targetEntity: body.integration_id ?? null,
+    newState: { kind: 'custom', url: conn.value.url, auth: conn.value.auth, ok: r.ok } })
+  return c.json(r)
 })
 
 // Removing a connection deletes its records; assets are never touched.

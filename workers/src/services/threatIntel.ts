@@ -19,7 +19,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { NOW_ISO, isoShift, jsonList, rows, type Decode } from '../db/d1Sql'
 import type { DB } from '../db/client'
-import { recomputePackageAlerts } from './packageAlerts'
+import { recomputePackageAlerts, replanAssets } from './packageAlerts'
 import { MYCERT_SOURCE } from '../lib/mycert'
 import { urlOnIpv4Sql } from './ctiSql'
 
@@ -169,7 +169,10 @@ export async function refreshCveIntel(db: DB, scope: IntelScope): Promise<number
   // its asset's tenant), and only a finding whose mark changed is written. The titles are the first three, in order.
   const named = sql`FROM cti_indicators c LEFT JOIN ti_events te ON te.ti_event_id = c.ti_event_id
         WHERE c.indicator_type = 'cve' AND c.value = f.cve_id AND ${matchableSql(sql`a.tenant_id`)}`
-  const res = await rows<{ event_id: string }>(db, sql`
+  // A finding without an alert (no fix yet), or whose alert was resolved for that reason, is refreshed too: when
+  // it becomes exploited or named by intel, its package gets an alert again (replanAssets below).
+  const findingScope = 'assetId' in scope ? sql`AND f.asset_id = ${scope.assetId}` : where
+  const res = await rows<{ event_id: string | null; asset_id: string; urgent: number }>(db, sql`
     UPDATE cve_findings SET has_cti_match = m.hit, kev = m.kev, ti_event_titles = m.titles
     FROM (
       SELECT f.finding_id AS finding_id,
@@ -180,19 +183,32 @@ export async function refreshCveIntel(db: DB, scope: IntelScope): Promise<number
            WHERE c.indicator_type = 'cve' AND c.value = f.cve_id AND ${matchableSql(sql`a.tenant_id`)}
            ORDER BY te.title LIMIT 3) t) AS titles
       FROM cve_findings f
-      JOIN events e ON e.event_id = f.event_id
-      JOIN assets a ON a.asset_id = e.asset_id
-      WHERE f.fixed_at IS NULL AND e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress') ${where}
+      LEFT JOIN events e ON e.event_id = f.event_id
+      JOIN assets a ON a.asset_id = f.asset_id
+      WHERE f.fixed_at IS NULL ${findingScope}
+        AND (f.event_id IS NULL OR (e.event_type = 'cve_detected' AND (e.status IN ('open', 'in_progress', 'resolved')
+             OR (e.status = 'accepted_risk' AND json_extract(e.details, '$.ai_triage.closed') = 1))))
     ) m
     WHERE cve_findings.finding_id = m.finding_id
       AND (cve_findings.has_cti_match IS NOT m.hit OR cve_findings.kev IS NOT m.kev
            OR json(cve_findings.ti_event_titles) IS NOT m.titles)
-    RETURNING cve_findings.event_id AS event_id
+    RETURNING cve_findings.event_id AS event_id, cve_findings.asset_id AS asset_id,
+              (cve_findings.has_cti_match OR cve_findings.kev) AS urgent
   `)
-  const changed = [...new Set(res.map((r) => r.event_id))]
-  const alerts = await recomputePackageAlerts(db, { eventIds: changed })
+  const changed = [...new Set(res.flatMap((r) => (r.event_id ? [r.event_id] : [])))]
+  const alerts = await recomputePackageAlerts(db, { eventIds: changed })   // open alerts only
+  // A package waiting for a fix (no alert, or resolved for that reason), or one the offline AI triage closed, that is
+  // urgent now: plan its asset again (it gets an alert, or reopens)
+  const urgent = res.filter((r) => Number(r.urgent))
+  const resolvedIds = new Set(urgent.some((r) => r.event_id)
+    ? (await rows<{ event_id: string }>(db, sql`SELECT event_id FROM events
+        WHERE (status = 'resolved' OR (status = 'accepted_risk' AND json_extract(details, '$.ai_triage.closed') = 1))
+          AND event_id IN ${jsonList(urgent.flatMap((r) => (r.event_id ? [r.event_id] : [])))}`)).map((r) => r.event_id)
+    : [])
+  const waiting = [...new Set(urgent.filter((r) => !r.event_id || resolvedIds.has(r.event_id)).map((r) => r.asset_id))]
+  const reopened = waiting.length ? await replanAssets(db, waiting) : 0
   await linkCveIndicators(db, scope)
-  return alerts + await refreshServiceKev(db, scope)
+  return alerts + reopened + await refreshServiceKev(db, scope)
 }
 
 /**

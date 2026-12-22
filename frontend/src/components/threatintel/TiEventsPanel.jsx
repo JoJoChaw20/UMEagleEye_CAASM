@@ -211,11 +211,11 @@ export function EventForm({ view, setHead, panel, showToast }) {
         <input value={form.tags} onChange={set('tags')} className="input-field w-full mt-1" placeholder="phishing, malaysia" />
       </label>
       {iocTags.length > 0 && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200 flex items-start gap-2">
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-300 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="flex-1">
             <p>{iocTags.length === 1 ? 'This tag looks' : 'These tags look'} like {iocTags.length === 1 ? 'an indicator' : 'indicators'}: <span className="font-mono">{iocTags.join(', ')}</span>. Tags are only labels and never match anything.</p>
-            {canIndicators && <button type="button" onClick={moveTagsToIndicators} className="mt-1 underline hover:text-amber-100">Move to indicators</button>}
+            {canIndicators && <button type="button" onClick={moveTagsToIndicators} className="mt-1 underline hover:text-amber-400">Move to indicators</button>}
           </div>
         </div>
       )}

@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 log = logging.getLogger("eagleeye.sbom")
 
@@ -976,10 +976,132 @@ def findings_from_grype(report: dict[str, Any]) -> list[dict[str, Any]]:
             "package_name": str(art.get("name"))[:255],
             "package_version": str(art.get("version") or "")[:100],
             "package_type": str(art.get("type") or "")[:40] or None,
+            "source_name": source_name(art),
             "fix_versions": [str(v) for v in (vuln.get("fix") or {}).get("versions") or []][:10],
             "cwe_ids": cwes[:10],
         }
         key = (finding["cve_id"], finding["package_name"], finding["package_version"])
         if key not in by_key or finding["cvss_base_score"] > by_key[key]["cvss_base_score"]:
             by_key[key] = finding
+    return list(by_key.values())
+
+
+def _purl_qualifier(purl: str, name: str) -> Optional[str]:
+    if "?" not in purl:
+        return None
+    for part in purl.split("?", 1)[1].split("#", 1)[0].split("&"):
+        key, _, value = part.partition("=")
+        if key == name and value:
+            return unquote(value)
+    return None
+
+
+def source_name(art: dict[str, Any]) -> Optional[str]:
+    """The source package a distribution package was built from (Debian/Ubuntu `upstream`):
+    bpftool, linux-perf and linux-modules-7.0.0-48-generic all come from `linux`, and one
+    upgrade of the source fixes them together. None for packages that are their own source."""
+    for up in art.get("upstreams") or []:
+        if isinstance(up, dict) and up.get("name"):
+            return str(up["name"])[:255]
+    upstream = _purl_qualifier(str(art.get("purl") or ""), "upstream")
+    return upstream.split("@", 1)[0][:255] if upstream else None
+
+
+# ── what dpkg says a package installed (Debian/Ubuntu only) ──
+DPKG_INFO = Path("/var/lib/dpkg/info")
+# What a package that installs nothing but its documentation lists (dpkg -L)
+_DOC_ONLY = ("/.", "/usr", "/usr/share", "/usr/share/doc", "/usr/share/lintian", "/usr/share/lintian/overrides")
+_DIST_PACKAGES = "/python3/dist-packages/"
+
+
+class DpkgFiles:
+    """The file lists of the installed Debian packages (/var/lib/dpkg/info/<package>[:arch].list),
+    read once. Empty on a computer without dpkg, so everything it answers is "unknown"."""
+
+    def __init__(self, info_dir: Path = DPKG_INFO) -> None:
+        self.info_dir = info_dir
+        self._lists: Optional[dict[str, list[str]]] = None
+        self._dist_owner: Optional[dict[str, str]] = None
+
+    def lists(self) -> dict[str, list[str]]:
+        if self._lists is None:
+            self._lists = {}
+            try:
+                paths = sorted(self.info_dir.glob("*.list"))
+            except OSError:
+                paths = []
+            for path in paths:
+                try:
+                    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                self._lists[path.stem.split(":", 1)[0]] = [ln.strip() for ln in lines if ln.strip()]
+        return self._lists
+
+    def doc_only(self, package: str) -> bool:
+        """The package installs only documentation: a meta or transitional package such as
+        Ubuntu 26.04's `coreutils`, whose tools come from rust-coreutils. Its CVEs cannot apply."""
+        files = self.lists().get(package)
+        return files is not None and all(p in _DOC_ONLY or p.startswith("/usr/share/doc/") for p in files)
+
+    def owner(self, path: str) -> Optional[str]:
+        """The package that installed a file under a python3/dist-packages folder (the distribution's own Python modules)."""
+        if self._dist_owner is None:
+            self._dist_owner = {p: pkg for pkg, files in self.lists().items() for p in files if _DIST_PACKAGES in p}
+        i = path.find(_DIST_PACKAGES)
+        if i < 0:
+            return None
+        rel = "/usr/lib" + path[i:]
+        while rel and _DIST_PACKAGES in rel:
+            if rel in self._dist_owner:
+                return self._dist_owner[rel]
+            rel = rel.rsplit("/", 1)[0]
+        return None
+
+
+def _prop(comp: dict[str, Any], name: str) -> Optional[str]:
+    for p in comp.get("properties") or []:
+        if isinstance(p, dict) and p.get("name") == name:
+            return str(p.get("value") or "") or None
+    return None
+
+
+def attribute_findings(findings: list[dict[str, Any]], doc: dict[str, Any],
+                       dpkg: Optional[DpkgFiles] = None) -> list[dict[str, Any]]:
+    """Findings as they belong to this computer's packages, with what dpkg knows:
+
+    - a meta package that installs only documentation has no code a CVE could be in: its
+      findings are left out (Ubuntu 26.04 `coreutils`, two CVEs, fixed in a GNU coreutils
+      that is not installed);
+    - a Python package in the distribution's dist-packages folder is the Debian package that
+      installed it (pyjwt 2.10.1 is python3-jwt): its findings are reported under that package
+      and its source, without the PyPI fix version, which pip cannot apply to a module dpkg
+      manages. Before this the same files raised two alerts, one with a fix nobody could install.
+
+    Everything else is returned as it is. A computer without dpkg changes nothing."""
+    dpkg = dpkg or DpkgFiles()
+    if not dpkg.lists():
+        return findings
+    debs = {str(c.get("name")): c for c in doc.get("components") or []
+            if isinstance(c, dict) and str(c.get("purl") or "").startswith("pkg:deb/")}
+    python_at: dict[tuple[str, str], str] = {}
+    for c in doc.get("components") or []:
+        if isinstance(c, dict) and str(c.get("purl") or "").startswith("pkg:pypi/"):
+            where = _prop(c, "syft:location:0:path")
+            if where:
+                python_at[(str(c.get("name")).lower(), str(c.get("version")))] = where
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for f in findings:
+        if f.get("package_type") == "deb" and dpkg.doc_only(str(f.get("package_name"))):
+            continue
+        if f.get("package_type") == "python":
+            where = python_at.get((str(f.get("package_name")).lower(), str(f.get("package_version"))))
+            owner = dpkg.owner(where) if where else None
+            deb = debs.get(owner) if owner else None
+            if deb is not None:
+                f = {**f, "package_type": "deb", "package_name": owner, "package_version": str(deb.get("version") or ""),
+                     "source_name": source_name({"purl": deb.get("purl")}) or owner, "fix_versions": []}
+        key = (f["cve_id"], f["package_name"], f["package_version"])
+        if key not in by_key or (f.get("cvss_base_score") or 0) > (by_key[key].get("cvss_base_score") or 0):
+            by_key[key] = f
     return list(by_key.values())

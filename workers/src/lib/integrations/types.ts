@@ -2,9 +2,10 @@
 // Values a tool does not have are null / empty, never guessed.
 
 // 'spreadsheet': the organisation's own list, uploaded as a file (lib/spreadsheet.ts) instead of read from an API
-export type IntegrationKind = 'azure' | 'aws' | 'snipeit' | 'spreadsheet'
+// 'custom': any other tool with a REST API answering JSON (custom.ts)
+export type IntegrationKind = 'azure' | 'aws' | 'snipeit' | 'spreadsheet' | 'custom'
 /** The kinds a person connects on the Integrations page (a spreadsheet is created by uploading one). */
-export const INTEGRATION_KINDS = ['azure', 'aws', 'snipeit'] as const satisfies readonly IntegrationKind[]
+export const INTEGRATION_KINDS = ['azure', 'aws', 'snipeit', 'custom'] as const satisfies readonly IntegrationKind[]
 
 export type RecordStatus = 'active' | 'inactive' | 'retired' | 'lost'
 export type RecordDeviceType = 'server' | 'workstation' | 'mobile' | 'network' | 'iot' | 'unknown'
@@ -48,8 +49,10 @@ export const emptyRecord = (external_id: string): SourceRecord => ({
   location: null, cloud: null, last_seen_external: null, url: null,
 })
 
-/** A connector's fetch: every record the tool lists now, or an error a person can act on. */
-export type FetchResult = { ok: true; records: SourceRecord[]; skippedRegions?: string[] } | { ok: false; error: string }
+/** A connector's fetch: every record the tool lists now, or an error a person can act on. `partial`: the read
+ *  stopped before the end of the list (a page or size cap), so a record not read is not "removed"; `notes`: what
+ *  the sync summary should tell the person (why it stopped, rows skipped). */
+export type FetchResult = { ok: true; records: SourceRecord[]; skippedRegions?: string[]; partial?: boolean; notes?: string[] } | { ok: false; error: string }
 
 /** A live list (first page only, read now): which of the tool's resources to list. */
 export type ListFilter = 'all' | 'running' | 'stopped' | 'public'

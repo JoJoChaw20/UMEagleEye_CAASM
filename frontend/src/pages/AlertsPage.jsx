@@ -14,7 +14,7 @@ import PackageCveList from '../components/common/PackageCveList'
 import {
   SEVERITY_COLORS, cvssColor, EVENT_TYPE_LABELS, TYPE_GROUPS, RETIRED_TYPES, DRIFT_TYPES, alertLabel, renderDetail, playbook,
   StatusBadge, SevBadge, timeAgo, CHART_TOOLTIP_STYLE, RISKY_PORTS, CONCERNS, riskReasons, isCtiHit,
-  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel,
+  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY, isRuleTriage,
 } from '../components/common/alertMeta'
 import { tr } from '../i18n/lang'
 import {
@@ -351,7 +351,9 @@ export default function AlertsPage() {
                       <XAxis dataKey="date" tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
                       <YAxis allowDecimals={false} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
                       <Tooltip contentStyle={CHART_TOOLTIP_STYLE} cursor={{ fill: 'rgb(var(--dark-700) / 0.3)' }} />
-                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="square" iconSize={9} />
+                      {/* the swatch carries the series colour; the label stays readable text in both themes */}
+                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="square" iconSize={9}
+                        formatter={(value) => <span style={{ color: 'rgb(var(--dark-300))' }}>{value}</span>} />
                       <Bar name="New" dataKey="new" fill="rgb(var(--sev-high))" radius={[4, 4, 0, 0]} maxBarSize={14} />
                       <Bar name="Closed" dataKey="resolved" fill="rgb(var(--sev-low))" radius={[4, 4, 0, 0]} maxBarSize={14} />
                     </BarChart>
@@ -549,8 +551,9 @@ export default function AlertsPage() {
                           {e.details.top_cves?.[0] && <span className="font-mono"> · {e.details.top_cves[0].id}</span>}
                           {e.details.cve_count > 1 && <span className="text-dark-500">{` +${e.details.cve_count - 1}`}</span>}
                         </p>
-                        <p className={`font-sans ${e.details.fix_to ? 'text-accent-green' : 'text-dark-500'}`}>
-                          {e.details.fix_to ? `→ ${e.details.fix_to}` : 'no fix yet'}
+                        <p className={`font-sans ${e.details.malware ? (e.details.malware_scope === 'version' ? 'text-red-400' : 'text-orange-400') : e.details.fix_to ? 'text-accent-green' : 'text-dark-500'}`}>
+                          {e.details.malware ? (e.details.malware_scope === 'version' ? 'malware: remove it' : 'possible malware: check it')
+                            : e.details.fix_to ? `→ ${e.details.fix_to}` : 'no fix yet'}
                         </p>
                       </>
                     ) : e.details?.cve_id ? (
@@ -854,15 +857,35 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
               {isPackageAlert(d) ? (
                 <KV rows={[
                   ['Package', `${d.package_name}${d.package_type ? ` (${d.package_type})` : ''}`],
+                  // a distribution source package: the binaries one upgrade of it fixes
+                  (d.binary_packages ?? []).length > 1 || (d.binary_packages?.[0] && d.binary_packages[0].name !== d.package_name)
+                    ? ['Installed as', <span className="block">{d.binary_packages.map(b => b.name).join(', ')}
+                        <span className="block text-dark-400 text-xs">one upgrade of {d.package_name} fixes them together</span></span>]
+                    : null,
                   ['Installed', (d.installed_versions ?? []).length > 1
                     ? <span className="block space-y-0.5">{d.installed_versions.map(v => (
                         <span key={v.version} className="block">{v.version}<span className="text-dark-400"> · {v.cves} CVE{v.cves === 1 ? '' : 's'}</span></span>
                       ))}</span>
                     : d.package_version],
                   ['CVEs', `${d.cve_count} known${d.kev_count ? ` · ${d.kev_count} exploited in the wild (CISA KEV / MyCERT)` : ''}${d.cti_count && d.cti_count !== d.kev_count ? ` · ${d.cti_count} named by threat intel` : ''}`],
-                  ['Fix', d.fix_to
+                  ['Fix', d.malware
+                    ? (d.malware_scope === 'version'
+                      ? <span className="text-red-400">Known malware: remove the package (there is no fixed version of malware)</span>
+                      : <span className="text-orange-400">Possible malware (name match): check where it is installed, its publisher and signature before removing anything</span>)
+                    : d.fix_to
                     ? <span className="text-accent-green">Upgrade to {d.fix_to}<span className="text-dark-400"> · fixes {d.fixable_count} of {d.cve_count}{d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}</span></span>
                     : <span className="text-dark-300">No fixed version published yet</span>],
+                  d.ai_triage && [isRuleTriage(d.ai_triage) ? 'Rule check' : 'AI triage', <span className="block">
+                      {isRuleTriage(d.ai_triage)
+                        ? (AI_EXPLOITABILITY[d.ai_triage.exploitability] ?? d.ai_triage.exploitability).replace(/^AI:/, 'Rule:')
+                        : (AI_EXPLOITABILITY[d.ai_triage.exploitability] ?? d.ai_triage.exploitability)}
+                      <span className="text-dark-400"> · {d.ai_triage.confidence} confidence{d.ai_triage.justification ? ` · ${d.ai_triage.justification.replace(/_/g, ' ')}` : ''}</span>
+                      <span className="block text-dark-300">{d.ai_triage.reason}</span>
+                      {isRuleTriage(d.ai_triage)
+                        ? <span className="block text-dark-400">From this device's inventory and UMEagleEye's package knowledge, checked again on every scan. Ranked as a review, never closed.</span>
+                        : <span className="block text-dark-400">{d.ai_triage.model}, {String(d.ai_triage.at ?? '').slice(0, 10)}
+                            {d.ai_triage.cve_count !== d.cve_count ? ` · judged on ${d.ai_triage.cve_count} CVEs, the package has ${d.cve_count} now` : ''}</span>}
+                    </span>],
                   d.max_cvss != null && ['Worst CVSS', <span style={{ color: cvssColor(d.max_cvss) }}>{d.max_cvss}</span>],
                   d.max_epss != null && ['Highest EPSS', `${(d.max_epss * 100).toFixed(1)}% chance of exploitation in 30 days`],
                   e.cwes?.length > 0 && ['Weaknesses', e.cwes.map(w => w.id).join(', ')],
