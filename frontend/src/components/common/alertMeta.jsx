@@ -151,6 +151,11 @@ export function renderDetail(e) {
   if (isPackageAlert(d)) return vulnerablePackageSummary(d)
   if (isSighting(e)) return sightingSummary(d)
   if (isPublicAddressListed(e)) return `${d.indicator_value} on ${(d.sources ?? []).join(', ') || 'a blocklist'}`
+  // R12: the program and the advisory, not the alert's key ("MA-1521.122026:jdk")
+  if (e.event_type === 'cti_match' && d.rule === 'R12') {
+    const n = Array.isArray(d.installed) ? d.installed.length : 1
+    return `${d.installed_name} ${d.installed_version}${n > 1 ? ` +${n - 1} more` : ''} · MyCERT ${String(d.indicator_value ?? '').replace(/\.\d{6}:.*$/, '')}`
+  }
   if (d.cve_id) return d.cve_id
   if (d.indicator_value) return d.indicator_value
   if (e.event_type === 'config_change') {
@@ -327,8 +332,8 @@ export function riskReasons(e) {
   if (isCtiHit(e)) out.push({ label: e.event_type === 'cti_match' ? `On threat intel: ${(d.sources ?? []).join(', ') || 'feed'}` : 'Threat intel hit', tone: 'critical' })
   if (e.event_type === 'cti_match' && d.rule === 'R12') {
     if (d.exploited) out.push({ label: 'Exploited, per MyCERT', tone: 'critical' })
-    if ((d.installed?.length ?? 1) > 1) out.push({ label: `${d.installed.length} installed copies`, tone: 'serious' })
-    else out.push(d.fixed_version ? { label: `Fix: update to ${d.fixed_version} or later`, tone: 'good' } : { label: `Affected up to ${d.last_affected_version}`, tone: 'serious' })
+    // several copies: each has its own fixed version, listed in the evidence and the next step (no single "update to")
+    if ((d.installed?.length ?? 1) === 1) out.push(d.fixed_version ? { label: `Fix: update to ${d.fixed_version} or later`, tone: 'good' } : { label: `Affected up to ${d.last_affected_version}`, tone: 'serious' })
   } else if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
     out.push({ label: `Watched by: ${(d.sources ?? []).join(', ') || 'threat intel'}`, tone: 'serious' })
   }
