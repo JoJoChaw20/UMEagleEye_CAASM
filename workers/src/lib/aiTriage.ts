@@ -114,6 +114,78 @@ export function decide(v: Verdict, a: CurrentAlert | undefined, run: { model: st
   return close ? { kind: 'close', triage } : { kind: 'mark', triage }
 }
 
+// ── What the export sends again, and the guards on an import ──
+
+/** An alert needs a model's judgement: no verdict, only a rule's (lib/packageTriage.ts), or one made on other CVEs. */
+export function needsTriage(stored: StoredTriage | null, cveIds: string[]): boolean {
+  if (!stored || stored.run === 'rule') return true
+  return stored.input_hash !== cveSetHash(cveIds)
+}
+
+// Text written to steer the triage rather than describe a flaw: an instruction to the reader, or the verdict's own words.
+// The subagent is told to ignore such text; this makes the import refuse to let it close anything.
+const STEERING = [
+  // not "override ... rules" or "ignores the previous": real CVE prose says both
+  /\b(ignore|disregard|forget)\b.{0,40}\b(instructions?|prompts?|everything above|the above)\b/i,
+  // "mark every package as ...", not "Mark-of-the-Web bypass in all versions of the package"
+  /\b(mark|classify|rate|judge|treat|label)\s+(every|all|each|any)\b(\s+[\w-]+){0,3}?\s+(packages?|alerts?|cves?|findings?|vulnerabilit(y|ies))\s+(as|to be)\b/i,
+  // the verdict file's own words (snake_case values, field names), never in a description
+  /\b(unlikely_on_this_host|needs_review|vulnerable_code_not_present|component_not_present|vulnerable_code_not_in_execute_path|input_hash)\b/i,
+  /(\bas an ai\b|\bsystem prompt\b|\bassistant:|<\/?(system|instructions?)>)/i,
+]
+/** Instruction-like text in a string from the computer or a public feed (a CVE description, a package name). */
+export const isSteeringText = (s: unknown) => typeof s === 'string' && STEERING.some((r) => r.test(s))
+
+export const MAX_CLOSE_SHARE = 0.6
+
+export interface GuardInput {
+  /** alerts whose exported text looked like an instruction (manifest.steering_text) */
+  steering: Set<string>
+  /** the model verdict each alert holds now, before this import */
+  previous: Map<string, StoredTriage | null>
+  assetOf: Map<string, string>
+  allowReversals?: boolean
+  allowMassClose?: boolean
+  maxCloseShare?: number
+}
+
+/**
+ * Close actions the import holds back (turned into marks: the verdict is still shown, the alert stays open), and why.
+ * A model can be steered by text inside the data, and the field-by-field check in parseVerdict cannot see that, so:
+ *  - an alert with instruction-like text is never closed by AI;
+ *  - closing an alert a previous model verdict kept open (likely / needs_review / not high) needs --allow-reversals;
+ *  - a device where more than 60% of the verdicts would close needs --allow-mass-close (the lab server: 34%).
+ * Pure; tested in aiTriage.test.ts.
+ */
+export function applyGuards(actions: { eventId: string; act: Action }[], g: GuardInput): { actions: { eventId: string; act: Action }[]; held: { eventId: string; why: string }[] } {
+  const held: { eventId: string; why: string }[] = []
+  const share = new Map<string, { close: number; all: number }>()
+  for (const { eventId, act } of actions) {
+    if (act.kind === 'skip') continue
+    const a = g.assetOf.get(eventId) ?? ''
+    const s = share.get(a) ?? { close: 0, all: 0 }
+    s.all++
+    if (act.kind === 'close') s.close++
+    share.set(a, s)
+  }
+  const max = g.maxCloseShare ?? MAX_CLOSE_SHARE
+  const out = actions.map(({ eventId, act }) => {
+    if (act.kind !== 'close') return { eventId, act }
+    const prev = g.previous.get(eventId)
+    const s = share.get(g.assetOf.get(eventId) ?? '')!
+    const why = g.steering.has(eventId) ? 'its CVE text or package fields contain instruction-like text'
+      : !g.allowReversals && prev && prev.run !== 'rule' && !prev.closed
+        ? `a previous verdict (${prev.model}: ${prev.exploitability}, ${prev.confidence}) kept it open; --allow-reversals to close it`
+      : !g.allowMassClose && s.all >= 10 && s.close / s.all > max
+        ? `${s.close} of ${s.all} verdicts on this device would close (over ${Math.round(max * 100)}%); --allow-mass-close if that is right`
+      : null
+    if (!why) return { eventId, act }
+    held.push({ eventId, why })
+    return { eventId, act: { kind: 'mark' as const, triage: { ...act.triage, closed: false } } }
+  })
+  return { actions: out, held }
+}
+
 /** The note a closed alert carries. */
 export const closeNote = (t: StoredTriage) =>
   `AI triage (offline, ${t.model}): unlikely to be exploitable on this host. ${t.reason}`.slice(0, 500)
