@@ -335,7 +335,11 @@ class AgentClient:
         body: dict[str, Any] = {"agent_id": self.agent_id, "scan_id": scan_id, "findings": ranked[:max_upload],
                                 "total_findings": len(findings)}
         if len(findings) > max_upload:
-            body["present_keys"] = sorted({f"{f['cve_id']}::{f['package_name']}" for f in findings})
+            # with the version: a key without it kept a finding of a version that was gone, because
+            # the same CVE was on a newer copy (requests 2.25.0 next to 2.32.5, 21 Dec); and with the
+            # source package, so a finding left out still joins its source's alert (openssh, 22 Dec)
+            body["present_keys"] = sorted({f"{f['cve_id']}::{f['package_name']}::{f.get('package_version') or ''}"
+                                           f"::{f.get('source_name') or ''}" for f in findings})
         try:
             resp = self._request("POST", "/sboms/ingest-cve", 120, data=json.dumps(body))
         except httpclient.RequestException as exc:

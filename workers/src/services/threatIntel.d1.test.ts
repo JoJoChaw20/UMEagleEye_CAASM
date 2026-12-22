@@ -91,6 +91,28 @@ test('exploited in the wild: a CISA KEV entry or a published MyCERT advisory\'s 
   } finally { t.close() }
 })
 
+test('a package waiting for a fix gets an alert when one of its CVEs goes on CISA KEV', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const assetId = await seedAsset(t.db, { tenantId, hostname: 'srv', criticalityScore: 5 })
+    await t.db.insert(cveFindings).values([
+      { eventId: null, assetId, cveId: 'CVE-2026-0001', packageType: 'deb', packageName: 'bpftool', sourceName: 'linux', packageVersion: '7.0', severity: 'high' },
+      { eventId: null, assetId, cveId: 'CVE-2026-0002', packageType: 'deb', packageName: 'linux-perf', sourceName: 'linux', packageVersion: '7.0', severity: 'medium' },
+    ])
+    assert.equal(await refreshCveIntel(t.db, { assetId }), 0, 'nothing changed: no alert')
+    assert.equal((await t.db.select().from(events).where(eq(events.assetId, assetId))).length, 0)
+
+    await t.db.insert(ctiIndicators).values({ source: KEV_SOURCE, indicatorType: 'cve', value: 'CVE-2026-0002' })
+    assert.equal(await refreshCveIntel(t.db, { assetId }), 1)
+    const [ev] = await t.db.select().from(events).where(eq(events.assetId, assetId))
+    assert.deepEqual([ev!.status, (ev!.details as any).package_name, (ev!.details as any).kev_count], ['open', 'linux', 1])
+    const fs = await t.db.select().from(cveFindings).where(eq(cveFindings.assetId, assetId))
+    assert.ok(fs.every((f) => f.eventId === ev!.eventId), 'both binaries\' findings belong to the new alert')
+    assert.ok(fs.every((f) => f.lastSeen.getTime() < Date.now() + 1000 && f.fixedAt === null), 'not marked fixed by the re-plan')
+  } finally { t.close() }
+})
+
 async function world() {
   const t = testDb()
   const tenantId = await seedTenant(t.db)

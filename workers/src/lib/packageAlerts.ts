@@ -18,6 +18,15 @@
  * upload after the change, or scripts/db/convert-package-alerts.mjs, folds each package's
  * legacy rows into one alert, keeping the row with an advisory, an assignee or the oldest
  * age. Pure; tested in packageAlerts.test.ts.
+ *
+ * Fewer alerts (21 Dec 2026, docs/plans/2026-12-21-ai-alert-triage.md; the lab Ubuntu server had 278):
+ *   source     a distribution package (deb, rpm, apk) is grouped by the source package it was
+ *              built from (the agent's source_name): bpftool, linux-perf and linux-modules-* are
+ *              one `linux` alert, util-linux's 15 binaries one; details.binary_packages lists them.
+ *              Older per-binary alerts of a source fold into its alert on the next upload.
+ *   no fix     a package none of whose live CVEs has a fix, none on KEV and none named by threat
+ *              intel, raises no alert (tenants.no_fix_alerts turns that off): its findings are kept
+ *              without one, and an open alert is resolved until a fix or an exploit appears.
  */
 import { computeRiskScore, type Severity } from './riskScore'
 import { compareVersions } from './exposure'
@@ -35,6 +44,8 @@ export interface Finding {
   advisoryId: string | null
   packageType: string | null
   packageName: string
+  /** The source package of a distribution package (Debian `upstream`); absent: the package is its own source */
+  sourceName?: string | null
   packageVersion: string
   severity: Severity
   cvss: number
@@ -56,6 +67,8 @@ export interface PackageDetails {
   package_name: string
   package_version: string                                     // oldest installed: stable between scans
   installed_versions: { version: string; cves: number }[]
+  /** The installed packages of the source behind the alert (one entry for a package that is its own source) */
+  binary_packages: { name: string; versions: string[] }[]
   cve_count: number
   kev_count: number
   cti_count: number
@@ -80,8 +93,24 @@ export const packageKey = (type: string | null | undefined, name: string) => `${
 export const findingKey = (f: Pick<Finding, 'cveId' | 'packageName' | 'packageVersion'>) =>
   `${f.cveId}::${f.packageName}::${f.packageVersion}`
 
+/** Package types whose packages are built from a source package that one upgrade fixes together */
+const DISTRO_TYPES = new Set(['deb', 'rpm', 'apk'])
+export const MAX_BINARY_PACKAGES = 40
+
+/** The name the alert carries: a distribution package's source, else the package itself. */
+export const groupName = (f: Pick<Finding, 'packageType' | 'packageName' | 'sourceName'>) =>
+  f.sourceName && DISTRO_TYPES.has((f.packageType ?? '').toLowerCase()) ? f.sourceName : f.packageName
+/** The alert a finding belongs to: one per source package (distribution packages) or package. */
+export const groupKey = (f: Pick<Finding, 'packageType' | 'packageName' | 'sourceName'>) => packageKey(f.packageType, groupName(f))
+
 /** The smallest version above `installed` that fixes this CVE, or null. */
 const fixFor = (installed: string, fixVersions: string[]) => fixTarget(installed, [fixVersions]).to
+
+/** A fix for this CVE exists for the installed version. */
+export const hasFix = (f: Pick<Finding, 'packageVersion' | 'fixVersions'>) => fixFor(f.packageVersion, f.fixVersions) !== null
+
+/** The resolution note of an alert closed because nothing can be done yet; a fix or an exploit opens it again. */
+export const NO_FIX_NOTE = 'No fix available yet: tracked as a finding until the distribution ships one (the alert opens again when a fix or an exploit appears)'
 
 /**
  * The alert for one package from its findings (all the same package, at least one).
@@ -94,8 +123,10 @@ export function summarisePackage(findings: Finding[], criticality: number): Pack
   const versions = new Map<string, { cves: Set<string>; fixLists: string[][] }>()
   const titles: string[] = []
   const cwes: string[] = []
+  const binaries = new Map<string, Set<string>>()
   let rank = 0
   for (const f of findings) {
+    binaries.set(f.packageName, (binaries.get(f.packageName) ?? new Set<string>()).add(f.packageVersion))
     rank = Math.max(rank, SEVERITY_RANK[f.severity])
     const epss = f.epss ?? 0
     const score = computeRiskScore(f.cvss, epss, criticality, f.hasCtiMatch)
@@ -136,9 +167,11 @@ export function summarisePackage(findings: Finding[], criticality: number): Pack
     details: {
       shape: PACKAGE_SHAPE,
       package_type: first.packageType,
-      package_name: first.packageName,
+      package_name: groupName(first),
       package_version: ordered[0] ?? first.packageVersion,
       installed_versions: ordered.slice(0, MAX_INSTALLED_VERSIONS).map((version) => ({ version, cves: versions.get(version)!.cves.size })),
+      binary_packages: [...binaries.entries()].sort(([a], [b]) => a.localeCompare(b)).slice(0, MAX_BINARY_PACKAGES)
+        .map(([name, vs]) => ({ name, versions: [...vs].sort(compareVersions) })),
       cve_count: cves.size,
       kev_count: kevCount,
       cti_count: all.filter(([, c]) => c.cti).length,
@@ -198,6 +231,8 @@ export interface ExistingAlert {
   hasLiveAdvisory: boolean
   /** CVE ids the alert held before this run (package alerts: its findings; legacy: its cve_id). */
   knownCves: string[]
+  /** Why it was closed (resolution_note); a no-fix resolution reopens with "a fix is available" */
+  resolutionNote?: string | null
 }
 
 export interface AlertWrite {
@@ -219,8 +254,8 @@ export interface PackagePlan {
   resolve: { eventId: string; note: string }[]
   /** legacy rows folded into the kept alert of their package; move = carry its live advisory over */
   merge: { from: string; into: string; moveAdvisory: boolean }[]
-  /** finding key → the alert it belongs to */
-  owner: Map<string, string>
+  /** finding key → the alert it belongs to (null: tracked without an alert, nothing to do yet) */
+  owner: Map<string, string | null>
   /** findings to mark dismissed (CVEs closed as false positive / accepted risk one by one before) */
   dismiss: Set<string>
 }
@@ -249,23 +284,40 @@ export function chooseKept(rows: ExistingAlert[]): ExistingAlert {
  *  - false positive / accepted risk stay closed unless a CVE it did not hold before is on KEV;
  *  - an active alert whose package has nothing left (or only dismissed CVEs) is resolved;
  *  - legacy rows of a package fold into one alert; CVEs a person closed one by one inside a
- *    package that is still open become dismissed findings.
+ *    package that is still open become dismissed findings;
+ *  - distribution packages are grouped by source package, and an older alert of one of its
+ *    binaries folds into the source's alert;
+ *  - unless `noFixAlerts`, a package with nothing fixable, exploited or named by threat intel
+ *    raises no alert (its findings have no owner), an active alert of it is resolved (NO_FIX_NOTE),
+ *    and a resolved one stays resolved until a fix or an exploit appears.
  */
 export function planPackageAlerts(input: {
   findings: Finding[]
   existing: ExistingAlert[]
   criticality: number
   newId: () => string
+  /** tenants.no_fix_alerts: raise alerts for packages with no fix too (true keeps the behaviour before 21 Dec) */
+  noFixAlerts?: boolean
 }): PackagePlan {
   const plan: PackagePlan = { alerts: [], resolve: [], merge: [], owner: new Map(), dismiss: new Set() }
+  const noFixAlerts = input.noFixAlerts ?? true
+
+  // An older alert of a binary package belongs to its source's alert now
+  const toGroup = new Map<string, string>()
+  for (const f of input.findings) {
+    const own = packageKey(f.packageType, f.packageName)
+    const grouped = groupKey(f)
+    if (own !== grouped) toGroup.set(own, grouped)
+  }
 
   // Existing alerts by package: the kept row, the group's most active status, the CVEs it held.
   type Group = { rows: ExistingAlert[]; kept: ExistingAlert; status: AlertStatus; known: Set<string>; closedCves: Set<string> }
   const groups = new Map<string, Group>()
   const byKey = new Map<string, ExistingAlert[]>()
   for (const e of input.existing) {
-    const key = alertKey(e.details)
-    if (!key) continue
+    const own = alertKey(e.details)
+    if (!own) continue
+    const key = toGroup.get(own) ?? own
     byKey.set(key, [...(byKey.get(key) ?? []), e])
   }
   for (const [key, rows] of byKey) {
@@ -291,7 +343,7 @@ export function planPackageAlerts(input: {
 
   const present = new Map<string, Finding[]>()
   for (const f of input.findings) {
-    const key = packageKey(f.packageType, f.packageName)
+    const key = groupKey(f)
     present.set(key, [...(present.get(key) ?? []), f])
   }
 
@@ -301,6 +353,12 @@ export function planPackageAlerts(input: {
     const dismissed = (f: Finding) => f.dismissed || (!!g && keepOpen === true && g.closedCves.has(f.cveId))
     for (const f of all) if (!f.dismissed && dismissed(f)) plan.dismiss.add(findingKey(f))
     const live = all.filter((f) => !dismissed(f))
+    // Something a person can act on: a fix to install, or an exploit / threat intel that makes it urgent anyway
+    const actionable = noFixAlerts || live.some((f) => f.kev || f.hasCtiMatch || hasFix(f))
+    if (!g && !actionable) {
+      for (const f of all) plan.owner.set(findingKey(f), null)
+      continue
+    }
     const summary = summarisePackage(live.length ? live : all, input.criticality)
     const eventId = g?.kept.eventId ?? input.newId()
     for (const f of all) plan.owner.set(findingKey(f), eventId)
@@ -311,9 +369,17 @@ export function planPackageAlerts(input: {
       write.status = 'open'
     } else if (live.length === 0) {
       if (active(g.status)) plan.resolve.push({ eventId, note: 'Auto-resolved: only CVEs marked not applicable remain' })
+    } else if (!actionable) {
+      if (active(g.status)) plan.resolve.push({ eventId, note: NO_FIX_NOTE })
     } else if (g.status === 'resolved') {
       write.status = 'open'
-      write.note = 'Reopened: the package is still vulnerable in the latest SBOM'
+      const waited = (g.kept.resolutionNote ?? '').startsWith(NO_FIX_NOTE.slice(0, 22))
+      const exploited = live.find((f) => f.kev)
+      write.note = !waited ? 'Reopened: the package is still vulnerable in the latest SBOM'
+        : exploited ? `Reopened: ${exploited.cveId} in this package is exploited in the wild (CISA KEV)`
+        : summary.details.fix_to ? `Reopened: a fix is available now (upgrade to ${summary.details.fix_to})`
+        : live.some((f) => f.hasCtiMatch) ? 'Reopened: threat intelligence names a CVE in this package'
+        : 'Reopened: a fix is available now'
     } else if (!active(g.status)) {
       const newKev = live.find((f) => f.kev && !g.known.has(f.cveId))
       if (newKev) {

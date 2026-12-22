@@ -310,12 +310,15 @@ export const ctiIndicators = sqliteTable('cti_indicators', {
 
 export const cveFindings = sqliteTable('cve_findings', {
   findingId: text('finding_id').notNull().default(sql`(lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',1+(abs(random())%4),1)||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))))`).primaryKey(),
-  eventId: text('event_id').notNull().references(() => events.eventId, { onDelete: 'cascade' }),
+  // NULL: no alert (a package with no fix yet and nothing exploited; lib/packageAlerts.ts). The finding is still tracked.
+  eventId: text('event_id').references(() => events.eventId, { onDelete: 'cascade' }),
   assetId: text('asset_id').notNull().references(() => assets.assetId, { onDelete: 'cascade' }),
   cveId: text('cve_id').notNull(),
   advisoryId: text('advisory_id'),
   packageType: text('package_type'),
   packageName: text('package_name').notNull(),
+  // The source package a distribution package was built from (Debian `upstream`); the alert is per source
+  sourceName: text('source_name'),
   packageVersion: text('package_version').notNull().default(sql`''`),
   severity: text('severity', { enum: ['low', 'medium', 'high', 'critical'] }).notNull(),
   cvss: decimalText('cvss', 1).notNull().default(sql`0`),
@@ -334,6 +337,7 @@ export const cveFindings = sqliteTable('cve_findings', {
 }, (t) => ({
     idx_cve_findings_cve: index('idx_cve_findings_cve').on(t.cveId),
     idx_cve_findings_event: index('idx_cve_findings_event').on(t.eventId),
+    idx_cve_findings_asset_present: index('idx_cve_findings_asset_present').on(t.assetId, t.fixedAt),
     uq_cve_findings_key: uniqueIndex('uq_cve_findings_key').on(t.assetId, t.cveId, t.packageName, t.packageVersion),
     cve_findings_severity_enum: check('cve_findings_severity_enum', sql`${t.severity} IN ('low', 'medium', 'high', 'critical')`),
 }))
@@ -738,6 +742,8 @@ export const tenants = sqliteTable('tenants', {
   agentPolicy: text('agent_policy', { mode: 'json' }).notNull().default(sql`'{}'`),
   slaPolicy: text('sla_policy', { mode: 'json' }).notNull().default(sql`'{}'`),
   sharedEventAlerts: integer('shared_event_alerts', { mode: 'boolean' }).notNull().default(sql`0`),
+  // Raise SBOM alerts for packages with no fix yet (off: they are findings until a fix ships; KEV / intel always alert)
+  noFixAlerts: integer('no_fix_alerts', { mode: 'boolean' }).notNull().default(sql`0`),
   securityBaselineTarget: integer('security_baseline_target').notNull().default(sql`95`),
   dpo: text('dpo', { mode: 'json' }),
   reportLanguage: text('report_language').notNull().default(sql`'en'`),

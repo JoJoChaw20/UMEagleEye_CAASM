@@ -856,6 +856,11 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
               {isPackageAlert(d) ? (
                 <KV rows={[
                   ['Package', `${d.package_name}${d.package_type ? ` (${d.package_type})` : ''}`],
+                  // a distribution source package: the binaries one upgrade of it fixes
+                  (d.binary_packages ?? []).length > 1 || (d.binary_packages?.[0] && d.binary_packages[0].name !== d.package_name)
+                    ? ['Installed as', <span className="block">{d.binary_packages.map(b => b.name).join(', ')}
+                        <span className="block text-dark-400 text-xs">one upgrade of {d.package_name} fixes them together</span></span>]
+                    : null,
                   ['Installed', (d.installed_versions ?? []).length > 1
                     ? <span className="block space-y-0.5">{d.installed_versions.map(v => (
                         <span key={v.version} className="block">{v.version}<span className="text-dark-400"> · {v.cves} CVE{v.cves === 1 ? '' : 's'}</span></span>

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { computeRiskScore } from './riskScore'
 import {
-  chooseKept, findingKey, legacyFindings, packageKey, planPackageAlerts, summarisePackage,
+  chooseKept, findingKey, legacyFindings, NO_FIX_NOTE, packageKey, planPackageAlerts, summarisePackage,
   type ExistingAlert, type Finding,
 } from './packageAlerts'
 
@@ -149,4 +149,81 @@ test('a legacy alert stands for its CVE on every installed version it listed', (
   assert.deepEqual(fs.map((x) => [x.packageVersion, x.fixVersions, x.kev, x.severity]), [['1.1.11', ['1.1.12'], true, 'high'], ['2.0.1', ['2.0.2'], true, 'high']])
   assert.deepEqual(legacyFindings({ package_name: 'x' }, 'low'), [])
   assert.equal(packageKey('NPM', 'lodash'), 'npm::lodash')
+})
+
+// ── fewer alerts (21 Dec 2026): source packages and packages with no fix ──
+const deb = (cveId: string, name: string, over: Partial<Finding> = {}): Finding =>
+  f(cveId, { packageType: 'deb', packageName: name, sourceName: 'linux', packageVersion: '7.0.0-48.48', fixVersions: [], ...over })
+const debAlert = (eventId: string, name: string, over: Partial<ExistingAlert> = {}): ExistingAlert =>
+  alert(eventId, { details: { shape: 'package', package_type: 'deb', package_name: name, package_version: '7.0.0-48.48' }, ...over })
+
+test('binaries of one source package are one alert named after the source, listing the binaries', () => {
+  const plan = planPackageAlerts({
+    findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] }), deb('CVE-1', 'linux-perf', { fixVersions: ['7.0.0-49.49'] }),
+      deb('CVE-2', 'linux-modules-7.0.0-48-generic'), f('CVE-3', { sourceName: 'ignored-for-npm' })],
+    existing: [], criticality: 5, newId: ids, noFixAlerts: false,
+  })
+  const linux = plan.alerts.find((a) => a.details.package_name === 'linux')!
+  assert.equal(plan.alerts.length, 2, 'one linux alert and one lodash alert (npm packages are their own source)')
+  assert.deepEqual(linux.details.binary_packages.map((b) => b.name), ['bpftool', 'linux-modules-7.0.0-48-generic', 'linux-perf'])
+  assert.equal(linux.details.cve_count, 2)
+  assert.equal(linux.key, 'deb::linux')
+})
+
+test('older per-binary alerts fold into the source alert; a person\'s closed decision on the kept row stands', () => {
+  const plan = planPackageAlerts({
+    findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] }), deb('CVE-1', 'linux-perf', { fixVersions: ['7.0.0-49.49'] })],
+    existing: [
+      debAlert('old-bpftool', 'bpftool', { status: 'accepted_risk', firstSeen: new Date('2026-11-01T00:00:00Z'), knownCves: ['CVE-1'] }),
+      debAlert('old-perf', 'linux-perf', { status: 'false_positive', firstSeen: new Date('2026-11-02T00:00:00Z'), knownCves: ['CVE-1'] }),
+    ],
+    criticality: 5, newId: ids, noFixAlerts: false,
+  })
+  assert.equal(plan.alerts.length, 1)
+  assert.equal(plan.alerts[0]!.eventId, 'old-bpftool', 'the oldest row stays the alert')
+  assert.equal(plan.alerts[0]!.status, undefined, 'stays accepted risk: no new KEV')
+  assert.deepEqual(plan.merge, [{ from: 'old-perf', into: 'old-bpftool', moveAdvisory: false }])
+  assert.deepEqual(plan.resolve, [])
+})
+
+test('a package with no fix, no KEV and no intel raises no alert; its findings are kept without an owner', () => {
+  const plan = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool'), deb('CVE-2', 'linux-perf')], existing: [], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.deepEqual(plan.alerts, [])
+  assert.deepEqual([...plan.owner.values()], [null, null])
+})
+
+test('a fix, a KEV CVE or a threat-intel match makes a no-fix package alert again', () => {
+  for (const over of [{ fixVersions: ['7.0.0-49.49'] }, { kev: true }, { hasCtiMatch: true }]) {
+    const plan = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool'), deb('CVE-2', 'linux-perf', over)], existing: [], criticality: 5, newId: ids, noFixAlerts: false })
+    assert.equal(plan.alerts.length, 1, JSON.stringify(over))
+    assert.equal(plan.alerts[0]!.status, 'open')
+  }
+})
+
+test('an open alert whose package has nothing fixable is resolved until a fix ships, then reopens saying so', () => {
+  const open = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool')], existing: [debAlert('ev', 'linux')], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.deepEqual(open.resolve, [{ eventId: 'ev', note: NO_FIX_NOTE }])
+  assert.equal(open.owner.get(findingKey(deb('CVE-1', 'bpftool'))), 'ev', 'the findings stay with the alert')
+
+  const waiting = debAlert('ev', 'linux', { status: 'resolved', resolutionNote: NO_FIX_NOTE })
+  const still = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool')], existing: [waiting], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(still.alerts[0]!.status, undefined, 'still no fix: stays resolved')
+
+  const fixed = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] })], existing: [waiting], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(fixed.alerts[0]!.status, 'open')
+  assert.equal(fixed.alerts[0]!.note, 'Reopened: a fix is available now (upgrade to 7.0.0-49.49)')
+
+  const exploited = planPackageAlerts({ findings: [deb('CVE-9', 'bpftool', { kev: true })], existing: [waiting], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(exploited.alerts[0]!.note, 'Reopened: CVE-9 in this package is exploited in the wild (CISA KEV)')
+
+  const other = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool', { fixVersions: ['7.0.0-49.49'] })],
+    existing: [debAlert('ev', 'linux', { status: 'resolved', resolutionNote: 'Auto-resolved: no known vulnerability left' })], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(other.alerts[0]!.note, 'Reopened: the package is still vulnerable in the latest SBOM')
+})
+
+test('with the tenant switch on (or by default in the pure planner), a no-fix package alerts as before', () => {
+  for (const noFixAlerts of [true, undefined]) {
+    const plan = planPackageAlerts({ findings: [deb('CVE-1', 'bpftool')], existing: [], criticality: 5, newId: ids, noFixAlerts })
+    assert.equal(plan.alerts.length, 1)
+  }
 })

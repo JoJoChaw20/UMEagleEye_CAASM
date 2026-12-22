@@ -56,6 +56,68 @@ def test_duplicate_matches_collapse_to_the_highest_score():
     assert f["cvss_base_score"] == 8.0
 
 
+def test_a_distribution_package_reports_its_source_package():
+    upstreams = {"vulnerability": {"id": "CVE-1"}, "artifact": {"name": "bpftool", "version": "7.7.0", "type": "deb",
+                                                                "upstreams": [{"name": "linux", "version": "7.0.0-48.48"}]}}
+    in_purl = {"vulnerability": {"id": "CVE-2"}, "artifact": {
+        "name": "linux-perf", "version": "7.0.0-48.48", "type": "deb",
+        "purl": "pkg:deb/ubuntu/linux-perf@7.0.0-48.48?arch=amd64&upstream=linux%407.0.0-48.48&distro=ubuntu-26.04"}}
+    own = {"vulnerability": {"id": "CVE-3"}, "artifact": {"name": "lodash", "version": "4.17.15", "type": "npm",
+                                                          "purl": "pkg:npm/lodash@4.17.15"}}
+    found = {f["package_name"]: f["source_name"] for f in sbom.findings_from_grype({"matches": [upstreams, in_purl, own]})}
+    assert found == {"bpftool": "linux", "linux-perf": "linux", "lodash": None}
+
+
+def dpkg_info(tmp_path, lists):
+    for name, files in lists.items():
+        (tmp_path / f"{name}.list").write_text("\n".join(files) + "\n", encoding="utf-8")
+    return sbom.DpkgFiles(tmp_path)
+
+
+def finding(name, version, ptype="deb", cve="CVE-1", fix=("9.9",), source=None, cvss=5.0):
+    return {"cve_id": cve, "package_name": name, "package_version": version, "package_type": ptype,
+            "source_name": source, "fix_versions": list(fix), "cvss_base_score": cvss}
+
+
+def test_a_meta_package_with_only_documentation_raises_nothing(tmp_path):
+    dpkg = dpkg_info(tmp_path, {
+        "coreutils": ["/.", "/usr", "/usr/share", "/usr/share/doc", "/usr/share/doc/coreutils",
+                      "/usr/share/doc/coreutils/changelog.gz", "/usr/share/doc/coreutils/copyright"],
+        "rust-coreutils:amd64": ["/.", "/usr", "/usr/bin", "/usr/bin/ls", "/usr/share/doc/rust-coreutils/copyright"],
+    })
+    out = sbom.attribute_findings([finding("coreutils", "9.5"), finding("rust-coreutils", "0.10.0")], doc(), dpkg)
+    assert [f["package_name"] for f in out] == ["rust-coreutils"]
+
+
+def test_a_distribution_python_module_is_reported_as_its_debian_package(tmp_path):
+    dpkg = dpkg_info(tmp_path, {"python3-jwt": [
+        "/.", "/usr/lib/python3/dist-packages/jwt", "/usr/lib/python3/dist-packages/jwt/api_jwt.py",
+        "/usr/lib/python3/dist-packages/pyjwt-2.10.1.dist-info", "/usr/lib/python3/dist-packages/pyjwt-2.10.1.dist-info/METADATA"]})
+    sbom_doc = doc(
+        {"name": "PyJWT", "version": "2.10.1", "purl": "pkg:pypi/pyjwt@2.10.1", "properties": [
+            {"name": "syft:location:0:path", "value": "/usr/lib/python3/dist-packages/pyjwt-2.10.1.dist-info/METADATA"}]},
+        {"name": "requests", "version": "2.25.0", "purl": "pkg:pypi/requests@2.25.0", "properties": [
+            {"name": "syft:location:0:path", "value": "/home/user/app/.venv/lib/python3.14/site-packages/requests-2.25.0.dist-info/METADATA"}]},
+        {"name": "python3-jwt", "version": "2.10.1-4ubuntu1.5",
+         "purl": "pkg:deb/ubuntu/python3-jwt@2.10.1-4ubuntu1.5?arch=all&upstream=pyjwt&distro=ubuntu-26.04"})
+    out = sbom.attribute_findings([
+        finding("pyjwt", "2.10.1", "python", cve="CVE-7", fix=("2.15.0",)),
+        finding("python3-jwt", "2.10.1-4ubuntu1.5", cve="CVE-7", fix=(), source="pyjwt", cvss=7.5),
+        finding("requests", "2.25.0", "python", cve="CVE-8", fix=("2.33.0",)),
+    ], sbom_doc, dpkg)
+    jwt = [f for f in out if f["cve_id"] == "CVE-7"]
+    assert len(jwt) == 1, "the PyPI copy and the deb are one finding"
+    assert (jwt[0]["package_type"], jwt[0]["package_name"], jwt[0]["source_name"], jwt[0]["fix_versions"]) == \
+        ("deb", "python3-jwt", "pyjwt", [])
+    [venv] = [f for f in out if f["cve_id"] == "CVE-8"]
+    assert (venv["package_type"], venv["fix_versions"]) == ("python", ["2.33.0"]), "a pip install in a venv stays a PyPI package"
+
+
+def test_without_dpkg_the_findings_are_unchanged(tmp_path):
+    findings = [finding("coreutils", "9.5"), finding("pyjwt", "2.10.1", "python")]
+    assert sbom.attribute_findings(findings, doc(), sbom.DpkgFiles(tmp_path / "none")) == findings
+
+
 # ── merging and slimming ──
 def test_merge_drops_duplicates_and_folder_roots_but_keeps_the_os():
     osc = {"type": "operating-system", "name": "ubuntu", "version": "22.04"}

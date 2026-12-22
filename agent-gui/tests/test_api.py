@@ -196,11 +196,12 @@ def test_sbom_and_findings_go_to_their_endpoints():
 
 def test_a_large_report_sends_the_top_findings_and_every_key():
     c, session, _ = client(FakeResponse(201, {"events_created": 2, "findings_dropped": 1}))
-    findings = [{"cve_id": f"CVE-{i}", "package_name": "p", "epss": i / 10, "cvss_base_score": 5.0} for i in range(3)]
+    findings = [{"cve_id": f"CVE-{i}", "package_name": "p", "package_version": "1", "epss": i / 10, "cvss_base_score": 5.0,
+                 "source_name": "src" if i else None} for i in range(3)]
     ok, detail = c.send_cve_findings("sb1", findings, max_upload=2)
     body = json.loads(session.calls[0][2]["data"])
     assert [f["cve_id"] for f in body["findings"]] == ["CVE-2", "CVE-1"]
-    assert body["total_findings"] == 3 and body["present_keys"] == ["CVE-0::p", "CVE-1::p", "CVE-2::p"]
+    assert body["total_findings"] == 3 and body["present_keys"] == ["CVE-0::p::1::", "CVE-1::p::1::src", "CVE-2::p::1::src"]
     assert ok and "1 lower-priority" in detail
 
 
