@@ -14,7 +14,7 @@ import PackageCveList from '../components/common/PackageCveList'
 import {
   SEVERITY_COLORS, cvssColor, EVENT_TYPE_LABELS, TYPE_GROUPS, RETIRED_TYPES, DRIFT_TYPES, alertLabel, renderDetail, playbook,
   StatusBadge, SevBadge, timeAgo, CHART_TOOLTIP_STYLE, RISKY_PORTS, CONCERNS, riskReasons, isCtiHit,
-  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY,
+  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY, isRuleTriage,
 } from '../components/common/alertMeta'
 import { tr } from '../i18n/lang'
 import {
@@ -875,12 +875,16 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
                     : d.fix_to
                     ? <span className="text-accent-green">Upgrade to {d.fix_to}<span className="text-dark-400"> · fixes {d.fixable_count} of {d.cve_count}{d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}</span></span>
                     : <span className="text-dark-300">No fixed version published yet</span>],
-                  d.ai_triage && ['AI triage', <span className="block">
-                      {AI_EXPLOITABILITY[d.ai_triage.exploitability] ?? d.ai_triage.exploitability}
+                  d.ai_triage && [isRuleTriage(d.ai_triage) ? 'Rule check' : 'AI triage', <span className="block">
+                      {isRuleTriage(d.ai_triage)
+                        ? (AI_EXPLOITABILITY[d.ai_triage.exploitability] ?? d.ai_triage.exploitability).replace(/^AI:/, 'Rule:')
+                        : (AI_EXPLOITABILITY[d.ai_triage.exploitability] ?? d.ai_triage.exploitability)}
                       <span className="text-dark-400"> · {d.ai_triage.confidence} confidence{d.ai_triage.justification ? ` · ${d.ai_triage.justification.replace(/_/g, ' ')}` : ''}</span>
                       <span className="block text-dark-300">{d.ai_triage.reason}</span>
-                      <span className="block text-dark-400">{d.ai_triage.model}, {String(d.ai_triage.at ?? '').slice(0, 10)}
-                        {d.ai_triage.cve_count !== d.cve_count ? ` · judged on ${d.ai_triage.cve_count} CVEs, the package has ${d.cve_count} now` : ''}</span>
+                      {isRuleTriage(d.ai_triage)
+                        ? <span className="block text-dark-400">From this device's inventory and UMEagleEye's package knowledge, checked again on every scan. Ranked as a review, never closed.</span>
+                        : <span className="block text-dark-400">{d.ai_triage.model}, {String(d.ai_triage.at ?? '').slice(0, 10)}
+                            {d.ai_triage.cve_count !== d.cve_count ? ` · judged on ${d.ai_triage.cve_count} CVEs, the package has ${d.cve_count} now` : ''}</span>}
                     </span>],
                   d.max_cvss != null && ['Worst CVSS', <span style={{ color: cvssColor(d.max_cvss) }}>{d.max_cvss}</span>],
                   d.max_epss != null && ['Highest EPSS', `${(d.max_epss * 100).toFixed(1)}% chance of exploitation in 30 days`],

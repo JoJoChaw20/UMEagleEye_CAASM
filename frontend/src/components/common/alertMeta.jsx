@@ -363,7 +363,8 @@ export function riskReasons(e) {
     const malChip = !d.malware ? null : d.malware_scope === 'version'
       ? { label: 'Known malware: remove it', tone: 'critical' }
       : { label: 'Possible malware (name match): check it', tone: 'serious', title: 'A malware record covers every version of this name: it may be another product\'s own package of the same name' }
-    if (!malChip) out.push(d.fix_to ? { label: `Fix: upgrade to ${d.fix_to}`, tone: 'good' } : { label: 'No fix available yet', tone: 'serious' })
+    // down: the chip lowers the rank (workers/src/lib/alertRank.ts halves a no-fix package's score), shown apart in WhyAlert
+    if (!malChip) out.push(d.fix_to ? { label: `Fix: upgrade to ${d.fix_to}`, tone: 'good' } : { label: 'No fix available yet', tone: 'serious', down: !d.kev && !d.kev_count })
     const ai = aiTriageChip(d)
     if (ai) out.unshift(ai)                  // first: the list shows only a few chips
     if (malChip) out.unshift(malChip)
@@ -377,13 +378,18 @@ export const AI_EXPLOITABILITY = {
   needs_review: 'AI: needs review',
   unlikely_on_this_host: 'AI: unlikely exploitable here',
 }
+// run 'rule': the package knowledge rules (workers/src/lib/packageTriage.ts) judged it from the device's own facts, not a model
+export const isRuleTriage = (t) => t?.run === 'rule'
 export function aiTriageChip(d) {
   const t = d?.ai_triage
   if (!t || !AI_EXPLOITABILITY[t.exploitability]) return null
   const stale = t.cve_count != null && d.cve_count != null && t.cve_count !== d.cve_count
+  const label = isRuleTriage(t) ? AI_EXPLOITABILITY[t.exploitability].replace(/^AI:/, 'Rule:') : AI_EXPLOITABILITY[t.exploitability]
   return {
-    label: AI_EXPLOITABILITY[t.exploitability] + (stale ? ' (older than its CVEs)' : ''),
+    label: label + (stale && !isRuleTriage(t) ? ' (older than its CVEs)' : ''),
     tone: t.exploitability === 'likely' ? 'critical' : t.exploitability === 'needs_review' ? 'serious' : 'good',
+    // an "unlikely here" verdict moves the alert to P4 at half score (lib/alertRank.ts), unless it is exploited
+    down: t.exploitability === 'unlikely_on_this_host' && !d.kev && !d.kev_count,
     title: `${t.reason} (${t.confidence} confidence, ${t.model}, ${String(t.at ?? '').slice(0, 10)})`,
   }
 }

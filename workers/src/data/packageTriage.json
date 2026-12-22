@@ -1,0 +1,164 @@
+{
+  "about": "Package knowledge for the SBOM alert rules (workers/src/lib/packageTriage.ts, plan docs/plans/2026-12-21-ai-alert-triage.md step 6). Key: <package type>::<source package>. An entry gives an alert a provisional 'unlikely here' verdict (medium confidence, P4, never closed) only when the device's inventory clearly shows the condition is not met. Add entries from a triage run with `npm run ai-triage -- knowledge --run <run>` and review them in the pull request.",
+  "version": 1,
+  "packages": {
+    "deb::amd64-microcode": {
+      "reachability": "vm_hardware",
+      "note": "CPU microcode and SEV firmware are loaded by the hypervisor host, never by a guest",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::appstream": {
+      "reachability": "parses_untrusted_input",
+      "binaries_without_vulnerable_code": ["appstream", "libappstream5"],
+      "note": "the CVEs are in the compose module (libappstream-compose), which builds catalogues",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::avahi": {
+      "reachability": "listener",
+      "needs": ["process:avahi-daemon", "port:5353/udp"],
+      "note": "the flaws are in avahi-daemon's mDNS responder, reachable only while it listens on 5353/udp",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::busybox": {
+      "reachability": "initramfs_only",
+      "needs": ["process:busybox", "process:udhcpc", "process:udhcpc6", "process:tftpd", "process:ftpd", "port:69/udp"],
+      "note": "BusyBox servers (tftpd, ftpd, httpd, udhcpc) are not running; the installed copy serves the initramfs",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::cups": {
+      "reachability": "listener",
+      "needs": ["process:cupsd", "process:cups-browsed", "port:631"],
+      "note": "the CVEs are in the CUPS scheduler and browsing daemon, reachable only while they listen on 631",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::dhcpcd": {
+      "reachability": "listener",
+      "needs": ["process:dhcpcd"],
+      "note": "the flaws are in the dhcpcd client daemon; another DHCP client (systemd-networkd, NetworkManager) is in use",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::dnsmasq": {
+      "reachability": "listener",
+      "needs": ["process:dnsmasq", "port:53", "port:67/udp", "port:69/udp"],
+      "note": "dnsmasq's DNS, DHCP and TFTP servers are not running (a local resolver on 127.0.0.53 is systemd-resolved)",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::gcc-16": {
+      "reachability": "build_time",
+      "binaries_without_vulnerable_code": ["gcc-16-base"],
+      "note": "gcc-16-base ships only documentation and base directories, no compiler or libstdc++ code",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::glib2.0": {
+      "reachability": "local_only",
+      "binaries_without_vulnerable_code": ["libglib2.0-data"],
+      "note": "libglib2.0-data holds only data and translation files, no GLib code",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::gnupg2": {
+      "reachability": "local_only",
+      "binaries_without_vulnerable_code": ["gnupg-l10n"],
+      "note": "gnupg-l10n holds only translation files, no GnuPG code",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::inetutils": {
+      "reachability": "listener",
+      "binaries_without_vulnerable_code": ["inetutils-telnet", "telnet"],
+      "note": "the CVEs are in the inetutils ftp client and talkd, not in the telnet client",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::intel-microcode": {
+      "reachability": "vm_hardware",
+      "note": "CPU microcode is loaded by the hypervisor host, never by a guest",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::krb5": {
+      "reachability": "listener",
+      "needs": ["process:krb5kdc", "process:kadmind", "port:88", "port:749"],
+      "binaries_without_vulnerable_code": ["krb5-locales"],
+      "note": "most CVEs are in the KDC and kadmind servers, which are not running; only the client libraries are used",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::libimobiledevice": {
+      "reachability": "vm_hardware",
+      "note": "talks to iPhones and iPads over USB; a virtual machine has none attached",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::libtirpc": {
+      "reachability": "listener",
+      "needs": ["process:rpcbind", "port:111"],
+      "note": "the RPC flaws need an RPC service (rpcbind on 111) listening, or a query to an attacker's host",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::linux": {
+      "reachability": "kernel_driver",
+      "binaries_without_vulnerable_code": ["bpftool", "linux-perf", "linux-tools-*", "linux-cloud-tools-*", "linux-libc-dev", "linux-headers-*", "linux-doc", "linux-source-*"],
+      "note": "userland tools and headers built from the kernel source do not run the kernel's code",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::linux-firmware": {
+      "reachability": "vm_hardware",
+      "note": "firmware for physical Wi-Fi, GPU and network cards; a virtual machine loads none of it",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::linux-signed": {
+      "reachability": "kernel_driver",
+      "binaries_without_vulnerable_code": ["linux-headers-*", "linux-tools-*"],
+      "note": "a signed kernel image runs only when it is the booted kernel",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::modemmanager": {
+      "reachability": "vm_hardware",
+      "note": "needs a cellular modem to receive Cell Broadcast messages; a virtual machine has no modem",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::net-snmp": {
+      "reachability": "listener",
+      "needs": ["process:snmpd", "port:161/udp"],
+      "note": "the flaws are in the snmpd agent, reachable only while it listens on 161/udp",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::open-iscsi": {
+      "reachability": "listener",
+      "needs": ["process:iscsid", "process:iscsiuio", "port:3260"],
+      "note": "iSCSI is not in use: iscsid and iscsiuio are not running and no iSCSI target is served",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::rpcbind": {
+      "reachability": "listener",
+      "needs": ["process:rpcbind", "port:111"],
+      "note": "rpcbind's flaws need it listening on port 111",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::rsyslog": {
+      "reachability": "listener",
+      "needs": ["process:rsyslogd", "port:514", "port:6514"],
+      "note": "remote log reception (514, 6514) is off; the remaining flaws need omdtls or a local user on the log socket",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::samba": {
+      "reachability": "listener",
+      "needs": ["process:smbd", "process:nmbd", "process:samba", "port:445", "port:139"],
+      "note": "the CVEs are in smbd and the AD DC; the talloc, tdb and ldb libraries alone do not expose them",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::secureboot-db": {
+      "reachability": "build_time",
+      "binaries_without_vulnerable_code": ["secureboot-db"],
+      "note": "ships only UEFI db and dbx update data; the CVEs are in the shim boot loader",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "deb::twisted": {
+      "reachability": "listener",
+      "needs": ["process:twistd", "process:python3", "process:python"],
+      "note": "the CVEs are in Twisted's telnet, IRC, IMAP, DNS and web servers; no Python program listens",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    },
+    "python::twisted": {
+      "reachability": "listener",
+      "needs": ["process:twistd", "process:python3", "process:python"],
+      "note": "the CVEs are in Twisted's telnet, IRC, IMAP, DNS and web servers; no Python program listens",
+      "source": "lab dry run 2026-12-21 (Ubuntu 26.04 VM)"
+    }
+  }
+}

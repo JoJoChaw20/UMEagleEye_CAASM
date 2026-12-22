@@ -121,6 +121,20 @@ medium, run "rule"): P3 → P4 with the reason, never closed. The `binaries_with
 those binaries from the source alert's `binary_packages`. Packages not in the file get nothing; the export lists
 them as unknown so the next session adds them.
 
+**Built 22 Dec** (`lib/packageTriage.ts`, `data/packageTriage.json` with 27 packages from the lab dry run):
+- Checks: `needs` (a listening program or port on a network address), `binaries_without_vulnerable_code` (every
+  installed binary of the source is one of them), `vm_hardware` (the inventory says virtual), `kernel_driver` (the
+  kernel packages are all for a release that is not the running one). Unknown facts (no inventory, no listening
+  list, a network listener without a program name) mean no verdict.
+- Stored in `details.ai_triage` with `run: "rule"`, so ranking needs no change; a model verdict always wins, and the
+  rule verdict is worked out again on every SBOM upload and threat-intel replan (it goes when smbd starts listening).
+  Never for KEV, threat-intel or malware packages. UI: "Rule: unlikely exploitable here", row "Rule check".
+- Change from the plan: the binaries list decides the verdict but does not remove binaries from `binary_packages`
+  (`apt upgrade` updates them all anyway).
+- Export: `in_knowledge_file` per alert, `packages_not_in_knowledge_file` in the manifest; the agent may write
+  `knowledge_additions`; `npm run ai-triage -- knowledge --run <run> [--write]` checks them and adds new keys only.
+- A changed inventory (a service started) takes effect at the device's next SBOM upload, not at the inventory upload.
+
 ## Step 7 — MyCERT extraction, same export/skill/import pattern (1 day)
 
 Advisory prose → `{ products: [{vendor, product, versions_affected, versions_fixed}], cve_ids, exploited_in_wild,

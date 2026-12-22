@@ -10,6 +10,7 @@ import { inJson, jsonChunks, jsonList, jx, rawStatement, rows, type Decode } fro
 import { advisories, cveFindings, events } from '../db/schema.d1'
 import type { Severity } from '../lib/riskScore'
 import { storedTriage } from '../lib/aiTriage'
+import { hostFacts, type HostFacts } from '../lib/packageTriage'
 import { sameJson } from '../lib/rescore'
 import {
   findingKey, isPackageAlert, planPackageAlerts, summarisePackage,
@@ -167,12 +168,24 @@ export function planStatements(db: DB, assetId: string, plan: PackagePlan, findi
   return stmts
 }
 
-/** An asset's criticality and its tenant's no-fix switch, for the planner. One query. */
-export async function planSettings(db: DB, assetId: string): Promise<{ criticality: number; noFixAlerts: boolean }> {
-  const [r] = await rows<{ crit: number | null; no_fix: unknown }>(db, sql`
-    SELECT a.criticality_score AS crit, COALESCE(tn.no_fix_alerts, 0) AS no_fix
+/** An asset's criticality, its tenant's no-fix switch and the inventory facts the package knowledge rules read
+ *  (lib/packageTriage.ts; only those fields, not the whole inventory), for the planner. One query. */
+export async function planSettings(db: DB, assetId: string): Promise<{ criticality: number; noFixAlerts: boolean; host: HostFacts | null }> {
+  const [r] = await rows<Record<string, unknown>>(db, sql`
+    SELECT a.criticality_score AS crit, COALESCE(tn.no_fix_alerts, 0) AS no_fix, a.endpoint_inventory IS NOT NULL AS has_inv,
+      json_extract(a.endpoint_inventory, '$.platform') AS platform,
+      json_extract(a.endpoint_inventory, '$.hardware.form_factor') AS form_factor,
+      json_extract(a.endpoint_inventory, '$.hardware.manufacturer') AS manufacturer,
+      json_extract(a.endpoint_inventory, '$.hardware.model') AS model,
+      json_extract(a.endpoint_inventory, '$.os.build') AS os_build,
+      json_extract(a.endpoint_inventory, '$.network.listening') AS listening
     FROM assets a LEFT JOIN tenants tn ON tn.tenant_id = a.tenant_id WHERE a.asset_id = ${assetId}`)
-  return { criticality: Number(r?.crit ?? 5) || 5, noFixAlerts: Number(r?.no_fix ?? 0) === 1 }
+  let listening: unknown = null
+  try { listening = typeof r?.['listening'] === 'string' ? JSON.parse(r['listening']) : null } catch { listening = null }
+  const host = Number(r?.['has_inv'] ?? 0) === 1
+    ? hostFacts({ platform: r!['platform'], formFactor: r!['form_factor'], manufacturer: r!['manufacturer'], model: r!['model'], osBuild: r!['os_build'], listening })
+    : null
+  return { criticality: Number(r?.['crit'] ?? 5) || 5, noFixAlerts: Number(r?.['no_fix'] ?? 0) === 1, host }
 }
 
 /**
@@ -187,7 +200,7 @@ export async function replanAssets(db: DB, assetIds: string[]): Promise<number> 
     const [existing, findings, settings] = await Promise.all([loadAlerts(db, assetId), loadPresentFindings(db, assetId), planSettings(db, assetId)])
     if (findings.length === 0 && existing.length === 0) continue
     const plan = planPackageAlerts({ findings, existing, criticality: settings.criticality, noFixAlerts: settings.noFixAlerts,
-                                     newId: () => crypto.randomUUID() })
+                                     host: settings.host, newId: () => crypto.randomUUID() })
     changed += plan.alerts.filter((a) => a.isNew || a.status).length + plan.resolve.length
     await runBatches(db, planStatements(db, assetId, plan, findings, new Date(), { rescan: false }))
   }

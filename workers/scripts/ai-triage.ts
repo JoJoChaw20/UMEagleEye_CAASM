@@ -8,13 +8,17 @@
  *   (in Claude Code)  /triage-alerts .ai-triage/<run>        one subagent per device writes verdicts/<asset>.json
  *   npm run ai-triage -- import   --target staging --run <name> [--apply]
  *   npm run ai-triage -- evaluate --run <name>                 (eval exports: verdicts against the people's decisions)
+ *   npm run ai-triage -- knowledge --run <name> [--write]      (the session's knowledge_additions -> src/data/packageTriage.json)
  *
  * export   open: every open package alert nobody has assigned or changed. eval: the alerts people closed
  *          (accepted risk / false positive) with their status hidden; the decisions go to labels.json,
  *          which the triage never reads.
  * import   dry run unless --apply; production asks to type "production". Writes the verdict on each alert
  *          (details.ai_triage), closes the high-confidence "unlikely" ones as accepted risk and audit-logs
- *          every change as "ai-triage (offline)".
+ *          every change as "ai-triage (offline)". A model verdict replaces a rule verdict (run "rule").
+ * knowledge  the package knowledge the subagents proposed (verdict files' knowledge_additions), checked by
+ *          lib/packageTriage.ts parseEntry; packages already in src/data/packageTriage.json are left as they are.
+ *          --write adds the new ones to the file, for review in the pull request (step 6).
  *
  * Reads and writes go through `wrangler d1 execute --remote` on the target's database. Files stay under
  * workers/.ai-triage/ (git-ignored): they hold tenant data.
@@ -25,6 +29,8 @@ import path from 'node:path'
 import readline from 'node:readline/promises'
 import { cveSetHash, decide, parseVerdict, type CurrentAlert, type Verdict } from '../src/lib/aiTriage'
 import { importStatements } from '../src/lib/aiTriageSql'
+import { packageKey } from '../src/lib/packageAlerts'
+import { isKnowledgeKey, parseEntry, PACKAGE_KNOWLEDGE, type KnowledgeEntry } from '../src/lib/packageTriage'
 
 const WORKERS = process.cwd()
 if (!existsSync(path.join(WORKERS, 'wrangler.toml'))) { console.error('Run from workers/ (npm run ai-triage -- ...)'); process.exit(2) }
@@ -79,7 +85,8 @@ async function exportRun() {
   const which = mode === 'open'
     ? `e.status IN ('open', 'in_progress') AND e.assigned_to IS NULL
        AND NOT EXISTS (SELECT 1 FROM audit_logs l WHERE l.target_entity = e.event_id AND l.action_type = 'alert_update' AND l.user_id IS NOT NULL)`
-    : `e.status IN ('accepted_risk', 'false_positive') AND json_extract(e.details, '$.ai_triage') IS NULL`
+    : `e.status IN ('accepted_risk', 'false_positive')
+       AND (json_extract(e.details, '$.ai_triage') IS NULL OR json_extract(e.details, '$.ai_triage.run') = 'rule')`
   const alerts = query<Record<string, unknown>>(t, `
     SELECT e.event_id, e.asset_id, e.status, e.severity, e.details
     FROM events e JOIN assets a ON a.asset_id = e.asset_id
@@ -88,11 +95,21 @@ async function exportRun() {
   const assetIds = [...new Set(alerts.map((a) => a.asset_id as string))]
   const eventIds = alerts.map((a) => a.event_id as string)
 
+  // eval: a closed alert whose CVEs have all been fixed or dismissed since is judged on those CVEs (what the person
+  // decided on); without them the triage would see a package name and nothing else
   const findings = query<Record<string, unknown>>(t, `
-    SELECT event_id, cve_id, package_name, package_version, cvss, epss, kev, has_cti_match, fix_versions, cwe_ids, substr(description, 1, 240) AS description
-    FROM cve_findings WHERE fixed_at IS NULL AND NOT dismissed AND event_id IN ${inList(eventIds)}`)
+    SELECT event_id, cve_id, package_name, package_version, cvss, epss, kev, has_cti_match, fix_versions, cwe_ids, substr(description, 1, 240) AS description,
+      (fixed_at IS NULL AND NOT dismissed) AS current
+    FROM cve_findings WHERE ${mode === 'eval' ? '' : 'fixed_at IS NULL AND NOT dismissed AND '}event_id IN ${inList(eventIds)}`)
+  const allByEvent = new Map<string, Record<string, unknown>[]>()
+  for (const f of findings) allByEvent.set(f.event_id as string, [...(allByEvent.get(f.event_id as string) ?? []), f])
   const byEvent = new Map<string, Record<string, unknown>[]>()
-  for (const f of findings) byEvent.set(f.event_id as string, [...(byEvent.get(f.event_id as string) ?? []), f])
+  const sinceFixed = new Set<string>()
+  for (const [id, fs] of allByEvent) {
+    const current = fs.filter((f) => Number(f.current))
+    if (current.length === 0) sinceFixed.add(id)
+    byEvent.set(id, current.length > 0 ? current : fs)
+  }
 
   const assets = query<Record<string, unknown>>(t, `
     SELECT asset_id, hostname, ip_address, device_type, criticality_score, endpoint_inventory, os_info FROM assets WHERE asset_id IN ${inList(assetIds)}`)
@@ -103,6 +120,7 @@ async function exportRun() {
 
   const labels: Record<string, string> = {}
   const manifest: Record<string, unknown>[] = []
+  const unknown = new Set<string>()
   for (const a of assets) {
     const inv = json<Record<string, any>>(a.endpoint_inventory) ?? {}
     const os = json<Record<string, any>>(a.os_info) ?? {}
@@ -139,11 +157,20 @@ async function exportRun() {
           .slice(0, 8).map((f) => ({ id: f.cve_id, cvss: Number(f.cvss), epss: f.epss == null ? null : Number(f.epss), kev: !!Number(f.kev),
             named_by_intel: !!Number(f.has_cti_match), fix: json<string[]>(f.fix_versions)?.slice(0, 2) ?? [], cwe: json<string[]>(f.cwe_ids)?.slice(0, 3) ?? [],
             description: String(f.description ?? '') }))
+        const key = packageKey(d.package_type, d.package_name)
+        if (!PACKAGE_KNOWLEDGE[key]) unknown.add(key)
+        // an alert whose CVEs are all fixed no longer lists its binary packages: take them from the findings
+        const installedAs: string[] = (d.binary_packages ?? []).map((b: any) => `${b.name} ${b.versions.join(', ')}`)
+        if (installedAs.length === 0) installedAs.push(...new Set(fs.map((f) => `${f.package_name} ${f.package_version}`)))
         return {
           event_id: x.event_id, input_hash: cveSetHash(cveIds),
-          package: { type: d.package_type, name: d.package_name, installed_as: (d.binary_packages ?? []).map((b: any) => `${b.name} ${b.versions.join(', ')}`) },
+          package: { type: d.package_type, name: d.package_name, installed_as: installedAs },
+          // the rule's own verdict is not shown (the triage stays independent); only whether the package is known
+          in_knowledge_file: !!PACKAGE_KNOWLEDGE[key],
           severity: x.severity, cve_count: d.cve_count, exploited_cves: d.kev_count, named_by_intel: d.cti_count,
           fixable_cves: d.fixable_count, fix_to: d.fix_to, max_cvss: d.max_cvss, max_epss: d.max_epss, top_cves: top,
+          // eval only: these CVEs are no longer on the device (fixed or dismissed after the person's decision)
+          ...(sinceFixed.has(x.event_id as string) ? { cves_since_fixed: true } : {}),
         }
       }),
     }
@@ -151,7 +178,7 @@ async function exportRun() {
     manifest.push({ asset_id: a.asset_id, hostname: a.hostname, alerts: mine.length })
   }
   writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ run, target: t, tenant: tenant.name, tenant_id: tenant.tenant_id, mode,
-    exported_at: new Date().toISOString(), devices: manifest }, null, 1))
+    exported_at: new Date().toISOString(), devices: manifest, packages_not_in_knowledge_file: [...unknown].sort() }, null, 1))
   if (mode === 'eval') writeFileSync(path.join(dir, 'labels.json'), JSON.stringify(labels, null, 1))
   console.log(`${t}: ${alerts.length} ${mode} alert(s) on ${assets.length} device(s) of ${tenant.name} -> .ai-triage/${run}`)
   for (const m of manifest) console.log(`  ${String(m.hostname).padEnd(24)} ${m.alerts} alert(s)`)
@@ -159,7 +186,7 @@ async function exportRun() {
 }
 
 // ── verdict files ──
-interface VerdictFile { asset_id: string; model?: string; alerts?: unknown[]; summary?: string; fix_first?: string[] }
+interface VerdictFile { asset_id: string; model?: string; alerts?: unknown[]; summary?: string; fix_first?: string[]; knowledge_additions?: unknown[] }
 function readVerdicts(dir: string): { model: string; verdicts: Verdict[]; errors: string[]; files: VerdictFile[] } {
   const vdir = path.join(dir, 'verdicts')
   const errors: string[] = []
@@ -269,7 +296,44 @@ function evaluateRun() {
   console.log(JSON.stringify(report, null, 1))
 }
 
+// ── knowledge (step 6: the session's knowledge_additions into src/data/packageTriage.json) ──
+function knowledgeRun() {
+  const dir = runDir()
+  const { model, files } = readVerdicts(dir)
+  const file = path.join(WORKERS, 'src', 'data', 'packageTriage.json')
+  const fresh: Record<string, KnowledgeEntry> = {}
+  const refused: string[] = []
+  const known: string[] = []
+  for (const f of files) {
+    for (const raw of f.knowledge_additions ?? []) {
+      const r = (raw ?? {}) as Record<string, unknown>
+      const key = String(r.key ?? '')
+      if (!isKnowledgeKey(key)) { refused.push(`${f.asset_id}: key "${key.slice(0, 60)}" is not <type>::<source package>`); continue }
+      if (PACKAGE_KNOWLEDGE[key]) { known.push(key); continue }
+      const p = parseEntry({ ...r, source: `offline run ${path.basename(dir)} (${model})` })
+      if ('error' in p) { refused.push(`${f.asset_id}: ${key}: ${p.error}`); continue }
+      fresh[key] ??= p.entry                                  // two devices proposing one package: the first wins
+    }
+  }
+  const keys = Object.keys(fresh).sort()
+  console.log(`${keys.length} new package(s) proposed by ${model}; ${new Set(known).size} already in the file (left as they are); ${refused.length} refused`)
+  for (const k of keys) {
+    const e = fresh[k]!
+    console.log(`  ${k.padEnd(32)} ${e.reachability}${e.needs ? ` needs ${e.needs.join(' ')}` : ''}${e.binaries_without_vulnerable_code ? ` no code in ${e.binaries_without_vulnerable_code.join(' ')}` : ''}\n      ${e.note}`)
+  }
+  for (const r of refused.slice(0, 20)) console.log(`  refused: ${r}`)
+  if (!flag('write')) { console.log('\nNothing written. Add --write to add them to src/data/packageTriage.json, then review the diff.'); return }
+  if (keys.length === 0) { console.log('\nNothing to write.'); return }
+  const doc = JSON.parse(readFileSync(file, 'utf8')) as { packages: Record<string, KnowledgeEntry> }
+  const merged = { ...doc.packages, ...fresh }
+  doc.packages = Object.fromEntries(Object.keys(merged).sort().map((k) => [k, Object.fromEntries(Object.entries(merged[k]!).filter(([, v]) => v != null))])) as Record<string, KnowledgeEntry>
+  // the file's own layout (lists of strings on one line), so the diff shows only the new entries
+  writeFileSync(file, JSON.stringify(doc, null, 2).replace(/\[\n\s+("[^[\]]*?")\n\s+\]/g, (_m, inner: string) => `[${inner.split(/,\n\s+/).join(', ')}]`) + '\n')
+  console.log(`\nAdded ${keys.length} to src/data/packageTriage.json. Review with git diff; the rules use them after the next deploy.`)
+}
+
 if (cmd === 'export') await exportRun()
 else if (cmd === 'import') await importRun()
 else if (cmd === 'evaluate') evaluateRun()
-else die('usage: ai-triage export|import|evaluate ... (see the top of scripts/ai-triage.ts)')
+else if (cmd === 'knowledge') knowledgeRun()
+else die('usage: ai-triage export|import|evaluate|knowledge ... (see the top of scripts/ai-triage.ts)')

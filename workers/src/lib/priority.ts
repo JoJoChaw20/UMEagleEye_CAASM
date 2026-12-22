@@ -17,7 +17,8 @@ const d = (key: string) => sql`${events.details}->>${sql.raw(`'${key.replace(/[^
 const num = (key: string) => sql`COALESCE(CAST(${d(key)} AS REAL), 0)`
 // SQLite's ->> turns a JSON true into 1, where Postgres gave the text 'true'; a string "true" stays text.
 const KEV = sql`(${d('kev')} = 'true' OR json_type(${events.details}, '$.kev') = 'true' OR ${num('kev_count')} > 0)`
-// offline AI triage judged the package unlikely to be exploitable on this host (lib/aiTriage.ts)
+// offline AI triage, or a package knowledge rule (lib/packageTriage.ts, run 'rule'), judged the package unlikely to be
+// exploitable on this host (lib/aiTriage.ts)
 const AI_UNLIKELY = sql`(json_extract(${events.details}, '$.ai_triage.exploitability') = 'unlikely_on_this_host')`
 // a package an advisory calls malicious (details.malware); the score an AI "likely" verdict lifts it to (lib/alertRank.ts)
 const MALWARE = sql`(COALESCE(json_extract(${events.details}, '$.malware'), 0) = 1 AND json_extract(${events.details}, '$.malware_scope') = 'version')`

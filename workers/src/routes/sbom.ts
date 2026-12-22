@@ -881,8 +881,9 @@ app.post('/ingest-cve', zValidator('json', cveIngestSchema), async (c) => {
     if (error) return c.json({ detail: error[0] }, error[1])
     const assetId = agent.hostAssetId!
 
-    // The asset's criticality (score) and its tenant's no-fix switch (lib/packageAlerts.ts)
-    const { criticality, noFixAlerts } = await planSettings(db, assetId)
+    // The asset's criticality (score), its tenant's no-fix switch (lib/packageAlerts.ts) and the inventory facts the
+    // package knowledge rules check (lib/packageTriage.ts)
+    const { criticality, noFixAlerts, host } = await planSettings(db, assetId)
 
     // Threat-intel match: CVE IDs named by intel this tenant may use (global feeds such as
     // CISA KEV, its own published events, shared and platform events; services/threatIntel).
@@ -940,7 +941,7 @@ app.post('/ingest-cve', zValidator('json', cveIngestSchema), async (c) => {
       .map(f => ({ ...f, sourceName: sourceOf.get(findingKey(f)) ?? f.sourceName ?? uploadedSource.get(f.packageName) ?? null }))
     const findings = [...uploaded.values(), ...kept]
 
-    const plan = planPackageAlerts({ findings, existing, criticality, noFixAlerts, newId: () => crypto.randomUUID() })
+    const plan = planPackageAlerts({ findings, existing, criticality, noFixAlerts, host, newId: () => crypto.randomUUID() })
     const now = new Date()
     await runBatches(db, planStatements(db, assetId, plan, findings, now))
 

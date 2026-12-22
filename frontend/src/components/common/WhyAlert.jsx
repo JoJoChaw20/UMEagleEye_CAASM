@@ -347,8 +347,11 @@ export default function WhyAlert({ event }) {
       {event.event_type === 'new_device' && event.details?.investigation && investigationText(event.details.investigation, event.details.ip) && (
         <Step icon={Radar} label={tr('Investigated', 'Disiasat')}>{investigationText(event.details.investigation, event.details.ip)}</Step>
       )}
-      {reasons.length > 0 && (
-        <p className="text-[11px] text-dark-400">{tr('Ranked up by', 'Dinaikkan kedudukannya oleh')}: {reasons.map(r => r.label).join(' · ')}</p>
+      {reasons.some(r => !r.down) && (
+        <p className="text-[11px] text-dark-400">{tr('Ranked up by', 'Dinaikkan kedudukannya oleh')}: {reasons.filter(r => !r.down).map(r => r.label).join(' · ')}</p>
+      )}
+      {reasons.some(r => r.down) && (
+        <p className="text-[11px] text-dark-400">{tr('Ranked down by', 'Diturunkan kedudukannya oleh')}: {reasons.filter(r => r.down).map(r => r.label).join(' · ')}</p>
       )}
     </div>
   )

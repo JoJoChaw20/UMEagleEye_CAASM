@@ -33,6 +33,7 @@ import { compareVersions } from './exposure'
 import { fixTarget } from './fixTarget'
 import { storedTriage, type StoredTriage } from './aiTriage'
 import { isMalwareFinding, malwareFindingScope } from './maliciousPackages'
+import { isRuleTriage, ruleTriage, type HostFacts, type Knowledge } from './packageTriage'
 
 export const PACKAGE_SHAPE = 'package'
 export const MAX_TOP_CVES = 10
@@ -84,7 +85,8 @@ export interface PackageDetails {
   top_cves: TopCve[]
   ti_event_titles: string[]
   cwe_ids: string[]
-  /** the offline AI triage verdict (lib/aiTriage.ts StoredTriage), kept across scans */
+  /** the offline AI triage verdict (lib/aiTriage.ts StoredTriage), kept across scans; or, with run 'rule', the provisional
+   *  verdict of the package knowledge rules (lib/packageTriage.ts), worked out again on every scan */
   ai_triage?: StoredTriage
   /** an advisory says the package itself is malicious (lib/maliciousPackages.ts isMalwareFinding): never "wait for a fix" */
   malware: boolean
@@ -310,9 +312,16 @@ export function planPackageAlerts(input: {
   newId: () => string
   /** tenants.no_fix_alerts: raise alerts for packages with no fix too (true keeps the behaviour before 21 Dec) */
   noFixAlerts?: boolean
+  /** the device's inventory facts for the package knowledge rules (lib/packageTriage.ts); absent: a stored rule verdict
+   *  stays as it is, none is added. null: the device has no inventory, so no rule verdict */
+  host?: HostFacts | null
+  /** the knowledge the rules read (tests); default src/data/packageTriage.json */
+  knowledge?: Knowledge
+  now?: Date
 }): PackagePlan {
   const plan: PackagePlan = { alerts: [], resolve: [], merge: [], owner: new Map(), dismiss: new Set() }
   const noFixAlerts = input.noFixAlerts ?? true
+  const at = (input.now ?? new Date()).toISOString()
 
   // An older alert of a binary package belongs to its source's alert now
   const toGroup = new Map<string, string>()
@@ -376,9 +385,15 @@ export function planPackageAlerts(input: {
     const eventId = g?.kept.eventId ?? input.newId()
     for (const f of all) plan.owner.set(findingKey(f), eventId)
     const write: AlertWrite = { eventId, isNew: !g, key, ...summary }
-    // an offline AI verdict stays on the alert across scans (its cve_count tells when the CVEs changed since)
+    // an offline AI verdict stays on the alert across scans (its cve_count tells when the CVEs changed since); without
+    // one, the package knowledge rules may give a provisional verdict from this device's facts, checked again every scan
     const ai = g ? storedTriage(g.kept.details) : null
-    if (ai) write.details = { ...summary.details, ai_triage: ai }
+    const verdict = ai && !isRuleTriage(ai) ? ai
+      : input.host === undefined ? ai
+      : ruleTriage({ key, binaries: summary.details.binary_packages.map((b) => b.name), cveIds: live.map((f) => f.cveId),
+          urgent: summary.details.kev || summary.details.has_cti_match || summary.details.malware,
+          host: input.host, knowledge: input.knowledge, at, previous: ai })
+    if (verdict) write.details = { ...summary.details, ai_triage: verdict }
     if (g) fold(g)
 
     if (!g) {

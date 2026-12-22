@@ -5,6 +5,7 @@ import {
   chooseKept, findingKey, legacyFindings, NO_FIX_NOTE, packageKey, planPackageAlerts, summarisePackage,
   type ExistingAlert, type Finding,
 } from './packageAlerts'
+import type { HostFacts } from './packageTriage'
 
 const f = (cveId: string, over: Partial<Finding> = {}): Finding => ({
   cveId, advisoryId: null, packageType: 'npm', packageName: 'lodash', packageVersion: '4.17.15', severity: 'medium',
@@ -273,4 +274,28 @@ test('an alert the AI closed reopens when a CVE in it is exploited or named by i
   // a person's accepted risk is not reopened by intel on a CVE it already held (only by a new KEV CVE, as before)
   const person = alert('ev', { status: 'accepted_risk', knownCves: ['CVE-1'] })
   assert.equal(planPackageAlerts({ findings: [f('CVE-1', { hasCtiMatch: true })], existing: [person], criticality: 5, newId: ids }).alerts[0]!.status, undefined)
+})
+
+// ── package knowledge rules (lib/packageTriage.ts, step 6) ──
+const vm: HostFacts = { platform: 'linux', virtual: true, runningKernel: '7.0.0-48-generic', listening: [{ port: 22, protocol: 'tcp', process: 'sshd', localOnly: false }] }
+const fw = (cveId: string, over: Partial<Finding> = {}) => f(cveId, { packageType: 'deb', packageName: 'linux-firmware', packageVersion: '20260401', fixVersions: ['20260501'], ...over })
+
+test('a package whose condition the device clearly lacks gets a rule verdict: unlikely, medium, still open', () => {
+  const plan = planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: vm })
+  const t = plan.alerts[0]!.details.ai_triage!
+  assert.deepEqual([plan.alerts[0]!.status, t.run, t.confidence, t.exploitability, t.closed], ['open', 'rule', 'medium', 'unlikely_on_this_host', false])
+  assert.equal(planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: { ...vm, virtual: false } }).alerts[0]!.details.ai_triage, undefined)
+  assert.equal(planPackageAlerts({ findings: [fw('CVE-1', { kev: true })], existing: [], criticality: 5, newId: ids, host: vm }).alerts[0]!.details.ai_triage, undefined, 'never for an exploited package')
+  assert.equal(planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: null }).alerts[0]!.details.ai_triage, undefined, 'no inventory')
+})
+
+test('a model verdict wins over the rule; a rule verdict goes when the condition is met again; no host facts keep what is stored', () => {
+  const stored = (ai: unknown) => alert('ev', { details: { shape: 'package', package_type: 'deb', package_name: 'linux-firmware', package_version: '20260401', ai_triage: ai } })
+  const model = planPackageAlerts({ findings: [fw('CVE-1')], existing: [stored(verdictOf(false))], criticality: 5, newId: ids, host: vm })
+  assert.deepEqual(model.alerts[0]!.details.ai_triage, verdictOf(false))
+  const rule = planPackageAlerts({ findings: [fw('CVE-1')], existing: [], criticality: 5, newId: ids, host: vm }).alerts[0]!.details.ai_triage
+  const physical = planPackageAlerts({ findings: [fw('CVE-1')], existing: [stored(rule)], criticality: 5, newId: ids, host: { ...vm, virtual: false } })
+  assert.equal(physical.alerts[0]!.details.ai_triage, undefined, 'the machine is not a VM (any more): the rule verdict is gone')
+  const replanned = planPackageAlerts({ findings: [fw('CVE-1')], existing: [stored(rule)], criticality: 5, newId: ids })
+  assert.deepEqual(replanned.alerts[0]!.details.ai_triage, rule, 'a caller without host facts leaves it as stored')
 })

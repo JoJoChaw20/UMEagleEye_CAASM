@@ -106,7 +106,8 @@ export function tierOf(a: Pick<RankInput, 'type' | 'severity' | 'details'>): Tie
     return SEVERE.has(a.severity) ? 1 : 4
   }
   if (isKev(d) || isMalware(d) || (a.type === 'os_patch_missing' && Number(d.exploited ?? 0) > 0)) return 2
-  // offline AI triage judged it unlikely to be exploitable on this host (lib/aiTriage.ts), or a malware record matched
+  // offline AI triage, or a package knowledge rule (lib/packageTriage.ts, run 'rule', medium confidence), judged it unlikely
+  // to be exploitable on this host (lib/aiTriage.ts), or a malware record matched
   // only the name (lib/maliciousPackages.ts malwareFindingScope): review, not fix
   if (a.type === 'cve_detected' && (aiUnlikely(d) || isNameMalware(d))) return 4
   if (FIX_TYPES.has(a.type)) return 3

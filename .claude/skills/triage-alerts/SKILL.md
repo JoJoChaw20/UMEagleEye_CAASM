@@ -7,7 +7,7 @@ description: Offline AI triage of UMEagleEye SBOM package alerts. Use when the u
 
 The product never calls a model. `workers/scripts/ai-triage.ts` exports a tenant's package alerts with their device
 context; this skill judges them in the Claude Code session; the script imports the verdicts after checking them
-(`workers/src/lib/aiTriage.ts`). Plan: `docs/plans/2026-12-21-ai-alert-triage.md`, step 5.
+(`workers/src/lib/aiTriage.ts`). Plan: `docs/plans/2026-12-21-ai-alert-triage.md`, steps 5 and 6.
 
 ## Steps
 
@@ -27,5 +27,7 @@ context; this skill judges them in the Claude Code session; the script imports t
    - open runs: `npm run ai-triage -- import --target <target> --run <run>` (dry run), then the same with `--apply`
      when the user agrees. A high-confidence "unlikely" closes the alert as accepted risk, labelled AI.
    - eval runs: `npm run ai-triage -- evaluate --run <run>` (verdicts against the people's decisions).
+   - both: `npm run ai-triage -- knowledge --run <run>` lists the package knowledge the agents proposed (step 6);
+     with `--write` it adds the new entries to `src/data/packageTriage.json` for the user to review in git diff.
 
 Never import into production without the user's explicit go in this conversation.
