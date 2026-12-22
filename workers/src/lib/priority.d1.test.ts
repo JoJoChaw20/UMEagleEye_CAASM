@@ -40,6 +40,8 @@ const CASES: Case[] = [
   { name: 'patch critical', type: 'os_patch_missing', severity: 'high', details: { exploited: 0, critical: 1 } },
   { name: 'patch plain', type: 'os_patch_missing', severity: 'medium', details: {} },
   { name: 'watchlist', type: 'cti_match', severity: 'critical', details: { match_kind: 'watchlist' } },
+  { name: 'advisory product (R12)', type: 'cti_match', severity: 'high', details: { match_kind: 'watchlist', rule: 'R12', exploited: false } },
+  { name: 'advisory product exploited (R12)', type: 'cti_match', severity: 'high', details: { match_kind: 'watchlist', rule: 'R12', exploited: true } },
   { name: 'cti high', type: 'cti_match', severity: 'high', details: { match_kind: 'ioc' } },
   { name: 'cti medium', type: 'cti_match', severity: 'medium', details: {} },
   { name: 'exposure', type: 'exposure', severity: 'critical', details: {} },

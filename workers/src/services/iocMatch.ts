@@ -28,6 +28,7 @@ import { CONFIDENCE_LEVEL_SQL } from '../lib/confidence'
 import { checkPublicAddresses } from './publicAddresses'
 import { urlHostSql } from './ctiSql'
 import { insertEvents, refreshEvents, resolveEvents, runStatements } from './eventWrites'
+import { matchAdvisoryProducts } from './advisoryProducts'
 
 export type MatchScope = IntelScope | { assetIds: string[] }
 
@@ -117,13 +118,15 @@ export async function matchIocs(db: DB, scope: MatchScope, opts: { chunk?: numbe
   }
 
   // The alerts that exist. Sightings (R7, routes/sightings.ts) come from the agent and are closed by people; malicious
-  // packages (R8) are kept by services/maliciousPackages.ts, public addresses (R11) by services/publicAddresses.ts.
+  // packages (R8) are kept by services/maliciousPackages.ts, public addresses (R11) by services/publicAddresses.ts,
+  // advisory products (R12, a watchlist kind) by services/advisoryProducts.ts.
   const existing = await rows<Existing>(db, sql`
     SELECT e.event_id AS event_id, e.asset_id AS asset_id, a.tenant_id AS tenant_id, e.status AS status, e.severity AS severity,
            e.details AS details, e.details->>'indicator_type' AS itype, e.details->>'indicator_value' AS ivalue
     FROM events e JOIN assets a ON a.asset_id = e.asset_id
     WHERE e.event_type = 'cti_match' AND ${inScope}
       AND COALESCE(e.details->>'match_kind', '') NOT IN ('sighting', 'malicious_package', 'public_address')
+      AND COALESCE(e.details->>'rule', '') <> 'R12'
   `, { details: 'json' } satisfies Decode<Existing>)
 
   const have = new Set<string>()
@@ -164,7 +167,14 @@ export async function matchIocs(db: DB, scope: MatchScope, opts: { chunk?: numbe
   ]
   await runStatements(db, stmts)
   await linkMatchIndicators(db, inScope)
-  return { created: create.length, reopened: reopened.length, resolved: close.length }
+  // R12: programs an advisory names in a vulnerable version (its own alerts; a failure is logged, R6's work stands)
+  let r12: MatchResult = { created: 0, reopened: 0, resolved: 0 }
+  try {
+    r12 = await matchAdvisoryProducts(db, scope)
+  } catch (err) {
+    console.error('threat intel: matching advisory products (R12) failed:', err)
+  }
+  return { created: create.length + r12.created, reopened: reopened.length + r12.reopened, resolved: close.length + r12.resolved }
 }
 
 /**

@@ -102,6 +102,9 @@ const aiLikelyFloor = (d: Record<string, unknown>) => {
 export function tierOf(a: Pick<RankInput, 'type' | 'severity' | 'details'>): Tier {
   const d = a.details
   if (a.type === 'cti_match') {
+    // R12 (lib/advisoryProducts.ts): an advisory names this program in a vulnerable version, so it is a fix to install,
+    // and exploited per the advisory it is as urgent as a KEV CVE
+    if (d.rule === 'R12') return d.exploited === true ? 2 : 3
     if (d.match_kind === 'watchlist') return 4
     return SEVERE.has(a.severity) ? 1 : 4
   }

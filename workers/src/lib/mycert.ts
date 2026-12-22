@@ -49,6 +49,8 @@ export interface MycertAdvisory {
   exploitedCves: string[]
   exploitedEvidence: Record<string, string>   // CVE → MyCERT's sentence saying it is exploited
   products: string[]
+  /** the affected section's lines whole (a table row's cells joined by " | "), for rule R12 (lib/advisoryProducts.ts) */
+  affectedLines: string[]
   iocs: MycertIoc[]
   techniques: string[]       // T-numbers as written; the caller keeps the ones ATT&CK has
 }
@@ -317,6 +319,8 @@ export function parseMycertAdvisory(html: string): MycertAdvisory | null {
     // a header row: "Product", "Product / component", "Distribution", "Affected versions"...
     .filter((p) => p && !/^(products?|software|platforms?|affected( (products?|versions?|software))?|vendors?|components?|versions?|distributions?|items?|names?|packages?|systems?)(\s*[/&,]\s*\w+)*$/i.test(p))
     .map((p) => p.slice(0, 160)))].slice(0, 15)
+  // whole rows: a table's version is often in its second or third column ("Oracle JDK 17 | 17.0.0 - 17.0.17 | 17.0.18")
+  const affectedLines = [...new Set(affected.map((l) => l.replace(/\t+/g, ' | ').replace(/\s+/g, ' ').trim()).filter((l) => l && l.length <= 300))].slice(0, 40)
 
   const intro = all.find((s) => s.major > 0 && INTRO_HEADING.test(s.title)) ?? all.find((s) => s.major > 0)
   let summary = ''
@@ -346,6 +350,7 @@ export function parseMycertAdvisory(html: string): MycertAdvisory | null {
     exploitedCves: Object.keys(evidence).sort(),
     exploitedEvidence: evidence,
     products,
+    affectedLines,
     iocs: [...byKey.values()],
     techniques: [...new Set(text.flatMap((l) => l.match(TECHNIQUE_RE) ?? []))].sort(),
   }
@@ -375,7 +380,7 @@ export interface MycertEventRow {
   exploitedCves: string[]
   publishedAt: Date
   sourceMeta: {
-    url: string; kind: MycertKind; rating: MycertRating | null; products: string[]
+    url: string; kind: MycertKind; rating: MycertRating | null; products: string[]; affected_lines: string[]
     exploited_evidence: Record<string, string>; ioc_count: number; cve_count: number
   }
 }
@@ -413,7 +418,7 @@ export function mycertRecords(a: MycertAdvisory, listedAt: Date | null, now = ne
       exploitedCves: a.exploitedCves,
       publishedAt: listedAt ?? a.publishedAt ?? now,
       sourceMeta: {
-        url, kind: a.kind, rating: a.rating, products: a.products, exploited_evidence: a.exploitedEvidence,
+        url, kind: a.kind, rating: a.rating, products: a.products, affected_lines: a.affectedLines, exploited_evidence: a.exploitedEvidence,
         ioc_count: a.iocs.length, cve_count: a.cves.length,
       },
     },

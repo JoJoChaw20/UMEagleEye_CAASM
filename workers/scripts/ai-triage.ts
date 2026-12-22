@@ -35,6 +35,7 @@ import path from 'node:path'
 import readline from 'node:readline/promises'
 import { applyGuards, cveSetHash, decide, isSteeringText, needsTriage, parseVerdict, storedTriage, type CurrentAlert, type StoredTriage, type Verdict } from '../src/lib/aiTriage'
 import { importStatements } from '../src/lib/aiTriageSql'
+import { isUnmatchable } from '../src/lib/advisoryProducts'
 import { packageKey } from '../src/lib/packageAlerts'
 import { isKnowledgeKey, parseEntry, PACKAGE_KNOWLEDGE, type KnowledgeEntry } from '../src/lib/packageTriage'
 
@@ -398,8 +399,18 @@ function statusRun() {
     console.log(`  ${String(r.name).slice(0, 26).padEnd(26)} ${String(r.tenant_id).padEnd(36)} ${String(r.waiting).padStart(7)} ${String(r.open_alerts).padStart(7)}  ${days(r.oldest_waiting).padStart(6)}  ${r.last_run ? String(r.last_run).slice(0, 10) : 'never'}`)
   }
   if (rows.length === 0) console.log('  none: no open, untouched package alerts')
-  const [mc] = query<Record<string, unknown>>(t, `SELECT count(*) AS n, max(created_at) AS newest FROM ti_events WHERE origin = 'mycert'`)
-  console.log(`\nMyCERT advisories stored: ${mc?.n ?? 0}, newest ${mc?.newest ? String(mc.newest).slice(0, 10) : '-'}`)
+  const mc = query<Record<string, unknown>>(t, `
+    SELECT external_id, title, created_at, COALESCE(json_extract(source_meta, '$.cve_count'), 0) AS cves, COALESCE(json_extract(source_meta, '$.ioc_count'), 0) AS iocs,
+      COALESCE(json_extract(source_meta, '$.affected_lines'), json_extract(source_meta, '$.products'), '[]') AS lines
+    FROM ti_events WHERE origin = 'mycert' ORDER BY published_at DESC`)
+  // nothing can flag a device for these: no CVE, no indicator, and no affected line naming a program the R12 rules know
+  const dark = mc.filter((r) => Number(r.iocs) === 0 && isUnmatchable(Number(r.cves), json<string[]>(r.lines) ?? [], undefined, String(r.title)))
+  const newest = mc.map((r) => String(r.created_at ?? '')).sort().at(-1)
+  console.log(`\nMyCERT advisories stored: ${mc.length}, newest ${newest ? newest.slice(0, 10) : '-'}`)
+  console.log(`  that can flag no device (no CVE, no indicator, no program in src/data/advisoryProducts.json): ${dark.length}`)
+  for (const r of dark.slice(0, 15)) console.log(`    ${String(r.external_id).padEnd(16)} ${String(r.title).slice(0, 90)}`)
+  if (dark.length > 15) console.log(`    ... ${dark.length - 15} more`)
+  if (dark.length) console.log('  Read them: a product with versions is a candidate for src/data/advisoryProducts.json; best-practice notices need nothing.')
   console.log(`\nTo triage a tenant: npm run ai-triage -- export --target ${t} --tenant <id>   (only the waiting alerts are exported)`)
 }
 

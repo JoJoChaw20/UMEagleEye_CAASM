@@ -141,6 +141,21 @@ Advisory prose → `{ products: [{vendor, product, versions_affected, versions_f
 actions }`, so the watchlist can match product names and `exploited_cves` is filled when the prose says so.
 89 advisories once.
 
+**Built 22 Dec, differently from the above** (rules taught offline, not a model per advisory; the offline AI is the
+person or session that extends the knowledge file):
+- 20-odd advisories name products but no CVE IDs (Chrome, Firefox, ColdFusion, Cisco, Ivanti...), so they flagged
+  nothing. New rule **R12** (`lib/advisoryProducts.ts`, `services/advisoryProducts.ts`, run at the end of every
+  `matchIocs`): an installed program below an advisory's fixed version raises one `cti_match` alert per device,
+  advisory and program, a watchlist kind with `rule: 'R12'`; P3, P2 when MyCERT says it is exploited.
+- The parser keeps the affected section's whole rows (`source_meta.affected_lines`); R12 reads "prior to / before /
+  < X", "X and earlier", "A through B", several fixes per line, tables keyed by branch (the headline names the product).
+- `data/advisoryProducts.json` (8 products): advisory names and installed display names. Only vendor-installed
+  programs: a distribution package's version is never compared with an upstream fix (backports); those stay on CVEs.
+- `npm run ai-triage -- status` lists advisories that can flag no device (23 of 95: best-practice notices, phishing
+  without indicators, products not in the file). `npm run mycert-reparse` re-reads stored advisories (the backfill
+  script cannot write since the move to D1).
+- Staging preview: 7 alerts (JOJOCHAW: Node.js 22.15.1, PostgreSQL 18.3, JDK 17.0.8 and 21.0.1).
+
 ## Step 8 — evaluation (FYP2, 1–2 days)
 
 1. Hand-label ~100 alerts from the lab VMs and the owner's PC (affected / not affected on that host); run step 5

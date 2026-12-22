@@ -32,7 +32,9 @@ const RISKY_PORT = sql`(CAST(${d('port')} AS TEXT) GLOB '[0-9]*' AND CAST(${d('p
 
 export const tierExpr = sql<number>`(CASE
   WHEN ${events.eventType} = 'cti_match' THEN
-    CASE WHEN ${d('match_kind')} = 'watchlist' THEN 4 WHEN ${events.severity} IN ('critical', 'high') THEN 1 ELSE 4 END
+    -- R12 (an advisory names this program in a vulnerable version): a fix, exploited per the advisory a P2 (lib/alertRank.ts)
+    CASE WHEN ${d('rule')} = 'R12' THEN (CASE WHEN json_type(${events.details}, '$.exploited') = 'true' THEN 2 ELSE 3 END)
+         WHEN ${d('match_kind')} = 'watchlist' THEN 4 WHEN ${events.severity} IN ('critical', 'high') THEN 1 ELSE 4 END
   WHEN ${KEV} OR ${MALWARE} OR (${events.eventType} = 'os_patch_missing' AND ${num('exploited')} > 0) THEN 2
   WHEN ${events.eventType} = 'cve_detected' AND (${AI_UNLIKELY} OR ${NAME_MALWARE}) THEN 4
   WHEN ${events.eventType} IN ('cve_detected', 'vulnerable_service', 'os_patch_missing', 'exposure', 'security_baseline') THEN 3

@@ -3,7 +3,7 @@
 // details only, so it works for every alert the server stores. In English or Bahasa Melayu
 // (tr, the user's language; terms: docs/i18n/glossary-ms.md). Rule codes (R1…R12) stay as they are.
 import { Eye, BookOpen, Scale, Radar } from 'lucide-react'
-import { RISKY_PORTS, riskReasons, affectedVersions, versionList, isPackageAlert } from './alertMeta'
+import { RISKY_PORTS, riskReasons, affectedVersions, versionList, isPackageAlert, r12Copies } from './alertMeta'
 import { tr } from '../../i18n/lang'
 
 const host = (e) => e.asset?.hostname || e.asset?.ip_address || tr('this asset', 'aset ini')
@@ -143,6 +143,15 @@ function chain(e) {
     }
     case 'cti_match': {
       const sources = (d.sources ?? []).join(', ') || tr('a threat feed', 'suapan ancaman')
+      if (d.rule === 'R12') {
+        const copies = r12Copies(d)
+        return {
+          evidence: tr(`${copies.en} installed on ${where} (agent inventory)`, `${copies.ms} dipasang pada ${where} (inventori ejen)`),
+          knowledge: [tr(`${(d.ti_event_titles ?? [])[0] ?? 'A MyCERT advisory'}: "${d.advisory_line}"`, `${(d.ti_event_titles ?? [])[0] ?? 'Satu nasihat MyCERT'}: "${d.advisory_line}"`)],
+          rule: tr("R12 · A program an advisory names is installed below the advisory's fixed version (vendor-installed programs only; Linux distribution packages are checked by their CVEs)",
+            'R12 · Program yang dinamakan oleh nasihat dipasang di bawah versi yang dibetulkan (program yang dipasang daripada vendor sahaja; pakej pengedaran Linux disemak melalui CVE)'),
+        }
+      }
       if (d.match_kind === 'watchlist') {
         return {
           evidence: d.matched_on === 'package'

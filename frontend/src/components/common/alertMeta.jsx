@@ -131,6 +131,8 @@ export const RISKY_PORTS = {
 }
 
 export function alertLabel(e) {
+  // R12 (workers/src/lib/advisoryProducts.ts): a watchlist kind, but about an out-of-date version
+  if (e.event_type === 'cti_match' && e.details?.rule === 'R12') return tr('Outdated Software in an Advisory', 'Perisian Lapuk dalam Nasihat')
   if (e.event_type === 'cti_match' && e.details?.match_kind === 'watchlist') return tr('Watched Software Found', 'Perisian Dipantau Ditemui')
   if (isMaliciousPackage(e)) return e.details?.match_scope === 'name' ? tr('Package Named as Malware', 'Pakej Dinamakan sebagai Perisian Hasad') : tr('Malicious Package', 'Pakej Berniat Jahat')
   if (isSighting(e)) return tr('Threat Contacted', 'Ancaman Dihubungi')
@@ -323,7 +325,11 @@ export function riskReasons(e) {
   const out = []
   if (isSighting(e)) out.push({ label: 'Contacted by this computer', tone: 'critical' })
   if (isCtiHit(e)) out.push({ label: e.event_type === 'cti_match' ? `On threat intel: ${(d.sources ?? []).join(', ') || 'feed'}` : 'Threat intel hit', tone: 'critical' })
-  if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
+  if (e.event_type === 'cti_match' && d.rule === 'R12') {
+    if (d.exploited) out.push({ label: 'Exploited, per MyCERT', tone: 'critical' })
+    if ((d.installed?.length ?? 1) > 1) out.push({ label: `${d.installed.length} installed copies`, tone: 'serious' })
+    else out.push(d.fixed_version ? { label: `Fix: update to ${d.fixed_version} or later`, tone: 'good' } : { label: `Affected up to ${d.last_affected_version}`, tone: 'serious' })
+  } else if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
     out.push({ label: `Watched by: ${(d.sources ?? []).join(', ') || 'threat intel'}`, tone: 'serious' })
   }
   if (e.event_type === 'cve_detected' && d.has_cti_match) {
@@ -451,9 +457,26 @@ export function playbook(e) {
   return { ...p, hours: URGENCY_HOURS[p.urgency] ?? null }
 }
 
+// R12's installed copies with their own bound ("JDK 17.0.8 (affected up to 17.0.21) and JDK 21.0.1 (affected up to 21.0.13)")
+export function r12Copies(d) {
+  const list = Array.isArray(d.installed) && d.installed.length ? d.installed
+    : [{ name: d.installed_name, version: d.installed_version, fixed_version: d.fixed_version, last_affected_version: d.last_affected_version }]
+  const one = (c, ms) => `${c.name} ${c.version} (${c.fixed_version
+    ? (ms ? `dibetulkan dalam ${c.fixed_version}` : `fixed in ${c.fixed_version}`)
+    : (ms ? `terjejas sehingga ${c.last_affected_version}` : `affected up to ${c.last_affected_version}`)})`
+  const join = (ms) => list.map((c) => one(c, ms)).join(ms ? ' dan ' : ' and ')
+  return { many: list.length > 1, en: `${join(false)} ${list.length > 1 ? 'are' : 'is'}`, ms: join(true) }
+}
+
 function basePlaybook(e) {
   const d = e.details ?? {}
   const exposed = e.asset_internet_facing ?? e.asset?.internet_facing
+  if (e.event_type === 'cti_match' && d.rule === 'R12') {
+    const copies = r12Copies(d)
+    return { urgency: d.exploited ? '≤72h' : 'Patch cycle', text: tr(
+      `On this device ${copies.en} older than the version the advisory says is fixed. Update ${copies.many ? 'each' : 'it'} (most of these programs update themselves when restarted: check it did), or remove ${copies.many ? 'the ones' : 'it if it is'} not needed.${d.exploited ? ' MyCERT says the flaw is being exploited: do it now.' : ''} If this device runs another edition the advisory does not cover, mark the alert a false positive with that reason.`,
+      `Pada peranti ini ${copies.ms} lebih lama daripada versi yang dinyatakan telah dibetulkan oleh nasihat itu. Kemas kini ${copies.many ? 'setiap satu' : 'program itu'} (kebanyakan program ini mengemas kini sendiri apabila dimulakan semula: pastikan ia berlaku), atau buang yang tidak diperlukan.${d.exploited ? ' MyCERT menyatakan kelemahan ini sedang dieksploitasi: lakukan sekarang.' : ''} Jika peranti ini menjalankan edisi lain yang tidak diliputi nasihat itu, tandakan amaran ini sebagai positif palsu dengan sebab tersebut.`) }
+  }
   if (e.event_type === 'cti_match' && d.match_kind === 'watchlist') {
     return { urgency: '≤72h', text: tr(
       `Your threat intel watches ${d.indicator_value} and ${d.observed} is on this asset. Read the event's description, then update or remove the software, or mark it accepted risk if this version is not affected.`,
