@@ -117,8 +117,11 @@ export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: Mal
     JOIN assets a ON a.asset_id = d.asset_id
     WHERE ${assetScope}`, { details: 'json' } satisfies Decode<{ details: unknown }>) : []
 
-  // The agent's own findings (Grype) for packages with embedded malicious code
-  const malwareCwes = sql`EXISTS (SELECT 1 FROM json_each(f.cwe_ids) w WHERE w.value IN ${jsonList(MALWARE_CWES)})`
+  // The agent's own findings (Grype) for packages with embedded malicious code: by CWE, or GitHub's malware
+  // advisories by their title (they often come without a CWE; lib/maliciousPackages.ts MALWARE_TITLE)
+  const malwareCwes = sql`(EXISTS (SELECT 1 FROM json_each(f.cwe_ids) w WHERE w.value IN ${jsonList(MALWARE_CWES)})
+    OR lower(substr(ltrim(f.description), 1, 11)) = 'malware in ' OR lower(substr(ltrim(f.description), 1, 18)) = 'malicious code in '
+    OR lower(substr(ltrim(f.description), 1, 27)) = 'embedded malicious code in ' OR substr(f.cve_id, 1, 4) = 'MAL-')`
   const advisories = (await sqlRows<{ asset_id: string; pm: string | null; name: string; version: string; ids: string[]; summary: string | null }>(db, sql`
     SELECT f.asset_id AS asset_id, f.package_type AS pm, f.package_name AS name, f.package_version AS version,
            json_group_array(DISTINCT COALESCE(f.advisory_id, f.cve_id)) AS ids, min(f.description) AS summary
@@ -134,14 +137,24 @@ export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: Mal
     details: malDetails({ pm: r.pm, name: r.name, version: r.version, purl: null }, r.ids, MAL_SOURCE_ADVISORY, r.summary?.slice(0, 300) || null, 'version'),
   }))
 
-  // One alert per (asset, package version); OSV first when both name it
-  const seen = new Set<string>()
-  const found = [...fromOsv, ...fromAdvisories].filter((r) => {
+  // One alert per (asset, package version). When both name it, OSV's details stay and the advisory's version match
+  // wins: Grype matched the installed release, so a name-only OSV record (medium) becomes a compromise (critical).
+  const byPkg = new Map<string, (typeof fromOsv)[number]>()
+  for (const r of [...fromOsv, ...fromAdvisories]) {
     const k = `${r.asset_id}|${r.details.indicator_value}`
-    if (seen.has(k)) return false
-    seen.add(k)
-    return true
-  })
+    const prev = byPkg.get(k)
+    if (!prev) { byPkg.set(k, r); continue }
+    const strs = (v: unknown) => (Array.isArray(v) ? v.map(String) : [])
+    const version = prev.details.match_scope === 'version' || r.details.match_scope === 'version'
+    byPkg.set(k, {
+      asset_id: r.asset_id,
+      severity: version ? malSeverity('version') : prev.severity,
+      details: { ...prev.details, match_scope: version ? 'version' : prev.details.match_scope,
+        sources: [...new Set([...strs(prev.details.sources), ...strs(r.details.sources)])],
+        advisory_ids: [...new Set([...strs(prev.details.advisory_ids), ...strs(r.details.advisory_ids)])] },
+    })
+  }
+  const found = [...byPkg.values()]
 
   // One alert per (asset, package version): new ones are opened, existing ones refreshed (a resolved one reopens).
   // Read first, then one db.batch: D1 has no data-modifying CTEs, and each write re-checks the status the read saw.
@@ -167,8 +180,14 @@ export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: Mal
       if (!have) { fresh.push(r); continue }
       for (const e of have) {
         if (!['open', 'in_progress', 'resolved'].includes(e.status)) continue      // false positives and accepted risks stay closed
-        // the stored details gain the new keys (jsonb ||)
-        again.push({ eventId: e.event_id, severity: r.severity, details: { ...e.details, ...r.details }, resolved: e.status === 'resolved' })
+        // the stored details gain the new keys (jsonb ||); the sources and ids add up (a run that only reads the agent's
+        // findings must not drop the OSV record it found before), and a release match is never downgraded to a name one
+        const strs = (v: unknown) => (Array.isArray(v) ? v.map(String) : [])
+        const version = e.details.match_scope === 'version' || r.details.match_scope === 'version'
+        again.push({ eventId: e.event_id, severity: version ? malSeverity('version') : r.severity, resolved: e.status === 'resolved',
+          details: { ...e.details, ...r.details, match_scope: version ? 'version' : r.details.match_scope,
+            sources: [...new Set([...strs(e.details.sources), ...strs(r.details.sources)])],
+            advisory_ids: [...new Set([...strs(e.details.advisory_ids), ...strs(r.details.advisory_ids)])].slice(0, 10) } })
       }
     }
     await runStatements(db, [

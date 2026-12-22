@@ -31,6 +31,8 @@
 import { computeRiskScore, type Severity } from './riskScore'
 import { compareVersions } from './exposure'
 import { fixTarget } from './fixTarget'
+import { storedTriage, type StoredTriage } from './aiTriage'
+import { isMalwareFinding } from './maliciousPackages'
 
 export const PACKAGE_SHAPE = 'package'
 export const MAX_TOP_CVES = 10
@@ -82,6 +84,10 @@ export interface PackageDetails {
   top_cves: TopCve[]
   ti_event_titles: string[]
   cwe_ids: string[]
+  /** the offline AI triage verdict (lib/aiTriage.ts StoredTriage), kept across scans */
+  ai_triage?: StoredTriage
+  /** an advisory says the package itself is malicious (lib/maliciousPackages.ts isMalwareFinding): remove it, never "wait for a fix" */
+  malware: boolean
 }
 
 export interface PackageSummary { severity: Severity; score: number; details: PackageDetails }
@@ -185,6 +191,7 @@ export function summarisePackage(findings: Finding[], criticality: number): Pack
       top_cves: top,
       ti_event_titles: titles,
       cwe_ids: cwes,
+      malware: findings.some(isMalwareFinding),
     },
   }
 }
@@ -353,8 +360,9 @@ export function planPackageAlerts(input: {
     const dismissed = (f: Finding) => f.dismissed || (!!g && keepOpen === true && g.closedCves.has(f.cveId))
     for (const f of all) if (!f.dismissed && dismissed(f)) plan.dismiss.add(findingKey(f))
     const live = all.filter((f) => !dismissed(f))
-    // Something a person can act on: a fix to install, or an exploit / threat intel that makes it urgent anyway
-    const actionable = noFixAlerts || live.some((f) => f.kev || f.hasCtiMatch || hasFix(f))
+    // Something a person can act on: a fix to install, an exploit / threat intel that makes it urgent anyway, or
+    // malware, which never gets a fix: it is removed
+    const actionable = noFixAlerts || live.some((f) => f.kev || f.hasCtiMatch || hasFix(f) || isMalwareFinding(f))
     if (!g && !actionable) {
       for (const f of all) plan.owner.set(findingKey(f), null)
       continue
@@ -363,6 +371,9 @@ export function planPackageAlerts(input: {
     const eventId = g?.kept.eventId ?? input.newId()
     for (const f of all) plan.owner.set(findingKey(f), eventId)
     const write: AlertWrite = { eventId, isNew: !g, key, ...summary }
+    // an offline AI verdict stays on the alert across scans (its cve_count tells when the CVEs changed since)
+    const ai = g ? storedTriage(g.kept.details) : null
+    if (ai) write.details = { ...summary.details, ai_triage: ai }
     if (g) fold(g)
 
     if (!g) {
@@ -375,11 +386,20 @@ export function planPackageAlerts(input: {
       write.status = 'open'
       const waited = (g.kept.resolutionNote ?? '').startsWith(NO_FIX_NOTE.slice(0, 22))
       const exploited = live.find((f) => f.kev)
-      write.note = !waited ? 'Reopened: the package is still vulnerable in the latest SBOM'
+      const malware = live.find(isMalwareFinding)
+      write.note = malware ? `Reopened: ${malware.cveId} says this package is malware: remove it`
+        : !waited ? 'Reopened: the package is still vulnerable in the latest SBOM'
         : exploited ? `Reopened: ${exploited.cveId} in this package is exploited in the wild (CISA KEV)`
         : summary.details.fix_to ? `Reopened: a fix is available now (upgrade to ${summary.details.fix_to})`
         : live.some((f) => f.hasCtiMatch) ? 'Reopened: threat intelligence names a CVE in this package'
         : 'Reopened: a fix is available now'
+    } else if (!active(g.status) && ai?.closed && g.kept.status === 'accepted_risk' && live.some((f) => f.kev || f.hasCtiMatch)) {
+      // closed by the AI as unlikely here, but exploited or named by intel now: a person decides again
+      const hit = live.find((f) => f.kev) ?? live.find((f) => f.hasCtiMatch)!
+      write.status = 'open'
+      write.note = `Reopened: AI triage closed it as unlikely to be exploitable here, but ${hit.cveId} is now `
+        + (hit.kev ? 'exploited in the wild (CISA KEV)' : 'named by threat intelligence')
+      write.details = summary.details                          // the verdict no longer stands
     } else if (!active(g.status)) {
       const newKev = live.find((f) => f.kev && !g.known.has(f.cveId))
       if (newKev) {

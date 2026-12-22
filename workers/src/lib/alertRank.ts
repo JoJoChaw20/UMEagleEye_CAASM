@@ -88,6 +88,14 @@ const BASE: Record<Severity, number> = { critical: 85, high: 70, medium: 50, low
 const FIX_TYPES = new Set(['cve_detected', 'vulnerable_service', 'os_patch_missing', 'exposure', 'security_baseline'])
 
 const isKev = (d: Record<string, unknown>) => d.kev === true || Number(d.kev_count ?? 0) > 0
+const aiUnlikely = (d: Record<string, unknown>) => (d.ai_triage as { exploitability?: unknown } | undefined)?.exploitability === 'unlikely_on_this_host'
+// a package an advisory calls malicious (lib/packageAlerts.ts details.malware): remove it, as urgent as an exploited CVE
+const isMalware = (d: Record<string, unknown>) => d.malware === true
+/** The score an AI "likely exploitable here" verdict lifts a package alert to, within its tier (high 85, medium 70). */
+const aiLikelyFloor = (d: Record<string, unknown>) => {
+  const t = d.ai_triage as { exploitability?: unknown; confidence?: unknown } | undefined
+  return t?.exploitability !== 'likely' ? 0 : t.confidence === 'high' ? 85 : t.confidence === 'medium' ? 70 : 0
+}
 
 export function tierOf(a: Pick<RankInput, 'type' | 'severity' | 'details'>): Tier {
   const d = a.details
@@ -95,7 +103,9 @@ export function tierOf(a: Pick<RankInput, 'type' | 'severity' | 'details'>): Tie
     if (d.match_kind === 'watchlist') return 4
     return SEVERE.has(a.severity) ? 1 : 4
   }
-  if (isKev(d) || (a.type === 'os_patch_missing' && Number(d.exploited ?? 0) > 0)) return 2
+  if (isKev(d) || isMalware(d) || (a.type === 'os_patch_missing' && Number(d.exploited ?? 0) > 0)) return 2
+  // offline AI triage judged it unlikely to be exploitable on this host (lib/aiTriage.ts): review, not fix
+  if (a.type === 'cve_detected' && aiUnlikely(d)) return 4
   if (FIX_TYPES.has(a.type)) return 3
   if (a.type === 'port_opened' && Number(d.port) in RISKY_PORTS) return 3
   return 4
@@ -108,8 +118,11 @@ export function baseScore(a: RankInput): number {
   const d = a.details
   if (a.type === 'cve_detected' && a.compositeRiskScore != null) {
     // an SBOM package with nothing to install yet waits behind fixable work, unless exploited
-    const noFix = d.shape === 'package' && Number(d.fixable_count ?? 1) === 0 && !isKev(d)
-    return a.compositeRiskScore * (noFix ? 0.5 : 1)
+    const urgent = isKev(d) || isMalware(d)
+    const noFix = d.shape === 'package' && Number(d.fixable_count ?? 1) === 0 && !urgent
+    const base = a.compositeRiskScore * (noFix || (aiUnlikely(d) && !urgent) ? 0.5 : 1)
+    // malware has no CVSS or EPSS to score it: it starts at 90; an AI "likely" verdict lifts it within its tier
+    return Math.max(base, isMalware(d) ? 90 : 0, aiLikelyFloor(d))
   }
   if (a.type === 'vulnerable_service' && d.max_cvss != null) {
     // the composite formula on its worst CVE (no EPSS from a banner): CVSS, criticality, KEV

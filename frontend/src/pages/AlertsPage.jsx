@@ -14,7 +14,7 @@ import PackageCveList from '../components/common/PackageCveList'
 import {
   SEVERITY_COLORS, cvssColor, EVENT_TYPE_LABELS, TYPE_GROUPS, RETIRED_TYPES, DRIFT_TYPES, alertLabel, renderDetail, playbook,
   StatusBadge, SevBadge, timeAgo, CHART_TOOLTIP_STYLE, RISKY_PORTS, CONCERNS, riskReasons, isCtiHit,
-  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel,
+  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY,
 } from '../components/common/alertMeta'
 import { tr } from '../i18n/lang'
 import {
@@ -551,8 +551,8 @@ export default function AlertsPage() {
                           {e.details.top_cves?.[0] && <span className="font-mono"> · {e.details.top_cves[0].id}</span>}
                           {e.details.cve_count > 1 && <span className="text-dark-500">{` +${e.details.cve_count - 1}`}</span>}
                         </p>
-                        <p className={`font-sans ${e.details.fix_to ? 'text-accent-green' : 'text-dark-500'}`}>
-                          {e.details.fix_to ? `→ ${e.details.fix_to}` : 'no fix yet'}
+                        <p className={`font-sans ${e.details.malware ? 'text-red-400' : e.details.fix_to ? 'text-accent-green' : 'text-dark-500'}`}>
+                          {e.details.malware ? 'malware: remove it' : e.details.fix_to ? `→ ${e.details.fix_to}` : 'no fix yet'}
                         </p>
                       </>
                     ) : e.details?.cve_id ? (
@@ -867,9 +867,18 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
                       ))}</span>
                     : d.package_version],
                   ['CVEs', `${d.cve_count} known${d.kev_count ? ` · ${d.kev_count} exploited in the wild (CISA KEV / MyCERT)` : ''}${d.cti_count && d.cti_count !== d.kev_count ? ` · ${d.cti_count} named by threat intel` : ''}`],
-                  ['Fix', d.fix_to
+                  ['Fix', d.malware
+                    ? <span className="text-red-400">Known malware: remove the package (there is no fixed version of malware)</span>
+                    : d.fix_to
                     ? <span className="text-accent-green">Upgrade to {d.fix_to}<span className="text-dark-400"> · fixes {d.fixable_count} of {d.cve_count}{d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}</span></span>
                     : <span className="text-dark-300">No fixed version published yet</span>],
+                  d.ai_triage && ['AI triage', <span className="block">
+                      {AI_EXPLOITABILITY[d.ai_triage.exploitability] ?? d.ai_triage.exploitability}
+                      <span className="text-dark-400"> · {d.ai_triage.confidence} confidence{d.ai_triage.justification ? ` · ${d.ai_triage.justification.replace(/_/g, ' ')}` : ''}</span>
+                      <span className="block text-dark-300">{d.ai_triage.reason}</span>
+                      <span className="block text-dark-400">{d.ai_triage.model}, {String(d.ai_triage.at ?? '').slice(0, 10)}
+                        {d.ai_triage.cve_count !== d.cve_count ? ` · judged on ${d.ai_triage.cve_count} CVEs, the package has ${d.cve_count} now` : ''}</span>
+                    </span>],
                   d.max_cvss != null && ['Worst CVSS', <span style={{ color: cvssColor(d.max_cvss) }}>{d.max_cvss}</span>],
                   d.max_epss != null && ['Highest EPSS', `${(d.max_epss * 100).toFixed(1)}% chance of exploitation in 30 days`],
                   e.cwes?.length > 0 && ['Weaknesses', e.cwes.map(w => w.id).join(', ')],

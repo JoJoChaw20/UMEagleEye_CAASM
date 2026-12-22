@@ -9,6 +9,7 @@ import type { DB } from '../db/client'
 import { inJson, jsonChunks, jsonList, jx, rawStatement, rows, type Decode } from '../db/d1Sql'
 import { advisories, cveFindings, events } from '../db/schema.d1'
 import type { Severity } from '../lib/riskScore'
+import { storedTriage } from '../lib/aiTriage'
 import { sameJson } from '../lib/rescore'
 import {
   findingKey, isPackageAlert, planPackageAlerts, summarisePackage,
@@ -221,7 +222,9 @@ export async function recomputePackageAlerts(db: DB, scope: RecomputeScope): Pro
   const res = await rows<Record<string, unknown>>(db, sql`
     SELECT e.event_id, e.severity AS alert_severity, e.composite_risk_score AS stored_score, e.details AS alert_details,
            a.criticality_score AS crit, f.cve_id, f.advisory_id, f.package_type, f.package_name, f.source_name, f.package_version,
-           f.severity AS severity, f.cvss, f.epss, f.fix_versions, f.cwe_ids, '' AS description, f.kev, f.has_cti_match,
+           f.severity AS severity, f.cvss, f.epss, f.fix_versions, f.cwe_ids,
+           substr(f.description, 1, 120) AS description,            -- a malware advisory is known by its title
+           f.kev, f.has_cti_match,
            f.ti_event_titles, f.dismissed
     FROM events e
     JOIN assets a ON a.asset_id = e.asset_id
@@ -239,6 +242,8 @@ export async function recomputePackageAlerts(db: DB, scope: RecomputeScope): Pro
   for (const [eventId, { rows }] of byEvent) {
     const head = rows[0]!
     const s = summarisePackage(rows.map(rowToFinding), Number(head['crit'] ?? 5))
+    const ai = storedTriage((head['alert_details'] ?? {}) as Record<string, unknown>)
+    if (ai) s.details.ai_triage = ai                          // the offline AI verdict stays
     const storedScore = head['stored_score'] == null ? null : Number(head['stored_score'])
     if (s.severity === head['alert_severity'] && storedScore !== null && Math.abs(storedScore - s.score) < 0.005
       && sameJson(s.details, head['alert_details'])) continue

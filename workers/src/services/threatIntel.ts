@@ -186,7 +186,8 @@ export async function refreshCveIntel(db: DB, scope: IntelScope): Promise<number
       LEFT JOIN events e ON e.event_id = f.event_id
       JOIN assets a ON a.asset_id = f.asset_id
       WHERE f.fixed_at IS NULL ${findingScope}
-        AND (f.event_id IS NULL OR (e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress', 'resolved')))
+        AND (f.event_id IS NULL OR (e.event_type = 'cve_detected' AND (e.status IN ('open', 'in_progress', 'resolved')
+             OR (e.status = 'accepted_risk' AND json_extract(e.details, '$.ai_triage.closed') = 1))))
     ) m
     WHERE cve_findings.finding_id = m.finding_id
       AND (cve_findings.has_cti_match IS NOT m.hit OR cve_findings.kev IS NOT m.kev
@@ -196,11 +197,13 @@ export async function refreshCveIntel(db: DB, scope: IntelScope): Promise<number
   `)
   const changed = [...new Set(res.flatMap((r) => (r.event_id ? [r.event_id] : [])))]
   const alerts = await recomputePackageAlerts(db, { eventIds: changed })   // open alerts only
-  // A package waiting for a fix (no alert, or resolved for that reason) that is urgent now: plan its asset again
+  // A package waiting for a fix (no alert, or resolved for that reason), or one the offline AI triage closed, that is
+  // urgent now: plan its asset again (it gets an alert, or reopens)
   const urgent = res.filter((r) => Number(r.urgent))
   const resolvedIds = new Set(urgent.some((r) => r.event_id)
-    ? (await rows<{ event_id: string }>(db, sql`SELECT event_id FROM events WHERE status = 'resolved'
-        AND event_id IN ${jsonList(urgent.flatMap((r) => (r.event_id ? [r.event_id] : [])))}`)).map((r) => r.event_id)
+    ? (await rows<{ event_id: string }>(db, sql`SELECT event_id FROM events
+        WHERE (status = 'resolved' OR (status = 'accepted_risk' AND json_extract(details, '$.ai_triage.closed') = 1))
+          AND event_id IN ${jsonList(urgent.flatMap((r) => (r.event_id ? [r.event_id] : [])))}`)).map((r) => r.event_id)
     : [])
   const waiting = [...new Set(urgent.filter((r) => !r.event_id || resolvedIds.has(r.event_id)).map((r) => r.asset_id))]
   const reopened = waiting.length ? await replanAssets(db, waiting) : 0

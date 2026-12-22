@@ -227,3 +227,46 @@ test('with the tenant switch on (or by default in the pure planner), a no-fix pa
     assert.equal(plan.alerts.length, 1)
   }
 })
+
+test('malware never waits for a fix: a GitHub malware advisory with no fix and no CWE still raises an alert flagged malware', () => {
+  const mal = f('GHSA-qrq6-47g6-mmq7', { packageName: 'ngllibmanager', packageVersion: '1.26.0', fixVersions: [], cvss: 0, epss: null,
+    description: 'Malware in ngllibmanager', severity: 'critical' })
+  const plan = planPackageAlerts({ findings: [mal], existing: [], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(plan.alerts.length, 1)
+  assert.equal(plan.alerts[0]!.details.malware, true)
+  const open = planPackageAlerts({ findings: [mal], existing: [alert('ev', { details: { shape: 'package', package_type: 'npm', package_name: 'ngllibmanager' } })],
+    criticality: 5, newId: ids, noFixAlerts: false })
+  assert.deepEqual(open.resolve, [], 'an open malware alert is not resolved as "no fix yet"')
+  // one resolved as "no fix yet" before this rule (JOJOCHAW, 22 Dec 05:16) reopens saying why
+  const waited = planPackageAlerts({ findings: [mal], existing: [alert('ev', { status: 'resolved', resolutionNote: NO_FIX_NOTE,
+    details: { shape: 'package', package_type: 'npm', package_name: 'ngllibmanager' } })], criticality: 5, newId: ids, noFixAlerts: false })
+  assert.equal(waited.alerts[0]!.status, 'open')
+  assert.equal(waited.alerts[0]!.note, 'Reopened: GHSA-qrq6-47g6-mmq7 says this package is malware: remove it')
+  assert.equal(summarisePackage([f('CVE-1')], 5).details.malware, false)
+})
+
+// ── offline AI triage verdicts (lib/aiTriage.ts) ──
+const verdictOf = (closed: boolean) => ({ exploitability: 'unlikely_on_this_host' as const, justification: 'vulnerable_code_not_in_execute_path' as const,
+  confidence: closed ? 'high' as const : 'medium' as const, reason: 'no daemon listening', model: 'm', run: 'r', at: '2026-12-22', input_hash: '0'.repeat(16), cve_count: 1, closed })
+const triaged = (status: ExistingAlert['status'], closed: boolean) =>
+  alert('ev', { status, details: { shape: 'package', package_type: 'npm', package_name: 'lodash', package_version: '4.17.15', ai_triage: verdictOf(closed) } })
+
+test('an AI verdict stays on the alert when the next scan refreshes it', () => {
+  const plan = planPackageAlerts({ findings: [f('CVE-1')], existing: [triaged('open', false)], criticality: 5, newId: ids })
+  assert.deepEqual(plan.alerts[0]!.details.ai_triage, verdictOf(false))
+  assert.equal(plan.alerts[0]!.status, undefined)
+})
+
+test('an alert the AI closed reopens when a CVE in it is exploited or named by intel, and the verdict is dropped', () => {
+  const quiet = planPackageAlerts({ findings: [f('CVE-1')], existing: [triaged('accepted_risk', true)], criticality: 5, newId: ids })
+  assert.equal(quiet.alerts[0]!.status, undefined, 'nothing new: stays closed')
+  for (const [over, words] of [[{ kev: true }, 'exploited in the wild (CISA KEV)'], [{ hasCtiMatch: true }, 'named by threat intelligence']] as const) {
+    const plan = planPackageAlerts({ findings: [f('CVE-1', over)], existing: [triaged('accepted_risk', true)], criticality: 5, newId: ids })
+    assert.equal(plan.alerts[0]!.status, 'open')
+    assert.equal(plan.alerts[0]!.note, `Reopened: AI triage closed it as unlikely to be exploitable here, but CVE-1 is now ${words}`)
+    assert.equal(plan.alerts[0]!.details.ai_triage, undefined)
+  }
+  // a person's accepted risk is not reopened by intel on a CVE it already held (only by a new KEV CVE, as before)
+  const person = alert('ev', { status: 'accepted_risk', knownCves: ['CVE-1'] })
+  assert.equal(planPackageAlerts({ findings: [f('CVE-1', { hasCtiMatch: true })], existing: [person], criticality: 5, newId: ids }).alerts[0]!.status, undefined)
+})

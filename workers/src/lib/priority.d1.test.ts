@@ -18,6 +18,15 @@ const CASES: Case[] = [
   { name: 'kev json true', type: 'cve_detected', severity: 'critical', details: { kev: true, shape: 'package' }, score: '9.80' },
   { name: 'kev false, no fix, package', type: 'cve_detected', severity: 'high', details: { kev: false, shape: 'package', fixable_count: 0 }, score: '7.35' },
   { name: 'package with fixes', type: 'cve_detected', severity: 'medium', details: { shape: 'package', fixable_count: 3 }, score: '6.45' },
+  // offline AI triage (lib/aiTriage.ts): "unlikely here" is review (P4) at half the score, unless exploited
+  { name: 'ai unlikely', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 2, ai_triage: { exploitability: 'unlikely_on_this_host', confidence: 'medium' } }, score: '7.10' },
+  { name: 'ai unlikely but kev', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 2, kev_count: 1, ai_triage: { exploitability: 'unlikely_on_this_host' } }, score: '7.10' },
+  { name: 'ai likely', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 2, ai_triage: { exploitability: 'likely' } }, score: '7.10' },
+  // an AI "likely" verdict lifts the score within the tier (high 85, medium 70); malware is P2 at 90 or more
+  { name: 'ai likely high', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 0, ai_triage: { exploitability: 'likely', confidence: 'high' } }, score: '7.10' },
+  { name: 'ai likely medium', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 2, ai_triage: { exploitability: 'likely', confidence: 'medium' } }, score: '7.10' },
+  { name: 'malware package', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, kev: false, malware: true }, score: '6.00' },
+  { name: 'malware, ai unlikely', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true, ai_triage: { exploitability: 'unlikely_on_this_host' } }, score: '6.00' },
   { name: 'cve without score', type: 'cve_detected', severity: 'low', details: {} },
   { name: 'kev_count', type: 'vulnerable_service', severity: 'high', details: { kev_count: 2, max_cvss: 8.1 } },
   { name: 'service no cvss', type: 'vulnerable_service', severity: 'medium', details: {} },

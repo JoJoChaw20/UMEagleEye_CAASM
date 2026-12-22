@@ -148,6 +148,40 @@ test('the agent\'s own findings with a malware weakness raise the alert (CWE lis
   } finally { osv.restore(); t.close() }
 })
 
+test('a GitHub malware advisory known only by its title makes a name-only OSV match critical (ngllibmanager, 22 Dec 2026)', async () => {
+  const t = testDb()
+  // the OSV record covers every version of the name: alone it would be a medium review
+  const osv = stubOsv({ ngllibmanager: 'MAL-2022-4848' }, { summary: 'Malicious code in ngllibmanager (npm)', affected: [{ ranges: [{ events: [{ introduced: '0' }] }] }] })
+  try {
+    const d = t.db
+    const tenant = await seedTenant(d)
+    const asset = await seedAsset(d, { tenantId: tenant, hostname: 'laptop' })
+    await d.insert(dependencies).values({ assetId: asset, name: 'ngllibmanager', version: '1.26.0', packageManager: 'npm', purl: 'pkg:npm/ngllibmanager@1.26.0' })
+    const kv = fakeKv()
+    await checkMaliciousPackages(d, kv as never, { assetId: asset })
+    const [alone] = await mal(t)
+    assert.equal(alone!.severity, 'medium', 'name-only match: review')
+    // Grype's finding: GitHub's malware advisory, titled, with no CWE
+    const [pkgAlert] = await d.insert(events).values({ assetId: asset, eventType: 'cve_detected', severity: 'critical', details: {} }).returning()
+    await d.insert(cveFindings).values({ eventId: pkgAlert!.eventId, assetId: asset, cveId: 'GHSA-qrq6-47g6-mmq7', packageType: 'npm',
+      packageName: 'ngllibmanager', packageVersion: '1.26.0', severity: 'critical', cweIds: [], description: 'Malware in ngllibmanager' })
+    const r = await checkMaliciousPackages(d, kv as never, { assetId: asset })
+    assert.deepEqual([r.malicious, r.created], [1, 0], 'still one alert: the same package version')
+    const [ev] = await mal(t)
+    assert.equal(ev!.eventId, alone!.eventId)
+    assert.equal(ev!.severity, 'critical', 'the advisory matched the installed release: a possible compromise')
+    const det = ev!.details as Record<string, any>
+    assert.deepEqual([det.match_scope, det.sources, det.advisory_ids],
+      ['version', ['OSV malicious packages (OpenSSF)', 'Advisory: embedded malicious code'], ['MAL-2022-4848', 'GHSA-qrq6-47g6-mmq7']])
+    // the job after the next CVE upload reads only the agent's findings (osv false): nothing found before is dropped
+    await checkMaliciousPackages(d, kv as never, { assetId: asset, osv: false })
+    const after = (await mal(t))[0]!
+    assert.equal(after.severity, 'critical')
+    assert.deepEqual([(after.details as any).sources, (after.details as any).advisory_ids],
+      [['OSV malicious packages (OpenSSF)', 'Advisory: embedded malicious code'], ['MAL-2022-4848', 'GHSA-qrq6-47g6-mmq7']])
+  } finally { osv.restore(); t.close() }
+})
+
 test('the nightly run asks about packages in Postgres order (NULL purl last), and pages with the cursor', async () => {
   const t = testDb()
   const osv = stubOsv({}, {})

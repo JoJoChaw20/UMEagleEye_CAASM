@@ -29,6 +29,18 @@ function chain(e) {
           `Grype menyenaraikan ${n} CVE bagi ${d.package_name} ${vers}${d.max_cvss ? ` (CVSS terburuk ${d.max_cvss}` : ''}${epss ? `, kemungkinan tertinggi ${epss}% dieksploitasi dalam 30 hari (EPSS))` : d.max_cvss ? ')' : ''}`)]
         if (d.kev_count) known.push(KEV_NOW(d.kev_count))
         for (const t of d.ti_event_titles ?? []) known.push(NAMED_IN(t))
+        if (d.malware) {
+          // a malware advisory: the package itself is the threat, there is nothing to upgrade to
+          known.push(tr('The advisory says the package itself is malicious (published to steal data or run an attacker\'s code): there is no fixed version, it is removed',
+            'Nasihat itu menyatakan pakej itu sendiri berniat jahat (diterbitkan untuk mencuri data atau menjalankan kod penyerang): tiada versi yang dibetulkan, ia dibuang'))
+          return {
+            evidence: tr(`${d.package_name} ${vers} ${copies.length > 1 ? 'are' : 'is'} in ${where}'s SBOM ${SBOM_NOTE()}`,
+              `${d.package_name} ${vers} terdapat dalam SBOM ${where} ${SBOM_NOTE()}`),
+            knowledge: known,
+            rule: tr('R1 · A package an advisory calls malware: as urgent as an exploited CVE (the threat-intel alert R8 for the same package asks to investigate the computer)',
+              'R1 · Pakej yang dinyatakan sebagai perisian hasad oleh nasihat: sama mendesak seperti CVE yang dieksploitasi (amaran perisikan ancaman R8 bagi pakej yang sama meminta komputer disiasat)'),
+          }
+        }
         known.push(d.fix_to
           ? tr(`Upgrading to ${d.fix_to} fixes ${d.fixable_count ?? n} of them${d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}`,
             `Naik taraf kepada ${d.fix_to} membetulkan ${d.fixable_count ?? n} daripadanya${d.no_fix_count ? `; ${d.no_fix_count} belum ada pembetulan` : ''}`)

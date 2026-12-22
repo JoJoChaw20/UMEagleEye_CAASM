@@ -39,6 +39,13 @@ export function osvQuery(p: PackageRow): OsvQuery | null {
 
 export const isMalwareId = (id: string) => /^MAL-\d{4}-\d+$/.test(id)
 
+/** GitHub's malware advisories reach Grype titled "Malware in <package>" (or "Malicious code in ..."), often with no
+ *  CWE: ngllibmanager on a developer laptop (22 Dec 2026) had GHSA-qrq6-47g6-mmq7 with an empty CWE list. */
+export const MALWARE_TITLE = /^(malware|malicious code|embedded malicious code) in /i
+/** A package finding that says the package itself is malicious, not that it has a flaw. */
+export const isMalwareFinding = (f: { cveId: string; description: string; cweIds: string[] }) =>
+  isMalwareId(f.cveId) || MALWARE_TITLE.test(f.description.trim()) || f.cweIds.some((c) => MALWARE_CWES.includes(c))
+
 /**
  * What a malicious-package record covers: 'version' = listed releases (a hijacked release such as
  * @ctrl/tinycolor 4.1.1-4.1.2): a match is that release, critical. 'name' = every version of the name
