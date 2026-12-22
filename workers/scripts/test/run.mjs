@@ -21,7 +21,10 @@ try {
       banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } })
     files.push(target)
   }
-  const result = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' })
+  // Node 22 prints "ExperimentalWarning: SQLite is an experimental feature" through console.error on the
+  // first node:sqlite use; tests that assert no console.error (db/testing/pending.ts catchErrors) would
+  // catch it and fail depending on the Node version, so the warning is turned off for the test run.
+  const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', ...files], { stdio: 'inherit' })
   process.exitCode = result.status ?? 1
 } finally {
   rmSync(out, { recursive: true, force: true })
