@@ -20,7 +20,8 @@ const KEV = sql`(${d('kev')} = 'true' OR json_type(${events.details}, '$.kev') =
 // offline AI triage judged the package unlikely to be exploitable on this host (lib/aiTriage.ts)
 const AI_UNLIKELY = sql`(json_extract(${events.details}, '$.ai_triage.exploitability') = 'unlikely_on_this_host')`
 // a package an advisory calls malicious (details.malware); the score an AI "likely" verdict lifts it to (lib/alertRank.ts)
-const MALWARE = sql`(COALESCE(json_extract(${events.details}, '$.malware'), 0) = 1)`
+const MALWARE = sql`(COALESCE(json_extract(${events.details}, '$.malware'), 0) = 1 AND json_extract(${events.details}, '$.malware_scope') = 'version')`
+const NAME_MALWARE = sql`(COALESCE(json_extract(${events.details}, '$.malware'), 0) = 1 AND COALESCE(json_extract(${events.details}, '$.malware_scope'), '') <> 'version')`
 const AI_LIKELY_FLOOR = sql`(CASE WHEN json_extract(${events.details}, '$.ai_triage.exploitability') = 'likely' THEN
   CASE json_extract(${events.details}, '$.ai_triage.confidence') WHEN 'high' THEN 85 WHEN 'medium' THEN 70 ELSE 0 END ELSE 0 END)`
 const RISKY = sql.raw(Object.keys(RISKY_PORTS).join(','))
@@ -32,7 +33,7 @@ export const tierExpr = sql<number>`(CASE
   WHEN ${events.eventType} = 'cti_match' THEN
     CASE WHEN ${d('match_kind')} = 'watchlist' THEN 4 WHEN ${events.severity} IN ('critical', 'high') THEN 1 ELSE 4 END
   WHEN ${KEV} OR ${MALWARE} OR (${events.eventType} = 'os_patch_missing' AND ${num('exploited')} > 0) THEN 2
-  WHEN ${events.eventType} = 'cve_detected' AND ${AI_UNLIKELY} THEN 4
+  WHEN ${events.eventType} = 'cve_detected' AND (${AI_UNLIKELY} OR ${NAME_MALWARE}) THEN 4
   WHEN ${events.eventType} IN ('cve_detected', 'vulnerable_service', 'os_patch_missing', 'exposure', 'security_baseline') THEN 3
   WHEN ${events.eventType} = 'port_opened' AND ${RISKY_PORT} THEN 3
   ELSE 4 END)`
@@ -42,7 +43,7 @@ const baseScoreExpr = sql`(CASE
   WHEN ${events.eventType} = 'cve_detected' AND ${events.compositeRiskScore} IS NOT NULL THEN
     max(CAST(${events.compositeRiskScore} AS REAL)
       * CASE WHEN (${d('shape')} = 'package' AND COALESCE(CAST(${d('fixable_count')} AS INTEGER), 1) = 0 OR ${AI_UNLIKELY})
-                  AND NOT COALESCE(${KEV}, 0) AND NOT ${MALWARE} THEN 0.5 ELSE 1 END,
+                  AND NOT COALESCE(${KEV}, 0) AND NOT ${MALWARE} AND NOT (${NAME_MALWARE} AND NOT ${AI_UNLIKELY}) THEN 0.5 ELSE 1 END,
       CASE WHEN ${MALWARE} THEN 90 ELSE 0 END, ${AI_LIKELY_FLOOR})
   WHEN ${events.eventType} = 'vulnerable_service' AND ${d('max_cvss')} IS NOT NULL THEN
     0.40 * CAST(${d('max_cvss')} AS REAL) * 10 + 0.15 * ${CRIT10} + CASE WHEN ${KEV} THEN 10 ELSE 0 END

@@ -216,7 +216,8 @@ export function sightingSummary(d) {
 export function vulnerablePackageSummary(d) {
   const n = d.cve_count ?? 0
   const cves = `${n} CVE${n === 1 ? '' : 's'}${d.kev_count ? ` (${d.kev_count} exploited)` : ''}`
-  const fix = d.malware ? 'known malware: remove it' : d.fix_to ? `upgrade to ${d.fix_to}` : 'no fix available yet'
+  const fix = d.malware ? (d.malware_scope === 'version' ? 'known malware: remove it' : 'possible malware (name match): check it')
+    : d.fix_to ? `upgrade to ${d.fix_to}` : 'no fix available yet'
   const copies = (d.installed_versions?.length ?? 0) > 1 ? ` (+${d.installed_versions.length - 1} more installed)` : ''
   return [`${d.package_name ?? 'Package'}${d.package_version ? ` ${d.package_version}` : ''}${copies}`, cves, fix].join(' · ')
 }
@@ -359,11 +360,13 @@ export function riskReasons(e) {
   if (cvss >= 9) out.push({ label: `CVSS ${cvss}`, tone: 'serious' })
   if (crit >= 8) out.push({ label: 'Asset of critical importance', tone: 'serious' })
   if (isPackageAlert(d)) {
-    if (d.malware) out.push({ label: 'Known malware: remove it', tone: 'critical' })
-    else out.push(d.fix_to ? { label: `Fix: upgrade to ${d.fix_to}`, tone: 'good' } : { label: 'No fix available yet', tone: 'serious' })
+    const malChip = !d.malware ? null : d.malware_scope === 'version'
+      ? { label: 'Known malware: remove it', tone: 'critical' }
+      : { label: 'Possible malware (name match): check it', tone: 'serious', title: 'A malware record covers every version of this name: it may be another product\'s own package of the same name' }
+    if (!malChip) out.push(d.fix_to ? { label: `Fix: upgrade to ${d.fix_to}`, tone: 'good' } : { label: 'No fix available yet', tone: 'serious' })
     const ai = aiTriageChip(d)
     if (ai) out.unshift(ai)                  // first: the list shows only a few chips
-    if (d.malware) out.unshift(out.splice(out.findIndex(r => r.label.startsWith('Known malware')), 1)[0])
+    if (malChip) out.unshift(malChip)
   } else if (Array.isArray(d.fix_versions) && d.fix_versions.length) out.push({ label: 'Fix available', tone: 'good' })
   return out
 }
@@ -631,8 +634,14 @@ function packagePlaybook(d, severity, exposed) {
   const rest = d.fix_to && d.no_fix_count
     ? tr(` ${d.no_fix_count} of its CVEs have no fix yet; they stay listed on this alert.`, ` ${d.no_fix_count} daripada CVE-nya belum ada pembetulan; ia kekal tersenarai dalam amaran ini.`) : ''
   const titles = Array.isArray(d.ti_event_titles) ? d.ti_event_titles : []
+  if (d.malware && d.malware_scope !== 'version') {
+    // the record covers every version of the name: maybe another product's own package of that name (Adobe's ngllibmanager)
+    return { urgency: 'Review', text: tr(
+      `A malicious package called ${d.package_name ?? 'this'} exists on a public registry, and something with that name is installed here. The record covers every version of the name, so this may be another product's own internal package of the same name (dependency confusion squats copy such names). Check where it is installed, its publisher and its signature: if it belongs to a product you use, mark this alert a false positive with that reason; if a project installed it from the registry, remove it and treat the computer as possibly compromised.`,
+      `Pakej berniat jahat bernama ${d.package_name ?? 'ini'} wujud di repositori awam, dan sesuatu dengan nama itu dipasang di sini. Rekod itu meliputi setiap versi nama tersebut, jadi ini mungkin pakej dalaman produk lain yang sama nama (serangan dependency confusion meniru nama sebegini). Semak lokasi pemasangan, penerbit dan tandatangannya: jika ia milik produk yang anda gunakan, tandakan amaran ini sebagai positif palsu dengan sebab itu; jika projek memasangnya dari repositori, buang ia dan anggap komputer ini mungkin telah dikompromi.`) }
+  }
   if (d.malware) {
-    // a malicious package never gets a fix: it is removed, and the computer checked
+    // a listed malicious release never gets a fix: it is removed, and the computer checked
     return { urgency: '≤24h', text: tr(
       `${pkg} is known malware: it was published to steal data or run an attacker's code. Remove it now (find which project or tool installed it, delete it and its lockfile entry), then treat this computer as possibly compromised: check for unknown startup items and change passwords used on it.`,
       `${pkg} ialah perisian hasad yang diketahui: ia diterbitkan untuk mencuri data atau menjalankan kod penyerang. Buang sekarang (cari projek atau alat yang memasangnya, padam ia dan entri lockfile-nya), kemudian anggap komputer ini mungkin telah dikompromi: semak item permulaan yang tidak dikenali dan tukar kata laluan yang digunakan padanya.`) }

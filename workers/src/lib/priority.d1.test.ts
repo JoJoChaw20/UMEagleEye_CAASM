@@ -25,8 +25,13 @@ const CASES: Case[] = [
   // an AI "likely" verdict lifts the score within the tier (high 85, medium 70); malware is P2 at 90 or more
   { name: 'ai likely high', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 0, ai_triage: { exploitability: 'likely', confidence: 'high' } }, score: '7.10' },
   { name: 'ai likely medium', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 2, ai_triage: { exploitability: 'likely', confidence: 'medium' } }, score: '7.10' },
-  { name: 'malware package', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, kev: false, malware: true }, score: '6.00' },
-  { name: 'malware, ai unlikely', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true, ai_triage: { exploitability: 'unlikely_on_this_host' } }, score: '6.00' },
+  { name: 'malware release', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, kev: false, malware: true, malware_scope: 'version' }, score: '6.00' },
+  { name: 'malware release, ai unlikely', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true, malware_scope: 'version', ai_triage: { exploitability: 'unlikely_on_this_host' } }, score: '6.00' },
+  // a malware record covering every version of the name: a review (P4) at its own score, not halved
+  { name: 'malware name match', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, kev: false, malware: true, malware_scope: 'name' }, score: '6.00' },
+  { name: 'malware, no scope stored', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true }, score: '6.00' },
+  { name: 'malware name match, ai likely high', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true, malware_scope: 'name', ai_triage: { exploitability: 'likely', confidence: 'high' } }, score: '6.00' },
+  { name: 'malware name match, ai unlikely', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true, malware_scope: 'name', ai_triage: { exploitability: 'unlikely_on_this_host' } }, score: '6.00' },
   { name: 'cve without score', type: 'cve_detected', severity: 'low', details: {} },
   { name: 'kev_count', type: 'vulnerable_service', severity: 'high', details: { kev_count: 2, max_cvss: 8.1 } },
   { name: 'service no cvss', type: 'vulnerable_service', severity: 'medium', details: {} },

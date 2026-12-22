@@ -551,8 +551,9 @@ export default function AlertsPage() {
                           {e.details.top_cves?.[0] && <span className="font-mono"> · {e.details.top_cves[0].id}</span>}
                           {e.details.cve_count > 1 && <span className="text-dark-500">{` +${e.details.cve_count - 1}`}</span>}
                         </p>
-                        <p className={`font-sans ${e.details.malware ? 'text-red-400' : e.details.fix_to ? 'text-accent-green' : 'text-dark-500'}`}>
-                          {e.details.malware ? 'malware: remove it' : e.details.fix_to ? `→ ${e.details.fix_to}` : 'no fix yet'}
+                        <p className={`font-sans ${e.details.malware ? (e.details.malware_scope === 'version' ? 'text-red-400' : 'text-orange-400') : e.details.fix_to ? 'text-accent-green' : 'text-dark-500'}`}>
+                          {e.details.malware ? (e.details.malware_scope === 'version' ? 'malware: remove it' : 'possible malware: check it')
+                            : e.details.fix_to ? `→ ${e.details.fix_to}` : 'no fix yet'}
                         </p>
                       </>
                     ) : e.details?.cve_id ? (
@@ -868,7 +869,9 @@ function AlertDrawer({ eventId, canUpdateAlert, canAdvisory, assignees, onClose,
                     : d.package_version],
                   ['CVEs', `${d.cve_count} known${d.kev_count ? ` · ${d.kev_count} exploited in the wild (CISA KEV / MyCERT)` : ''}${d.cti_count && d.cti_count !== d.kev_count ? ` · ${d.cti_count} named by threat intel` : ''}`],
                   ['Fix', d.malware
-                    ? <span className="text-red-400">Known malware: remove the package (there is no fixed version of malware)</span>
+                    ? (d.malware_scope === 'version'
+                      ? <span className="text-red-400">Known malware: remove the package (there is no fixed version of malware)</span>
+                      : <span className="text-orange-400">Possible malware (name match): check where it is installed, its publisher and signature before removing anything</span>)
                     : d.fix_to
                     ? <span className="text-accent-green">Upgrade to {d.fix_to}<span className="text-dark-400"> · fixes {d.fixable_count} of {d.cve_count}{d.no_fix_count ? `; ${d.no_fix_count} have no fix yet` : ''}</span></span>
                     : <span className="text-dark-300">No fixed version published yet</span>],

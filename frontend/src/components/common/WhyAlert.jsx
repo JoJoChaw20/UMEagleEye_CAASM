@@ -31,14 +31,21 @@ function chain(e) {
         for (const t of d.ti_event_titles ?? []) known.push(NAMED_IN(t))
         if (d.malware) {
           // a malware advisory: the package itself is the threat, there is nothing to upgrade to
-          known.push(tr('The advisory says the package itself is malicious (published to steal data or run an attacker\'s code): there is no fixed version, it is removed',
-            'Nasihat itu menyatakan pakej itu sendiri berniat jahat (diterbitkan untuk mencuri data atau menjalankan kod penyerang): tiada versi yang dibetulkan, ia dibuang'))
+          const release = d.malware_scope === 'version'
+          known.push(release
+            ? tr('The advisory lists this release as malicious (published to steal data or run an attacker\'s code): there is no fixed version, it is removed',
+              'Nasihat itu menyenaraikan keluaran ini sebagai berniat jahat (diterbitkan untuk mencuri data atau menjalankan kod penyerang): tiada versi yang dibetulkan, ia dibuang')
+            : tr('A malware record covers every version of this name, so the match is by name only: it may be another product\'s own package of the same name',
+              'Rekod perisian hasad meliputi setiap versi nama ini, jadi padanan hanya mengikut nama: ia mungkin pakej produk lain yang sama nama'))
           return {
             evidence: tr(`${d.package_name} ${vers} ${copies.length > 1 ? 'are' : 'is'} in ${where}'s SBOM ${SBOM_NOTE()}`,
               `${d.package_name} ${vers} terdapat dalam SBOM ${where} ${SBOM_NOTE()}`),
             knowledge: known,
-            rule: tr('R1 · A package an advisory calls malware: as urgent as an exploited CVE (the threat-intel alert R8 for the same package asks to investigate the computer)',
-              'R1 · Pakej yang dinyatakan sebagai perisian hasad oleh nasihat: sama mendesak seperti CVE yang dieksploitasi (amaran perisikan ancaman R8 bagi pakej yang sama meminta komputer disiasat)'),
+            rule: release
+              ? tr('R1 · A release an advisory calls malware: as urgent as an exploited CVE (the threat-intel alert R8 for the same package asks to investigate the computer)',
+                'R1 · Keluaran yang dinyatakan sebagai perisian hasad oleh nasihat: sama mendesak seperti CVE yang dieksploitasi (amaran perisikan ancaman R8 bagi pakej yang sama meminta komputer disiasat)')
+              : tr('R1 · A name a malware record covers in full: reviewed, because a product can use the same name for its own package',
+                'R1 · Nama yang diliputi sepenuhnya oleh rekod perisian hasad: disemak, kerana produk boleh menggunakan nama yang sama untuk pakejnya sendiri'),
           }
         }
         known.push(d.fix_to

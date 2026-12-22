@@ -13,7 +13,7 @@ import type { DB } from '../db/client'
 import { NOW_ISO, jsonList, rows as sqlRows, type Decode } from '../db/d1Sql'
 import { insertEvents, refreshEvents, runStatements } from './eventWrites'
 import {
-  MALWARE_CWES, MAL_SOURCE_ADVISORY, MAL_SOURCE_OSV, OSV_BATCH, OSV_ECOSYSTEM, malDetails, malIdsOf, malSeverity, osvQuery,
+  MALWARE_CWES, MAL_SOURCE_ADVISORY, MAL_SOURCE_OSV, OSV_BATCH, OSV_ECOSYSTEM, malDetails, malIdsOf, malSeverity, malwareFindingScope, osvQuery,
   recordScope, type MalScope as MalScopeKind, type PackageRow,
 } from '../lib/maliciousPackages'
 
@@ -122,23 +122,29 @@ export async function checkMaliciousPackages(db: DB, kv: KVNamespace, scope: Mal
   const malwareCwes = sql`(EXISTS (SELECT 1 FROM json_each(f.cwe_ids) w WHERE w.value IN ${jsonList(MALWARE_CWES)})
     OR lower(substr(ltrim(f.description), 1, 11)) = 'malware in ' OR lower(substr(ltrim(f.description), 1, 18)) = 'malicious code in '
     OR lower(substr(ltrim(f.description), 1, 27)) = 'embedded malicious code in ' OR substr(f.cve_id, 1, 4) = 'MAL-')`
-  const advisories = (await sqlRows<{ asset_id: string; pm: string | null; name: string; version: string; ids: string[]; summary: string | null }>(db, sql`
+  const advisories = (await sqlRows<{ asset_id: string; pm: string | null; name: string; version: string; ids: string[]; summary: string | null; fixed: number }>(db, sql`
     SELECT f.asset_id AS asset_id, f.package_type AS pm, f.package_name AS name, f.package_version AS version,
-           json_group_array(DISTINCT COALESCE(f.advisory_id, f.cve_id)) AS ids, min(f.description) AS summary
+           json_group_array(DISTINCT COALESCE(f.advisory_id, f.cve_id)) AS ids, min(f.description) AS summary,
+           max(COALESCE(json_array_length(f.fix_versions), 0)) AS fixed
     FROM cve_findings f JOIN assets a ON a.asset_id = f.asset_id
     WHERE f.fixed_at IS NULL AND ${malwareCwes} AND ${assetScope}
     GROUP BY 1, 2, 3, 4`, { ids: 'json' } satisfies Decode<{ ids: unknown }>))
     // array_agg(DISTINCT ...) came sorted
     .map((r) => ({ ...r, ids: [...r.ids].sort() }))
-  // Grype matched the installed version against the advisory's affected versions: a release
-  const fromAdvisories = advisories.map((r) => ({
-    asset_id: r.asset_id,
-    severity: malSeverity('version'),
-    details: malDetails({ pm: r.pm, name: r.name, version: r.version, purl: null }, r.ids, MAL_SOURCE_ADVISORY, r.summary?.slice(0, 300) || null, 'version'),
-  }))
+  // An advisory that lists bad releases (it has fixed versions) matched the installed release: critical. One that
+  // covers every version of the name (no fix) matches by name only, like an OSV name record: reviewed
+  // (lib/maliciousPackages.ts malwareFindingScope; Adobe's own "ngllibmanager" module, 22 Dec 2026).
+  const fromAdvisories = advisories.map((r) => {
+    const scope = malwareFindingScope(Number(r.fixed) > 0 ? ['fixed'] : [])
+    return {
+      asset_id: r.asset_id,
+      severity: malSeverity(scope),
+      details: malDetails({ pm: r.pm, name: r.name, version: r.version, purl: null }, r.ids, MAL_SOURCE_ADVISORY, r.summary?.slice(0, 300) || null, scope),
+    }
+  })
 
-  // One alert per (asset, package version). When both name it, OSV's details stay and the advisory's version match
-  // wins: Grype matched the installed release, so a name-only OSV record (medium) becomes a compromise (critical).
+  // One alert per (asset, package version). When both name it, OSV's details stay, the sources add up, and a release
+  // match from either one (a record listing bad releases) makes it a compromise (critical); two name matches stay a review.
   const byPkg = new Map<string, (typeof fromOsv)[number]>()
   for (const r of [...fromOsv, ...fromAdvisories]) {
     const k = `${r.asset_id}|${r.details.indicator_value}`

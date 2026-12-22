@@ -234,6 +234,10 @@ test('malware never waits for a fix: a GitHub malware advisory with no fix and n
   const plan = planPackageAlerts({ findings: [mal], existing: [], criticality: 5, newId: ids, noFixAlerts: false })
   assert.equal(plan.alerts.length, 1)
   assert.equal(plan.alerts[0]!.details.malware, true)
+  // no fixed version: the advisory covers every version of the name (Adobe's own "ngllibmanager" matched it)
+  assert.equal(plan.alerts[0]!.details.malware_scope, 'name')
+  const hijacked = f('GHSA-hijack', { packageName: 'ua-parser-js', packageVersion: '0.7.29', fixVersions: ['0.7.30'], description: 'Embedded malicious code in ua-parser-js' })
+  assert.equal(summarisePackage([hijacked], 5).details.malware_scope, 'version', 'an advisory that lists bad releases: this release')
   const open = planPackageAlerts({ findings: [mal], existing: [alert('ev', { details: { shape: 'package', package_type: 'npm', package_name: 'ngllibmanager' } })],
     criticality: 5, newId: ids, noFixAlerts: false })
   assert.deepEqual(open.resolve, [], 'an open malware alert is not resolved as "no fix yet"')
@@ -241,8 +245,8 @@ test('malware never waits for a fix: a GitHub malware advisory with no fix and n
   const waited = planPackageAlerts({ findings: [mal], existing: [alert('ev', { status: 'resolved', resolutionNote: NO_FIX_NOTE,
     details: { shape: 'package', package_type: 'npm', package_name: 'ngllibmanager' } })], criticality: 5, newId: ids, noFixAlerts: false })
   assert.equal(waited.alerts[0]!.status, 'open')
-  assert.equal(waited.alerts[0]!.note, 'Reopened: GHSA-qrq6-47g6-mmq7 says this package is malware: remove it')
-  assert.equal(summarisePackage([f('CVE-1')], 5).details.malware, false)
+  assert.equal(waited.alerts[0]!.note, 'Reopened: GHSA-qrq6-47g6-mmq7 names a malicious package of this name: check where it comes from')
+  assert.deepEqual([summarisePackage([f('CVE-1')], 5).details.malware, summarisePackage([f('CVE-1')], 5).details.malware_scope], [false, null])
 })
 
 // ── offline AI triage verdicts (lib/aiTriage.ts) ──

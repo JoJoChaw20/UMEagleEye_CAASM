@@ -32,7 +32,7 @@ import { computeRiskScore, type Severity } from './riskScore'
 import { compareVersions } from './exposure'
 import { fixTarget } from './fixTarget'
 import { storedTriage, type StoredTriage } from './aiTriage'
-import { isMalwareFinding } from './maliciousPackages'
+import { isMalwareFinding, malwareFindingScope } from './maliciousPackages'
 
 export const PACKAGE_SHAPE = 'package'
 export const MAX_TOP_CVES = 10
@@ -86,8 +86,11 @@ export interface PackageDetails {
   cwe_ids: string[]
   /** the offline AI triage verdict (lib/aiTriage.ts StoredTriage), kept across scans */
   ai_triage?: StoredTriage
-  /** an advisory says the package itself is malicious (lib/maliciousPackages.ts isMalwareFinding): remove it, never "wait for a fix" */
+  /** an advisory says the package itself is malicious (lib/maliciousPackages.ts isMalwareFinding): never "wait for a fix" */
   malware: boolean
+  /** 'version': the advisory lists bad releases and this is one (remove it, P2); 'name': it covers every version of the
+   *  name, so it may be another product's package of the same name (check where it comes from, P4); null: not malware */
+  malware_scope: 'version' | 'name' | null
 }
 
 export interface PackageSummary { severity: Severity; score: number; details: PackageDetails }
@@ -192,6 +195,8 @@ export function summarisePackage(findings: Finding[], criticality: number): Pack
       ti_event_titles: titles,
       cwe_ids: cwes,
       malware: findings.some(isMalwareFinding),
+      malware_scope: !findings.some(isMalwareFinding) ? null
+        : findings.some((f) => isMalwareFinding(f) && malwareFindingScope(f.fixVersions) === 'version') ? 'version' : 'name',
     },
   }
 }
@@ -387,7 +392,9 @@ export function planPackageAlerts(input: {
       const waited = (g.kept.resolutionNote ?? '').startsWith(NO_FIX_NOTE.slice(0, 22))
       const exploited = live.find((f) => f.kev)
       const malware = live.find(isMalwareFinding)
-      write.note = malware ? `Reopened: ${malware.cveId} says this package is malware: remove it`
+      write.note = malware ? (summary.details.malware_scope === 'version'
+          ? `Reopened: ${malware.cveId} says this release is malware: remove it`
+          : `Reopened: ${malware.cveId} names a malicious package of this name: check where it comes from`)
         : !waited ? 'Reopened: the package is still vulnerable in the latest SBOM'
         : exploited ? `Reopened: ${exploited.cveId} in this package is exploited in the wild (CISA KEV)`
         : summary.details.fix_to ? `Reopened: a fix is available now (upgrade to ${summary.details.fix_to})`
