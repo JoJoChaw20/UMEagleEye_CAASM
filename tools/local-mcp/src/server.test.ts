@@ -185,3 +185,12 @@ test('two concurrent calls with the same grant run once', async () => {
     assert.ok(out.some((o) => o.detail === 'already ran'))
   } finally { await t.s.close() }
 })
+
+test('M6: a grant for an unknown catalog version says to update the local tool, nothing runs', async () => {
+  const t = await setup()
+  try {
+    const r = await result(await t.call('/mcp', toolCall(await grant('n-cat', { catalog_version: 2 as never }))))
+    assert.deepEqual(r, { status: 'refused', detail: 'Update your local tool: this grant needs a newer catalog.' })
+    assert.equal(t.calls.length, 0)
+  } finally { await t.s.close() }
+})

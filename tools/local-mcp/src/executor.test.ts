@@ -161,10 +161,13 @@ test('windows service/firewall steps refused when not elevated, run when elevate
   assert.equal((await executeGrant(grant('check.service', { service: 'Spooler' }), chk.c)).status, 'done')
 })
 test('non-zero exit is failed; run throwing is failed, not thrown', async () => {
+  // a change step (not a check): a non-zero exit is a failure. A check reports what it saw (I3, below).
   const a = ctx({ run: async () => ({ code: 2, text: 'nope' }) })
-  assert.equal((await executeGrant(grant('check.port', { port: 8080 }), a.c)).status, 'failed')
+  assert.equal((await executeGrant(grant('firewall.block_port', { port: 8080 }), a.c)).status, 'failed')
   const b = ctx({ run: async () => { throw new Error('spawn failed') } })
-  assert.equal((await executeGrant(grant('check.port', { port: 8080 }), b.c)).status, 'failed')
+  assert.equal((await executeGrant(grant('firewall.block_port', { port: 8080 }), b.c)).status, 'failed')
+  const c = ctx({ run: async () => { throw new Error('spawn failed') } })
+  assert.equal((await executeGrant(grant('check.port', { port: 8080 }), c.c)).status, 'failed')
 })
 test('detail is at most 200 chars and scrubbed', async () => {
   const text = `Bearer abc.def-123 ${'a1b2c3d4'.repeat(6)} ${'x'.repeat(400)}`
@@ -199,4 +202,38 @@ test('I4: npm and pip upgrades and version checks are refused (they act on a pro
   assert.equal((await executeGrant(grant('pkg.upgrade', { manager: 'apt', package: 'curl', version: '8.0.0' }), apt.c)).status, 'done')
   const deb = ctx()
   assert.equal((await executeGrant(grant('check.version', { package_type: 'deb', package: 'curl' }), deb.c)).status, 'done')
+})
+test('I3: a check that ran reports done whatever its exit code, with what it saw in the detail', async () => {
+  const cases: Array<[string, Record<string, string | number>, 'linux' | 'windows', number, string, RegExp]> = [
+    ['check.port', { port: 8080 }, 'windows', 1, '', /not listening/i],             // Get-NetTCPConnection on a closed port
+    ['check.port', { port: 8080 }, 'linux', 1, '', /not listening/i],
+    ['check.service', { service: 'telnetd' }, 'linux', 3, 'inactive', /not running/i], // systemctl is-active: inactive
+    ['check.service', { service: 'Telnet' }, 'windows', 1, 'Cannot find any service', /not running or not found/i],
+    ['check.version', { package_type: 'deb', package: 'curl' }, 'linux', 1, 'no packages found', /not installed/i],
+  ]
+  for (const [key, params, os, code, text, seen] of cases) {
+    const { c } = ctx({ os, run: async () => ({ code, text }) })
+    const r = await executeGrant(grant(key, params), c)
+    assert.equal(r.status, 'done', `${os} ${key} exit ${code}`)
+    assert.match(r.detail, seen, `${os} ${key}`)
+    assert.match(r.detail, new RegExp(`exit ${code}`))
+  }
+  const ok = ctx({ run: async () => ({ code: 0, text: 'active' }) })
+  const r = await executeGrant(grant('check.service', { service: 'nginx' }), ok.c)
+  assert.deepEqual(r, { status: 'done', detail: 'active' })
+})
+test('I3: a check that timed out is failed', async () => {
+  const { c } = ctx({ run: async () => ({ code: 124, text: 'timed out', timedOut: true }) })
+  const r = await executeGrant(grant('check.port', { port: 8080 }), c)
+  assert.equal(r.status, 'failed')
+  assert.match(r.detail, /timed out/i)
+})
+test('M5: pkg.upgrade gets 600 s, every other action 120 s', async () => {
+  const seen: Array<number | undefined> = []
+  const run = (async (_f: string, _a: string[], o?: { timeoutMs?: number }) => { seen.push(o?.timeoutMs); return { code: 0, text: 'ok' } }) as ExecCtx['run']
+  await executeGrant(grant('pkg.upgrade', { manager: 'apt', package: 'curl', version: '8.0.0' }), ctx({ run }).c)
+  await executeGrant(grant('check.port', { port: 8080 }), ctx({ run }).c)
+  await executeGrant(grant('firewall.block_port', { port: 8080 }), ctx({ run }).c)
+  await executeGrant(grant('service.stop_disable', { service: 'nginx' }), ctx({ run }).c)
+  assert.deepEqual(seen, [600_000, 120_000, 120_000, 120_000])
 })

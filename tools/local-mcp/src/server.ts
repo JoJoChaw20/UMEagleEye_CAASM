@@ -4,7 +4,7 @@
  */
 import http from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import type { AddressInfo } from 'node:net'
 import { verifyGrant } from '../../../workers/src/lib/solveGrant'
 import type { Os } from '../../../workers/src/lib/remediationCommands'
@@ -27,15 +27,54 @@ export const IDLE_MS = 30 * 60 * 1000
 export const MAX_BODY = 64 * 1024
 const TOOL_NAME = 'run_catalog_action'
 
-export function realRun(file: string, args: string[]): Promise<{ code: number; text: string }> {
-  return new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
-      const text = `${stdout ?? ''}${stderr ?? ''}`
-      if (!err) return resolve({ code: 0, text })
-      const e = err as NodeJS.ErrnoException & { killed?: boolean; code?: number | string }
-      if (e.killed) return resolve({ code: 124, text: `${text}\ntimed out` })
-      resolve({ code: typeof e.code === 'number' ? e.code : 1, text: text || String(e.code ?? 'error') })
-    })
+const MAX_TEXT = 64 * 1024
+export const CATALOG_TOO_NEW = 'Update your local tool: this grant needs a newer catalog.'
+
+/**
+ * M5: kills the command and every process it started. Linux: the command leads its own process group (detached), so
+ * the group is killed. Windows: taskkill /T /F walks the tree. Best effort: a process that left the group or the tree
+ * on purpose (a daemon) is not followed.
+ */
+function killTree(child: ChildProcess) {
+  const pid = child.pid
+  if (!pid) return
+  const fallback = () => { try { child.kill('SIGKILL') } catch { /* already gone */ } }
+  if (process.platform === 'win32') {
+    const root = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
+    try {
+      spawn(`${root}\\System32\\taskkill.exe`, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', fallback)
+    } catch { fallback() }
+    return
+  }
+  try { process.kill(-pid, 'SIGKILL') } catch { fallback() }
+}
+
+/**
+ * Runs one program with an argv (no shell of its own: the executor passes the OS shell and ONE line). Resolves with
+ * the exit code and the first 64 KiB of output; at the timeout the whole process tree is killed and timedOut is set.
+ * Rejects when the program cannot be started, so a check never reads "could not start" as an answer.
+ */
+export function realRun(file: string, args: string[], opts: { timeoutMs?: number } = {}):
+  Promise<{ code: number; text: string; timedOut?: boolean }> {
+  const timeoutMs = opts.timeoutMs ?? 120_000
+  return new Promise((resolve, reject) => {
+    let child: ChildProcess
+    try {
+      child = spawn(file, args, { windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (e) { reject(e); return }
+    let text = ''
+    let settled = false
+    let timedOut = false
+    const add = (b: Buffer) => { if (text.length < MAX_TEXT) text += b.toString('utf8') }
+    child.stdout?.on('data', add)
+    child.stderr?.on('data', add)
+    const timer = setTimeout(() => { timedOut = true; killTree(child) }, timeoutMs)
+    const finish = (fn: () => void) => { if (settled) return; settled = true; clearTimeout(timer); fn() }
+    const killed = () => resolve({ code: 124, text: `${text}\ntimed out`, timedOut: true })
+    child.once('error', (e) => finish(() => reject(e)))
+    // after a timeout, do not wait for pipes a stray process may still hold open
+    child.once('exit', () => { if (timedOut) finish(killed) })
+    child.once('close', (code) => finish(() => (timedOut ? killed() : resolve({ code: code ?? 1, text }))))
   })
 }
 
@@ -75,7 +114,7 @@ export function createLocalServer(opts: LocalServerOpts): { listen(): Promise<{ 
     const gt = typeof raw === 'string' ? raw : ''
     const at = now() // one clock read for verify and prune: a later read must not prune the nonce of a grant just verified
     const v = await verifyGrant(gt, opts.publicKeyPem, at)
-    if (!v.ok) return { status: 'refused', detail: `grant ${v.reason}` }
+    if (!v.ok) return { status: 'refused', detail: v.reason === 'catalog_version' ? CATALOG_TOO_NEW : `grant ${v.reason}` }
     const t = at.getTime()
     for (const [n, exp] of usedNonces) if (exp <= t) usedNonces.delete(n)
     if (usedNonces.has(v.grant.nonce)) return { status: 'refused', detail: 'already ran' }
