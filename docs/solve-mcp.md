@@ -31,6 +31,21 @@ Input: `advisory_id`, `step_id`, `outcome` (`done`, `failed`, `skipped`), option
 - When every step has a result, the run shows "awaiting detection".
 - **A report never closes an advisory.** An advisory closes only when EagleEye detects that the problem is gone, after the next scan of that device.
 
+## Phase 2: the dashboard Solve panel and the local tool
+
+Phase 2 lets you run catalog steps from the dashboard, on your own machine only. The browser talks to a small local program. EagleEye signs each step first.
+
+- You open an advisory and start a run. EagleEye picks the target from the device's hostname and its agent.
+- For each ticked step EagleEye signs a **grant**. A grant names one catalog action, its parameters, the target hostname and a 5-minute expiry.
+- The local tool checks the signature with EagleEye's public key. It refuses a grant that is expired, replayed or meant for another machine.
+- The Worker never receives command output. The browser reports only done, failed or skipped.
+- A report is audit evidence. It never closes an advisory. The advisory closes only after the next scan finds the problem gone.
+- Same rules as Phase 1: Solve must be on for the company, and the user needs `advisory.update`. High-risk steps also need the action name typed and a password or MFA code.
+
+Routes are under `/api/v1/solve`: `GET /public-key`, `POST /advisories/:id/runs`, `POST /runs/:id/steps/:stepId/grant`, `POST /runs/:id/steps/:stepId/result`, `POST /runs/:id/cancel`, `POST /runs/:id/resume`.
+
+How to install and run the local tool: `docs/solve-local-tool.md`.
+
 ## Not in this release
 
-Running steps from the dashboard, signed grants, a local connector, remote hosts, macOS, `os.updates.apply` and `app.uninstall` come in later phases. See `docs/superpowers/specs/2026-12-19-advisory-solve-mcp-design.md`.
+Remote hosts, macOS, `os.updates.apply` and `app.uninstall` are not built. See `docs/superpowers/specs/2026-12-19-advisory-solve-mcp-design.md`.

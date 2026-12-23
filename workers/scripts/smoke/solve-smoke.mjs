@@ -1,10 +1,11 @@
 // Staging end-to-end smoke for the Solve MCP tools (get_advisory_fix_plan, report_fix_step_result) and the
-// per-tenant Solve switch. Real HTTP against the staging API. Temporary tenants SLVSMOKE-a / SLVSMOKE-b, users
+// per-tenant Solve switch. Real HTTP against the staging API. Also covers the Phase 2 /solve routes (public key, run, signed grant, result, rejections). Temporary tenants SLVSMOKE-a / SLVSMOKE-b, users
 // slvsmoke_*, one asset/event/advisory per tenant. Everything it made is removed at the end. Never run against production.
 // Database access is D1 only: `wrangler d1 execute umeagleeye-staging --remote` (no Neon, no DATABASE_URL).
 // Row data and tokens are never printed; a failed statement prints only its first error line with string literals removed.
 //   node scripts/smoke/solve-smoke.mjs   (from workers/)
 import { createRequire } from 'node:module'
+import { buildSync } from 'esbuild'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,6 +69,7 @@ const TOOL_PLAN = 'get_advisory_fix_plan', TOOL_REPORT = 'report_fix_step_result
 
 const TA = randomUUID(), TB = randomUUID(), TENANTS = [TA, TB]
 const UA = randomUUID(), UV = randomUUID(), UB = randomUUID()
+const AGA = randomUUID(), EVP = randomUUID(), ADP = randomUUID(), RUNIDS = [randomUUID()]
 const ASA = randomUUID(), ASB = randomUUID(), EVA = randomUUID(), EVB = randomUUID(), ADA = randomUUID(), ADB = randomUUID()
 
 const step = (id, text, kind, risk, action) => ({ id, text, kind, risk, ...(action ? { action } : {}) })
@@ -80,6 +82,10 @@ const CONTENT_A = content('slvsmoke advisory', [
   step('s5', 'Block inbound UDP port 8081', 'auto', 'medium', { key: 'firewall.block_port', params: { port: 8081, protocol: 'udp' } }),
 ])
 const CONTENT_B = content('slvsmoke advisory b', [step('b1', 'Block inbound TCP port 9090', 'auto', 'medium', { key: 'firewall.block_port', params: { port: 9090 } })])
+const CONTENT_P = content('slvsmoke phase 2', [
+  step('p1', 'Check that port 8443 is closed', 'auto', 'low', { key: 'check.port', params: { port: 8443 } }),
+  step('p2', 'Check that port 8444 is closed', 'auto', 'low', { key: 'check.port', params: { port: 8444 } }),
+])
 const INV = JSON.stringify({ os: { name: 'Microsoft Windows 11 Pro' } })
 
 try {
@@ -192,21 +198,72 @@ try {
   const sw = await sql(`select json_extract(new_state,'$.enabled') e from audit_logs where tenant_id=$1 and action_type='tenant.solve_enabled.set' order by timestamp`, [TA])
   check('8e audit rows for both switch changes (on, off)', sw.length === 2 && sw.filter((x) => x.e === 1).length === 1 && sw.filter((x) => x.e === 0).length === 1, String(sw.length))
   check('8f advisory still open after switching off', (await cnt()).adv === 'open')
+  // 9. Phase 2: signed grants, results, rejections (routes under /solve)
+  const GRANT_LIB = buildSync({ entryPoints: [path.join(WORKERS, 'src/lib/solveGrant.ts')], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' }).outputFiles[0].text
+  const { verifyGrant } = await import('data:text/javascript;base64,' + Buffer.from(GRANT_LIB).toString('base64'))
+  await sql(`
+    insert into agents (agent_id,tenant_id,name,api_key_hash,status,host_asset_id) values ($1,$2,'slvsmoke-agent','x','online',$3);
+    insert into events (event_id,asset_id,event_type,severity,details) values ($4,$3,'cve_detected','high','{}');
+    insert into advisories (advisory_id,event_id,summary,recommended_action,content) values ($5,$4,'slvsmoke phase 2','Fix it.',$6)`,
+  [AGA, TA, ASA, EVP, ADP, JSON.stringify(CONTENT_P)])
+  r = await api(tok.admin, 'PUT', `/tenants/${TA}/solve`, { enabled: true })
+  check('9a switch back on for tenant A', r.status === 200 && r.json?.solve_enabled === true, String(r.status))
+  r = await api(tok.admin, 'GET', '/solve/public-key')
+  const PEM = r.json?.public_key_pem
+  check('9b GET /solve/public-key -> 200 with a PEM', r.status === 200 && /^-----BEGIN PUBLIC KEY-----/.test(PEM ?? ''), String(r.status))
+  r = await api(tok.view, 'POST', `/solve/advisories/${ADP}/runs`)
+  check('9c user without advisory.update: start run -> 403', r.status === 403, String(r.status))
+  r = await api(tok.admin, 'POST', `/solve/advisories/${ADP}/runs`)
+  const RP = r.json?.run_id; if (RP) RUNIDS.push(RP)
+  const ps = r.json?.steps ?? []
+  check('9d start run -> 200, target hostname, first step local', r.status === 200 && !!RP && r.json?.target?.hostname === 'win-slvsmoke-01' && ps.length === 2 && ps[0].step_id === 'p1' && ps[0].local === true && ps[0].action_key === 'check.port', `${r.status} ${ps.length} ${r.json?.target?.hostname}`)
+  r = await api(tok.view, 'POST', `/solve/runs/${RP}/steps/p1/grant`, {})
+  check('9e user without advisory.update: grant -> 403', r.status === 403, String(r.status))
+  r = await api(tok.adminb, 'POST', `/solve/runs/${RP}/steps/p1/grant`, {})
+  check("9f other tenant's run: grant -> 404", r.status === 404, String(r.status))
+  r = await api(tok.adminb, 'POST', `/solve/runs/${RP}/steps/p1/result`, { outcome: 'done' })
+  check("9g other tenant's run: result -> 404", r.status === 404, String(r.status))
+  r = await api(tok.adminb, 'POST', `/solve/runs/${RP}/cancel`)
+  check("9h other tenant's run: cancel -> 404", r.status === 404, String(r.status))
+  r = await api(tok.admin, 'POST', `/solve/runs/${RP}/steps/p1/grant`, {})
+  const v = r.json?.grant ? await verifyGrant(r.json.grant, PEM, new Date()) : null
+  check('9i grant for first local step -> 200, signature verifies with the public key', r.status === 200 && v?.ok === true && v.grant.run_id === RP && v.grant.step_id === 'p1' && v.grant.action_key === 'check.port' && v.grant.target?.hostname === 'win-slvsmoke-01' && v.grant.params?.port === 8443, `${r.status} ${v?.ok} ${v?.reason ?? ''}`)
+  r = await api(tok.admin, 'POST', `/solve/runs/${RP}/steps/p1/grant`, {})
+  check('9j second grant for the same step -> 409', r.status === 409 && !r.json?.grant, String(r.status))
+  r = await api(tok.admin, 'POST', `/solve/runs/${RP}/steps/p1/result`, { outcome: 'done' })
+  check('9k result done -> 200, recorded true', r.status === 200 && r.json?.recorded === true && r.json?.outcome === 'done', `${r.status} ${r.json?.recorded}`)
+  r = await api(tok.admin, 'POST', `/solve/runs/${RP}/steps/p1/result`, { outcome: 'done' })
+  check('9l second result for the same step -> 200, recorded false', r.status === 200 && r.json?.recorded === false, `${r.status} ${r.json?.recorded}`)
+  r = await api(tok.admin, 'POST', `/solve/runs/${RP}/steps/p2/grant`, {})
+  check('9m grant for the next step -> 200', r.status === 200 && !!r.json?.grant, String(r.status))
+  const g = (await sql('select count(*) n from solve_grants where run_id=$1', [RP]))[0].n
+  check('9n two grant rows stored, no more', g === 2, String(g))
+  r = await api(tok.admin, 'PUT', `/tenants/${TA}/solve`, { enabled: false })
+  check('9o switch off -> 200', r.status === 200 && r.json?.solve_enabled === false, String(r.status))
+  const rs = (await sql('select status s from playbook_runs where run_id=$1', [RP]))[0]?.s
+  check('9p the run was cancelled', rs === 'cancelled', rs)
+  r = await api(tok.admin, 'POST', `/solve/runs/${RP}/steps/p2/result`, { outcome: 'done' })
+  check('9q switch off: result -> 403 Solve is off', r.status === 403 && /Solve is off/.test(r.json?.detail ?? ''), `${r.status} ${r.json?.detail}`)
+  r = await api(tok.admin, 'POST', `/solve/advisories/${ADP}/runs`)
+  check('9r switch off: start run -> 403 Solve is off', r.status === 403 && /Solve is off/.test(r.json?.detail ?? ''), `${r.status} ${r.json?.detail}`)
 } catch (e) { check('SCRIPT ERROR', false, String(e?.message ?? e)) } finally {
   try {
     await sql(`
       delete from audit_logs where tenant_id in ($1,$2) or user_id in ($3,$4,$5) or actor_username like 'slvsmoke\\_%' escape '\\';
+      delete from solve_grants where run_id in (select run_id from playbook_runs where tenant_id in ($1,$2));
       delete from playbook_run_steps where run_id in (select run_id from playbook_runs where tenant_id in ($1,$2));
       delete from playbook_runs where tenant_id in ($1,$2);
-      delete from advisories where advisory_id in ($6,$7);
-      delete from events where event_id in ($8,$9);
+      delete from advisories where advisory_id in ($6,$7,$10);
+      delete from events where event_id in ($8,$9,$11);
+      delete from agents where tenant_id in ($1,$2);
       delete from assets where tenant_id in ($1,$2);
       delete from users where username like 'slvsmoke\\_%' escape '\\';
-      delete from tenants where tenant_id in ($1,$2)`, [TA, TB, UA, UV, UB, ADA, ADB, EVA, EVB])
+      delete from tenants where tenant_id in ($1,$2)`, [TA, TB, UA, UV, UB, ADA, ADB, EVA, EVB, ADP, EVP])
     const left = await sql(`select (select count(*) from users where username like 'slvsmoke\\_%' escape '\\') u, (select count(*) from tenants where name like 'SLVSMOKE-%') t,
-      (select count(*) from assets where hostname like '%-slvsmoke-%') a, (select count(*) from events where event_id in ($2,$3)) e, (select count(*) from advisories where advisory_id in ($4,$5)) adv,
+      (select count(*) from assets where hostname like '%-slvsmoke-%') a, (select count(*) from events where event_id in ($2,$3,$6)) e, (select count(*) from advisories where advisory_id in ($4,$5,$7)) adv,
+      (select count(*) from agents where tenant_id in $1) ag, (select count(*) from solve_grants where run_id in $8) g,
       (select count(*) from playbook_runs where tenant_id in $1) r, (select count(*) from playbook_run_steps where run_id not in (select run_id from playbook_runs)) s,
-      (select count(*) from audit_logs where tenant_id in $1 or actor_username like 'slvsmoke\\_%' escape '\\') au`, [TENANTS, EVA, EVB, ADA, ADB])
+      (select count(*) from audit_logs where tenant_id in $1 or actor_username like 'slvsmoke\\_%' escape '\\') au`, [TENANTS, EVA, EVB, ADA, ADB, EVP, ADP, RUNIDS])
     console.log('cleanup left', JSON.stringify(left[0]))
   } catch (e) { check('CLEANUP ERROR', false, String(e?.message ?? e)) }
   console.log(`SUMMARY: ${results.filter(Boolean).length} pass, ${results.filter((x) => !x).length} fail`)
