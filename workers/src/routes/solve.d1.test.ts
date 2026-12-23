@@ -177,6 +177,56 @@ test('grant: signed for the next step, verifies with the public key route, targe
   } finally { w.t.close() }
 })
 
+test('I1: advisory regenerated mid-run with the same step ids and action keys but new params or text: PLAN_CHANGED, nothing signed', async () => {
+  const PLAN_CHANGED = 'The fix plan changed since this run started. Cancel the run and start again.'
+  const regen = async (w: Awaited<ReturnType<typeof world>>, steps: Step[]) => {
+    const content = { summary: 'S', why_now: null, steps, verify: 'v', rollback: null, confidence: 'high', sources: [], basis: 'b', version: 1 }
+    await w.t.db.update(advisories).set({ content } as never).where(eq(advisories.advisoryId, w.mine.advisoryId))
+  }
+  const variants: Array<[string, Step[]]> = [
+    ['service switched', [STEPS[0]!, { ...STEPS[1]!, action: { key: 'service.stop_disable', params: { service: 'cupsd' } } }, STEPS[2]!]],
+    ['port changed', [{ ...STEPS[0]!, action: { key: 'check.port', params: { port: 9090 } } }, STEPS[1]!, STEPS[2]!]],
+    ['text changed', [{ ...STEPS[0]!, text: 'Check port 9090' }, STEPS[1]!, STEPS[2]!]],
+  ]
+  for (const [label, steps] of variants) {
+    const w = await world()
+    try {
+      const { run_id } = await json(await w.start())
+      await regen(w, steps)
+      await countingSigner(async (signed) => {
+        const r = await w.grant(run_id, 's1')
+        assert.equal(r.status, 409, label)
+        assert.deepEqual(await json(r), { detail: PLAN_CHANGED }, label)
+        assert.equal(signed(), 0, label)
+      })
+      assert.equal((await w.grants()).length, 0, label)
+      const rr = await w.result(run_id, 's1', { outcome: 'skipped' })
+      assert.equal(rr.status, 409, `${label}: results refused too`)
+    } finally { w.t.close() }
+  }
+  // a run whose snapshot predates params (older runs) counts as changed
+  const w = await world()
+  try {
+    const { run_id } = await json(await w.start())
+    const old = STEPS.map(s => ({ id: s.id, text: s.text, kind: s.kind, risk: s.risk, action_key: (s.action as { key?: string } | undefined)?.key ?? null }))
+    await w.t.db.update(playbookRunsD1).set({ steps_snapshot: old } as never).where(eq(playbookRunsD1.run_id, run_id))
+    const r = await w.grant(run_id, 's1')
+    assert.equal(r.status, 409)
+    assert.deepEqual(await json(r), { detail: PLAN_CHANGED })
+    assert.equal((await w.grants()).length, 0)
+  } finally { w.t.close() }
+})
+
+test('I1: the run snapshot carries each step\'s params; an unchanged plan still grants', async () => {
+  const w = await world()
+  try {
+    const { run_id } = await json(await w.start())
+    const snap = (await w.runRow(run_id)).steps_snapshot as Array<Record<string, unknown>>
+    assert.deepEqual(snap.map(s => s.params), [{ port: 8080 }, { service: 'telnetd' }, null])
+    assert.equal((await w.grant(run_id, 's1')).status, 200)
+  } finally { w.t.close() }
+})
+
 test('grant twice for one step gives 409 and the second never signs', async () => {
   const w = await world()
   try {

@@ -43,8 +43,13 @@ async function findRun(db: DB, tenantId: string, advisoryId: string, runId?: str
     ORDER BY started_at DESC LIMIT 1`, { steps_snapshot: 'json' })
 }
 
+/**
+ * The plan as the engineer saw it when the run started. params are kept so a grant can only sign what was shown:
+ * the Solve routes refuse a step whose params or text changed since (an advisory regenerated in place keeps its
+ * positional step ids and action keys, so those alone cannot tell).
+ */
 const snapshotOf = (planSteps: FixPlanStep[]) =>
-  planSteps.map(s => ({ id: s.id, text: s.text, kind: s.kind, risk: s.risk, action_key: s.action_key }))
+  planSteps.map(s => ({ id: s.id, text: s.text, kind: s.kind, risk: s.risk, action_key: s.action_key, params: s.params ?? null }))
 
 /** Insert statement for a new run; refused (no row) when the advisory already has an open one. */
 function insertRun(db: DB, ctx: RunCtx, runId: string, snapshotJson: string) {

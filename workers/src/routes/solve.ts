@@ -23,7 +23,7 @@ import { row, rows } from '../db/d1Sql'
 import { stepUp } from '../services/mfaStepUp'
 import { audit } from '../services/audit'
 import { solveEnabled } from '../lib/solveSwitch'
-import { signGrant, type Grant } from '../lib/solveGrant'
+import { canonicalJson, signGrant, type Grant } from '../lib/solveGrant'
 import { buildFixPlan, type FixPlan, type FixPlanStep } from '../lib/fixPlan'
 import { REMEDIATION_ACTIONS, type RemediationActionKey } from '../lib/remediationCatalog'
 import { ROUND1_ACTIONS } from '../lib/remediationCommands'
@@ -118,11 +118,19 @@ async function runOf(db: DB, tenantId: string, runId: string): Promise<RunRow | 
     WHERE run_id = ${runId} AND tenant_id = ${tenantId} AND playbook_id = ${FIX_PLAYBOOK}`, { steps_snapshot: 'json' })
 }
 
-/** The run's snapshot must still be the advisory's current plan (same step ids and action keys, same order). */
+/**
+ * The run's snapshot must still be the advisory's current plan: same step ids, action keys, params and text, same
+ * order. Step ids are positional and an advisory is regenerated in place, so params decide what a grant may sign.
+ * A snapshot without params (a run started before they were stored) counts as changed.
+ */
 function sameSteps(snapshot: unknown, plan: FixPlan): boolean {
   if (!Array.isArray(snapshot) || snapshot.length !== plan.steps.length) return false
-  return snapshot.every((s: { id?: string; action_key?: string | null }, i) =>
-    s.id === plan.steps[i]!.id && (s.action_key ?? null) === plan.steps[i]!.action_key)
+  return snapshot.every((s: { id?: string; text?: string; action_key?: string | null; params?: unknown }, i) => {
+    const p = plan.steps[i]!
+    return !!s && typeof s === 'object' && Object.hasOwn(s, 'params') &&
+      s.id === p.id && s.text === p.text && (s.action_key ?? null) === p.action_key &&
+      canonicalJson(s.params ?? null) === canonicalJson(p.params ?? null)
+  })
 }
 
 /** Step indexes that already have a result, and the first one that does not. */
