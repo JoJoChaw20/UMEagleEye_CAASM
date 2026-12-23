@@ -25,20 +25,35 @@ export function canRun({ connected, steps, ticked = {}, busy = false, runStatus 
 }
 
 /**
- * What Run does, in snapshot order, for the steps with no result yet: an unticked step is reported
- * skipped (the Worker only grants the first step without a result), a ticked local step runs, and a ticked
- * manual step stops the list so the user can report it.
+ * What Run does, in snapshot order, for the steps with no result yet, up to the last ticked step: an
+ * unticked step before it is reported skipped (the Worker only grants the first step without a result), a
+ * ticked local step runs, and a ticked manual step stops the list so the user can report it. Steps after
+ * the last ticked step are left alone.
  */
 export function runPlan(steps, ticked = {}) {
+  const open = steps.filter((s) => !REPORTED.includes(s.result))
+  let last = -1
+  open.forEach((s, i) => { if (ticked[s.step_id]) last = i })
   const plan = []
-  for (const s of steps) {
-    if (REPORTED.includes(s.result)) continue
+  for (const s of open.slice(0, last + 1)) {
     if (!ticked[s.step_id]) plan.push({ step_id: s.step_id, action: 'skip' })
     else if (s.local) plan.push({ step_id: s.step_id, action: 'run' })
     else { plan.push({ step_id: s.step_id, action: 'wait' }); break }
   }
   return plan
 }
+
+/** Resume needs a fresh connection (the device restarted, so the old token is gone). */
+export const canResume = ({ connected, runStatus, busy }) => !!connected && !busy && runStatus === 'awaiting_reconnect'
+
+/** The run loop goes on only while the Worker says the run is running. */
+export const keepGoing = (runStatus) => !runStatus || runStatus === 'running'
+
+/** The local outcome is known but the Worker did not record it. */
+export const reportLostText = (outcome) =>
+  `The step finished (${outcome}) but EagleEye did not record it. Report it as ${outcome}.`
+
+export const runHasLocal = (steps) => Array.isArray(steps) && steps.some((s) => s?.local === true)
 
 export const needsConfirm = (step) => step.risk === 'high'
 export const confirmOk = (step, typed) => String(typed ?? '').trim() === step.action_key

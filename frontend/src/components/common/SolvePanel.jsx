@@ -9,8 +9,8 @@ import { stepUpReady } from '../../utils/mfa.js'
 import { kindBadge, RISK_STYLE } from '../../utils/advisoryView.js'
 import { connectLocal, runGrant, DEFAULT_ADDRESS } from '../../utils/localMcp.js'
 import {
-  ALREADY_GRANTED_TEXT, UNCONFIRMED_TEXT, canRun, confirmOk, grantProblem, hasLocalStep, headline, needsConfirm,
-  panelHidden, reportFor, rollbackNote, runPlan, stepState,
+  ALREADY_GRANTED_TEXT, UNCONFIRMED_TEXT, canResume, canRun, confirmOk, grantProblem, hasLocalStep, headline, keepGoing, needsConfirm,
+  panelHidden, reportFor, reportLostText, rollbackNote, runHasLocal, runPlan, stepState,
 } from '../../utils/solveView.js'
 
 const TONE = {
@@ -63,16 +63,20 @@ export default function SolvePanel({ advisory }) {
     if (state) n[stepId] = state; else delete n[stepId]
     return n
   })
-  const applyResult = (stepId, outcome, runStatus) => setRun((r) => r && ({
+  const applyResult = (stepId, outcome, runStatus) => {
+    if (runStatus === 'awaiting_reconnect') setConn(null) // the device restarts: the old token is gone
+    setRun((r) => r && ({
     ...r, run_status: runStatus || r.run_status,
     steps: r.steps.map((s) => (s.step_id === stepId ? { ...s, result: outcome } : s)),
   }))
+  }
 
   const openRun = useCallback(async () => {
     setError(''); setStaleRunId('')
     try {
       const { data } = await client.post(`/solve/advisories/${advisoryId}/runs`)
       setRun(data)
+      if (!runHasLocal(data.steps)) setProbe('unavailable') // nothing for the local tool: show nothing, like PlaybookPanel
       return data
     } catch (e) {
       if (statusOf(e) === 409 && e.response?.data?.run_id) setStaleRunId(e.response.data.run_id)
@@ -95,16 +99,31 @@ export default function SolvePanel({ advisory }) {
     return data
   }
 
+  /** A grant answer that is not a plain error: sets the panel state for the 409 cases we know. */
+  const grantFailed = (step, e) => {
+    const p = grantProblem(statusOf(e), detailOf(e))
+    if (p === 'resume') { setConn(null); setRun((r) => ({ ...r, run_status: 'awaiting_reconnect' })); setError('The device restarted. Reconnect your local tool, then press Resume.') }
+    else if (p === 'already_granted') { mark(step.step_id, 'granted'); setError(ALREADY_GRANTED_TEXT) }
+    else setError(errorText(e, 'Could not get a grant for this step.'))
+  }
+
+  /** Check the local tool answers before a grant is requested, so a tool that is down never burns one. */
+  const ensureLocal = async () => {
+    const r = await connectLocal({ address, token })
+    if (r.ok) return true
+    setConn(null)
+    setError(r.message)
+    return false
+  }
+
   /** Ask the Worker for the grant; null (with the panel state set) when the step cannot go on. */
   const getGrant = async (step, body = {}) => {
+    if (!(await ensureLocal())) return null
     try {
       const { data } = await client.post(`/solve/runs/${run.run_id}/steps/${encodeURIComponent(step.step_id)}/grant`, body)
       return data.grant
     } catch (e) {
-      const p = grantProblem(statusOf(e), detailOf(e))
-      if (p === 'resume') { setRun((r) => ({ ...r, run_status: 'awaiting_reconnect' })); setError('The device restarted. Reconnect your local tool, then press Resume.') }
-      else if (p === 'already_granted') { mark(step.step_id, 'granted'); setError(ALREADY_GRANTED_TEXT) }
-      else setError(errorText(e, 'Could not get a grant for this step.'))
+      grantFailed(step, e)
       return null
     }
   }
@@ -115,11 +134,18 @@ export default function SolvePanel({ advisory }) {
     try {
       for (const item of runPlan(steps, ticked)) {
         const step = steps.find((s) => s.step_id === item.step_id)
-        if (item.action === 'skip') { await report(step.step_id, 'skipped'); continue }
+        if (item.action === 'skip') {
+          const d = await report(step.step_id, 'skipped')
+          if (!keepGoing(d?.run_status)) return
+          continue
+        }
         if (item.action === 'wait') { setError(`Report step "${step.text}" as done or skipped, then press Run again.`); return }
         let grant = pre?.step_id === step.step_id ? pre.grant : null
         if (!grant) {
-          if (needsConfirm(step)) { setTyped(''); setDialog({ kind: 'confirm', step }); return }
+          if (needsConfirm(step)) {
+            if (!(await ensureLocal())) return
+            setTyped(''); setDialog({ kind: 'confirm', step }); return
+          }
           grant = await getGrant(step)
           if (!grant) return
         }
@@ -131,11 +157,13 @@ export default function SolvePanel({ advisory }) {
           return
         }
         const { outcome, note } = reportFor(r)
-        try { await report(step.step_id, outcome, note) } catch (e) {
+        let d
+        try { d = await report(step.step_id, outcome, note) } catch (e) {
           mark(step.step_id, 'granted')
-          setError(`${errorText(e, 'Could not report the result.')} Report the step yourself.`)
+          setError(`${reportLostText(outcome)} (${errorText(e, 'Could not reach the server.')})`)
           return
         }
+        if (!keepGoing(d?.run_status)) return
         if (outcome === 'failed') { setError(note ? `The local tool refused this step: ${note}` : 'This step failed. Later steps were not run.'); return }
       }
     } catch (e) {
@@ -206,7 +234,7 @@ export default function SolvePanel({ advisory }) {
             {error && <p className="text-red-400" role="alert">{error}</p>}
             <div className="flex flex-wrap gap-2">
               {run.run_status === 'awaiting_reconnect' ? (
-                <button type="button" className="btn-primary" disabled={busy || !connected}
+                <button type="button" className="btn-primary" disabled={!canResume({ connected, runStatus: run.run_status, busy })}
                   title={connected ? '' : 'Reconnect your local tool first'}
                   onClick={() => act(async () => { await client.post(`/solve/runs/${run.run_id}/resume`); await openRun() })}>Resume</button>
               ) : (
@@ -238,8 +266,17 @@ export default function SolvePanel({ advisory }) {
           isReady={(a) => stepUpReady(a) && confirmOk(dialog.step, typed)}
           onCancel={() => setDialog(null)}
           onSubmit={async (body) => {
-            const { data } = await client.post(`/solve/runs/${run.run_id}/steps/${encodeURIComponent(dialog.step.step_id)}/grant`, { ...body, confirm_name: typed.trim() })
             const step = dialog.step
+            if (!(await ensureLocal())) { setDialog(null); return }
+            let data
+            try {
+              ;({ data } = await client.post(`/solve/runs/${run.run_id}/steps/${encodeURIComponent(step.step_id)}/grant`, { ...body, confirm_name: typed.trim() }))
+            } catch (e) {
+              if ([400, 401, 429].includes(statusOf(e))) throw e // wrong name, password or code: stay in the dialog
+              setDialog(null)
+              grantFailed(step, e)
+              return
+            }
             setDialog(null)
             await drive(steps, { step_id: step.step_id, grant: data.grant })
           }}>

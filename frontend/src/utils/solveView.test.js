@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   stepState, hasLocalStep, canRun, runPlan, needsConfirm, confirmOk, reportFor, grantProblem,
-  panelHidden, rollbackNote, headline, MAX_NOTE,
+  panelHidden, rollbackNote, headline, MAX_NOTE, canResume, keepGoing, reportLostText, runHasLocal,
 } from './solveView.js'
 
 const S = (id, o = {}) => ({ step_id: id, text: id, kind: 'auto', risk: 'low', rollback: 'x', reboot: false, action_key: 'pkg.upgrade', local: true, result: null, ...o })
@@ -48,11 +48,43 @@ test('runPlan: unticked steps before a ticked one are skipped first, in order', 
   ])
 })
 
-test('runPlan: steps with a result are left out; trailing unticked steps are skipped', () => {
+test('runPlan: steps with a result are left out; nothing after the last ticked step is touched', () => {
   const steps = [S('a', { result: 'done' }), S('b'), S('c')]
-  assert.deepEqual(runPlan(steps, { b: true }), [
-    { step_id: 'b', action: 'run' }, { step_id: 'c', action: 'skip' },
-  ])
+  assert.deepEqual(runPlan(steps, { b: true }), [{ step_id: 'b', action: 'run' }])
+})
+
+test('runPlan: ticking step 1 of 4 leaves 2 to 4 alone', () => {
+  const steps = [S('a'), S('b'), S('m', { local: false, kind: 'manual' }), S('d')]
+  assert.deepEqual(runPlan(steps, { a: true }), [{ step_id: 'a', action: 'run' }])
+})
+
+test('runPlan: nothing ticked gives an empty plan', () => {
+  assert.deepEqual(runPlan([S('a'), S('b')], {}), [])
+})
+
+test('canResume needs a fresh connection and an awaiting_reconnect run', () => {
+  assert.equal(canResume({ connected: true, runStatus: 'awaiting_reconnect', busy: false }), true)
+  assert.equal(canResume({ connected: false, runStatus: 'awaiting_reconnect', busy: false }), false)
+  assert.equal(canResume({ connected: true, runStatus: 'running', busy: false }), false)
+  assert.equal(canResume({ connected: true, runStatus: 'awaiting_reconnect', busy: true }), false)
+})
+
+test('keepGoing only while the run is running', () => {
+  assert.equal(keepGoing('running'), true)
+  assert.equal(keepGoing(undefined), true)
+  assert.equal(keepGoing('awaiting_reconnect'), false)
+  assert.equal(keepGoing('awaiting_detection'), false)
+})
+
+test('reportLostText keeps the known local outcome', () => {
+  assert.match(reportLostText('done'), /finished \(done\).*did not record it.*as done/)
+  assert.match(reportLostText('failed'), /Report it as failed/)
+})
+
+test('runHasLocal', () => {
+  assert.equal(runHasLocal([{ local: false }, { local: true }]), true)
+  assert.equal(runHasLocal([{ local: false }]), false)
+  assert.equal(runHasLocal(undefined), false)
 })
 
 test('runPlan stops at a ticked manual step (the user reports it)', () => {
