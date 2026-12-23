@@ -46,6 +46,8 @@ export const PROTECTED_SERVICES: readonly string[] = [
 export const PROTECTED_PORTS: readonly number[] = [22, 3389, 53, 67, 68, 88, 389, 636, 443, 5985, 5986]
 export const PROTECTED_APP_PATTERNS: readonly string[] = [
   'defender', 'antivirus', 'eagleeye', 'crowdstrike', 'sentinel', 'sophos', 'malwarebytes',
+  // Wazuh security agent (WazuhSvc, wazuh-agent, wazuh-manager) and OSSEC, its older name (OssecSvc, ossec)
+  'wazuh', 'ossec',
 ]
 
 const PROTECTED_SERVICES_LC = new Set(PROTECTED_SERVICES.map(s => s.toLowerCase()))

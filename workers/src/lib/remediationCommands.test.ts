@@ -59,7 +59,7 @@ test('service.stop_disable', () => {
 })
 
 test('G3: every Windows service line resolves the name once and refuses a display name before acting', () => {
-  for (const service of ['Spooler', 'Workstation', 'Wazuh', 'telnet.svc', 'a@b-cd']) {
+  for (const service of ['Spooler', 'Workstation', 'Server', 'telnet.svc', 'a@b-cd']) {
     for (const key of ['service.stop_disable', 'check.service'] as const) {
       const r = commandForAction(key, { service }, 'windows')
       assert.ok('run' in r, `${key} ${service}`)
@@ -142,6 +142,16 @@ test('G1: systemd aliases and distro names of protected services are refused by 
   }
   // check.service stays read-only and allowed
   assert.ok('run' in commandForAction('check.service', { service: 'syslog' }, 'linux'))
+})
+
+test('Wazuh (and its older OSSEC name) is a security agent: stop_disable refuses it', () => {
+  const names = ['WazuhSvc', 'wazuh-agent', 'wazuh-agent.service', 'ossec', 'OssecSvc', 'wazuh-manager']
+  for (const os of ['linux', 'windows'] as const) for (const service of names) {
+    const r = commandForAction('service.stop_disable', { service }, os)
+    refused(r)
+    assert.match((r as { refused: string }).refused, /protected/, `${os} ${service}`)
+  }
+  assert.ok('run' in commandForAction('check.service', { service: 'wazuh-agent' }, 'linux'), 'check.service stays allowed')
 })
 
 test('I2: security, logging, remote-access, network and time services are protected from stop_disable', () => {
