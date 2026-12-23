@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { eq } from 'drizzle-orm'
 import { testDb } from '../db/testing/sqliteDb'
 import { seedAsset, seedEvent, seedTenant, seedUser } from '../db/testing/seed'
-import { advisories, auditLogs, playbookRunsD1, playbookRunStepsD1 } from '../db/schema.d1'
+import { advisories, auditLogs, playbookRunsD1, playbookRunStepsD1, tenants } from '../db/schema.d1'
 import { buildFixPlan } from './fixPlan'
 import { grantFor, issueGrantRow, recordStepResult, startRun, type RunCtx } from './solveRuns'
 
@@ -71,6 +71,7 @@ test('startRun creates one running mcp-fix run and reuses it', async () => {
 test('issueGrantRow: second issue for the same (run, step) is refused; other step is fine', async () => {
   const { t, ctx } = await world()
   try {
+    await t.db.update(tenants).set({ solveEnabled: true }).where(eq(tenants.tenantId, ctx.tenantId))
     const { run_id } = await startRun(t.db, ctx)
     const g = { runId: run_id, stepIndex: 0, nonce: 'n1', issuedAt: '2026-12-23T00:00:00.000Z', expiresAt: '2026-12-23T00:05:00.000Z' }
     assert.deepEqual(await issueGrantRow(t.db, g), { ok: true })
@@ -80,4 +81,40 @@ test('issueGrantRow: second issue for the same (run, step) is refused; other ste
     assert.deepEqual(stored, { run_id, step_index: 0, nonce: 'n1', issued_at: g.issuedAt, expires_at: g.expiresAt })
     assert.equal(await grantFor(t.db, run_id, 7), null)
   } finally { t.close() }
+})
+
+test('issueGrantRow stores only for a running run of a tenant with Solve on (no row otherwise)', async () => {
+  const { t, ctx } = await world()
+  try {
+    const { run_id } = await startRun(t.db, ctx)
+    const g = { runId: run_id, stepIndex: 0, nonce: 'n1', issuedAt: '2026-12-23T00:00:00.000Z', expiresAt: '2026-12-23T00:05:00.000Z' }
+    assert.deepEqual(await issueGrantRow(t.db, g), { ok: false, reason: 'not_open' }, 'Solve is off for the tenant')
+    await t.db.update(tenants).set({ solveEnabled: true }).where(eq(tenants.tenantId, ctx.tenantId))
+    for (const status of ['awaiting_reconnect', 'awaiting_detection', 'cancelled']) {
+      await t.db.update(playbookRunsD1).set({ status }).where(eq(playbookRunsD1.run_id, run_id))
+      assert.deepEqual(await issueGrantRow(t.db, g), { ok: false, reason: 'not_open' }, status)
+    }
+    assert.equal(await grantFor(t.db, run_id, 0), null)
+    await t.db.update(playbookRunsD1).set({ status: 'running' }).where(eq(playbookRunsD1.run_id, run_id))
+    assert.deepEqual(await issueGrantRow(t.db, g), { ok: true })
+  } finally { t.close() }
+})
+
+test('recordStepResult (local): a reboot step reported done flips the run to awaiting_reconnect in the same write', async () => {
+  const rebootSteps = [{ ...steps[0]!, needs_reboot: true }, steps[1]!]
+  const mk = async (source: 'local' | 'mcp', list = rebootSteps, outcome: 'done' | 'failed' = 'done') => {
+    const { t, ctx } = await world()
+    const planSteps = buildFixPlan({ summary: 'S', steps: list } as never, 'linux').steps
+    const c = { ...ctx, planSteps }
+    const { run_id } = await startRun(t.db, c)
+    await recordStepResult(t.db, c, { stepId: list[0]!.id, outcome, runId: run_id, source })
+    // read straight after the one call: no later statement of the route is involved
+    const status = (await t.db.select().from(playbookRunsD1))[0]!.status
+    t.close()
+    return status
+  }
+  assert.equal(await mk('local'), 'awaiting_reconnect')
+  assert.equal(await mk('local', rebootSteps, 'failed'), 'running', 'only a done reboot step waits')
+  assert.equal(await mk('mcp'), 'running', 'the MCP tool has no reconnect flow')
+  assert.equal(await mk('local', [{ ...steps[0]!, needs_reboot: true }]), 'awaiting_detection', 'R15: the last step goes to detection')
 })

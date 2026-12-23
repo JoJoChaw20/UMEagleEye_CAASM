@@ -20,6 +20,7 @@ import type { ToolContext, ToolDef } from './tools'
 export const SOLVE_REQUIRES = 'advisory.update' as const
 export const SOLVE_OFF = 'Solve is off for this company'
 export const ADVISORY_NOT_FOUND = 'Advisory not found'
+export const NO_FIX_STEPS = 'This advisory has no fix steps yet.'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -56,7 +57,7 @@ export async function loadSolveAdvisory(ctx: ToolContext, advisoryId: string): P
     .limit(1)
   if (!row) return { error: ADVISORY_NOT_FOUND }
   const content = row.a.content as AdvisoryContent | null
-  if (!content || !Array.isArray(content.steps)) return { error: 'This advisory has no fix steps yet.' }
+  if (!content || !Array.isArray(content.steps)) return { error: NO_FIX_STEPS }
   return {
     advisoryId: row.a.advisoryId, tenantId: ctx.tenantId, assetId: row.asset.id, status: row.a.status,
     content, device: await deviceInfoFor(ctx.db, row.asset.id), os: osOfAsset(row.asset.inv),

@@ -17,11 +17,16 @@ export const RUN_FINISHED = 'This fix run is finished or cancelled; no more resu
 /**
  * The open statuses of an MCP fix run: the engine's open statuses, awaiting_detection (every step reported) and
  * awaiting_reconnect (a reboot step is done; the engineer resumes by hand). The one list for "still open":
- * the advisory's one open run, reports, the tenant switch-off cancel and the idle cancel all use it.
+ * the advisory's one open run, reports and the tenant switch-off cancel use it (the idle cancel a subset, R16).
  */
 export const REPORTABLE = ['pending', 'running', 'waiting_approval', 'awaiting_detection', 'awaiting_reconnect']
-/** A run with no change to it, its steps or its grants for this long is cancelled by the cron. */
+/** A run in progress with no change to it, its steps or its grants for this long is cancelled by the cron. */
 export const IDLE_MS = 24 * 3600_000
+/**
+ * Ruling R16: the statuses the idle cron cancels, the in-progress ones. 'awaiting_detection' is left out: every step
+ * is reported and detection may take longer than 24 hours. The tenant switch-off still cancels every REPORTABLE run.
+ */
+export const IDLE_CANCELLABLE = REPORTABLE.filter(s => s !== 'awaiting_detection')
 /** Step status strings are the engine's own ('done', 'failed', 'skipped'); the outcome is stored as the status. */
 export const OUTCOMES = ['done', 'failed', 'skipped'] as const
 export type Outcome = (typeof OUTCOMES)[number]
@@ -112,7 +117,8 @@ export async function cancelSolveRun(db: DB, a: { tenantId: string; userId: stri
 }
 
 /**
- * Cron: cancels MCP fix runs left open with no change for IDLE_MS (run row, step results and grants all older),
+ * Cron: cancels MCP fix runs abandoned in progress (IDLE_CANCELLABLE: never a run waiting for detection, which may
+ * take longer than a day) with no change for IDLE_MS (run row, step results and grants all older),
  * at most 100 per call in one UPDATE, then deletes their grants and writes one 'solve.run_cancelled' each.
  * A grant row left behind by a failed second step is harmless: grants are refused on a cancelled run.
  */
@@ -123,7 +129,7 @@ export async function cancelIdleSolveRuns(db: DB, now: Date): Promise<number> {
     UPDATE playbook_runs SET status = 'cancelled', completed_at = ${at}, updated_at = ${at}
     WHERE run_id IN (
       SELECT r.run_id FROM playbook_runs r
-      WHERE r.playbook_id = ${FIX_PLAYBOOK} AND r.status IN ${jsonList(REPORTABLE)} AND r.updated_at < ${cutoff}
+      WHERE r.playbook_id = ${FIX_PLAYBOOK} AND r.status IN ${jsonList(IDLE_CANCELLABLE)} AND r.updated_at < ${cutoff}
         AND NOT EXISTS (SELECT 1 FROM playbook_run_steps s WHERE s.run_id = r.run_id AND s.updated_at >= ${cutoff})
         AND NOT EXISTS (SELECT 1 FROM solve_grants g WHERE g.run_id = r.run_id AND g.issued_at >= ${cutoff})
       ORDER BY r.updated_at LIMIT 100)
@@ -191,6 +197,12 @@ export async function recordStepResult(db: DB, ctx: RunCtx, a: StepReport):
           WHERE run_id = ${runId} AND tenant_id = ${ctx.tenantId} AND status = 'running' AND ${reported}
             AND (SELECT count(*) FROM playbook_run_steps WHERE run_id = ${runId} AND status IN ('done', 'failed', 'skipped'))
                 >= json_array_length(steps_snapshot)`),
+        // R13/R17: a reboot step reported done by the local tool. In this same write, so no grant for the next step
+        // can be stored between the result and the wait (the grant store needs 'running'). After the detection
+        // UPDATE above, so the last step stays 'awaiting_detection' (R15). The MCP tool has no reconnect flow.
+        ...(a.source === 'local' && outcome === 'done' && planStep.needs_reboot ? [rawStatement(db, sql`
+          UPDATE playbook_runs SET status = 'awaiting_reconnect', updated_at = ${NOW_ISO}
+          WHERE run_id = ${runId} AND tenant_id = ${ctx.tenantId} AND status = 'running' AND ${reported}`)] : []),
       ] as unknown as Parameters<typeof db.batch>[0])
     } catch (err) {
       if (isUniqueViolation(err)) continue      // another report created the run first: re-read and reuse it
@@ -208,15 +220,23 @@ export async function recordStepResult(db: DB, ctx: RunCtx, a: StepReport):
 // ── grants: at most one per (run, step) ────────────────────────────
 export interface GrantRow { run_id: string; step_index: number; nonce: string; issued_at: string; expires_at: string }
 
-/** One statement: the primary key refuses a second row, RETURNING tells whether this call inserted. */
+/**
+ * One statement: stores the grant row only while the run is 'running' and its tenant has Solve on, read in the same
+ * statement, so a cancel, a switch-off, the idle cron or a reboot wait that commits after the caller's early reads
+ * still wins. The primary key refuses a second row; RETURNING tells whether this call inserted. When nothing was
+ * stored the reason is re-read: a row for the step means 'already_issued', otherwise the run is not open.
+ */
 export async function issueGrantRow(db: DB, g: { runId: string; stepIndex: number; nonce: string; issuedAt: string; expiresAt: string }):
-  Promise<{ ok: true } | { ok: false; reason: 'already_issued' }> {
+  Promise<{ ok: true } | { ok: false; reason: 'already_issued' | 'not_open' }> {
   const inserted = await rows<{ nonce: string }>(db, sql`
     INSERT INTO solve_grants (run_id, step_index, nonce, issued_at, expires_at)
-    VALUES (${g.runId}, ${g.stepIndex}, ${g.nonce}, ${g.issuedAt}, ${g.expiresAt})
+    SELECT ${g.runId}, ${g.stepIndex}, ${g.nonce}, ${g.issuedAt}, ${g.expiresAt}
+    WHERE EXISTS (SELECT 1 FROM playbook_runs r JOIN tenants t ON t.tenant_id = r.tenant_id
+                  WHERE r.run_id = ${g.runId} AND r.playbook_id = ${FIX_PLAYBOOK} AND r.status = 'running' AND t.solve_enabled = 1)
     ON CONFLICT (run_id, step_index) DO NOTHING
     RETURNING nonce`)
-  return inserted.length ? { ok: true } : { ok: false, reason: 'already_issued' }
+  if (inserted.length) return { ok: true }
+  return { ok: false, reason: (await grantFor(db, g.runId, g.stepIndex)) ? 'already_issued' : 'not_open' }
 }
 
 export async function grantFor(db: DB, runId: string, stepIndex: number): Promise<GrantRow | null> {

@@ -89,6 +89,14 @@ async function countingSigner<T>(fn: (calls: () => number) => Promise<T>): Promi
   try { return await fn(() => n) } finally { solveDeps.sign = real }
 }
 
+/** Runs `before` right before the grant row is stored (after every early read); counts store calls. */
+async function beforeStore<T>(before: () => Promise<unknown>, fn: (stores: () => number) => Promise<T>): Promise<T> {
+  const real = solveDeps.issue
+  let n = 0
+  solveDeps.issue = (async (...a: Parameters<typeof real>) => { n++; await before(); return real(...a) }) as typeof real
+  try { return await fn(() => n) } finally { solveDeps.issue = real }
+}
+
 test('public key route returns the PEM and catalog version; missing keys answer 503 on every route after auth', async () => {
   const w = await world()
   try {
@@ -182,6 +190,72 @@ test('grant twice for one step gives 409 and the second never signs', async () =
     })
     assert.equal((await w.grants()).length, 1)
     assert.equal((await w.audits('solve.grant_issued')).length, 1)
+  } finally { w.t.close() }
+})
+
+test('two grant requests at once for one step: one signature, one 409', async () => {
+  const w = await world()
+  try {
+    const { run_id } = await json(await w.start())
+    await countingSigner(async (calls) => {
+      const rs = await Promise.all([w.grant(run_id, 's1'), w.grant(run_id, 's1'), w.grant(run_id, 's1')])
+      assert.deepEqual(rs.map(r => r.status).sort(), [200, 409, 409])
+      assert.equal(calls(), 1)
+    })
+    assert.equal((await w.grants()).length, 1)
+  } finally { w.t.close() }
+})
+
+test('a concurrent winner stores first: the store refuses with 409 and nothing is signed', async () => {
+  const w = await world()
+  try {
+    const { run_id } = await json(await w.start())
+    // the other request's row lands after this one's early grantFor check, right before its own store
+    const winner = () => w.t.db.insert(solveGrantsD1).values({ run_id, step_index: 0, nonce: 'other', issued_at: new Date().toISOString(), expires_at: new Date().toISOString() })
+    await countingSigner(async (calls) => beforeStore(winner, async (stores) => {
+      const r = await w.grant(run_id, 's1')
+      assert.equal(r.status, 409)
+      assert.deepEqual(await json(r), { detail: 'A grant was already issued for this step.' })
+      assert.equal(stores(), 1, 'the refusal came from the store, not the early check')
+      assert.equal(calls(), 0)
+    }))
+    assert.deepEqual((await w.grants()).map(g => g.nonce), ['other'])
+  } finally { w.t.close() }
+})
+
+test('a cancel, switch-off or reboot wait landing after the early reads: the store refuses, nothing signed, no row', async () => {
+  const cases: [string, (w: Awaited<ReturnType<typeof world>>, runId: string) => Promise<unknown>, number, RegExp][] = [
+    ['cancel', (w, runId) => w.call(w.eng2.h, 'POST', `/runs/${runId}/cancel`), 409, /finished|cancelled/i],
+    ['switch-off', (w) => w.on(false), 403, /Solve is off/],
+    ['reboot wait', (w, runId) => w.t.db.update(playbookRunsD1).set({ status: 'awaiting_reconnect' }).where(eq(playbookRunsD1.run_id, runId)), 409, /resume after reconnecting/],
+  ]
+  for (const [name, act, status, detail] of cases) {
+    const w = await world()
+    try {
+      const { run_id } = await json(await w.start())
+      await countingSigner(async (calls) => beforeStore(() => act(w, run_id), async (stores) => {
+        const r = await w.grant(run_id, 's1')
+        assert.equal(r.status, status, name)
+        assert.match((await json(r)).detail, detail, name)
+        assert.equal(stores(), 1, name)
+        assert.equal(calls(), 0, name)
+      }))
+      assert.equal((await w.grants()).length, 0, name)
+      assert.equal((await w.audits('solve.grant_issued')).length, 0, name)
+    } finally { w.t.close() }
+  }
+})
+
+test('the high-risk path: a cancel while the step-up runs leaves no grant', async () => {
+  const w = await world({ steps: [STEPS[1]!] })
+  try {
+    const { run_id } = await json(await w.start())
+    await countingSigner(async (calls) => beforeStore(() => w.call(w.eng2.h, 'POST', `/runs/${run_id}/cancel`), async () => {
+      const r = await w.grant(run_id, 's2', { password: TEST_PASSWORD, code: await freshCode(w.t.db, w.eng.userId, w.eng.secret), confirm_name: 'service.stop_disable' })
+      assert.equal(r.status, 409)
+      assert.equal(calls(), 0)
+    }))
+    assert.equal((await w.grants()).length, 0)
   } finally { w.t.close() }
 })
 
@@ -315,10 +389,17 @@ test('a re-check that cannot be queued does not fail the result', async () => {
   try {
     const { run_id } = await json(await w.start())
     await w.t.db.delete(agents)   // the re-check needs the host agent: gone after the run started
-    const r = await w.result(run_id, 's3', { outcome: 'done' })
+    const warns: string[] = []
+    const orig = console.warn
+    console.warn = (...a: unknown[]) => { warns.push(a.map(String).join(' ')) }
+    let r: Response
+    try { r = await w.result(run_id, 's3', { outcome: 'done' }) } finally { console.warn = orig }
     assert.equal(r.status, 200)
     const b = await json(r)
     assert.equal(b.run_status, 'awaiting_detection'); assert.equal(b.recheck.queued, false)
+    assert.equal(warns.length, 1)
+    assert.match(warns[0]!, new RegExp(`re-check not queued for run ${run_id}`))
+    assert.ok(!/PRIVATE|BEGIN/.test(warns[0]!), 'no key material in the log line')
   } finally { w.t.close() }
 })
 
@@ -367,6 +448,22 @@ test('cancel: run cancelled, its grants deleted, audited; later grants and resul
   } finally { w.t.close() }
 })
 
+test('cancel checks the advisory is in the caller\'s scope, like grant and result', async () => {
+  const w = await world()
+  try {
+    const { run_id } = await json(await w.start())
+    // advScope is the tenant today: the advisory's device now belongs to another company, so the run is out of scope
+    await w.t.db.run(sql`UPDATE assets SET tenant_id = ${w.otherId} WHERE asset_id = ${w.mine.assetId}`)
+    for (const p of [`/runs/${run_id}/cancel`, `/runs/${run_id}/steps/s1/grant`]) {
+      const r = await w.call(w.eng.h, 'POST', p, {})
+      assert.equal(r.status, 404, p)
+      assert.match((await json(r)).detail, /not found/i, p)
+    }
+    assert.equal((await w.runRow(run_id)).status, 'running')
+    assert.equal((await w.audits('solve.run_cancelled')).length, 0)
+  } finally { w.t.close() }
+})
+
 test('switching Solve off cancels open runs (reboot wait included) and drops their grants; a later grant is refused', async () => {
   const w = await world()
   try {
@@ -395,10 +492,12 @@ test('cancelIdleSolveRuns: a run idle 25 hours is cancelled with its grants; 23 
     await w.t.db.run(sql`UPDATE playbook_runs SET updated_at = ${ago(25)}, started_at = ${ago(26)} WHERE run_id = ${idle}`)
     await w.t.db.run(sql`UPDATE solve_grants SET issued_at = ${ago(25)} WHERE run_id = ${idle}`)
     await w.t.db.run(sql`UPDATE playbook_runs SET updated_at = ${ago(23)}, started_at = ${ago(30)} WHERE run_id = ${fresh}`)
-    // a reboot wait and an awaiting_detection run idle for 25 hours are open too
+    // a reboot wait idle for 25 hours is abandoned too; a non-fix playbook run is not this cron's
     const [waiting] = await w.t.db.insert(playbookRunsD1).values({ tenant_id: w.tenantId, playbook_id: 'mcp-fix', playbook_name: 'x', target_type: 'advisory', target_id: 'a2', status: 'awaiting_reconnect' }).returning({ id: playbookRunsD1.run_id })
     const [other] = await w.t.db.insert(playbookRunsD1).values({ tenant_id: w.tenantId, playbook_id: 'verify-port-closed', playbook_name: 'x', target_type: 'advisory', target_id: 'a3', status: 'running' }).returning({ id: playbookRunsD1.run_id })
-    await w.t.db.run(sql`UPDATE playbook_runs SET updated_at = ${ago(25)}, started_at = ${ago(25)} WHERE run_id IN (${waiting!.id}, ${other!.id})`)
+    // R16: a run waiting for detection is not abandoned; detection may take longer than 24 hours
+    const [detecting] = await w.t.db.insert(playbookRunsD1).values({ tenant_id: w.tenantId, playbook_id: 'mcp-fix', playbook_name: 'x', target_type: 'advisory', target_id: 'a4', status: 'awaiting_detection' }).returning({ id: playbookRunsD1.run_id })
+    await w.t.db.run(sql`UPDATE playbook_runs SET updated_at = ${ago(25)}, started_at = ${ago(25)} WHERE run_id IN (${waiting!.id}, ${other!.id}, ${detecting!.id})`)
     // a step reported 2 hours ago keeps a run alive even when the run row is old
     const { run_id: busy } = await json(await w.start(w.eng.h, (await w.t.db.insert(advisories).values({ eventId: w.mine.eventId, summary: 'S2', recommendedAction: 'r', content: { summary: 'S', steps: STEPS, verify: null, rollback: null, confidence: 'high', sources: [], basis: 'b', version: 1 } } as never).returning({ id: advisories.advisoryId }))[0]!.id))
     await w.t.db.run(sql`INSERT INTO playbook_run_steps (run_id, step_index, kind, name, status, updated_at) VALUES (${busy}, 0, 'auto', 's', 'done', ${ago(2)})`)
@@ -411,6 +510,7 @@ test('cancelIdleSolveRuns: a run idle 25 hours is cancelled with its grants; 23 
     assert.equal((await w.runRow(fresh)).status, 'running')
     assert.equal((await w.runRow(other!.id)).status, 'running')
     assert.equal((await w.runRow(busy)).status, 'running')
+    assert.equal((await w.runRow(detecting!.id)).status, 'awaiting_detection')
     assert.equal((await w.t.db.select().from(solveGrantsD1).where(eq(solveGrantsD1.run_id, idle))).length, 0)
     assert.equal((await w.t.db.select().from(auditLogs).where(and(eq(auditLogs.actionType, 'solve.run_cancelled')))).length, 2)
     assert.equal(await cancelIdleSolveRuns(w.t.db, now), 0, 'a second pass finds nothing')

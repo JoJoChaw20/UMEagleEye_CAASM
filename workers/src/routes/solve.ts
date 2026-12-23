@@ -30,11 +30,11 @@ import { ROUND1_ACTIONS } from '../lib/remediationCommands'
 import {
   FIX_PLAYBOOK, OUTCOMES, REPORTABLE, RUN_FINISHED, RUN_NOT_FOUND, cancelSolveRun, grantFor, issueGrantRow, recordStepResult, startRun,
 } from '../lib/solveRuns'
-import { ADVISORY_NOT_FOUND, SOLVE_OFF, SOLVE_REQUIRES, loadSolveAdvisory, type SolveAdvisory } from '../mcp/solve'
+import { ADVISORY_NOT_FOUND, NO_FIX_STEPS, SOLVE_OFF, SOLVE_REQUIRES, loadSolveAdvisory, type SolveAdvisory } from '../mcp/solve'
 import { queueRecheck } from '../playbooks/steps'
 
-/** Test seam: the signer, so a test can count signatures. */
-export const solveDeps = { sign: signGrant }
+/** Test seams: the signer (a test counts signatures) and the grant store (a test acts right before it). */
+export const solveDeps = { sign: signGrant, issue: issueGrantRow }
 
 const app = new Hono<{ Bindings: Env }>()
 type Ctx = Context<{ Bindings: Env }>
@@ -134,6 +134,17 @@ async function progress(db: DB, runId: string, total: number) {
   return { done, next }
 }
 
+/** Why the conditional grant store found the run not open, from a fresh read: switch off, reboot wait, or finished. */
+async function notOpen(c: Ctx, db: DB, runId: string) {
+  const now = await row<{ status: string; on: number | null }>(db, sql`
+    SELECT r.status, t.solve_enabled AS "on" FROM playbook_runs r LEFT JOIN tenants t ON t.tenant_id = r.tenant_id
+    WHERE r.run_id = ${runId}`)
+  if (!now) return c.json({ detail: RUN_NOT_FOUND }, 404)
+  if (!now.on) return c.json({ detail: SOLVE_OFF }, 403)
+  if (now.status === 'awaiting_reconnect') return c.json({ detail: RECONNECT }, 409)
+  return c.json({ detail: RUN_FINISHED }, 409)
+}
+
 /** Run, advisory and plan for a step route, every lookup scoped to the caller's tenant. */
 async function stepContext(c: Ctx, runId: string, stepId: string):
   Promise<Response | { db: DB; run: RunRow; found: SolveAdvisory; plan: FixPlan; index: number; step: FixPlanStep }> {
@@ -161,7 +172,7 @@ app.post('/advisories/:advisoryId/runs', async (c) => {
   const found = await loadSolveAdvisory(toolCtx(c), c.req.param('advisoryId'))
   if ('error' in found) return refuse(c, found.error)
   const plan = buildFixPlan(found.content, found.os)
-  if (!plan.steps.length) return c.json({ detail: 'This advisory has no fix steps yet.' }, 409)
+  if (!plan.steps.length) return c.json({ detail: NO_FIX_STEPS }, 409)
   const target = await targetOf(db, found.tenantId, found.assetId)
   if ('error' in target) return c.json({ detail: target.error }, 409)
 
@@ -220,9 +231,10 @@ app.post('/runs/:runId/steps/:stepId/grant', zValidator('param', stepParam), zVa
     catalog_version: 1, issued_at: issued.toISOString(), expires_at: new Date(issued.getTime() + GRANT_TTL_MS).toISOString(),
     nonce: crypto.randomUUID(),
   }
-  // stored before signing: the primary key lets one request through; the other never signs
-  const stored = await issueGrantRow(db, { runId: run.run_id, stepIndex: index, nonce: grant.nonce, issuedAt: grant.issued_at, expiresAt: grant.expires_at })
-  if (!stored.ok) return c.json({ detail: ALREADY_GRANTED }, 409)
+  // stored before signing, and only while the run is still running with Solve on (re-checked in the INSERT itself:
+  // the reads above may be stale, the step-up takes time). One request gets the row; nothing else is ever signed.
+  const stored = await solveDeps.issue(db, { runId: run.run_id, stepIndex: index, nonce: grant.nonce, issuedAt: grant.issued_at, expiresAt: grant.expires_at })
+  if (!stored.ok) return stored.reason === 'already_issued' ? c.json({ detail: ALREADY_GRANTED }, 409) : notOpen(c, db, run.run_id)
   let token: string
   try {
     token = await solveDeps.sign(grant, c.env.SOLVE_GRANT_PRIVATE_KEY!)
@@ -261,13 +273,7 @@ app.post('/runs/:runId/steps/:stepId/result', zValidator('param', stepParam), zV
     tenantId: found.tenantId, userId: user.userId, advisoryId: found.advisoryId, assetId: found.assetId, planSteps: plan.steps,
   }, { stepId, outcome, runId: run.run_id, note, source: 'local' })
   if ('error' in r) return c.json({ detail: r.error }, r.error === RUN_NOT_FOUND ? 404 : 409)
-
-  // a reboot step that is done (and not the last one): nothing more until the engineer reconnects and resumes
-  if (r.recorded && r.outcome === 'done' && step.needs_reboot) {
-    await db.run(sql`
-      UPDATE playbook_runs SET status = 'awaiting_reconnect', updated_at = ${new Date().toISOString()}
-      WHERE run_id = ${run.run_id} AND tenant_id = ${found.tenantId} AND status = 'running'`)
-  }
+  // a reboot step reported done has already put the run in 'awaiting_reconnect', in the same write (recordStepResult)
   const status = (await row<{ status: string }>(db, sql`SELECT status FROM playbook_runs WHERE run_id = ${run.run_id}`))?.status ?? run.status
 
   let recheck: { queued: boolean; reason?: string } | undefined
@@ -288,7 +294,16 @@ app.post('/runs/:runId/steps/:stepId/result', zValidator('param', stepParam), zV
 // ── POST /runs/:runId/cancel ────────────────────────────────────────
 app.post('/runs/:runId/cancel', zValidator('param', runParam), async (c) => {
   const user = c.get('user')
-  const r = await cancelSolveRun(getDb(c.env), { tenantId: tenantOf(user), userId: user.userId, runId: c.req.valid('param').runId })
+  const db = getDb(c.env)
+  // the same scope as grant and result: the run's advisory must be one the caller can see
+  const run = await runOf(db, tenantOf(user), c.req.valid('param').runId)
+  if (!run) return c.json({ detail: RUN_NOT_FOUND }, 404)
+  const found = await loadSolveAdvisory(toolCtx(c), run.target_id)
+  // only "not found" stops a cancel; an advisory whose fix steps went away can still have its run cancelled
+  if ('error' in found && found.error !== NO_FIX_STEPS) {
+    return found.error === ADVISORY_NOT_FOUND ? c.json({ detail: RUN_NOT_FOUND }, 404) : refuse(c, found.error)
+  }
+  const r = await cancelSolveRun(db, { tenantId: tenantOf(user), userId: user.userId, runId: run.run_id })
   if (r === 'not_found') return c.json({ detail: RUN_NOT_FOUND }, 404)
   if (r === 'finished') return c.json({ detail: 'This run has already finished.' }, 409)
   return c.json({ ok: true, run_status: 'cancelled' })
