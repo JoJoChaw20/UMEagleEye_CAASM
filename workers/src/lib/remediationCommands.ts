@@ -72,6 +72,16 @@ function serviceOf(v: unknown, os: Os): string | null {
   return (os === 'windows' ? SERVICE_NAME : LINUX_UNIT).test(s) ? s : null
 }
 
+/**
+ * G3: Windows `Get-Service -Name X` (and Stop-Service/Set-Service -Name) also match a service's DISPLAY name, so a
+ * display name without spaces could reach a service the exact-name protected list never saw (verified 23 Dec 2026:
+ * `Get-Service -Name 'Workstation'` resolves to LanmanWorkstation). The line resolves X once, refuses unless the
+ * resolved service name is X (case-insensitive -ne, like the protected check), and then acts only on that object.
+ * X passed SERVICE_NAME (no quote, space or wildcard), so it is safe inside single quotes.
+ */
+const winService = (service: string) =>
+  `$s = Get-Service -Name '${service}' -ErrorAction Stop; if ($s.Name -ne '${service}') { throw 'Service name did not match exactly.' }`
+
 export function commandForAction(key: RemediationActionKey, params: Record<string, string | number>, os: Os): CommandResult {
   if (!ROUND1_ACTIONS.includes(key)) {
     return refuse(key === 'os.updates.apply'
@@ -108,7 +118,7 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
     case 'check.port':
       return { run: [win ? `Get-NetTCPConnection -LocalPort ${port} -State Listen` : `ss -ltn "sport = :${port}"`], rollback: null }
     case 'check.service':
-      return { run: [win ? `Get-Service -Name ${service}` : `systemctl is-active ${service}`], rollback: null }
+      return { run: [win ? `${winService(service)}; $s` : `systemctl is-active ${service}`], rollback: null }
     case 'firewall.block_port': {
       const name = proto === 'udp' ? `EagleEye block ${port} udp` : `EagleEye block ${port}`
       return win
@@ -118,9 +128,10 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
     }
     case 'service.stop_disable':
       return win
-        // -ErrorAction Stop on both: a failed stop ends the line (exit 1) before the disable, so the step fails
-        ? { run: [`Stop-Service -Name ${service} -ErrorAction Stop; Set-Service -Name ${service} -StartupType Disabled -ErrorAction Stop`],
-            rollback: `Set-Service -Name ${service} -StartupType Automatic; Start-Service -Name ${service}` }
+        // -ErrorAction Stop on both: a failed stop ends the line (exit 1) before the disable, so the step fails.
+        // G3: the name is resolved and matched first (winService); stop and disable act on that one object.
+        ? { run: [`${winService(service)}; Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop`],
+            rollback: `${winService(service)}; Set-Service -InputObject $s -StartupType Automatic -ErrorAction Stop; Start-Service -InputObject $s -ErrorAction Stop` }
         : { run: [`sudo systemctl stop ${service} && sudo systemctl disable ${service}`],
             rollback: `sudo systemctl enable ${service} && sudo systemctl start ${service}` }
     case 'check.version': {

@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { commandForAction, ROUND1_ACTIONS } from './remediationCommands'
 
+/** G3: resolve once, then refuse a display name (Get-Service -Name also matches display names) before acting on $s. */
+const WIN_GUARD = (n: string) => `$s = Get-Service -Name '${n}' -ErrorAction Stop; if ($s.Name -ne '${n}') { throw 'Service name did not match exactly.' }`
+
 test('six round-1 actions', () => {
   assert.deepEqual([...ROUND1_ACTIONS].sort(), ['check.port', 'check.service', 'check.version', 'firewall.block_port', 'pkg.upgrade', 'service.stop_disable'])
 })
@@ -43,15 +46,38 @@ test('check.port and check.service', () => {
   assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'linux'), { run: ['ss -ltn "sport = :8080"'], rollback: null })
   assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'windows'), { run: ['Get-NetTCPConnection -LocalPort 8080 -State Listen'], rollback: null })
   assert.deepEqual(commandForAction('check.service', { service: 'nginx' }, 'linux'), { run: ['systemctl is-active nginx'], rollback: null })
-  assert.deepEqual(commandForAction('check.service', { service: 'Spooler' }, 'windows'), { run: ['Get-Service -Name Spooler'], rollback: null })
+  assert.deepEqual(commandForAction('check.service', { service: 'Spooler' }, 'windows'), {
+    run: [`$s = Get-Service -Name 'Spooler' -ErrorAction Stop; if ($s.Name -ne 'Spooler') { throw 'Service name did not match exactly.' }; $s`], rollback: null })
 })
 
 test('service.stop_disable', () => {
   assert.deepEqual(commandForAction('service.stop_disable', { service: 'nginx' }, 'linux'), {
     run: ['sudo systemctl stop nginx && sudo systemctl disable nginx'], rollback: 'sudo systemctl enable nginx && sudo systemctl start nginx' })
   assert.deepEqual(commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows'), {
-    run: ['Stop-Service -Name Spooler -ErrorAction Stop; Set-Service -Name Spooler -StartupType Disabled -ErrorAction Stop'],
-    rollback: 'Set-Service -Name Spooler -StartupType Automatic; Start-Service -Name Spooler' })
+    run: [`${WIN_GUARD('Spooler')}; Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop`],
+    rollback: `${WIN_GUARD('Spooler')}; Set-Service -InputObject $s -StartupType Automatic -ErrorAction Stop; Start-Service -InputObject $s -ErrorAction Stop` })
+})
+
+test('G3: every Windows service line resolves the name once and refuses a display name before acting', () => {
+  for (const service of ['Spooler', 'Workstation', 'Wazuh', 'telnet.svc', 'a@b-cd']) {
+    for (const key of ['service.stop_disable', 'check.service'] as const) {
+      const r = commandForAction(key, { service }, 'windows')
+      assert.ok('run' in r, `${key} ${service}`)
+      assert.equal(r.run.length, 1)
+      const line = r.run[0]!
+      assert.ok(line.startsWith(`${WIN_GUARD(service)}; `), `${key} ${service}: the guard comes first`)
+      // after the guard nothing looks the service up by name again: only the resolved object is used
+      const rest = line.slice(WIN_GUARD(service).length)
+      assert.ok(!/-Name\b/.test(rest), `${key} ${service}: no second lookup by name`)
+      if (key === 'service.stop_disable') {
+        assert.ok(rest.includes('Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop'))
+        assert.ok(r.rollback?.startsWith(`${WIN_GUARD(service)}; `), 'the rollback is guarded too')
+        assert.ok(!/-Name\b/.test(r.rollback!.slice(WIN_GUARD(service).length)))
+      }
+    }
+  }
+  // Linux is unchanged: systemd has no display names
+  assert.deepEqual(commandForAction('check.service', { service: 'nginx' }, 'linux'), { run: ['systemctl is-active nginx'], rollback: null })
 })
 
 test('pkg.upgrade and check.version come from commandsFor', () => {
@@ -143,7 +169,7 @@ test('I2: a service whose name contains a protected app pattern is refused (case
 test('I2: on Windows a failed Stop-Service stops the line before the disable (-ErrorAction Stop on both)', () => {
   const r = commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows')
   assert.ok('run' in r)
-  assert.deepEqual(r.run, ['Stop-Service -Name Spooler -ErrorAction Stop; Set-Service -Name Spooler -StartupType Disabled -ErrorAction Stop'])
+  assert.deepEqual(r.run, [`${WIN_GUARD('Spooler')}; Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop`])
 })
 
 test('check.service stays read-only and allowed for a protected service', () => {
