@@ -1,0 +1,13 @@
+{
+  "name": "eagleeye-local-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local server that runs catalog-only fix steps on the engineer's own machine.",
+  "scripts": {
+    "test": "node scripts/test/run.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
