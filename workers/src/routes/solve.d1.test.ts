@@ -217,6 +217,79 @@ test('I1: advisory regenerated mid-run with the same step ids and action keys bu
   } finally { w.t.close() }
 })
 
+test('G2: a regeneration that changes a step\'s risk or kind: PLAN_CHANGED, nothing signed', async () => {
+  const PLAN_CHANGED = 'The fix plan changed since this run started. Cancel the run and start again.'
+  const HIGH_CHECK: Step = { ...STEPS[0]!, risk: 'high' }   // check.port is low in the catalog: high only from the advisory
+  const variants: Array<[string, Step[], Step[]]> = [
+    // the advisory lowered the risk: without the comparison the grant would skip the step-up
+    ['risk lowered', [HIGH_CHECK, STEPS[2]!], [{ ...HIGH_CHECK, risk: 'low' }, STEPS[2]!]],
+    ['risk raised', [STEPS[0]!, STEPS[2]!], [{ ...STEPS[0]!, risk: 'medium' }, STEPS[2]!]],
+    ['kind changed', [STEPS[0]!, STEPS[2]!], [STEPS[0]!, { ...STEPS[2]!, kind: 'auto' }]],
+  ]
+  for (const [label, first, second] of variants) {
+    const w = await world({ steps: first })
+    try {
+      const { run_id } = await json(await w.start())
+      const content = { summary: 'S', why_now: null, steps: second, verify: 'v', rollback: null, confidence: 'high', sources: [], basis: 'b', version: 1 }
+      await w.t.db.update(advisories).set({ content } as never).where(eq(advisories.advisoryId, w.mine.advisoryId))
+      await countingSigner(async (signed) => {
+        const r = await w.grant(run_id, 's1')
+        assert.equal(r.status, 409, label)
+        assert.deepEqual(await json(r), { detail: PLAN_CHANGED }, label)
+        assert.equal(signed(), 0, label)
+      })
+      assert.equal((await w.grants()).length, 0, label)
+    } finally { w.t.close() }
+  }
+})
+
+test('G2: a run snapshot without risk or without kind (older runs) counts as changed', async () => {
+  const PLAN_CHANGED = 'The fix plan changed since this run started. Cancel the run and start again.'
+  for (const drop of ['risk', 'kind'] as const) {
+    const w = await world()
+    try {
+      const { run_id } = await json(await w.start())
+      const snap = (await w.runRow(run_id)).steps_snapshot as Array<Record<string, unknown>>
+      const old = snap.map(s => { const c = { ...s }; delete c[drop]; return c })
+      await w.t.db.update(playbookRunsD1).set({ steps_snapshot: old } as never).where(eq(playbookRunsD1.run_id, run_id))
+      await countingSigner(async (signed) => {
+        const r = await w.grant(run_id, 's1')
+        assert.equal(r.status, 409, drop)
+        assert.deepEqual(await json(r), { detail: PLAN_CHANGED }, drop)
+        assert.equal(signed(), 0, drop)
+      })
+      assert.equal((await w.grants()).length, 0, drop)
+    } finally { w.t.close() }
+  }
+})
+
+test('G2: a catalog-high action whose advisory says low still needs confirm_name and the step-up', async () => {
+  const w = await world({ steps: [{ ...STEPS[1]!, risk: 'low' }] })
+  try {
+    const b = await json(await w.start())
+    assert.equal(b.steps[0].risk, 'high', 'the panel shows the catalog risk')
+    await countingSigner(async (signed) => {
+      let r = await w.grant(b.run_id, 's2')
+      assert.equal(r.status, 400); assert.match((await json(r)).detail, /high-risk/)
+      r = await w.grant(b.run_id, 's2', { confirm_name: 'service.stop_disable' })
+      assert.equal(r.status, 401, 'no step-up, no grant')
+      assert.equal(signed(), 0)
+      r = await w.grant(b.run_id, 's2', { password: TEST_PASSWORD, code: await freshCode(w.t.db, w.eng.userId, w.eng.secret), confirm_name: 'service.stop_disable' })
+      assert.equal(r.status, 200)
+      assert.equal(signed(), 1)
+    })
+  } finally { w.t.close() }
+})
+
+test('G2: the run snapshot carries each step\'s kind and risk as the advisory gave them', async () => {
+  const w = await world()
+  try {
+    const { run_id } = await json(await w.start())
+    const snap = (await w.runRow(run_id)).steps_snapshot as Array<Record<string, unknown>>
+    assert.deepEqual(snap.map(s => [s.kind, s.risk]), [['auto', 'low'], ['auto', 'medium'], ['manual', 'low']])
+  } finally { w.t.close() }
+})
+
 test('I1: the run snapshot carries each step\'s params; an unchanged plan still grants', async () => {
   const w = await world()
   try {

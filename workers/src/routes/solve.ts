@@ -88,10 +88,19 @@ function refuse(c: Ctx, error: string) {
   return c.json({ detail: error }, 409)
 }
 
-/** Catalog risk is the floor: a high-risk action stays high whatever the advisory text says. */
-function riskOf(s: FixPlanStep): FixPlanStep['risk'] {
+const RISK_ORDER: readonly FixPlanStep['risk'][] = ['low', 'medium', 'high']
+const rank = (r: unknown) => RISK_ORDER.indexOf(r as FixPlanStep['risk'])
+
+/**
+ * Catalog risk is the floor: a high-risk action stays high whatever the advisory text says. The highest of the
+ * step's risk, the run snapshot's risk for it (what the engineer saw at the start) and the catalog risk of its action;
+ * an unknown risk value counts as high.
+ */
+function riskOf(s: FixPlanStep, snapshotRisk?: unknown): FixPlanStep['risk'] {
   const def = s.action_key && Object.hasOwn(REMEDIATION_ACTIONS, s.action_key) ? REMEDIATION_ACTIONS[s.action_key as RemediationActionKey] : null
-  return s.risk === 'high' || def?.risk === 'high' ? 'high' : s.risk
+  const seen = [s.risk, ...(snapshotRisk === undefined ? [] : [snapshotRisk]), ...(def ? [def.risk] : [])]
+  if (seen.some(r => rank(r) < 0)) return 'high'
+  return RISK_ORDER[Math.max(...seen.map(rank))]!
 }
 
 /**
@@ -123,16 +132,17 @@ async function runOf(db: DB, tenantId: string, runId: string): Promise<RunRow | 
 }
 
 /**
- * The run's snapshot must still be the advisory's current plan: same step ids, action keys, params and text, same
- * order. Step ids are positional and an advisory is regenerated in place, so params decide what a grant may sign.
- * A snapshot without params (a run started before they were stored) counts as changed.
+ * The run's snapshot must still be the advisory's current plan: same step ids, action keys, params, text, kind and
+ * risk, same order. Step ids are positional and an advisory is regenerated in place, so params decide what a grant
+ * may sign, and risk decides whether it needs the step-up (G2: a regeneration must not lower it). A snapshot without
+ * params, kind or risk (a run started before they were compared) counts as changed.
  */
 function sameSteps(snapshot: unknown, plan: FixPlan): boolean {
   if (!Array.isArray(snapshot) || snapshot.length !== plan.steps.length) return false
-  return snapshot.every((s: { id?: string; text?: string; action_key?: string | null; params?: unknown }, i) => {
+  return snapshot.every((s: { id?: string; text?: string; kind?: string; risk?: string; action_key?: string | null; params?: unknown }, i) => {
     const p = plan.steps[i]!
-    return !!s && typeof s === 'object' && Object.hasOwn(s, 'params') &&
-      s.id === p.id && s.text === p.text && (s.action_key ?? null) === p.action_key &&
+    return !!s && typeof s === 'object' && Object.hasOwn(s, 'params') && Object.hasOwn(s, 'kind') && Object.hasOwn(s, 'risk') &&
+      s.id === p.id && s.text === p.text && s.kind === p.kind && s.risk === p.risk && (s.action_key ?? null) === p.action_key &&
       canonicalJson(s.params ?? null) === canonicalJson(p.params ?? null)
   })
 }
@@ -227,7 +237,10 @@ app.post('/runs/:runId/steps/:stepId/grant', zValidator('param', stepParam), zVa
   const target = await targetOf(db, found.tenantId, found.assetId)
   if ('error' in target) return c.json({ detail: target.error }, 409)
 
-  if (riskOf(step) === 'high') {
+  // sameSteps (stepContext) already matched the snapshot's risk; it is read here too so the step-up never rests on
+  // the current plan alone
+  const seen = (run.steps_snapshot as { id?: string; risk?: unknown }[]).find(s => s?.id === step.id)
+  if (riskOf(step, seen?.risk ?? 'high') === 'high') {
     if (body.confirm_name !== step.action_key) {
       return c.json({ detail: `This is a high-risk step. Type its action name, ${step.action_key}, to confirm it.` }, 400)
     }
