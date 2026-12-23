@@ -126,3 +126,13 @@ export function headline(runStatus) {
   if (runStatus === 'awaiting_reconnect') return 'The device is restarting. Reconnect your local tool, then resume.'
   return ''
 }
+
+const PUBLIC_PEM = /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----$/
+/**
+ * The grant public key from GET /solve/public-key, ready to save as grant-public.pem; '' when the answer holds no
+ * public key PEM (so the panel never offers to copy anything else, such as a private key).
+ */
+export function publicKeyPem(data) {
+  const pem = typeof data?.public_key_pem === 'string' ? data.public_key_pem.trim() : ''
+  return PUBLIC_PEM.test(pem) ? `${pem}\n` : ''
+}
