@@ -74,8 +74,18 @@ const stepOf = (steps: StepRow[], kind: StepKind) => steps.find(s => s.kind === 
 
 // ── 1. recheck ─────────────────────────────────────────────────────
 interface Target { event_type: string; asset_id: string; ip_address: string; hostname: string | null }
+/** The run fields the re-check reads: its alert, its tenant, and its id for the job's note. */
+type RecheckRun = Pick<RunRow, 'run_id' | 'tenant_id' | 'event_id'>
 
-async function recheck({ db, run, now }: StepContext): Promise<StepOutcome> {
+/**
+ * Queues the re-check job for the run's alert (the same job the recheck step queues). Exported for the Solve
+ * routes, which ask for it when an MCP fix run has every step reported; it never touches the advisory.
+ */
+export async function queueRecheck(db: DB, run: RecheckRun, now: number): Promise<StepOutcome> {
+  return recheck({ db, run, now })
+}
+
+async function recheck({ db, run, now }: { db: DB; run: RecheckRun; now: number }): Promise<StepOutcome> {
   const target = await row<Target>(db, sql`
     SELECT e.event_type AS event_type, a.asset_id, a.ip_address, a.hostname
     FROM events e JOIN assets a ON a.asset_id = e.asset_id
@@ -88,7 +98,7 @@ async function recheck({ db, run, now }: StepContext): Promise<StepOutcome> {
 }
 
 /** An SBOM or inventory: the agent installed on the device itself does it. */
-async function queueOnHost(db: DB, run: RunRow, target: Target, job: Exclude<RecheckJob, 'active'>, base: Output): Promise<StepOutcome> {
+async function queueOnHost(db: DB, run: RecheckRun, target: Target, job: Exclude<RecheckJob, 'active'>, base: Output): Promise<StepOutcome> {
   const agent = await row<{ agent_id: string; kind: string | null }>(db, sql`
     SELECT agent_id, kind FROM agents
     WHERE host_asset_id = ${target.asset_id} AND retired_at IS NULL
@@ -116,7 +126,7 @@ async function queueOnHost(db: DB, run: RunRow, target: Target, job: Exclude<Rec
 }
 
 /** An active scan of the device's address, by the agent the dashboard would choose for it. */
-async function queueActive(db: DB, run: RunRow, target: Target, base: Output): Promise<StepOutcome> {
+async function queueActive(db: DB, run: RecheckRun, target: Target, base: Output): Promise<StepOutcome> {
   const agents = await routeAgents(db, run.tenant_id)
   const targetRefusal = scanTargetRefusal(target.ip_address, agents.flatMap(a => a.networks))
   if (targetRefusal) return fail(targetRefusal, base)

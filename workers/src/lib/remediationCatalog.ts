@@ -26,18 +26,38 @@ export const PROTECTED_SERVICES: readonly string[] = [
   'TermService', 'ufw', 'firewalld', 'auditd', 'rsyslog', 'systemd-journald', 'DNS', 'named', 'dhcpd', 'NTDS',
   // Debian name of sshd, and services that keep a machine reachable
   'ssh', 'NetworkManager', 'systemd-networkd', 'systemd-logind', 'dbus',
+  // Windows: firewall engine, Defender for Endpoint and its network inspection, security center, Sysmon, EDR agents,
+  // remote management, DHCP/DNS client, time, and the RPC/WMI/domain services the machine needs to stay managed
+  'BFE', 'Sense', 'WdNisSvc', 'SecurityHealthService', 'wscsvc', 'Sysmon', 'Sysmon64', 'CSFalconService', 'SentinelAgent',
+  'WinRM', 'Dhcp', 'Dnscache', 'W32Time', 'RpcSs', 'Winmgmt', 'Netlogon',
+  // Linux: packet filters, MAC, intrusion and malware protection, logging, patching, EDR/inventory agents, time
+  'nftables', 'iptables', 'ip6tables', 'netfilter-persistent', 'apparmor', 'fail2ban', 'syslog-ng', 'unattended-upgrades',
+  'osqueryd', 'falcon-sensor', 'clamav-daemon', 'clamd', 'chronyd', 'chrony', 'ntpd', 'ntp', 'systemd-timesyncd',
+  // G1: other names systemd answers to for the units above. `systemctl stop X` follows an Alias=, so each one stops a
+  // protected service. Aliases holding a dot (dbus-org.freedesktop.*) are already refused by the unit-name rule.
+  'syslog',                      // Alias=syslog.service of rsyslog.service and syslog-ng.service (Debian/Ubuntu)
+  'messagebus',                  // the system bus (dbus) under its name on Gentoo/Alpine and older Fedora
+  'dbus-broker', 'dbus-daemon',  // Fedora/Arch: the units behind the dbus.service alias
+  'bind9',                       // Alias=bind9.service of named.service (Debian/Ubuntu)
+  'ntpsec',                      // Debian 12+: ntpsec.service, with Alias=ntp.service ntpd.service
+  'isc-dhcp-server',             // Debian/Ubuntu name of dhcpd, as ssh is of sshd
+  // Not added: systemd-journald has no alias; crond/cron are not a logging or security control.
 ]
 export const PROTECTED_PORTS: readonly number[] = [22, 3389, 53, 67, 68, 88, 389, 636, 443, 5985, 5986]
 export const PROTECTED_APP_PATTERNS: readonly string[] = [
   'defender', 'antivirus', 'eagleeye', 'crowdstrike', 'sentinel', 'sophos', 'malwarebytes',
+  // Wazuh security agent (WazuhSvc, wazuh-agent, wazuh-manager) and OSSEC, its older name (OssecSvc, ossec)
+  'wazuh', 'ossec',
 ]
 
 const PROTECTED_SERVICES_LC = new Set(PROTECTED_SERVICES.map(s => s.toLowerCase()))
 
 /** A systemd unit "sshd.service" is the service "sshd". */
 const unitBase = (name: unknown) => String(name ?? '').trim().toLowerCase().replace(/\.service$/, '')
+/** An exact protected name, or any name holding a protected app pattern (SentinelOne, CrowdStrike..., case-insensitive). */
 export function isProtectedService(name: unknown): boolean {
-  return PROTECTED_SERVICES_LC.has(unitBase(name))
+  const base = unitBase(name)
+  return PROTECTED_SERVICES_LC.has(base) || isProtectedApp(base)
 }
 export function isProtectedPort(port: unknown): boolean {
   return PROTECTED_PORTS.includes(Number(port))

@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { commandForAction, ROUND1_ACTIONS } from './remediationCommands'
 
+/** G3: resolve once, then refuse a display name (Get-Service -Name also matches display names) before acting on $s. */
+const WIN_GUARD = (n: string) => `$s = Get-Service -Name '${n}' -ErrorAction Stop; if ($s.Name -ne '${n}') { throw 'Service name did not match exactly.' }`
+
 test('six round-1 actions', () => {
   assert.deepEqual([...ROUND1_ACTIONS].sort(), ['check.port', 'check.service', 'check.version', 'firewall.block_port', 'pkg.upgrade', 'service.stop_disable'])
 })
@@ -43,15 +46,38 @@ test('check.port and check.service', () => {
   assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'linux'), { run: ['ss -ltn "sport = :8080"'], rollback: null })
   assert.deepEqual(commandForAction('check.port', { port: 8080 }, 'windows'), { run: ['Get-NetTCPConnection -LocalPort 8080 -State Listen'], rollback: null })
   assert.deepEqual(commandForAction('check.service', { service: 'nginx' }, 'linux'), { run: ['systemctl is-active nginx'], rollback: null })
-  assert.deepEqual(commandForAction('check.service', { service: 'Spooler' }, 'windows'), { run: ['Get-Service -Name Spooler'], rollback: null })
+  assert.deepEqual(commandForAction('check.service', { service: 'Spooler' }, 'windows'), {
+    run: [`$s = Get-Service -Name 'Spooler' -ErrorAction Stop; if ($s.Name -ne 'Spooler') { throw 'Service name did not match exactly.' }; $s`], rollback: null })
 })
 
 test('service.stop_disable', () => {
   assert.deepEqual(commandForAction('service.stop_disable', { service: 'nginx' }, 'linux'), {
     run: ['sudo systemctl stop nginx && sudo systemctl disable nginx'], rollback: 'sudo systemctl enable nginx && sudo systemctl start nginx' })
   assert.deepEqual(commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows'), {
-    run: ['Stop-Service -Name Spooler; Set-Service -Name Spooler -StartupType Disabled'],
-    rollback: 'Set-Service -Name Spooler -StartupType Automatic; Start-Service -Name Spooler' })
+    run: [`${WIN_GUARD('Spooler')}; Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop`],
+    rollback: `${WIN_GUARD('Spooler')}; Set-Service -InputObject $s -StartupType Automatic -ErrorAction Stop; Start-Service -InputObject $s -ErrorAction Stop` })
+})
+
+test('G3: every Windows service line resolves the name once and refuses a display name before acting', () => {
+  for (const service of ['Spooler', 'Workstation', 'Server', 'telnet.svc', 'a@b-cd']) {
+    for (const key of ['service.stop_disable', 'check.service'] as const) {
+      const r = commandForAction(key, { service }, 'windows')
+      assert.ok('run' in r, `${key} ${service}`)
+      assert.equal(r.run.length, 1)
+      const line = r.run[0]!
+      assert.ok(line.startsWith(`${WIN_GUARD(service)}; `), `${key} ${service}: the guard comes first`)
+      // after the guard nothing looks the service up by name again: only the resolved object is used
+      const rest = line.slice(WIN_GUARD(service).length)
+      assert.ok(!/-Name\b/.test(rest), `${key} ${service}: no second lookup by name`)
+      if (key === 'service.stop_disable') {
+        assert.ok(rest.includes('Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop'))
+        assert.ok(r.rollback?.startsWith(`${WIN_GUARD(service)}; `), 'the rollback is guarded too')
+        assert.ok(!/-Name\b/.test(r.rollback!.slice(WIN_GUARD(service).length)))
+      }
+    }
+  }
+  // Linux is unchanged: systemd has no display names
+  assert.deepEqual(commandForAction('check.service', { service: 'nginx' }, 'linux'), { run: ['systemctl is-active nginx'], rollback: null })
 })
 
 test('pkg.upgrade and check.version come from commandsFor', () => {
@@ -103,6 +129,59 @@ test('refused: systemd .service and ssh aliases of protected services (stop_disa
   for (const os of ['linux', 'windows'] as const) for (const service of names) refused(commandForAction('service.stop_disable', { service }, os))
 })
 
+test('G1: systemd aliases and distro names of protected services are refused by stop_disable', () => {
+  // rsyslog/syslog-ng declare Alias=syslog.service; dbus-broker/dbus-daemon carry the dbus.service alias, messagebus is
+  // its name on other distros; named.service declares Alias=bind9.service; ntpsec declares Alias=ntp.service ntpd.service;
+  // isc-dhcp-server is Debian's name for dhcpd
+  const names = ['syslog', 'Syslog', 'syslog.service', 'SYSLOG.SERVICE', 'messagebus', 'messagebus.service', 'dbus-broker', 'dbus-broker.service',
+    'dbus-daemon', 'bind9', 'bind9.service', 'ntpsec', 'ntpsec.service', 'isc-dhcp-server', 'isc-dhcp-server.service']
+  for (const os of ['linux', 'windows'] as const) for (const service of names) {
+    const r = commandForAction('service.stop_disable', { service }, os)
+    refused(r)
+    assert.match((r as { refused: string }).refused, /protected/, `${os} ${service}`)
+  }
+  // check.service stays read-only and allowed
+  assert.ok('run' in commandForAction('check.service', { service: 'syslog' }, 'linux'))
+})
+
+test('Wazuh (and its older OSSEC name) is a security agent: stop_disable refuses it', () => {
+  const names = ['WazuhSvc', 'wazuh-agent', 'wazuh-agent.service', 'ossec', 'OssecSvc', 'wazuh-manager']
+  for (const os of ['linux', 'windows'] as const) for (const service of names) {
+    const r = commandForAction('service.stop_disable', { service }, os)
+    refused(r)
+    assert.match((r as { refused: string }).refused, /protected/, `${os} ${service}`)
+  }
+  assert.ok('run' in commandForAction('check.service', { service: 'wazuh-agent' }, 'linux'), 'check.service stays allowed')
+})
+
+test('I2: security, logging, remote-access, network and time services are protected from stop_disable', () => {
+  const windows = ['BFE', 'Sense', 'WdNisSvc', 'SecurityHealthService', 'wscsvc', 'Sysmon', 'Sysmon64', 'CSFalconService', 'SentinelAgent',
+    'WinRM', 'Dhcp', 'Dnscache', 'W32Time', 'mpssvc', 'EventLog', 'bfe', 'WINRM']
+  const linux = ['nftables', 'iptables', 'ip6tables', 'netfilter-persistent', 'apparmor', 'fail2ban', 'syslog-ng', 'unattended-upgrades', 'osqueryd',
+    'falcon-sensor', 'clamav-daemon', 'chronyd', 'auditd', 'rsyslog', 'systemd-journald', 'systemd-timesyncd', 'nftables.service', 'Fail2Ban.service']
+  for (const service of windows) refused(commandForAction('service.stop_disable', { service }, 'windows'))
+  for (const service of linux) refused(commandForAction('service.stop_disable', { service }, 'linux'))
+})
+
+test('I2: a service whose name contains a protected app pattern is refused (case-insensitive substring)', () => {
+  const names = ['SentinelOne', 'SentinelHelperService', 'CrowdStrikeUpdater', 'MyDefenderSvc', 'sophos-av', 'SAVService-Sophos', 'MBAMService-malwarebytes',
+    'eagleeye-updater', 'AcmeAntivirus']
+  for (const os of ['linux', 'windows'] as const) for (const service of names) {
+    const r = commandForAction('service.stop_disable', { service }, os)
+    refused(r)
+    assert.match((r as { refused: string }).refused, /protected/, `${os} ${service}`)
+  }
+  // a plain service is still allowed
+  assert.ok('run' in commandForAction('service.stop_disable', { service: 'telnetd' }, 'linux'))
+  assert.ok('run' in commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows'))
+})
+
+test('I2: on Windows a failed Stop-Service stops the line before the disable (-ErrorAction Stop on both)', () => {
+  const r = commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows')
+  assert.ok('run' in r)
+  assert.deepEqual(r.run, [`${WIN_GUARD('Spooler')}; Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop`])
+})
+
 test('check.service stays read-only and allowed for a protected service', () => {
   assert.deepEqual(commandForAction('check.service', { service: 'sshd.service' }, 'linux'), { run: ['systemctl is-active sshd.service'], rollback: null })
 })
@@ -117,4 +196,48 @@ test('linux: only a bare or .service unit name is accepted', () => {
   for (const service of ['nginx', 'nginx.service', 'NGINX.SERVICE', 'apache2', 'systemd-resolved', 'docker'])
     assert.ok('run' in commandForAction('service.stop_disable', { service }, 'linux'), service)
   assert.ok('run' in commandForAction('check.service', { service: 'nginx.service' }, 'linux'))
+})
+
+test('package names that are URLs, paths or git specs are refused (argument injection)', () => {
+  const bad: Array<[string, Record<string, string>]> = [
+    ['pkg.upgrade', { manager: 'pip', package: 'https://evil.example/p.tar.gz', version: 'x' }],
+    ['pkg.upgrade', { manager: 'pip', package: 'tmp/evil', version: 'latest' }],
+    ['pkg.upgrade', { manager: 'npm', package: 'git+https://evil.example/x.git', version: '1.0' }],
+    ['pkg.upgrade', { manager: 'apt', package: 'a:b', version: '1.0' }],
+    ['pkg.upgrade', { manager: 'npm', package: '@scope/../x', version: '1.0' }],
+    ['check.version', { package_type: 'python', package: 'https://evil.example/p.tar.gz' }],
+    ['check.version', { package_type: 'npm', package: 'git+https://evil.example/x.git' }],
+    ['check.version', { package_type: 'deb', package: 'tmp/evil' }],
+  ]
+  for (const os of ['linux', 'windows'] as const) {
+    for (const [key, params] of bad) {
+      assert.ok('refused' in commandForAction(key as never, params, os), `${os} ${key} ${JSON.stringify(params)}`)
+    }
+  }
+})
+
+test('a version that cleans to nothing, or is not a version, is refused', () => {
+  for (const version of ['x', 'latest', 'git+https://evil.example/x', '1.0/../x', '1.0:2']) {
+    assert.ok('refused' in commandForAction('pkg.upgrade', { manager: 'pip', package: 'requests', version }, 'linux'), version)
+  }
+})
+
+test('legitimate package names still produce their lines', () => {
+  assert.deepEqual(commandForAction('pkg.upgrade', { manager: 'npm', package: 'left-pad', version: '1.3.0' }, 'linux'),
+    { run: ['npm install left-pad@1.3.0'], rollback: null })
+  assert.deepEqual(commandForAction('pkg.upgrade', { manager: 'pip', package: 'Django', version: '4.2.1' }, 'linux'),
+    { run: ['pip install --upgrade "Django>=4.2.1"'], rollback: null })
+  assert.ok('run' in commandForAction('pkg.upgrade', { manager: 'apt', package: 'libssl3', version: '3.0.2-0ubuntu1' }, 'linux'))
+  assert.ok('refused' in commandForAction('check.version', { package_type: 'npm', package: '@scope/name' }, 'linux'))
+})
+
+test('I4: npm and pip (and other project package) steps run in a project folder, never by the local tool', async () => {
+  const { runsInProjectFolder } = await import('./remediationCommands')
+  for (const manager of ['npm', 'pip']) assert.equal(runsInProjectFolder('pkg.upgrade', { manager, package: 'x', version: '1.0' }), true, manager)
+  for (const manager of ['apt', 'dnf', 'apk']) assert.equal(runsInProjectFolder('pkg.upgrade', { manager, package: 'x', version: '1.0' }), false, manager)
+  for (const package_type of ['npm', 'python', 'go-module', 'gem', 'nuget', 'rust-crate', 'php-composer'])
+    assert.equal(runsInProjectFolder('check.version', { package_type, package: 'x' }), true, package_type)
+  for (const package_type of ['deb', 'rpm', 'apk', 'DEB']) assert.equal(runsInProjectFolder('check.version', { package_type, package: 'x' }), false, package_type)
+  for (const key of ['check.port', 'check.service', 'firewall.block_port', 'service.stop_disable'] as const)
+    assert.equal(runsInProjectFolder(key, { manager: 'npm', package_type: 'npm' }), false, key)
 })

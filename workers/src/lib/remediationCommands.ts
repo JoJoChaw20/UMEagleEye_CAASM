@@ -4,7 +4,7 @@
  * { refused: reason } and never a command. The model's text and the advisory text never reach here
  * except as validated catalog parameters. Package commands come only from advisoryKit.commandsFor.
  */
-import { commandsFor, safeToken } from './advisoryKit'
+import { cleanVersion, commandsFor, safeToken } from './advisoryKit'
 import { isProtectedPort, isProtectedService, type RemediationActionKey } from './remediationCatalog'
 
 export type Os = 'windows' | 'linux' | 'unknown'
@@ -14,12 +14,50 @@ export const ROUND1_ACTIONS: readonly RemediationActionKey[] = [
   'check.port', 'check.service', 'check.version', 'pkg.upgrade', 'firewall.block_port', 'service.stop_disable',
 ]
 
+/** Only system package managers act on the machine as a whole; the rest act on whatever folder and interpreter they run in. */
+const SYSTEM_PACKAGE_MANAGERS = new Set(['apt', 'dnf', 'apk'])
+const SYSTEM_PACKAGE_TYPES = new Set(['deb', 'rpm', 'apk'])
+export const PROJECT_FOLDER = 'Run this in the project folder by hand.'
+
+/**
+ * True for a package step that acts on a project folder (npm install, npm ls, pip ...): the local tool has no project
+ * folder or chosen Python, so such a step is never local (the Worker marks it not local, the local tool refuses it).
+ * apt, dnf and apk steps stay local. The command itself is unchanged for an engineer's own client (Phase 1).
+ */
+export function runsInProjectFolder(key: string, params: Record<string, string | number> | null | undefined): boolean {
+  const p = params ?? {}
+  if (key === 'pkg.upgrade') return !SYSTEM_PACKAGE_MANAGERS.has(String(p.manager ?? ''))
+  if (key === 'check.version') return !SYSTEM_PACKAGE_TYPES.has(String(p.package_type ?? '').toLowerCase())
+  return false
+}
+
 const refuse = (refused: string): { refused: string } => ({ refused })
 const UNKNOWN_OS = 'The device OS is not known, so EagleEye will not guess the command.'
 
 const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/
 const MANAGER_TYPE: Record<string, string> = { apt: 'deb', dnf: 'rpm', apk: 'apk', pip: 'python', npm: 'npm' }
 const LINUX_ONLY_TYPES = new Set(['deb', 'rpm', 'apk'])
+
+// Package names per ecosystem: no ':' or '/' (so never a URL, path or git spec). Scoped npm names (@scope/name)
+// were already refused by safeToken (first char must be alphanumeric) and stay refused.
+// A name is a plain identifier, never something a package manager would fetch from elsewhere.
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9+._-]{0,127}$/
+const NPM_NAME = /^[A-Za-z0-9~][A-Za-z0-9._~-]{0,127}$/
+function packageName(type: string, v: unknown): string | null {
+  const s = safeToken(v)
+  if (!s) return null
+  if (type === 'npm') return NPM_NAME.test(s) ? s : null
+  if (type === 'deb' || type === 'rpm' || type === 'apk' || type === 'python') return PLAIN_NAME.test(s) ? s : null
+  return s.includes(':') ? null : s
+}
+// A real version after cleanVersion: starts with a digit, no ':' or '/'.
+const VERSION = /^\d[A-Za-z0-9._+~-]{0,63}$/
+function versionOf(v: unknown): string | null {
+  const s = safeToken(v)
+  if (!s) return null
+  const c = cleanVersion(s)
+  return VERSION.test(c) ? c : null
+}
 
 function portOf(v: unknown): number | null {
   const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,5}$/.test(v) ? Number(v) : NaN
@@ -33,6 +71,16 @@ function serviceOf(v: unknown, os: Os): string | null {
   if (!s) return null
   return (os === 'windows' ? SERVICE_NAME : LINUX_UNIT).test(s) ? s : null
 }
+
+/**
+ * G3: Windows `Get-Service -Name X` (and Stop-Service/Set-Service -Name) also match a service's DISPLAY name, so a
+ * display name without spaces could reach a service the exact-name protected list never saw (verified 23 Dec 2026:
+ * `Get-Service -Name 'Workstation'` resolves to LanmanWorkstation). The line resolves X once, refuses unless the
+ * resolved service name is X (case-insensitive -ne, like the protected check), and then acts only on that object.
+ * X passed SERVICE_NAME (no quote, space or wildcard), so it is safe inside single quotes.
+ */
+const winService = (service: string) =>
+  `$s = Get-Service -Name '${service}' -ErrorAction Stop; if ($s.Name -ne '${service}') { throw 'Service name did not match exactly.' }`
 
 export function commandForAction(key: RemediationActionKey, params: Record<string, string | number>, os: Os): CommandResult {
   if (!ROUND1_ACTIONS.includes(key)) {
@@ -70,7 +118,7 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
     case 'check.port':
       return { run: [win ? `Get-NetTCPConnection -LocalPort ${port} -State Listen` : `ss -ltn "sport = :${port}"`], rollback: null }
     case 'check.service':
-      return { run: [win ? `Get-Service -Name ${service}` : `systemctl is-active ${service}`], rollback: null }
+      return { run: [win ? `${winService(service)}; $s` : `systemctl is-active ${service}`], rollback: null }
     case 'firewall.block_port': {
       const name = proto === 'udp' ? `EagleEye block ${port} udp` : `EagleEye block ${port}`
       return win
@@ -80,13 +128,15 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
     }
     case 'service.stop_disable':
       return win
-        ? { run: [`Stop-Service -Name ${service}; Set-Service -Name ${service} -StartupType Disabled`],
-            rollback: `Set-Service -Name ${service} -StartupType Automatic; Start-Service -Name ${service}` }
+        // -ErrorAction Stop on both: a failed stop ends the line (exit 1) before the disable, so the step fails.
+        // G3: the name is resolved and matched first (winService); stop and disable act on that one object.
+        ? { run: [`${winService(service)}; Stop-Service -InputObject $s -ErrorAction Stop; Set-Service -InputObject $s -StartupType Disabled -ErrorAction Stop`],
+            rollback: `${winService(service)}; Set-Service -InputObject $s -StartupType Automatic -ErrorAction Stop; Start-Service -InputObject $s -ErrorAction Stop` }
         : { run: [`sudo systemctl stop ${service} && sudo systemctl disable ${service}`],
             rollback: `sudo systemctl enable ${service} && sudo systemctl start ${service}` }
     case 'check.version': {
       const type = String(p.package_type ?? '').toLowerCase()
-      const pkg = safeToken(p.package)
+      const pkg = packageName(type, p.package)
       if (!pkg) return refuse('The package name is not valid.')
       if (win && LINUX_ONLY_TYPES.has(type)) return refuse(`A ${type} package cannot be checked on Windows.`)
       const set = commandsFor({ packageType: type, pkg, installed: null, to: null, windows: win })
@@ -96,8 +146,8 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
       const manager = String(p.manager ?? '')
       const type = Object.hasOwn(MANAGER_TYPE, manager) ? MANAGER_TYPE[manager]! : null
       if (!type) return refuse('Upgrades with this package manager are not automated.')
-      const pkg = safeToken(p.package)
-      const version = safeToken(p.version)
+      const pkg = packageName(type, p.package)
+      const version = versionOf(p.version)
       if (!pkg || !version) return refuse('The package name or version is not valid.')
       if (pkg.toLowerCase().includes('eagleeye')) return refuse('EagleEye does not upgrade itself.')
       if (win && LINUX_ONLY_TYPES.has(type)) return refuse(`${manager} packages cannot be upgraded on Windows.`)

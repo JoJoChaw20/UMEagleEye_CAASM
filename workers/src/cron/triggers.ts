@@ -8,6 +8,7 @@ import { runKgSyncJob, signalKgSyncSafe } from '../kg/sync'
 import { kgQuery } from '../kg/store'
 import { recordJob, refreshPerf, timedJob } from '../kg/perf'
 import { refreshPlatformProblems } from '../kg/problems'
+import { cancelIdleSolveRuns } from '../lib/solveRuns'
 
 // Maps cron expression to handler name for logging
 function getCronName(cron: string): string {
@@ -53,6 +54,9 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
         } finally {
           // Applies what the knowledge graph still has outstanding; its own failure stops nothing.
           await step(env, 'kg-sync', async () => { await runKgSyncJob(env); return 'Graph sync run' })
+          // Solve: MCP fix runs idle for 24 hours are cancelled and their grants deleted (lib/solveRuns.ts).
+          // Every 6 hours, so a run is cancelled between 24 and 30 hours after its last change.
+          await step(env, 'solve-idle', async () => `${await cancelIdleSolveRuns(db, new Date())} idle fix run(s) cancelled`)
           // Pulls the speed history into the graph and refreshes the platform problems; isolated like the rest.
           await step(env, 'perf-refresh', async () => {
             const q = kgQuery(env)

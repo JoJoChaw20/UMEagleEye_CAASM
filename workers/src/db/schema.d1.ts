@@ -853,3 +853,14 @@ export const weeklySnapshots = sqliteTable('weekly_snapshots', {
 }, (t) => ({
     idx_weekly_tenant_week: uniqueIndex('idx_weekly_tenant_week').on(t.tenantId, t.weekStart),
 }))
+
+// One signed local-run grant per (run, step); migration 0005. Additive, hand-written (not from the catalog introspection).
+export const solveGrantsD1 = sqliteTable('solve_grants', {
+  run_id: text('run_id').notNull(),
+  step_index: integer('step_index').notNull(),
+  nonce: text('nonce').notNull(),
+  issued_at: text('issued_at').notNull(),
+  expires_at: text('expires_at').notNull(),
+}, (t) => ({
+    pk: primaryKey({ columns: [t.run_id, t.step_index] }),
+}))

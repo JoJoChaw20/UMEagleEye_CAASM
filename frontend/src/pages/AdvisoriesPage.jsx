@@ -7,6 +7,7 @@ import { useChatbot } from '../context/ChatbotContext'
 import TenantSelector from '../components/common/TenantSelector'
 import AdvisoryBody from '../components/common/AdvisoryBody'
 import PlaybookPanel from '../components/common/PlaybookPanel'
+import SolvePanel from '../components/common/SolvePanel'
 import { labelTone, chipTitle } from '../utils/advisoryView'
 
 const STATUS_OPTIONS = ['all', 'open', 'in_progress', 'acknowledged', 'resolved']
@@ -226,6 +227,7 @@ export default function AdvisoriesPage() {
                   ? <p className="text-sm text-dark-400">Loading advisory...</p>
                   : <AdvisoryBody text={selectedAdvisory.recommendedAction} content={selectedAdvisory.content} automation={selectedAdvisory.automation} />}
               </div>
+              <SolvePanel advisory={selectedAdvisory} />
               <PlaybookPanel advisory={selectedAdvisory} onAdvisoryChanged={onPlaybookClosed} />
             </div>
 
