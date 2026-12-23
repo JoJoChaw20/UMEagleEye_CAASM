@@ -1,0 +1,111 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  stepState, hasLocalStep, canRun, runPlan, needsConfirm, confirmOk, reportFor, grantProblem,
+  panelHidden, rollbackNote, headline, MAX_NOTE,
+} from './solveView.js'
+
+const S = (id, o = {}) => ({ step_id: id, text: id, kind: 'auto', risk: 'low', rollback: 'x', reboot: false, action_key: 'pkg.upgrade', local: true, result: null, ...o })
+
+test('stepState: a reported result wins, else the session state, else pending or manual', () => {
+  assert.equal(stepState(S('a', { result: 'done' })), 'done')
+  assert.equal(stepState(S('a', { result: 'failed' }), { a: 'running' }), 'failed')
+  assert.equal(stepState(S('a'), { a: 'unconfirmed' }), 'unconfirmed')
+  assert.equal(stepState(S('a')), 'pending')
+  assert.equal(stepState(S('m', { local: false, kind: 'manual' })), 'manual')
+})
+
+test('hasLocalStep', () => {
+  assert.equal(hasLocalStep([{ kind: 'manual' }, { kind: 'auto' }]), true)
+  assert.equal(hasLocalStep([{ kind: 'manual' }]), false)
+  assert.equal(hasLocalStep(null), false)
+})
+
+test('canRun needs a connection, a ticked runnable step, and no failure or open question', () => {
+  const steps = [S('a'), S('b')]
+  assert.equal(canRun({ connected: false, steps, ticked: { a: true } }), false)
+  assert.equal(canRun({ connected: true, steps, ticked: {} }), false)
+  assert.equal(canRun({ connected: true, steps, ticked: { a: true } }), true)
+  assert.equal(canRun({ connected: true, steps, ticked: { a: true }, busy: true }), false)
+  assert.equal(canRun({ connected: true, steps, ticked: { a: true }, runStatus: 'awaiting_reconnect' }), false)
+  assert.equal(canRun({ connected: true, steps, ticked: { a: true }, runStatus: 'awaiting_detection' }), false)
+})
+
+test('canRun: a failed step blocks later ones; an unconfirmed step blocks until reported', () => {
+  const failed = [S('a', { result: 'failed' }), S('b')]
+  assert.equal(canRun({ connected: true, steps: failed, ticked: { b: true } }), false)
+  assert.equal(canRun({ connected: true, steps: [S('a'), S('b')], ticked: { b: true }, session: { a: 'unconfirmed' } }), false)
+})
+
+test('canRun: only a ticked manual step left is not runnable', () => {
+  assert.equal(canRun({ connected: true, steps: [S('m', { local: false, kind: 'manual' })], ticked: { m: true } }), false)
+})
+
+test('runPlan: unticked steps before a ticked one are skipped first, in order', () => {
+  const steps = [S('a'), S('b'), S('c')]
+  assert.deepEqual(runPlan(steps, { c: true }), [
+    { step_id: 'a', action: 'skip' }, { step_id: 'b', action: 'skip' }, { step_id: 'c', action: 'run' },
+  ])
+})
+
+test('runPlan: steps with a result are left out; trailing unticked steps are skipped', () => {
+  const steps = [S('a', { result: 'done' }), S('b'), S('c')]
+  assert.deepEqual(runPlan(steps, { b: true }), [
+    { step_id: 'b', action: 'run' }, { step_id: 'c', action: 'skip' },
+  ])
+})
+
+test('runPlan stops at a ticked manual step (the user reports it)', () => {
+  const steps = [S('a'), S('m', { local: false, kind: 'manual' }), S('c')]
+  assert.deepEqual(runPlan(steps, { a: true, m: true, c: true }), [
+    { step_id: 'a', action: 'run' }, { step_id: 'm', action: 'wait' },
+  ])
+})
+
+test('high risk needs the typed action name', () => {
+  const hi = S('h', { risk: 'high', action_key: 'service.stop_disable' })
+  assert.equal(needsConfirm(hi), true)
+  assert.equal(needsConfirm(S('a')), false)
+  assert.equal(confirmOk(hi, 'service.stop_disable'), true)
+  assert.equal(confirmOk(hi, '  service.stop_disable '), true)
+  assert.equal(confirmOk(hi, 'service.stop'), false)
+  assert.equal(confirmOk(hi, ''), false)
+})
+
+test('reportFor maps the local result to what the Worker is told', () => {
+  assert.deepEqual(reportFor({ status: 'done', detail: 'ok' }), { outcome: 'done' })
+  assert.deepEqual(reportFor({ status: 'failed', detail: 'exit 1' }), { outcome: 'failed' })
+  const long = 'x'.repeat(500)
+  const r = reportFor({ status: 'refused', detail: long })
+  assert.equal(r.outcome, 'failed')
+  assert.equal(r.note.length, MAX_NOTE)
+  assert.equal(reportFor({ status: 'refused', detail: undefined }).note, 'refused')
+})
+
+test('grantProblem names the 409 cases the panel treats specially', () => {
+  assert.equal(grantProblem(409, 'resume after reconnecting your local tool'), 'resume')
+  assert.equal(grantProblem(409, 'A grant was already issued for this step.'), 'already_granted')
+  assert.equal(grantProblem(409, 'The fix plan changed since this run started. Cancel the run and start again.'), 'plan_changed')
+  assert.equal(grantProblem(409, 'Steps go in order: report the earlier steps first.'), 'other')
+  assert.equal(grantProblem(401, 'x'), 'other')
+})
+
+test('panelHidden for 503, Solve-off 403 and a missing permission', () => {
+  assert.equal(panelHidden({ canUpdate: false, probe: 'ok' }), true)
+  assert.equal(panelHidden({ canUpdate: true, probe: 'unavailable' }), true)
+  assert.equal(panelHidden({ canUpdate: true, probe: 'ok', hasLocal: false }), true)
+  assert.equal(panelHidden({ canUpdate: true, probe: 'ok', hasLocal: true }), false)
+  assert.equal(panelHidden({ canUpdate: true, probe: 'unknown', hasLocal: true }), true)
+})
+
+test('rollbackNote marks a local step with no rollback, not a read-only check', () => {
+  assert.match(rollbackNote(S('a', { rollback: null })), /no rollback/i)
+  assert.equal(rollbackNote(S('a', { rollback: 'undo it' })), 'undo it')
+  assert.equal(rollbackNote(S('c', { rollback: null, action_key: 'check.version' })), '')
+})
+
+test('headline', () => {
+  assert.equal(headline('awaiting_detection'), 'Fix applied, awaiting detection')
+  assert.match(headline('awaiting_reconnect'), /reconnect/i)
+  assert.equal(headline('running'), '')
+})

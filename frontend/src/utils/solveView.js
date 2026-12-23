@@ -1,0 +1,78 @@
+// How a Solve run is shown: step state, what Run may do, and what is reported to the Worker.
+// Pure helpers; the panel holds the state.
+
+export const MAX_NOTE = 300
+export const UNCONFIRMED_TEXT = 'We could not confirm this step. Check the device, then report it as done or failed.'
+export const ALREADY_GRANTED_TEXT = 'This step already has a grant. Report it as done, failed or skipped, or cancel the run.'
+
+/** Reported result, else what this browser session knows, else pending (local) or manual. */
+export function stepState(step, session = {}) {
+  if (step.result) return step.result
+  if (session[step.step_id]) return session[step.step_id]
+  return step.local ? 'pending' : 'manual'
+}
+
+export const hasLocalStep = (steps) => Array.isArray(steps) && steps.some((s) => s?.kind === 'auto')
+
+const REPORTED = ['done', 'failed', 'skipped']
+
+/** Run is allowed: connected, nothing running, no failed or unconfirmed step, and a ticked local step is waiting. */
+export function canRun({ connected, steps, ticked = {}, busy = false, runStatus = 'running', session = {} }) {
+  if (!connected || busy || runStatus !== 'running' || !Array.isArray(steps)) return false
+  if (steps.some((s) => s.result === 'failed')) return false
+  if (steps.some((s) => session[s.step_id] === 'unconfirmed' && !s.result)) return false
+  return steps.some((s) => s.local && !s.result && ticked[s.step_id])
+}
+
+/**
+ * What Run does, in snapshot order, for the steps with no result yet: an unticked step is reported
+ * skipped (the Worker only grants the first step without a result), a ticked local step runs, and a ticked
+ * manual step stops the list so the user can report it.
+ */
+export function runPlan(steps, ticked = {}) {
+  const plan = []
+  for (const s of steps) {
+    if (REPORTED.includes(s.result)) continue
+    if (!ticked[s.step_id]) plan.push({ step_id: s.step_id, action: 'skip' })
+    else if (s.local) plan.push({ step_id: s.step_id, action: 'run' })
+    else { plan.push({ step_id: s.step_id, action: 'wait' }); break }
+  }
+  return plan
+}
+
+export const needsConfirm = (step) => step.risk === 'high'
+export const confirmOk = (step, typed) => String(typed ?? '').trim() === step.action_key
+
+/** What the Worker is told after the local server answers. A refusal is reported as failed, with its reason. */
+export function reportFor(local) {
+  if (local.status === 'done') return { outcome: 'done' }
+  if (local.status === 'failed') return { outcome: 'failed' }
+  return { outcome: 'failed', note: String(local.detail || 'refused').slice(0, MAX_NOTE) }
+}
+
+/** The grant answers the panel handles by name. */
+export function grantProblem(status, detail) {
+  if (status !== 409) return 'other'
+  const d = String(detail ?? '')
+  if (/resume after reconnecting/i.test(d)) return 'resume'
+  if (/grant was already issued/i.test(d)) return 'already_granted'
+  if (/plan changed/i.test(d)) return 'plan_changed'
+  return 'other'
+}
+
+/** probe: 'ok' | 'unavailable' (503, or Solve off) | 'unknown' (not asked yet, or the call failed). */
+export function panelHidden({ canUpdate, probe, hasLocal = true }) {
+  return !canUpdate || probe !== 'ok' || !hasLocal
+}
+
+export function rollbackNote(step) {
+  if (!step.local) return ''
+  if (step.rollback) return step.rollback
+  return String(step.action_key || '').startsWith('check.') ? '' : 'No rollback: this cannot be undone automatically.'
+}
+
+export function headline(runStatus) {
+  if (runStatus === 'awaiting_detection') return 'Fix applied, awaiting detection'
+  if (runStatus === 'awaiting_reconnect') return 'The device is restarting. Reconnect your local tool, then resume.'
+  return ''
+}
