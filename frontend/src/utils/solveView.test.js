@@ -141,3 +141,36 @@ test('headline', () => {
   assert.match(headline('awaiting_reconnect'), /reconnect/i)
   assert.equal(headline('running'), '')
 })
+
+test('M1: reportChoices lets a pending local step with no grant be skipped, so the run can finish', async () => {
+  const { reportChoices } = await import('./solveView.js')
+  const local = S('s1')
+  const manual = S('s2', { local: false, kind: 'manual', action_key: null })
+  assert.deepEqual(reportChoices(local, undefined), ['skipped'])
+  assert.deepEqual(reportChoices(local, 'granted'), ['done', 'failed', 'skipped'])
+  assert.deepEqual(reportChoices(local, 'unconfirmed'), ['done', 'failed'])
+  assert.deepEqual(reportChoices(local, 'running'), [])
+  assert.deepEqual(reportChoices(manual, undefined), ['done', 'skipped'])
+  assert.deepEqual(reportChoices(null, undefined), [])
+})
+
+test('M3: sameDevice compares short hostnames case-insensitively, like the local tool', async () => {
+  const { sameDevice, notYourDeviceText } = await import('./solveView.js')
+  assert.equal(sameDevice('ENG-LAPTOP', 'eng-laptop.corp.example'), true)
+  assert.equal(sameDevice('eng-laptop.local', 'Eng-Laptop'), true)
+  assert.equal(sameDevice('other-pc', 'eng-laptop'), false)
+  assert.equal(sameDevice('', 'eng-laptop'), false)
+  assert.equal(sameDevice('eng-laptop', ''), false)
+  assert.equal(notYourDeviceText('eng-laptop'), 'This is not your device: the fix is for eng-laptop.')
+})
+
+test('I3: checkSeen shows what a check saw on this device (browser only, never reported)', async () => {
+  const { checkSeen } = await import('./solveView.js')
+  const chk = S('s1', { action_key: 'check.port' })
+  assert.equal(checkSeen(chk, { status: 'done', detail: 'Not listening (exit 1).' }), 'Seen on this device: Not listening (exit 1).')
+  assert.equal(checkSeen(chk, { status: 'done', detail: '' }), '')
+  assert.equal(checkSeen(chk, { status: 'failed', detail: 'Timed out' }), '')
+  assert.equal(checkSeen(S('s2', { action_key: 'pkg.upgrade' }), { status: 'done', detail: 'ok' }), '')
+  // the Worker is told only the outcome for a check, never what it saw
+  assert.deepEqual(reportFor({ status: 'done', detail: 'Not listening (exit 1).' }), { outcome: 'done' })
+})

@@ -65,6 +65,41 @@ export function reportFor(local) {
   return { outcome: 'failed', note: String(local.detail || 'refused').slice(0, MAX_NOTE) }
 }
 
+/**
+ * The outcomes the panel offers for the next step without a result. A manual step: done or skipped. A local step
+ * that has a grant: done, failed or skipped. One whose run was not confirmed: done or failed (it may have run). A
+ * pending local step with no grant can only be skipped (the server needs no grant for that), so a run whose last
+ * step is left unticked can still reach awaiting detection. A step running now: nothing.
+ */
+export function reportChoices(step, sess) {
+  if (!step) return []
+  if (!step.local) return ['done', 'skipped']
+  if (sess === 'granted') return ['done', 'failed', 'skipped']
+  if (sess === 'unconfirmed') return ['done', 'failed']
+  if (!sess) return ['skipped']
+  return []
+}
+
+/** Short hostname before the first dot, lower case: the same rule as the local tool's own check. */
+const shortHost = (h) => String(h ?? '').trim().toLowerCase().split('.')[0]
+
+/** The connected local tool runs on the run's target device. Unknown on either side counts as not the same. */
+export function sameDevice(localHostname, targetHostname) {
+  const a = shortHost(localHostname)
+  return a !== '' && a === shortHost(targetHostname)
+}
+export const notYourDeviceText = (target) => `This is not your device: the fix is for ${target}.`
+
+/**
+ * What a check step saw on this device (port listening or not, service state), shown in this browser only. The
+ * Worker is told the outcome alone (reportFor), never this text.
+ */
+export function checkSeen(step, local) {
+  if (!String(step?.action_key ?? '').startsWith('check.') || local?.status !== 'done') return ''
+  const d = String(local.detail ?? '').trim()
+  return d ? `Seen on this device: ${d}` : ''
+}
+
 /** The grant answers the panel handles by name. */
 export function grantProblem(status, detail) {
   if (status !== 409) return 'other'

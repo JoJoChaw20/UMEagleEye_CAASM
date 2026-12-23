@@ -17,7 +17,8 @@ export function normalizeAddress(input) {
 }
 
 const MESSAGE = {
-  not_connected: 'Could not reach the local tool. Check that it is running and the address is right.',
+  // a 403 for a disallowed origin carries no CORS headers, so the browser shows it as no answer at all
+  not_connected: "Could not reach the local tool. Check that it is running and the address is right, or this dashboard address is not in the tool's --origin list.",
   token_rejected: 'The local tool rejected the token. Copy the token it printed at start.',
   token_expired: 'The token expired. Restart the local tool and paste the new token.',
   origin_not_allowed: 'The local tool does not allow this dashboard address. Start it with --origin for this site.',

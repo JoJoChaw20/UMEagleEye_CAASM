@@ -9,8 +9,9 @@ import { stepUpReady } from '../../utils/mfa.js'
 import { kindBadge, RISK_STYLE } from '../../utils/advisoryView.js'
 import { connectLocal, runGrant, DEFAULT_ADDRESS } from '../../utils/localMcp.js'
 import {
-  ALREADY_GRANTED_TEXT, UNCONFIRMED_TEXT, canResume, canRun, confirmOk, grantProblem, hasLocalStep, headline, keepGoing, needsConfirm,
-  panelHidden, reportFor, reportLostText, rollbackNote, runHasLocal, runPlan, stepState,
+  ALREADY_GRANTED_TEXT, UNCONFIRMED_TEXT, canResume, canRun, checkSeen, confirmOk, grantProblem, hasLocalStep, headline, keepGoing,
+  needsConfirm, notYourDeviceText, panelHidden, reportChoices, reportFor, reportLostText, rollbackNote, runHasLocal, runPlan, sameDevice,
+  stepState,
 } from '../../utils/solveView.js'
 
 const TONE = {
@@ -23,6 +24,7 @@ const TONE = {
   pending: 'border-dark-600 text-dark-300',
   manual: 'border-dark-600 text-dark-400',
 }
+const REPORT_LABEL = { done: 'Report as done', failed: 'Report as failed', skipped: 'Report as skipped' }
 const statusOf = (e) => e?.response?.status
 const detailOf = (e) => e?.response?.data?.detail
 
@@ -42,6 +44,7 @@ export default function SolvePanel({ advisory }) {
   const [run, setRun] = useState(null) // { run_id, run_status, steps, target }
   const [ticked, setTicked] = useState({})
   const [session, setSession] = useState({}) // step_id -> 'running' | 'unconfirmed' | 'granted'
+  const [seen, setSeen] = useState({}) // step_id -> what a check saw on this device (this browser only, never reported)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [staleRunId, setStaleRunId] = useState('')
@@ -49,7 +52,7 @@ export default function SolvePanel({ advisory }) {
   const [typed, setTyped] = useState('')
 
   useEffect(() => {
-    setProbe('unknown'); setRun(null); setTicked({}); setSession({}); setError(''); setStaleRunId(''); setDialog(null)
+    setProbe('unknown'); setRun(null); setTicked({}); setSession({}); setSeen({}); setError(''); setStaleRunId(''); setDialog(null)
     if (!canUpdate || !hasLocal || !advisoryId) return undefined
     let live = true
     client.get('/solve/public-key')
@@ -107,13 +110,21 @@ export default function SolvePanel({ advisory }) {
     else setError(errorText(e, 'Could not get a grant for this step.'))
   }
 
-  /** Check the local tool answers before a grant is requested, so a tool that is down never burns one. */
+  /**
+   * Check the local tool answers, on the run's target device, before a grant is requested, so a tool that is down or
+   * on another machine never burns one (the tool would refuse the grant anyway).
+   */
   const ensureLocal = async () => {
     const r = await connectLocal({ address, token })
-    if (r.ok) return true
-    setConn(null)
-    setError(r.message)
-    return false
+    if (!r.ok) {
+      setConn(null)
+      setError(r.message)
+      return false
+    }
+    setConn({ hostname: r.hostname, elevated: r.elevated })
+    const target = run?.target?.hostname
+    if (!sameDevice(r.hostname, target)) { setError(notYourDeviceText(target || 'another device')); return false }
+    return true
   }
 
   /** Ask the Worker for the grant; null (with the panel state set) when the step cannot go on. */
@@ -156,6 +167,8 @@ export default function SolvePanel({ advisory }) {
           else { mark(step.step_id, 'unconfirmed'); setError(UNCONFIRMED_TEXT) }
           return
         }
+        const saw = checkSeen(step, r)
+        if (saw) setSeen((v) => ({ ...v, [step.step_id]: saw }))
         const { outcome, note } = reportFor(r)
         let d
         try { d = await report(step.step_id, outcome, note) } catch (e) {
@@ -206,6 +219,9 @@ export default function SolvePanel({ advisory }) {
         {run && (
           <>
             {run.target?.hostname && <p className="text-xs text-dark-400">Target device: {run.target.hostname}. The local tool refuses the steps if it runs on another machine.</p>}
+            {connected && run.target?.hostname && !sameDevice(conn.hostname, run.target.hostname) && (
+              <p className="text-xs text-amber-400">{notYourDeviceText(run.target.hostname)}</p>
+            )}
             {line && <p className="text-dark-200">{line}</p>}
             <ol className="space-y-2">
               {steps.map((s, i) => {
@@ -226,6 +242,7 @@ export default function SolvePanel({ advisory }) {
                         {s.reboot && <span className="rounded border border-amber-500/30 px-1.5 text-amber-400">Restarts the device</span>}
                       </div>
                       {rb && <p className={`mt-1 text-xs break-words ${s.rollback ? 'text-dark-400' : 'text-amber-400'}`}>{rb}</p>}
+                      {seen[s.step_id] && <p className="mt-1 text-xs break-words text-dark-300">{seen[s.step_id]}</p>}
                     </div>
                   </li>
                 )
@@ -241,13 +258,9 @@ export default function SolvePanel({ advisory }) {
                 <button type="button" className="btn-primary" disabled={!canRun({ connected, steps, ticked, busy, runStatus: run.run_status, session })}
                   onClick={() => drive(steps)}>Run</button>
               )}
-              {next && !busy && run.run_status === 'running' && (!next.local || sess === 'unconfirmed' || sess === 'granted') && (
-                <>
-                  <button type="button" className="btn-secondary" onClick={() => act(() => report(next.step_id, 'done'))}>Report as done</button>
-                  {next.local && <button type="button" className="btn-secondary" onClick={() => act(() => report(next.step_id, 'failed'))}>Report as failed</button>}
-                  {(!next.local || sess === 'granted') && <button type="button" className="btn-secondary" onClick={() => act(() => report(next.step_id, 'skipped'))}>Report as skipped</button>}
-                </>
-              )}
+              {next && !busy && run.run_status === 'running' && reportChoices(next, sess).map((outcome) => (
+                <button key={outcome} type="button" className="btn-secondary" onClick={() => act(() => report(next.step_id, outcome))}>{REPORT_LABEL[outcome]}</button>
+              ))}
               {!['cancelled', 'completed'].includes(run.run_status) && (
                 <button type="button" className="btn-secondary" disabled={busy} onClick={() => setDialog({ kind: 'cancel' })}>Cancel run</button>
               )}
@@ -293,7 +306,7 @@ export default function SolvePanel({ advisory }) {
           onCancel={() => setDialog(null)}
           onConfirm={() => act(async () => {
             await client.post(`/solve/runs/${run.run_id}/cancel`)
-            setDialog(null); setRun(null); setTicked({}); setSession({})
+            setDialog(null); setRun(null); setTicked({}); setSession({}); setSeen({})
           })}>
           <p className="text-sm text-dark-200">The run stops. Steps already done stay done on the device. Nothing is closed.</p>
         </ConfirmDialog>

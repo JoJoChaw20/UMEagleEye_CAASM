@@ -74,3 +74,10 @@ test('runGrant: 401 and 403 mean it did not run; a lost reply is unconfirmed', a
   const g = await mk(() => reply(200, { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'Unknown tool' } }))
   assert.deepEqual([g.kind, g.ran], ['rpc_error', false])
 })
+
+test('N1: not_connected also names a dashboard address missing from --origin (a 403 without CORS looks like no answer)', async () => {
+  const r = await connectLocal({ address: '127.0.0.1:47831', token: 't', fetch: async () => { throw new TypeError('Failed to fetch') } })
+  assert.equal(r.kind, 'not_connected')
+  assert.match(r.message, /^Could not reach the local tool\./)
+  assert.match(r.message, /or this dashboard address is not in the tool's --origin list\.$/)
+})
