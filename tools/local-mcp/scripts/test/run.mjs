@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { OWN_DEPS } from '../ownDeps.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const find = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -16,7 +17,7 @@ try {
   const files = []
   for (const file of tests) {
     const target = join(out, relative(join(root, 'src'), file).replace(/[\\/]/g, '_').replace(/\.ts$/, '.mjs'))
-    await build({ entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: target, logLevel: 'error',
+    await build({ entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: target, logLevel: 'error', alias: OWN_DEPS,
       banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } })
     files.push(target)
   }
