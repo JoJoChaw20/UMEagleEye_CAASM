@@ -26,7 +26,7 @@ import { solveEnabled } from '../lib/solveSwitch'
 import { canonicalJson, signGrant, type Grant } from '../lib/solveGrant'
 import { buildFixPlan, type FixPlan, type FixPlanStep } from '../lib/fixPlan'
 import { REMEDIATION_ACTIONS, type RemediationActionKey } from '../lib/remediationCatalog'
-import { ROUND1_ACTIONS } from '../lib/remediationCommands'
+import { ROUND1_ACTIONS, runsInProjectFolder } from '../lib/remediationCommands'
 import {
   FIX_PLAYBOOK, OUTCOMES, REPORTABLE, RUN_FINISHED, RUN_NOT_FOUND, cancelSolveRun, grantFor, issueGrantRow, recordStepResult, startRun,
 } from '../lib/solveRuns'
@@ -94,9 +94,13 @@ function riskOf(s: FixPlanStep): FixPlanStep['risk'] {
   return s.risk === 'high' || def?.risk === 'high' ? 'high' : s.risk
 }
 
-/** Run by the local tool: a round-1 action the device's OS has a command for (fixPlan gives a command only then). */
+/**
+ * Run by the local tool: a round-1 action the device's OS has a command for (fixPlan gives a command only then), and
+ * not a package step that acts on a project folder (npm, pip ...): the engineer runs those by hand in the right folder.
+ */
 const isLocal = (s: FixPlanStep) =>
-  s.kind === 'auto' && s.command !== null && !!s.action_key && (ROUND1_ACTIONS as readonly string[]).includes(s.action_key)
+  s.kind === 'auto' && s.command !== null && !!s.action_key && (ROUND1_ACTIONS as readonly string[]).includes(s.action_key) &&
+  !runsInProjectFolder(s.action_key, s.params)
 
 /** The machine a grant names: the advisory's asset hostname and the live agent installed on it. */
 async function targetOf(db: DB, tenantId: string, assetId: string): Promise<Grant['target'] | { error: string }> {

@@ -227,6 +227,22 @@ test('I1: the run snapshot carries each step\'s params; an unchanged plan still 
   } finally { w.t.close() }
 })
 
+test('I4: npm/pip upgrade steps are not local (no grant); an apt upgrade stays local', async () => {
+  const w = await world({ steps: [
+    { id: 's1', text: 'Upgrade lodash', kind: 'auto', risk: 'low', action: { key: 'pkg.upgrade', params: { manager: 'npm', package: 'lodash', version: '4.17.21' } } },
+    { id: 's2', text: 'Upgrade requests', kind: 'auto', risk: 'low', action: { key: 'pkg.upgrade', params: { manager: 'pip', package: 'requests', version: '2.32.0' } } },
+    { id: 's3', text: 'Upgrade curl', kind: 'auto', risk: 'low', action: { key: 'pkg.upgrade', params: { manager: 'apt', package: 'curl', version: '8.0.0' } } },
+  ] })
+  try {
+    const b = await json(await w.start())
+    assert.deepEqual(b.steps.map((s: any) => [s.step_id, s.local]), [['s1', false], ['s2', false], ['s3', true]])
+    const r = await w.grant(b.run_id, 's1')
+    assert.equal(r.status, 409)
+    assert.match((await json(r)).detail, /not run by the local tool/)
+    assert.equal((await w.grants()).length, 0)
+  } finally { w.t.close() }
+})
+
 test('grant twice for one step gives 409 and the second never signs', async () => {
   const w = await world()
   try {

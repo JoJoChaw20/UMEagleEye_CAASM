@@ -14,6 +14,23 @@ export const ROUND1_ACTIONS: readonly RemediationActionKey[] = [
   'check.port', 'check.service', 'check.version', 'pkg.upgrade', 'firewall.block_port', 'service.stop_disable',
 ]
 
+/** Only system package managers act on the machine as a whole; the rest act on whatever folder and interpreter they run in. */
+const SYSTEM_PACKAGE_MANAGERS = new Set(['apt', 'dnf', 'apk'])
+const SYSTEM_PACKAGE_TYPES = new Set(['deb', 'rpm', 'apk'])
+export const PROJECT_FOLDER = 'Run this in the project folder by hand.'
+
+/**
+ * True for a package step that acts on a project folder (npm install, npm ls, pip ...): the local tool has no project
+ * folder or chosen Python, so such a step is never local (the Worker marks it not local, the local tool refuses it).
+ * apt, dnf and apk steps stay local. The command itself is unchanged for an engineer's own client (Phase 1).
+ */
+export function runsInProjectFolder(key: string, params: Record<string, string | number> | null | undefined): boolean {
+  const p = params ?? {}
+  if (key === 'pkg.upgrade') return !SYSTEM_PACKAGE_MANAGERS.has(String(p.manager ?? ''))
+  if (key === 'check.version') return !SYSTEM_PACKAGE_TYPES.has(String(p.package_type ?? '').toLowerCase())
+  return false
+}
+
 const refuse = (refused: string): { refused: string } => ({ refused })
 const UNKNOWN_OS = 'The device OS is not known, so EagleEye will not guess the command.'
 

@@ -179,3 +179,14 @@ test('legitimate package names still produce their lines', () => {
   assert.ok('run' in commandForAction('pkg.upgrade', { manager: 'apt', package: 'libssl3', version: '3.0.2-0ubuntu1' }, 'linux'))
   assert.ok('refused' in commandForAction('check.version', { package_type: 'npm', package: '@scope/name' }, 'linux'))
 })
+
+test('I4: npm and pip (and other project package) steps run in a project folder, never by the local tool', async () => {
+  const { runsInProjectFolder } = await import('./remediationCommands')
+  for (const manager of ['npm', 'pip']) assert.equal(runsInProjectFolder('pkg.upgrade', { manager, package: 'x', version: '1.0' }), true, manager)
+  for (const manager of ['apt', 'dnf', 'apk']) assert.equal(runsInProjectFolder('pkg.upgrade', { manager, package: 'x', version: '1.0' }), false, manager)
+  for (const package_type of ['npm', 'python', 'go-module', 'gem', 'nuget', 'rust-crate', 'php-composer'])
+    assert.equal(runsInProjectFolder('check.version', { package_type, package: 'x' }), true, package_type)
+  for (const package_type of ['deb', 'rpm', 'apk', 'DEB']) assert.equal(runsInProjectFolder('check.version', { package_type, package: 'x' }), false, package_type)
+  for (const key of ['check.port', 'check.service', 'firewall.block_port', 'service.stop_disable'] as const)
+    assert.equal(runsInProjectFolder(key, { manager: 'npm', package_type: 'npm' }), false, key)
+})

@@ -10,7 +10,7 @@
  * OS shell as ONE argv element (`/bin/sh -c <line>`, `powershell.exe ... -Command <line>`); no string is
  * assembled from the grant here.
  */
-import { commandForAction, ROUND1_ACTIONS, type Os } from '../../../workers/src/lib/remediationCommands'
+import { commandForAction, PROJECT_FOLDER, ROUND1_ACTIONS, runsInProjectFolder, type Os } from '../../../workers/src/lib/remediationCommands'
 import type { RemediationActionKey } from '../../../workers/src/lib/remediationCatalog'
 import type { Grant } from '../../../workers/src/lib/solveGrant'
 import { scrub } from './scrub'
@@ -64,6 +64,8 @@ export async function executeGrant(grant: Grant, ctx: ExecCtx): Promise<ExecResu
   if (!want || want !== shortName(ctx.hostname)) return refused('Refused: this is not your device, the grant is for another machine.')
   if (ctx.os === 'unknown') return refused('Refused: the OS of this machine is not known.')
   if (!ROUND1_ACTIONS.includes(grant.action_key as RemediationActionKey)) return refused('Refused: that action is not in the supported catalog.')
+  // npm, pip ... act on the folder and interpreter they run in; this tool has neither, so the engineer runs them
+  if (runsInProjectFolder(grant.action_key, grant.params)) return refused(PROJECT_FOLDER)
   const cmd = commandForAction(grant.action_key as RemediationActionKey, grant.params ?? {}, ctx.os)
   if ('refused' in cmd) return refused(`Refused: ${cmd.refused}`)
 

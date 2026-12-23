@@ -181,3 +181,22 @@ test('scrub hides bearer tokens, hex and base64 runs; keeps short words', () => 
   assert.equal(scrub('LISTEN 0 128 0.0.0.0:8080'), 'LISTEN 0 128 0.0.0.0:8080')
   assert.equal(scrub('ab '.repeat(200)).length, 200)
 })
+test('I4: npm and pip upgrades and version checks are refused (they act on a project folder), run never called', async () => {
+  const cases: Array<[string, Record<string, string | number>]> = [
+    ['pkg.upgrade', { manager: 'npm', package: 'lodash', version: '4.17.21' }],
+    ['pkg.upgrade', { manager: 'pip', package: 'requests', version: '2.32.0' }],
+    ['check.version', { package_type: 'npm', package: 'lodash' }],
+    ['check.version', { package_type: 'python', package: 'requests' }],
+  ]
+  for (const [key, params] of cases) for (const os of ['linux', 'windows'] as const) {
+    const { c, calls } = ctx({ os })
+    const r = await executeGrant(grant(key, params), c)
+    assert.equal(r.status, 'refused', `${os} ${key} ${JSON.stringify(params)}`)
+    assert.equal(r.detail, 'Run this in the project folder by hand.')
+    assert.equal(calls.length, 0)
+  }
+  const apt = ctx()
+  assert.equal((await executeGrant(grant('pkg.upgrade', { manager: 'apt', package: 'curl', version: '8.0.0' }), apt.c)).status, 'done')
+  const deb = ctx()
+  assert.equal((await executeGrant(grant('check.version', { package_type: 'deb', package: 'curl' }), deb.c)).status, 'done')
+})
