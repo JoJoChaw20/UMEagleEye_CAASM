@@ -111,7 +111,7 @@ export default function AdvisoriesPage() {
       in_progress:  'bg-eagle-500/15 text-eagle-400 border-eagle-500/30',
       resolved:     'bg-green-500/20 text-green-400 border-green-500/30',
     }
-    return `text-xs px-2 py-0.5 rounded-md border font-medium ${map[s] || 'bg-dark-600/40 text-dark-400 border-dark-500/30'}`
+    return `inline-block whitespace-nowrap text-xs px-2 py-0.5 rounded-md border font-medium ${map[s] || 'bg-dark-600/40 text-dark-400 border-dark-500/30'}`
   }
 
   return (
@@ -156,7 +156,7 @@ export default function AdvisoriesPage() {
             <thead>
               <tr>
                 <th>Summary</th>
-                <th>Status</th>
+                <th className="whitespace-nowrap">Status</th>
                 <th>Assigned</th>
                 <th>Created</th>
                 <th>Resolved</th>
@@ -173,7 +173,7 @@ export default function AdvisoriesPage() {
                     {a.summary}
                     {a.automation_label && <span title={chipTitle(a.automation_label)} className={`ml-2 rounded-md border px-1.5 py-0.5 align-middle text-[10px] font-semibold ${labelTone(a.automation_label).className}`}>{a.automation_label}</span>}
                   </td>
-                  <td><span className={statusBadgeClass(a.status)}>{a.status?.replace('_', ' ')}</span></td>
+                  <td className="whitespace-nowrap"><span className={statusBadgeClass(a.status)}>{a.status?.replace('_', ' ')}</span></td>
                   <td className="text-dark-300 text-xs">{a.assignedToName || (a.assignedTo ? a.assignedTo.slice(0, 8) + '...' : 'Unassigned')}</td>
                   <td className="text-dark-400 text-xs">{new Date(a.createdAt).toLocaleString()}</td>
                   <td className="text-dark-400 text-xs">{a.resolvedAt ? new Date(a.resolvedAt).toLocaleString() : '—'}</td>
