@@ -26,6 +26,7 @@ import chatbotRoutes from './routes/chatbot'
 import mcpRoutes from './routes/mcp'
 import dashboardRoutes from './routes/dashboard'
 import playbookRoutes from './routes/playbooks'
+import solveRoutes from './routes/solve'
 import sbomRoutes from './routes/sbom'
 import sightingRoutes from './routes/sightings'
 import integrationRoutes from './routes/integrations'
@@ -128,6 +129,7 @@ api.route('/frameworks', frameworkRoutes)
 api.route('/breaches', breachRoutes)
 api.route('/dashboard', dashboardRoutes)
 api.route('/playbooks', playbookRoutes)
+api.route('/solve', solveRoutes)
 
 app.route('/api/v1', api)
 

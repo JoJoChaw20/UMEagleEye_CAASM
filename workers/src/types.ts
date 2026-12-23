@@ -15,6 +15,8 @@ export interface Env {
   PLATFORM_MFA_RESET?: string  // one-time break-glass secret for the Platform Superadmin's MFA
   INTEGRATION_KEY?: string     // 32 bytes base64: encrypts integrations' API tokens (lib/secretBox.ts)
   OIDC_SIGNING_KEY?: string    // private RSA JWK: signs the assertions clouds trust (lib/oidcIssuer.ts)
+  SOLVE_GRANT_PRIVATE_KEY?: string // Ed25519 PKCS8 PEM: signs Solve grants (routes/solve.ts); absent = Solve routes answer 503
+  SOLVE_GRANT_PUBLIC_KEY?: string  // its SPKI PEM, served to the dashboard for the local tool; set together with the private key
   GROQ_API_KEY?: string            // Groq free plan: chatbot models (kg/llm/catalog.ts)
   OPENROUTER_FREE_API_KEY?: string // OpenRouter key with a $0 credit limit: ":free" chatbot models only
   CHAT_DEFAULT_MODEL?: string      // the picker's default model id; "paid:deepseek-chat" (with CHAT_ALLOW_PAID=1) makes DeepSeek the base, free models its fallbacks

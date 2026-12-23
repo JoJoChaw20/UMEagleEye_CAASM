@@ -8,7 +8,8 @@ import {
 } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
 import { tenants, users, assets, auditLogs } from '../db/schema.d1'
-import { descPg, rawStatement, rows } from '../db/d1Sql'
+import { descPg, jsonList, rawStatement, rows } from '../db/d1Sql'
+import { REPORTABLE as SOLVE_OPEN } from '../lib/solveRuns'
 import { replanAssets } from '../services/packageAlerts'
 import { AGENT_KINDS, DEFAULTS, POLICY_SPECS, ROLE_KEYS, applyChange, kindKeys, tenantDefaultsFor, type PolicyKey, type PolicyValue } from '../lib/agentPolicy'
 import { actionChanges, addRefusal, parseActionList, type Refusal } from '../lib/userAdmin'
@@ -461,8 +462,8 @@ router.put(
 
 // ── Solve switch: whether the MCP fix tools may act for this tenant (lib/solveSwitch.ts). Off by default. ──
 // Same action as the scan policy; the Platform Superadmin is read-only, so it is refused there. Turning it off
-// cancels the tenant's open MCP fix runs, writes the audit row and flips the column in one batch. A repeat of the
-// current value changes nothing and writes nothing.
+// cancels the tenant's open MCP fix runs (and deletes their signed grants), writes the audit row and flips the
+// column in one batch. A repeat of the current value changes nothing and writes nothing.
 router.put(
   '/:tenantId/solve',
   authMiddleware,
@@ -481,9 +482,15 @@ router.put(
 
     const at = new Date().toISOString()
     const was = enabled ? 0 : 1
-    const open = sql`status IN ('pending', 'running', 'waiting_approval', 'awaiting_detection')`
+    // every open status of a fix run, the reboot wait included (lib/solveRuns.ts REPORTABLE)
+    const open = sql`status IN ${jsonList(SOLVE_OPEN)}`
     await db.batch([
       ...(enabled ? [] : [
+        // the signed grants of those runs go first, while the runs are still open
+        rawStatement(db, sql`
+          DELETE FROM solve_grants
+          WHERE run_id IN (SELECT run_id FROM playbook_runs WHERE tenant_id = ${tenantId} AND playbook_id = 'mcp-fix' AND ${open})
+            AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = ${tenantId} AND solve_enabled = ${was})`),
         rawStatement(db, sql`
           UPDATE playbook_run_steps SET status = 'skipped', updated_at = ${at}
           WHERE status IN ('pending', 'waiting', 'running', 'awaiting_approval')

@@ -3,6 +3,7 @@
  * dashboard Solve routes. recordStepResult is evidence only (first report wins, never touches the advisory).
  * startRun creates or reuses the advisory's open 'mcp-fix' run; the run stays 'running' while steps are in
  * progress, so the one-active-run unique index holds. solve_grants holds at most one signed grant per step.
+ * cancelSolveRun (the panel) and cancelIdleSolveRuns (the cron) cancel a run and delete its grants.
  */
 import { sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
@@ -13,8 +14,14 @@ import type { FixPlanStep } from './fixPlan'
 export const FIX_PLAYBOOK = 'mcp-fix'
 export const RUN_NOT_FOUND = 'Run not found'
 export const RUN_FINISHED = 'This fix run is finished or cancelled; no more results can be added to it.'
-/** Runs that still take reports: the engine's open statuses plus awaiting_detection (every step reported). */
-export const REPORTABLE = ['pending', 'running', 'waiting_approval', 'awaiting_detection']
+/**
+ * The open statuses of an MCP fix run: the engine's open statuses, awaiting_detection (every step reported) and
+ * awaiting_reconnect (a reboot step is done; the engineer resumes by hand). The one list for "still open":
+ * the advisory's one open run, reports, the tenant switch-off cancel and the idle cancel all use it.
+ */
+export const REPORTABLE = ['pending', 'running', 'waiting_approval', 'awaiting_detection', 'awaiting_reconnect']
+/** A run with no change to it, its steps or its grants for this long is cancelled by the cron. */
+export const IDLE_MS = 24 * 3600_000
 /** Step status strings are the engine's own ('done', 'failed', 'skipped'); the outcome is stored as the status. */
 export const OUTCOMES = ['done', 'failed', 'skipped'] as const
 export type Outcome = (typeof OUTCOMES)[number]
@@ -45,20 +52,92 @@ function insertRun(db: DB, ctx: RunCtx, runId: string, snapshotJson: string) {
                       AND target_type = 'advisory' AND target_id = ${ctx.advisoryId} AND status IN ${jsonList(REPORTABLE)})`)
 }
 
-/** The open run for this advisory, created in 'running' when there is none. */
-export async function startRun(db: DB, ctx: RunCtx): Promise<{ run_id: string }> {
+/**
+ * The open run for this advisory, created in 'running' when there is none. A new run writes its
+ * 'solve.run_started' audit row in the same batch; `created` says whether this call made it.
+ */
+export async function startRun(db: DB, ctx: RunCtx): Promise<{ run_id: string; created: boolean }> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const run = await findRun(db, ctx.tenantId, ctx.advisoryId)
-    if (run) return { run_id: run.run_id }
+    if (run) return { run_id: run.run_id, created: false }
     const runId = newId()
+    const made = sql`EXISTS (SELECT 1 FROM playbook_runs WHERE run_id = ${runId})`
     try {
-      await db.batch([insertRun(db, ctx, runId, JSON.stringify(snapshotOf(ctx.planSteps)))] as unknown as Parameters<typeof db.batch>[0])
+      await db.batch([
+        insertRun(db, ctx, runId, JSON.stringify(snapshotOf(ctx.planSteps))),
+        rawStatement(db, sql`
+          INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
+          SELECT ${ctx.userId}, ${ctx.tenantId}, 'solve.run_started', ${ctx.advisoryId}, NULL,
+                 ${JSON.stringify({ run_id: runId, steps: ctx.planSteps.length })}
+          WHERE ${made}`),
+      ] as unknown as Parameters<typeof db.batch>[0])
     } catch (err) {
       if (isUniqueViolation(err)) continue      // a concurrent creator won: re-read and reuse it
       throw err
     }
+    if (await row(db, sql`SELECT run_id FROM playbook_runs WHERE run_id = ${runId}`)) return { run_id: runId, created: true }
+    // refused by the NOT EXISTS guard: another open run appeared in between; the next pass reuses it
   }
   throw new Error('Could not start the fix run; try again.')
+}
+
+/** The rows one statement of a db.batch answered (a RETURNING list). */
+const returned = (r: unknown): Record<string, unknown>[] =>
+  Array.isArray(r) ? r : ((r as { results?: Record<string, unknown>[] } | null)?.results ?? [])
+
+/**
+ * Cancels one open MCP fix run of the tenant, deletes its grants and writes 'solve.run_cancelled', in one batch.
+ * The grants go first, while the run is still open, so a cancelled run never keeps one.
+ */
+export async function cancelSolveRun(db: DB, a: { tenantId: string; userId: string; runId: string }):
+  Promise<'cancelled' | 'finished' | 'not_found'> {
+  const at = new Date().toISOString()
+  const open = sql`EXISTS (SELECT 1 FROM playbook_runs WHERE run_id = ${a.runId} AND tenant_id = ${a.tenantId}
+    AND playbook_id = ${FIX_PLAYBOOK} AND status IN ${jsonList(REPORTABLE)})`
+  const results = await db.batch([
+    rawStatement(db, sql`DELETE FROM solve_grants WHERE run_id = ${a.runId} AND ${open}`),
+    rawStatement(db, sql`
+      UPDATE playbook_runs SET status = 'cancelled', completed_at = ${at}, updated_at = ${at}
+      WHERE run_id = ${a.runId} AND tenant_id = ${a.tenantId} AND playbook_id = ${FIX_PLAYBOOK} AND status IN ${jsonList(REPORTABLE)}
+      RETURNING run_id`),
+    rawStatement(db, sql`
+      INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
+      SELECT ${a.userId}, ${a.tenantId}, 'solve.run_cancelled', target_id, NULL, json_object('run_id', run_id, 'reason', 'user')
+      FROM playbook_runs WHERE run_id = ${a.runId} AND tenant_id = ${a.tenantId} AND status = 'cancelled' AND completed_at = ${at}`),
+  ] as unknown as Parameters<typeof db.batch>[0])
+  if (returned(results[1]).length) return 'cancelled'
+  const exists = await row(db, sql`
+    SELECT run_id FROM playbook_runs WHERE run_id = ${a.runId} AND tenant_id = ${a.tenantId} AND playbook_id = ${FIX_PLAYBOOK}`)
+  return exists ? 'finished' : 'not_found'
+}
+
+/**
+ * Cron: cancels MCP fix runs left open with no change for IDLE_MS (run row, step results and grants all older),
+ * at most 100 per call in one UPDATE, then deletes their grants and writes one 'solve.run_cancelled' each.
+ * A grant row left behind by a failed second step is harmless: grants are refused on a cancelled run.
+ */
+export async function cancelIdleSolveRuns(db: DB, now: Date): Promise<number> {
+  const cutoff = new Date(now.getTime() - IDLE_MS).toISOString()
+  const at = now.toISOString()
+  const cancelled = await rows<{ run_id: string }>(db, sql`
+    UPDATE playbook_runs SET status = 'cancelled', completed_at = ${at}, updated_at = ${at}
+    WHERE run_id IN (
+      SELECT r.run_id FROM playbook_runs r
+      WHERE r.playbook_id = ${FIX_PLAYBOOK} AND r.status IN ${jsonList(REPORTABLE)} AND r.updated_at < ${cutoff}
+        AND NOT EXISTS (SELECT 1 FROM playbook_run_steps s WHERE s.run_id = r.run_id AND s.updated_at >= ${cutoff})
+        AND NOT EXISTS (SELECT 1 FROM solve_grants g WHERE g.run_id = r.run_id AND g.issued_at >= ${cutoff})
+      ORDER BY r.updated_at LIMIT 100)
+    RETURNING run_id`)
+  if (!cancelled.length) return 0
+  const ids = jsonList(cancelled.map(r => r.run_id))
+  await db.batch([
+    rawStatement(db, sql`DELETE FROM solve_grants WHERE run_id IN ${ids}`),
+    rawStatement(db, sql`
+      INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
+      SELECT NULL, tenant_id, 'solve.run_cancelled', target_id, NULL, json_object('run_id', run_id, 'reason', 'idle')
+      FROM playbook_runs WHERE run_id IN ${ids}`),
+  ] as unknown as Parameters<typeof db.batch>[0])
+  return cancelled.length
 }
 
 export interface StepReport { stepId: string; outcome: Outcome; runId?: string; note?: string; source: 'mcp' | 'local' }
