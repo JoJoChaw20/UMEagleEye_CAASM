@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseAiDraft, parseAiDraftWithReason, ruleBasedDraft, type AdvisoryDraft, type AdvisoryFacts } from './advisoryKit'
+import { commandsFor, parseAiDraft, parseAiDraftWithReason, ruleBasedDraft, type AdvisoryDraft, type AdvisoryFacts } from './advisoryKit'
 import { buildContent } from './advisoryContent'
 import { unsafeRecommendations } from '../kg/safety'
 
@@ -95,9 +95,40 @@ test('the rule-based advisory (the fallback for an unsafe AI draft) passes the s
   }
   for (const f of all) {
     const d = ruleBasedDraft(f)
-    for (const text of [d.summary, ...d.steps, d.whyNow, d.verify, d.rollback]) {
+    for (const text of [d.summary, ...d.steps, ...(d.stepNotes ?? []), d.whyNow, d.verify, d.rollback]) {
       if (text) assert.deepEqual(unsafeRecommendations(text), [], `${f.eventType} internet=${f.asset.internetFacing}: ${text}`)
     }
+  }
+})
+
+// Words a non-specialist reader does not know; they belong in the step's expert note, not its text.
+const JARGON = /\b(?:CVEs?|KEV|CTI|DHCP|netstat|ss -tulpn|subnets?|baseline|inbound|reverse proxy|mitigation|indicator|attack surface|change window|PID|MAC|VLAN|pom\.xml|build\.gradle|JAR|winget)\b/i
+
+test('rule-based steps are plain words, with the technical detail in an expert note on every step', () => {
+  const asset = (internetFacing: boolean, windows: boolean) => ({ label: 'h1', type: 'server', os: null, owner: null, criticality: null, internetFacing, windows, ports: [] })
+  const cve = (fixTo: string | null, packageType: string) => ({
+    id: 'CVE-2024-0001', pkg: 'openssl', packageType, installed: '1.0', cvss: 9, epss: 0.5, kev: true, threatIntel: false,
+    tiTitles: [], cwe: [], description: null, group: { openCves: 2, kevCves: 1, fixTo, fixedCount: fixTo ? 2 : 0, noFixCount: fixTo ? 0 : 2 },
+  })
+  const all: AdvisoryFacts[] = []
+  for (const internetFacing of [false, true]) {
+    for (const eventType of ['port_opened', 'new_device', 'cti_match', 'version_downgrade', 'exposure']) all.push(facts({ eventType, asset: asset(internetFacing, false) }))
+    for (const fixTo of ['1.1', null]) {
+      for (const [packageType, windows] of [['deb', false], ['maven', false], ['binary', true], ['binary', false]] as const) {
+        const f = facts({ eventType: 'cve_detected', asset: asset(internetFacing, windows), cve: cve(fixTo, packageType) })
+        f.commands = commandsFor({ packageType, pkg: 'openssl', to: fixTo, installed: '1.0', windows })
+        all.push(f)
+      }
+    }
+  }
+  for (const f of all) {
+    const d = ruleBasedDraft(f)
+    const where = `${f.eventType} ${f.cve?.packageType ?? ''} fix=${f.cve?.group.fixTo ?? ''}`
+    assert.equal(d.stepNotes?.length, d.steps.length, where)
+    d.steps.forEach((s, i) => {
+      assert.equal(JARGON.test(s), false, `${where}: jargon in step "${s}"`)
+      assert.ok((d.stepNotes![i] ?? '').length >= 10, `${where}: no expert note for "${s}"`)
+    })
   }
 })
 

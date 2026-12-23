@@ -41,7 +41,7 @@ test('attaches the action to the step that names package and version', () => {
 test('prepends an upgrade step when no step names it', () => {
   const out = mapSteps(cveFacts('openssl', '3.0.14'), T('Rescan the SBOM.'), dev())
   assert.equal(out.length, 2)
-  assert.equal(out[0]!.text, 'Upgrade openssl to 3.0.14.')
+  assert.equal(out[0]!.text, 'Update openssl to version 3.0.14.')
   assert.equal(out[0]!.kind, 'auto')
   assert.equal(out[1]!.kind, 'manual')
 })
@@ -49,7 +49,7 @@ test('prepends an upgrade step when no step names it', () => {
 test('package name is matched literally, not as a regex', () => {
   const out = mapSteps(cveFacts('a+b', '1.0'), T('Upgrade aab to 1.0.'), dev())
   assert.equal(out.length, 2)           // no match, so prepended
-  assert.equal(out[0]!.text, 'Upgrade a+b to 1.0.')
+  assert.equal(out[0]!.text, 'Update a+b to version 1.0.')
 })
 
 test('unsafe package name stays manual', () => {
@@ -95,7 +95,7 @@ test('port 8080 maps to firewall.block_port', () => {
 test('port inside a longer number does not attach', () => {
   const out = mapSteps(portFacts({ port: '80' }), T('Close port 18080 at the firewall.'), dev())
   assert.equal(out.length, 2)
-  assert.equal(out[1]!.text, 'If the port is not needed, block inbound port 80/tcp at the host firewall.')
+  assert.equal(out[1]!.text, "If nobody needs port 80, block incoming connections to it in this computer's firewall.")
 })
 
 test('protected port is never blocked', () => {
@@ -202,7 +202,7 @@ test('inherited object keys as packageType stay manual', () => {
 test('attach needs whole-token matches', () => {
   // package "ssl" must not match "openssl"
   let out = mapSteps(cveFacts('ssl', '1.2'), T('Upgrade openssl to 1.2.'), dev())
-  assert.equal(out.length, 2); assert.equal(out[0]!.text, 'Upgrade ssl to 1.2.'); assert.equal(out[1]!.action, undefined)
+  assert.equal(out.length, 2); assert.equal(out[0]!.text, 'Update ssl to version 1.2.'); assert.equal(out[1]!.action, undefined)
   // package "go" must not match "google"
   out = mapSteps(cveFacts('go', '1.2'), T('Update google chrome to 1.2.'), dev())
   assert.equal(out.length, 2); assert.equal(out[1]!.action, undefined)
@@ -223,7 +223,7 @@ test('attach prefers an upgrade-verb step and skips negated steps', () => {
   let out = mapSteps(f, T('Note the openssl 3.0.14 release notes.', 'Upgrade openssl to 3.0.14.'), dev())
   assert.equal(out.length, 2); assert.equal(out[0]!.action, undefined); assert.ok(out[1]!.action)
   out = mapSteps(f, T('Do not upgrade openssl to 3.0.14 before testing.'), dev())
-  assert.equal(out.length, 2); assert.equal(out[0]!.text, 'Upgrade openssl to 3.0.14.'); assert.equal(out[1]!.action, undefined)
+  assert.equal(out.length, 2); assert.equal(out[0]!.text, 'Update openssl to version 3.0.14.'); assert.equal(out[1]!.action, undefined)
 })
 
 test('nmap service names of protected services block nothing', () => {
@@ -269,7 +269,7 @@ test('advisoryView: generated without agent shows Auto-fixable once an agent exi
 test('I2: the block step is appended last and conditional when no step qualifies', () => {
   const out = mapSteps(portFacts({ port: 8080, protocol: 'tcp' }), T('Identify the process.', 'Rescan.'), dev())
   assert.equal(out.length, 3)
-  assert.equal(out[2]!.text, 'If the port is not needed, block inbound port 8080/tcp at the host firewall.')
+  assert.equal(out[2]!.text, "If nobody needs port 8080, block incoming connections to it in this computer's firewall.")
   assert.equal(out[2]!.kind, 'auto')
   assert.deepEqual(out[2]!.action, { key: 'firewall.block_port', params: { port: 8080, protocol: 'tcp', direction: 'inbound' } })
   assert.ok(out.slice(0, 2).every(s => !s.action))
@@ -293,7 +293,7 @@ test('I2: restrict/allow/conditional steps never get the block action', () => {
     const out = mapSteps(portFacts({ port: 8080 }), T(txt), dev())
     assert.equal(out.length, 2, txt)
     assert.equal(out[0]!.kind, 'manual', txt); assert.equal(out[0]!.action, undefined, txt)
-    assert.equal(out[1]!.text, 'If the port is not needed, block inbound port 8080/tcp at the host firewall.', txt)
+    assert.equal(out[1]!.text, "If nobody needs port 8080, block incoming connections to it in this computer's firewall.", txt)
   }
 })
 
@@ -302,7 +302,7 @@ test('block action is never attached to an existing step, only appended last', (
   assert.equal(out.length, 3)
   assert.equal(out[0]!.kind, 'manual'); assert.equal(out[0]!.action, undefined)
   assert.equal(out[1]!.action, undefined)
-  assert.equal(out[2]!.text, 'If the port is not needed, block inbound port 8080/tcp at the host firewall.')
+  assert.equal(out[2]!.text, "If nobody needs port 8080, block incoming connections to it in this computer's firewall.")
   assert.equal(out[2]!.action!.key, 'firewall.block_port')
 })
 
@@ -354,4 +354,21 @@ test('I1: content carries commands, note and target', () => {
   assert.equal(c.target, 'within 72 hours')
   const plain = buildContent({ summary: 's', steps: ['a'], whyNow: null, verify: null, rollback: null, confidence: { level: 'High', reason: 'r' } }, facts(), 'b', dev())
   assert.deepEqual(plain.commands, []); assert.equal(plain.command_note, null)
+})
+
+test('steps the rules add are plain words, with the technical detail in an expert note', () => {
+  const JARGON = /\b(?:inbound|tcp|udp|host firewall|package manager|apt|dnf|KB article)\b/i
+  const kb = mapSteps(facts({ eventType: 'os_patch_missing', other: { kb: 'KB5034123' } }), T('Rescan.'), dev())
+  const added = [
+    mapSteps(cveFacts('openssl', '3.0.14'), T('Rescan.'), dev())[0]!,
+    kb[0]!,
+    mapSteps(portFacts({ port: 8080, protocol: 'udp' }), T('Rescan.'), dev())[1]!,
+  ]
+  assert.equal(kb[0]!.text, 'Install Windows update KB5034123.')
+  for (const s of added) {
+    assert.ok(s.action, s.text)
+    assert.equal(JARGON.test(s.text), false, `jargon in "${s.text}"`)
+    assert.ok((s.expert_note ?? '').length >= 10, `no expert note for "${s.text}"`)
+  }
+  assert.match(added[2]!.expert_note!, /UDP/)
 })

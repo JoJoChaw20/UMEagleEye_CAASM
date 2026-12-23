@@ -294,7 +294,8 @@ Write for an admin who must act today. Rules:
 - If cve.group.fixTo is set, the fix is "upgrade to that version"; if null, say no fix is published and give a mitigation.
 - Mention exposure (internetFacing), asset criticality and neighbours only when they change the advice.
 - Steps must be concrete and ordered, max 5, each under 300 characters.
-Each step is an object {"text": "...", "expert_note": "..."}. expert_note explains, from general security practice, what the step changes, what it can break, prerequisites and how to undo it (max 280 characters). Never put environment facts in expert_note that are not in the facts given.
+- Step text is plain words that someone who is not a security specialist can follow: say what to do in everyday language. No acronyms (CVE, KEV, CTI, DHCP, VLAN, PID), no tool or command names, no file paths and no terms such as inbound, subnet, baseline, mitigation, indicator or attack surface. Keep the exact package name and version when a step says to update a package.
+Each step is an object {"text": "...", "expert_note": "..."}. expert_note holds the technical detail behind the plain step: the tools, terms and settings involved, what the step changes, what it can break, prerequisites and how to undo it, from general security practice (max 280 characters). Never put environment facts in expert_note that are not in the facts given.
 Reply with JSON only:
 {"summary":"2-3 sentences: what is wrong, where, and why it matters here","steps":[{"text":"...","expert_note":"..."}],"why_now":"one sentence","verify":"how to confirm the fix worked","rollback":"how to undo it safely","confidence":"high|medium|low"}`
 

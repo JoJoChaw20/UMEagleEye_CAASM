@@ -173,9 +173,15 @@ export interface AdvisoryDraft {
   verify: string | null
   rollback: string | null
   confidence: { level: 'High' | 'Medium' | 'Low'; reason: string }
+  /** the expert note of each step, by index ('' for none): the technical detail kept out of the plain step text */
+  stepNotes?: string[]
 }
 
 const UPPER = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+/** Plain step text for anyone, and the technical detail for the expert note under it. */
+type PlainStep = [text: string, note: string]
+const split = (pairs: PlainStep[]) => ({ steps: pairs.map(p => p[0]), stepNotes: pairs.map(p => p[1]) })
+const JAVA_TYPES = new Set(['java-archive', 'maven'])
 
 export function ruleBasedDraft(f: AdvisoryFacts): AdvisoryDraft {
   const a = f.asset
@@ -191,20 +197,33 @@ export function ruleBasedDraft(f: AdvisoryFacts): AdvisoryDraft {
     const summary = `${c.id} affects ${pkg}${c.installed ? ` ${c.installed}` : ''} on ${where}.`
       + (c.description ? ` ${sanitizeText(c.description, 220)}` : '')
       + (c.kev ? ' It is known to be exploited in the wild.' : '') + reach
-    const steps: string[] = []
-    steps.push(fix
-      ? `Upgrade ${pkg}${c.installed ? ` from ${cleanVersion(c.installed)}` : ''} to ${fix}. This one change fixes ${c.group.fixedCount} of ${c.group.openCves} open CVE${c.group.openCves === 1 ? '' : 's'} on this package${c.group.kevCves ? `, including ${c.group.kevCves} on the KEV list` : ''}.`
-      : `No fixed version is published for ${pkg} yet. Apply the vendor's mitigation, or restrict access to the affected service until a fix is released.`)
-    if (f.commands.note) steps.push(f.commands.note)
-    else if (f.commands.upgrade.length) steps.push('Run the command below during a change window, then restart any service that uses the package.')
-    if (a.internetFacing && !fix) steps.push('Limit exposure meanwhile: restrict the service to trusted networks or place it behind a VPN or reverse proxy.')
-    steps.push(`Rescan the SBOM of ${a.label} (SBOM page → Run SBOM scan). The alert closes by itself once ${pkg} is no longer reported at a vulnerable version.`)
+    const problems = (n: number) => `${n} known security problem${n === 1 ? '' : 's'}`
+    const pairs: PlainStep[] = []
+    pairs.push(fix
+      ? [`Update ${pkg}${c.installed ? ` from version ${cleanVersion(c.installed)}` : ''} to version ${fix}. This one update fixes ${c.group.fixedCount} of the ${problems(c.group.openCves)} in this software${c.group.kevCves ? `, including ${c.group.kevCves} that attackers are already using` : ''}.`,
+         `Upgrading to ${fix} closes ${c.group.fixedCount} of ${c.group.openCves} open CVE${c.group.openCves === 1 ? '' : 's'} on this package${c.group.kevCves ? `, ${c.group.kevCves} of them on CISA's KEV list` : ''}. Test it on one machine first if the package is shared by critical services.`]
+      : [`There is no fixed version of ${pkg} yet. Follow the software maker's advice to lower the risk, or limit who can reach the affected program until a fix comes out.`,
+         'No patched release is published. Apply the vendor\'s mitigation or workaround, or restrict network access to the service until a fixed version is released.'])
+    if (f.commands.note) {
+      pairs.push(JAVA_TYPES.has((c.packageType ?? '').toLowerCase())
+        ? [`Ask the developers to update ${pkg}${fix ? ` to version ${fix}` : ''} in the application, then release and install a new build.`, f.commands.note]
+        : [`Update ${pkg} with its own installer or update tool, then restart it.`, f.commands.note])
+    } else if (f.commands.upgrade.length) {
+      pairs.push([`Run the command shown below at a quiet time, when a short break in service is acceptable. Then restart any program that uses ${pkg}.`,
+        'Schedule it in a change window. Services that load the package keep the old code in memory until they restart.'])
+    }
+    if (a.internetFacing && !fix) {
+      pairs.push(['Until a fix is out, let only trusted networks reach this program.',
+        'Restrict the service to trusted subnets with a firewall rule, or place it behind a VPN or reverse proxy.'])
+    }
+    pairs.push([`Check the software on ${a.label} again: on the SBOM page, press "Run SBOM scan". The alert closes by itself once ${pkg} is no longer at an unsafe version.`,
+      `The SBOM rescan re-reads the installed package versions; the alert resolves when ${pkg} is no longer reported at a vulnerable version.`])
     const verify = f.commands.verify
       ? `Run ${f.commands.verify} and confirm ${fix ? `version ${fix} or later` : 'the new version'}; then rescan the SBOM.`
       : 'Rescan the SBOM and confirm the alert closes.'
     const level = c.cvss != null && fix ? 'High' : fix ? 'Medium' : 'Low'
     return {
-      summary, steps, whyNow, verify, rollback: f.commands.rollback
+      summary, ...split(pairs), whyNow, verify, rollback: f.commands.rollback
         ? `If the upgrade breaks the service, restore the previous version: ${f.commands.rollback}`
         : 'Take a snapshot or backup before upgrading so you can roll back.',
       confidence: { level, reason: fix ? 'fix version computed from scanner data' : 'no fixed version known' },
@@ -219,11 +238,17 @@ export function ruleBasedDraft(f: AdvisoryFacts): AdvisoryDraft {
       const byAgent = f.other.source === 'agent'
       return {
         summary: `A new network port${ports ? ` (${ports}${f.other.protocol ? `/${f.other.protocol}` : ''})` : ''}${svc ? ` running ${svc}` : ''} ${byAgent ? 'is listening, as reported by the EagleEye agent on' : 'appeared on'} ${where}${a.os ? ` (${a.os})` : ''}. If nobody opened it on purpose, it widens the attack surface.${reach}`,
-        steps: [
-          'Identify the process listening on the port (netstat -ano on Windows, ss -tulpn on Linux).',
-          'If the service is expected, document it and accept the change; if not, stop and remove it.',
-          a.internetFacing ? 'The host is internet-facing: block the port at the firewall unless it must be public.' : 'Restrict the port to trusted subnets with a host or network firewall rule.',
-        ],
+        ...split([
+          [`Find out which program is using ${ports ? `port ${ports}` : 'the new port'}.`,
+           'Windows: netstat -ano lists the listening PID; match it in Task Manager. Linux: ss -tulpn shows the process name.'],
+          ['If the program is meant to be there, write down why and accept the change. If not, stop it and remove it.',
+           'Accepting records the port as expected so it does not alert again. Removing means uninstalling or disabling the service that listens on it.'],
+          a.internetFacing
+            ? ['This device can be reached from the internet. Block the port in the firewall unless people outside must use it.',
+               'Add an inbound block rule at the host or perimeter firewall; keep the port public only if an external service depends on it.']
+            : ['Let only trusted computers reach this port, using the firewall on the device or on the network.',
+               'Add a host or network firewall rule that limits the port to trusted subnets.'],
+        ]),
         whyNow, verify: byAgent ? 'Check the next agent inventory, or the asset page, to confirm the port is closed or accepted.' : 'Rescan the asset and confirm the port is closed or accepted.', rollback: null,
         confidence: { level: 'Medium', reason: byAgent ? 'based on the agent\'s report of its own computer' : 'based on scan data only' },
       }
@@ -231,37 +256,58 @@ export function ruleBasedDraft(f: AdvisoryFacts): AdvisoryDraft {
     case 'new_device':
       return {
         summary: `A device not seen before joined the network: ${where}.${reach}`,
-        steps: ['Confirm with the device owner or DHCP/switch records who it belongs to.',
-                'If it is authorised, add an owner and move it to My Assets; if not, isolate it from the network.',
-                'Check its open ports and services in the asset page for anything unexpected.'],
+        ...split([
+          ['Find out who owns this device: ask the likely owner, or check the network records of which device got which address.',
+           'Check DHCP leases and the switch MAC address table to trace the device to a port and an owner.'],
+          ['If the device is allowed, set its owner and move it to My Assets. If not, cut it off from the network.',
+           'To isolate it, disable its switch port, block its MAC address, or move it to a quarantine VLAN.'],
+          ['On the device\'s page, check its open ports and programs for anything unexpected.',
+           'Review the open ports and detected services on the asset page; an unknown listening service is the first thing to explain.'],
+        ]),
         whyNow, verify: 'Confirm the asset has an owner and no unexpected open ports.', rollback: null,
         confidence: { level: 'Medium', reason: 'based on discovery data only' },
       }
     case 'cti_match':
       return {
         summary: `${where} matches a threat-intelligence indicator. This is a possible compromise indicator, not confirmation.${reach}`,
-        steps: ['Open the alert\'s "Why this alert" panel and read the matching indicator and its source.',
-                'Check the host for the behaviour the indicator describes (unexpected connections, new processes, new accounts).',
-                'If anything is suspicious, isolate the host and preserve logs before you remediate.',
-                'If it is a false positive, mark it so the match does not reopen.'],
+        ...split([
+          ['Open the alert\'s "Why this alert" panel and read which warning sign matched and where the warning came from.',
+           'The panel shows the matching threat-intelligence indicator (IP address, domain or file hash) and the feed that listed it.'],
+          ['Check the device for what that warning describes, such as unknown connections, new programs or new user accounts.',
+           'Look for unexpected outbound connections, new processes, services or scheduled tasks, and new local accounts.'],
+          ['If anything looks wrong, cut the device off from the network and keep its logs before you clean it up.',
+           'Isolate the host and preserve logs and disk evidence before remediation, so the cause can still be investigated.'],
+          ['If it is a false alarm, mark it so the same warning does not come back.',
+           'Marking the match a false positive stops it from reopening the alert.'],
+        ]),
         whyNow: whyNow ?? 'Threat-intelligence matches indicate possible compromise.', verify: 'Confirm no suspicious activity remains and the match is resolved.',
         rollback: null, confidence: { level: 'Medium', reason: 'indicator match, not proof of compromise' },
       }
     case 'version_downgrade':
       return {
         summary: `A package or OS component on ${where} moved to an older version. Downgrades can reintroduce fixed vulnerabilities.${reach}`,
-        steps: ['Find out who or what changed the version (package manager history, deployment logs).',
-                'If unintended, restore the newer version and find the cause.',
-                'If intended, record the reason and accept the change.'],
+        ...split([
+          ['Find out who or what put back the older version, for example from the update history or recent installs.',
+           'Check the package manager history (apt history.log, dnf history, Windows update history) and deployment logs.'],
+          ['If it was not meant to happen, put the newer version back and find the cause.',
+           'An older version can bring back security holes that were already fixed.'],
+          ['If it was planned, write down why and accept the change.',
+           'Accepting records the reason so the same change does not alert again.'],
+        ]),
         whyNow, verify: 'Rescan and confirm the version is as expected.', rollback: null,
         confidence: { level: 'Medium', reason: 'based on version drift' },
       }
     default:
       return {
         summary: `A ${f.eventType.replace(/_/g, ' ')} change (${f.severity}) was detected on ${where}.${reach}`,
-        steps: ['Review the change details in the alert and decide whether it was planned.',
-                'If planned, accept the change to update the baseline; if not, investigate who made it and revert it.',
-                'Rescan the asset afterwards to confirm it matches the baseline.'],
+        ...split([
+          ['Read what changed in the alert and decide whether it was planned.',
+           'The alert details show the values before and after the change.'],
+          ['If it was planned, accept the change so it becomes the new normal. If not, find out who made it and undo it.',
+           'Accepting updates the baseline that later scans compare against.'],
+          ['Scan the device again afterwards to confirm it looks as expected.',
+           'A rescan confirms the device matches the accepted baseline.'],
+        ]),
         whyNow, verify: 'Rescan the asset and confirm it matches the baseline.', rollback: null,
         confidence: { level: 'Low', reason: 'generic guidance; limited context for this change type' },
       }

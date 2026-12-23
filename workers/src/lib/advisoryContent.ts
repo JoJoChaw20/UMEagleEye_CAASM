@@ -65,8 +65,9 @@ type Plan = {
   action: Action
   /** index of the match in the step text, -1 for none; absent for a last-step action, which never attaches */
   at?: (t: string) => number; verb?: RegExp
-  /** the step added when no step qualifies, and where it goes ('last' is always appended, never attached) */
-  extra: string; position: 'first' | 'last'
+  /** the step added when no step qualifies, and where it goes ('last' is always appended, never attached);
+   *  its text is plain words, and extraNote carries the technical detail for the step's expert note */
+  extra: string; extraNote: string; position: 'first' | 'last'
 }
 
 // Strict shapes of what may reach an action, per package manager.
@@ -95,7 +96,9 @@ function planAction(facts: AdvisoryFacts): Plan | null {
     return {
       action: { key: 'pkg.upgrade', params: { manager, package: pkg, version } },
       at: t => (tokenAt(t, version) >= 0 ? tokenAt(t, pkg) : -1), verb: /upgrade|update|patch|install/i,
-      extra: `Upgrade ${pkg} to ${version}.`, position: 'first',
+      extra: `Update ${pkg} to version ${version}.`,
+      extraNote: `Upgrades the package with ${manager}. Services that load it keep the old code in memory until they restart.`,
+      position: 'first',
     }
   }
   const o = facts.other ?? {}
@@ -105,7 +108,9 @@ function planAction(facts: AdvisoryFacts): Plan | null {
     return {
       action: { key: 'os.updates.apply', params: { scope: 'kb', kb } },
       at: t => tokenAt(t, kb), verb: /install|update|patch|apply/i,
-      extra: `Install Windows update ${kb}.`, position: 'first',
+      extra: `Install Windows update ${kb}.`,
+      extraNote: `Installs the missing Microsoft update ${kb} through Windows Update. Windows usually needs a restart to finish.`,
+      position: 'first',
     }
   }
   if (facts.eventType === 'port_opened') {
@@ -120,7 +125,9 @@ function planAction(facts: AdvisoryFacts): Plan | null {
     if (words.some(w => w != null && w !== '' && isProtectedServiceName(w))) return null
     return {
       action: { key: 'firewall.block_port', params: { port, protocol: proto, direction: 'inbound' } },
-      extra: `If the port is not needed, block inbound port ${port}/${proto} at the host firewall.`, position: 'last',
+      extra: `If nobody needs port ${port}, block incoming connections to it in this computer's firewall.`,
+      extraNote: `Adds an inbound ${proto.toUpperCase()} block rule for port ${port} in the host firewall. Remove the rule to undo it.`,
+      position: 'last',
     }
   }
   return null
@@ -133,13 +140,14 @@ export function mapSteps(
   const plan = planAction(facts)
   if (plan) {
     // a disruptive last-step action is never attached to an existing step: it is appended, conditional, deterministic
-    if (plan.position === 'last' || !plan.at || !plan.verb) list.push({ text: plan.extra, action: plan.action })
+    const added: Draftish = { text: plan.extra, expert_note: plan.extraNote, action: plan.action }
+    if (plan.position === 'last' || !plan.at || !plan.verb) list.push(added)
     else {
       const { at, verb } = plan
       const ok = list.filter(s => { const i = at(s.text); return i >= 0 && !negatedBefore(s.text, i) })
       const hit = ok.find(s => verb.test(s.text)) ?? ok[0]
       if (hit) hit.action = plan.action
-      else list.unshift({ text: plan.extra, action: plan.action })
+      else list.unshift(added)
     }
   }
   return list.map((s, i): AdvisoryStep => {
