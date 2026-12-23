@@ -103,6 +103,21 @@ test('refused: systemd .service and ssh aliases of protected services (stop_disa
   for (const os of ['linux', 'windows'] as const) for (const service of names) refused(commandForAction('service.stop_disable', { service }, os))
 })
 
+test('G1: systemd aliases and distro names of protected services are refused by stop_disable', () => {
+  // rsyslog/syslog-ng declare Alias=syslog.service; dbus-broker/dbus-daemon carry the dbus.service alias, messagebus is
+  // its name on other distros; named.service declares Alias=bind9.service; ntpsec declares Alias=ntp.service ntpd.service;
+  // isc-dhcp-server is Debian's name for dhcpd
+  const names = ['syslog', 'Syslog', 'syslog.service', 'SYSLOG.SERVICE', 'messagebus', 'messagebus.service', 'dbus-broker', 'dbus-broker.service',
+    'dbus-daemon', 'bind9', 'bind9.service', 'ntpsec', 'ntpsec.service', 'isc-dhcp-server', 'isc-dhcp-server.service']
+  for (const os of ['linux', 'windows'] as const) for (const service of names) {
+    const r = commandForAction('service.stop_disable', { service }, os)
+    refused(r)
+    assert.match((r as { refused: string }).refused, /protected/, `${os} ${service}`)
+  }
+  // check.service stays read-only and allowed
+  assert.ok('run' in commandForAction('check.service', { service: 'syslog' }, 'linux'))
+})
+
 test('I2: security, logging, remote-access, network and time services are protected from stop_disable', () => {
   const windows = ['BFE', 'Sense', 'WdNisSvc', 'SecurityHealthService', 'wscsvc', 'Sysmon', 'Sysmon64', 'CSFalconService', 'SentinelAgent',
     'WinRM', 'Dhcp', 'Dnscache', 'W32Time', 'mpssvc', 'EventLog', 'bfe', 'WINRM']

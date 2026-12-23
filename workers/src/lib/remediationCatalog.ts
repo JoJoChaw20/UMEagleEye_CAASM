@@ -33,6 +33,15 @@ export const PROTECTED_SERVICES: readonly string[] = [
   // Linux: packet filters, MAC, intrusion and malware protection, logging, patching, EDR/inventory agents, time
   'nftables', 'iptables', 'ip6tables', 'netfilter-persistent', 'apparmor', 'fail2ban', 'syslog-ng', 'unattended-upgrades',
   'osqueryd', 'falcon-sensor', 'clamav-daemon', 'clamd', 'chronyd', 'chrony', 'ntpd', 'ntp', 'systemd-timesyncd',
+  // G1: other names systemd answers to for the units above. `systemctl stop X` follows an Alias=, so each one stops a
+  // protected service. Aliases holding a dot (dbus-org.freedesktop.*) are already refused by the unit-name rule.
+  'syslog',                      // Alias=syslog.service of rsyslog.service and syslog-ng.service (Debian/Ubuntu)
+  'messagebus',                  // the system bus (dbus) under its name on Gentoo/Alpine and older Fedora
+  'dbus-broker', 'dbus-daemon',  // Fedora/Arch: the units behind the dbus.service alias
+  'bind9',                       // Alias=bind9.service of named.service (Debian/Ubuntu)
+  'ntpsec',                      // Debian 12+: ntpsec.service, with Alias=ntp.service ntpd.service
+  'isc-dhcp-server',             // Debian/Ubuntu name of dhcpd, as ssh is of sshd
+  // Not added: systemd-journald has no alias; crond/cron are not a logging or security control.
 ]
 export const PROTECTED_PORTS: readonly number[] = [22, 3389, 53, 67, 68, 88, 389, 636, 443, 5985, 5986]
 export const PROTECTED_APP_PATTERNS: readonly string[] = [
