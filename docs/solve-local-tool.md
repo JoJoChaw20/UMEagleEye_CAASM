@@ -46,6 +46,8 @@ Options:
 - `--port <n>`: change the port.
 - `--origin <url>`: allow another dashboard address. Repeat the flag for more than one.
 
+The tool allows these dashboard addresses by default: `https://umeagleeye.csnet.my`, `https://umeagleeye.pages.dev` and `https://staging.umeagleeye.pages.dev`. If you open the dashboard from any other address, start the tool with `--origin` for it.
+
 ## Elevation
 
 The tool never raises its own rights. Some steps need more:
@@ -69,20 +71,31 @@ It listens on `127.0.0.1` only. Other machines cannot reach it.
 
 ## Troubleshooting
 
-**"Not connected"**
-The panel cannot reach the tool. Check that the tool is running and that the terminal shows its address. Check the port matches. Paste the token again. If the tool was restarted, the old token no longer works.
+Each heading is the text the panel shows.
 
-**"Token expired"**
-The token is good for 30 idle minutes. Restart the tool, copy the new token, and paste it into the panel. Then resume the run.
+**Could not reach the local tool. Check that it is running and the address is right.**
+The panel cannot reach the tool. Check that the tool is running and that the terminal shows its address. Check the port matches. If the address in the panel is not `127.0.0.1:47831`, change it.
 
-**"This is not your device"**
-The grant names a different hostname from this machine. Run the tool on the device the advisory is about. If the hostname changed, wait for the agent to report the new name, then start the run again.
+**The local tool rejected the token. Copy the token it printed at start.**
+The token is wrong or from an older start. Copy the token from the terminal where the tool is running and paste it again.
+
+**The token expired. Restart the local tool and paste the new token.**
+The token is good for 30 idle minutes. Restart the tool, copy the new token, paste it into the panel, then resume the run.
+
+**The local tool does not allow this dashboard address. Start it with --origin for this site.**
+You opened the dashboard from an address that is not in the tool's list (see the defaults above). Restart the tool with `--origin <the dashboard address>`.
+
+**Refused: this is not your device, the grant is for another machine.**
+The grant names a different hostname from this machine. Run the tool on the device the advisory is about. If the hostname changed, wait for the agent to report the new name, then start a new run.
 
 **The browser blocks the page from calling 127.0.0.1**
-Some browsers block a public web page from calling a local address. Look for a "local network access" prompt and allow it for the dashboard. Try Chrome or Edge. Check that no extension, VPN or proxy blocks `127.0.0.1`. Make sure you opened the dashboard from an address in the tool's origin list, or add it with `--origin`. If it is still blocked, tell your admin. A command-line way to run a grant is planned.
+Some browsers block a public web page from calling a local address. Look for a "local network access" prompt and allow it for the dashboard. Try Chrome or Edge. Check that no extension, VPN or proxy blocks `127.0.0.1`. If it is still blocked, tell your admin. A command-line way to run a grant is planned.
 
 **A step is refused for rights**
 Restart the tool as Administrator or root. See Elevation above.
 
-**A grant is refused as already used or expired**
-Start the step again from the panel. EagleEye signs a fresh grant. Each step gets one grant per run.
+**This step already has a grant. Report it as done, failed or skipped, or cancel the run.**
+EagleEye signs one grant per step in a run, and it will not sign a second one. Report the step as done, failed or skipped, or cancel the run and start a new one.
+
+**The local tool says "grant expired" or "already ran"**
+"grant expired": the 5-minute grant ran out before the step ran. "already ran": the tool already ran this grant once and refuses a replay. In both cases the step has a grant on EagleEye's side, so you cannot get a new one for it. Check the device, report the step as done, failed or skipped, or cancel the run and start a new one.
