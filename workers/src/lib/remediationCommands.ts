@@ -101,7 +101,8 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
     }
     case 'service.stop_disable':
       return win
-        ? { run: [`Stop-Service -Name ${service}; Set-Service -Name ${service} -StartupType Disabled`],
+        // -ErrorAction Stop on both: a failed stop ends the line (exit 1) before the disable, so the step fails
+        ? { run: [`Stop-Service -Name ${service} -ErrorAction Stop; Set-Service -Name ${service} -StartupType Disabled -ErrorAction Stop`],
             rollback: `Set-Service -Name ${service} -StartupType Automatic; Start-Service -Name ${service}` }
         : { run: [`sudo systemctl stop ${service} && sudo systemctl disable ${service}`],
             rollback: `sudo systemctl enable ${service} && sudo systemctl start ${service}` }

@@ -50,7 +50,7 @@ test('service.stop_disable', () => {
   assert.deepEqual(commandForAction('service.stop_disable', { service: 'nginx' }, 'linux'), {
     run: ['sudo systemctl stop nginx && sudo systemctl disable nginx'], rollback: 'sudo systemctl enable nginx && sudo systemctl start nginx' })
   assert.deepEqual(commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows'), {
-    run: ['Stop-Service -Name Spooler; Set-Service -Name Spooler -StartupType Disabled'],
+    run: ['Stop-Service -Name Spooler -ErrorAction Stop; Set-Service -Name Spooler -StartupType Disabled -ErrorAction Stop'],
     rollback: 'Set-Service -Name Spooler -StartupType Automatic; Start-Service -Name Spooler' })
 })
 
@@ -101,6 +101,34 @@ test('refused: systemd .service and ssh aliases of protected services (stop_disa
   const names = ['sshd.service', 'SSHD.SERVICE', 'ssh', 'ssh.service', 'ufw.service', 'firewalld.service', 'auditd.service', 'rsyslog.service',
     'systemd-journald.service', 'eagleeye.service', 'NetworkManager', 'NetworkManager.service', 'systemd-networkd', 'systemd-networkd.service', 'dbus', 'dbus.service', 'systemd-logind']
   for (const os of ['linux', 'windows'] as const) for (const service of names) refused(commandForAction('service.stop_disable', { service }, os))
+})
+
+test('I2: security, logging, remote-access, network and time services are protected from stop_disable', () => {
+  const windows = ['BFE', 'Sense', 'WdNisSvc', 'SecurityHealthService', 'wscsvc', 'Sysmon', 'Sysmon64', 'CSFalconService', 'SentinelAgent',
+    'WinRM', 'Dhcp', 'Dnscache', 'W32Time', 'mpssvc', 'EventLog', 'bfe', 'WINRM']
+  const linux = ['nftables', 'iptables', 'ip6tables', 'netfilter-persistent', 'apparmor', 'fail2ban', 'syslog-ng', 'unattended-upgrades', 'osqueryd',
+    'falcon-sensor', 'clamav-daemon', 'chronyd', 'auditd', 'rsyslog', 'systemd-journald', 'systemd-timesyncd', 'nftables.service', 'Fail2Ban.service']
+  for (const service of windows) refused(commandForAction('service.stop_disable', { service }, 'windows'))
+  for (const service of linux) refused(commandForAction('service.stop_disable', { service }, 'linux'))
+})
+
+test('I2: a service whose name contains a protected app pattern is refused (case-insensitive substring)', () => {
+  const names = ['SentinelOne', 'SentinelHelperService', 'CrowdStrikeUpdater', 'MyDefenderSvc', 'sophos-av', 'SAVService-Sophos', 'MBAMService-malwarebytes',
+    'eagleeye-updater', 'AcmeAntivirus']
+  for (const os of ['linux', 'windows'] as const) for (const service of names) {
+    const r = commandForAction('service.stop_disable', { service }, os)
+    refused(r)
+    assert.match((r as { refused: string }).refused, /protected/, `${os} ${service}`)
+  }
+  // a plain service is still allowed
+  assert.ok('run' in commandForAction('service.stop_disable', { service: 'telnetd' }, 'linux'))
+  assert.ok('run' in commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows'))
+})
+
+test('I2: on Windows a failed Stop-Service stops the line before the disable (-ErrorAction Stop on both)', () => {
+  const r = commandForAction('service.stop_disable', { service: 'Spooler' }, 'windows')
+  assert.ok('run' in r)
+  assert.deepEqual(r.run, ['Stop-Service -Name Spooler -ErrorAction Stop; Set-Service -Name Spooler -StartupType Disabled -ErrorAction Stop'])
 })
 
 test('check.service stays read-only and allowed for a protected service', () => {
