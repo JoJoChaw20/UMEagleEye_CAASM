@@ -44,7 +44,27 @@ Phase 2 lets you run catalog steps from the dashboard, on your own machine only.
 
 Routes are under `/api/v1/solve`: `GET /public-key`, `POST /advisories/:id/runs`, `POST /runs/:id/steps/:stepId/grant`, `POST /runs/:id/steps/:stepId/result`, `POST /runs/:id/cancel`, `POST /runs/:id/resume`.
 
+What the local tool runs and what it leaves to you:
+
+- `npm` and `pip` steps (upgrades and version checks) act on a project folder and a chosen Python, so the panel marks them as steps to do by hand, and the local tool refuses them with "Run this in the project folder by hand." `apt`, `dnf` and `apk` steps run in the local tool.
+- A check step (port, service, version) reports done when it ran, and the panel shows what it saw on the device, such as "Not listening (exit 1)". Only a check that could not start or timed out fails. What it saw stays in the browser; EagleEye gets the outcome only.
+- Protected services include the firewall, logging, remote access, time and security agents (Defender, Sysmon, CrowdStrike, SentinelOne and similar). Any service whose name contains `defender`, `antivirus`, `eagleeye`, `crowdstrike`, `sentinel`, `sophos` or `malwarebytes` is refused too. On Windows the stop step runs with `-ErrorAction Stop`, so a failed stop fails the step before the service is disabled.
+
 How to install and run the local tool: `docs/solve-local-tool.md`.
+
+## Deploy
+
+The Worker code for Phase 2 uses the `solve_grants` table. Switching Solve off for a company and the cron that cancels idle runs both touch it, so without the table a tenant admin cannot turn Solve off. Do these in order, on staging first, and on production only after the owner approves:
+
+1. Apply migration 0005. It is safe to run twice (`CREATE TABLE IF NOT EXISTS`). From `workers/`:
+
+   ```
+   npx wrangler d1 execute umeagleeye-staging --env staging --remote --file drizzle-d1/0005_solve_grants.sql
+   npx wrangler d1 execute umeagleeye-prod --remote --file drizzle-d1/0005_solve_grants.sql
+   ```
+
+2. Deploy the Worker.
+3. Set the grant keys only when you turn Solve on for a company: `npx wrangler secret put SOLVE_GRANT_PRIVATE_KEY` and `npx wrangler secret put SOLVE_GRANT_PUBLIC_KEY` (add `--env staging` for staging). Without the keys every `/api/v1/solve` route answers 503 "Solve is not set up on this server", and the dashboard hides the Solve panel. Never paste or print the private key anywhere else.
 
 ## Not in this release
 

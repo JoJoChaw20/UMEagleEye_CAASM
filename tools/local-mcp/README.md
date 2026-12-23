@@ -25,6 +25,15 @@ It prints the address and a one-time **token**. Paste the token into the dashboa
 - Every request except the CORS preflight needs the token (`x-eagleeye-token`).
 - A grant runs once (replays are refused) and only on the machine it names.
 
+`npm install` here is all the build needs: the shared catalog code under `../../workers/src` uses `zod`, which comes from this folder's own `node_modules` (the workers folder needs no install). `node build.mjs` fails if the bundle takes a package from anywhere else.
+
+## What it runs
+
+- Checks report done when they ran; what they saw goes in the detail ("Not listening (exit 1)"). Only a check that could not start or timed out fails.
+- Package upgrades with `apt`, `dnf` or `apk`. `npm` and `pip` steps are refused ("Run this in the project folder by hand."): they act on a project folder the tool does not know.
+- Time limits: 10 minutes for a package upgrade, 2 minutes for anything else. At the limit the whole process tree is killed (Linux: the step's process group; Windows: `taskkill /T`).
+- Grants live 5 minutes and are checked against this machine's clock. Keep the clock synced: more than 5 minutes off makes every grant expire.
+
 ## Elevation
 
 The tool never raises its own rights. Steps such as blocking a port or stopping a service need Administrator (Windows: start the terminal "as Administrator") or root (Linux: `sudo`). Without them those steps are refused with a clear message. The tool prints at start whether it is elevated.
