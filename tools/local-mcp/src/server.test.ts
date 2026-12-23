@@ -132,3 +132,56 @@ test('body over 64 KiB is 413', async () => {
     assert.equal(r.status, 413)
   } finally { await t.s.close() }
 })
+
+test('replay verified just before expiry is not pruned by a later clock read', async () => {
+  const clock = { t: Date.parse('2026-12-23T10:00:00.000Z'), step: 0 }
+  const calls: string[][] = []
+  const s = createLocalServer({
+    port: 0, publicKeyPem: pub, allowedOrigins: [ORIGIN], hostname: 'box', os: 'linux', isElevated: true,
+    now: () => { const v = clock.t; clock.t += clock.step; return new Date(v) },
+    run: async (_f, a) => { calls.push(a); return { code: 0, text: 'ok' } },
+  })
+  const { port, token } = await s.listen()
+  const post = (g: string) => fetch(`http://127.0.0.1:${port}/mcp`, { ...toolCall(g), headers: { origin: ORIGIN, 'x-eagleeye-token': token } })
+  try {
+    const g = await grant('edge')
+    assert.equal((await result(await post(g))).status, 'done')
+    const exp = Date.parse('2026-12-23T10:05:00.000Z')
+    clock.t = exp - 1001; clock.step = 1000 // handle reads exp-1001, verify reads exp-1, a later read would be past exp
+    assert.deepEqual(await result(await post(g)), { status: 'refused', detail: 'already ran' })
+    assert.equal(calls.length, 1)
+  } finally { await s.close() }
+})
+
+test('Host with wrong port or localhost.evil.example is refused', async () => {
+  const t = await setup()
+  try {
+    assert.equal(await rawStatus(t.port, `127.0.0.1:${t.port + 1}`, t.token), 403)
+    assert.equal(await rawStatus(t.port, `localhost.evil.example:${t.port}`, t.token), 403)
+    assert.equal(await rawStatus(t.port, `localhost:${t.port}`, t.token), 200)
+    assert.equal(t.calls.length, 0)
+  } finally { await t.s.close() }
+})
+
+test('JSON-RPC batch array is refused, nothing runs', async () => {
+  const t = await setup()
+  try {
+    const g = await grant('batch')
+    const body = JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_catalog_action', arguments: { grant: g } } }])
+    const r = await (await t.call('/mcp', { method: 'POST', body })).json() as any
+    assert.equal(r.error.code, -32600)
+    assert.equal(t.calls.length, 0)
+  } finally { await t.s.close() }
+})
+
+test('two concurrent calls with the same grant run once', async () => {
+  const t = await setup()
+  try {
+    const g = await grant('race')
+    const rs = await Promise.all([t.call('/mcp', toolCall(g)), t.call('/mcp', toolCall(g))])
+    const out = await Promise.all(rs.map(result))
+    assert.equal(t.calls.length, 1)
+    assert.deepEqual(out.map((o) => o.status).sort(), ['done', 'refused'])
+    assert.ok(out.some((o) => o.detail === 'already ran'))
+  } finally { await t.s.close() }
+})

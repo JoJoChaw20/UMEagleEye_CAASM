@@ -73,9 +73,10 @@ export function createLocalServer(opts: LocalServerOpts): { listen(): Promise<{ 
 
   async function runTool(raw: unknown): Promise<ExecResult> {
     const gt = typeof raw === 'string' ? raw : ''
-    const v = await verifyGrant(gt, opts.publicKeyPem, now())
+    const at = now() // one clock read for verify and prune: a later read must not prune the nonce of a grant just verified
+    const v = await verifyGrant(gt, opts.publicKeyPem, at)
     if (!v.ok) return { status: 'refused', detail: `grant ${v.reason}` }
-    const t = now().getTime()
+    const t = at.getTime()
     for (const [n, exp] of usedNonces) if (exp <= t) usedNonces.delete(n)
     if (usedNonces.has(v.grant.nonce)) return { status: 'refused', detail: 'already ran' }
     usedNonces.set(v.grant.nonce, Date.parse(v.grant.expires_at))

@@ -2,10 +2,10 @@
  * index.ts - CLI. node eagleeye-local-mcp.mjs --public-key grant-public.pem [--origin URL]... [--port 47831]
  * Binds 127.0.0.1 only. Prints the address and a one-time token; the engineer pastes the token into the dashboard.
  */
-import { readFileSync } from 'node:fs'
 import { hostname as osHostname } from 'node:os'
 import { parseArgs } from 'node:util'
 import { createLocalServer, realRun } from './server'
+import { loadPublicKeyPem } from './keys'
 import type { Os } from '../../../workers/src/lib/remediationCommands'
 
 const DEFAULT_ORIGINS = [
@@ -38,7 +38,7 @@ async function main() {
   const keyFile = values['public-key']
   if (!keyFile) fail('Missing --public-key <file>: the grant public key (PEM) from your EagleEye admin.')
   let publicKeyPem: string
-  try { publicKeyPem = readFileSync(keyFile, 'utf8') } catch { fail(`Cannot read the public key file: ${keyFile}`) }
+  try { publicKeyPem = loadPublicKeyPem(keyFile) } catch (e) { fail((e as Error).message) }
   const port = Number(values.port)
   if (!Number.isInteger(port) || port < 0 || port > 65535) fail('--port must be a number from 0 to 65535.')
   const allowedOrigins = values.origin?.length ? [...DEFAULT_ORIGINS, ...values.origin] : DEFAULT_ORIGINS
