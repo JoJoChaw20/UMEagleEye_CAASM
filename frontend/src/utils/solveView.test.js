@@ -174,3 +174,19 @@ test('I3: checkSeen shows what a check saw on this device (browser only, never r
   // the Worker is told only the outcome for a check, never what it saw
   assert.deepEqual(reportFor({ status: 'done', detail: 'Not listening (exit 1).' }), { outcome: 'done' })
 })
+
+test('publicKeyPem: returns the PEM from the public-key answer, ending with one newline', async () => {
+  const { publicKeyPem } = await import('./solveView.js')
+  const pem = '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAabc=\n-----END PUBLIC KEY-----'
+  assert.equal(publicKeyPem({ public_key_pem: pem }), `${pem}\n`)
+  assert.equal(publicKeyPem({ public_key_pem: `\n  ${pem}\n\n` }), `${pem}\n`)
+})
+
+test('publicKeyPem: anything that is not a public key PEM gives an empty string', async () => {
+  const { publicKeyPem } = await import('./solveView.js')
+  assert.equal(publicKeyPem(undefined), '')
+  assert.equal(publicKeyPem({}), '')
+  assert.equal(publicKeyPem({ public_key_pem: null }), '')
+  assert.equal(publicKeyPem({ public_key_pem: 'not a key' }), '')
+  assert.equal(publicKeyPem({ public_key_pem: '-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----' }), '')
+})

@@ -10,8 +10,8 @@ import { kindBadge, RISK_STYLE } from '../../utils/advisoryView.js'
 import { connectLocal, runGrant, DEFAULT_ADDRESS } from '../../utils/localMcp.js'
 import {
   ALREADY_GRANTED_TEXT, UNCONFIRMED_TEXT, canResume, canRun, checkSeen, confirmOk, grantProblem, hasLocalStep, headline, keepGoing,
-  needsConfirm, notYourDeviceText, panelHidden, reportChoices, reportFor, reportLostText, rollbackNote, runHasLocal, runPlan, sameDevice,
-  stepState,
+  needsConfirm, notYourDeviceText, panelHidden, publicKeyPem, reportChoices, reportFor, reportLostText, rollbackNote, runHasLocal, runPlan,
+  sameDevice, stepState,
 } from '../../utils/solveView.js'
 
 const TONE = {
@@ -50,13 +50,16 @@ export default function SolvePanel({ advisory }) {
   const [staleRunId, setStaleRunId] = useState('')
   const [dialog, setDialog] = useState(null) // { kind: 'confirm', step } | { kind: 'cancel' }
   const [typed, setTyped] = useState('')
+  const [pem, setPem] = useState('') // the grant public key, for the local tool's --public-key file
+  const [keyCopy, setKeyCopy] = useState('') // '' | 'copied' | 'manual' (clipboard blocked: show the key to copy by hand)
 
   useEffect(() => {
     setProbe('unknown'); setRun(null); setTicked({}); setSession({}); setSeen({}); setError(''); setStaleRunId(''); setDialog(null)
+    setPem(''); setKeyCopy('')
     if (!canUpdate || !hasLocal || !advisoryId) return undefined
     let live = true
     client.get('/solve/public-key')
-      .then(() => live && setProbe('ok'))
+      .then(({ data }) => { if (live) { setPem(publicKeyPem(data)); setProbe('ok') } })
       .catch((e) => live && setProbe([503, 403].includes(statusOf(e)) ? 'unavailable' : 'unknown'))
     return () => { live = false }
   }, [advisoryId, canUpdate, hasLocal])
@@ -184,6 +187,14 @@ export default function SolvePanel({ advisory }) {
     } finally { setBusy(false) }
   }
 
+  const copyKey = async () => {
+    try {
+      await navigator.clipboard.writeText(pem)
+      setKeyCopy('copied')
+      setTimeout(() => setKeyCopy((k) => (k === 'copied' ? '' : k)), 1800)
+    } catch { setKeyCopy('manual') }
+  }
+
   const act = async (fn) => {
     setBusy(true); setError('')
     try { await fn() } catch (e) { setError(errorText(e, 'That did not work. Try again.')) } finally { setBusy(false) }
@@ -206,6 +217,18 @@ export default function SolvePanel({ advisory }) {
         <div className="space-y-2">
           <p className="font-medium">Connect your local tool</p>
           <p className="text-xs text-dark-400">Start the EagleEye local tool on the affected device and paste the token it prints. It only runs signed steps for that device.</p>
+          {pem && (
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn-secondary" onClick={copyKey}>{keyCopy === 'copied' ? 'Copied' : 'Copy public key'}</button>
+                <span className="text-xs text-dark-400">Save it as <code className="text-dark-200">grant-public.pem</code> and start the tool with <code className="text-dark-200">--public-key grant-public.pem</code>.</span>
+              </div>
+              {keyCopy === 'manual' && (
+                <textarea className="input-field w-full font-mono text-xs" rows={4} readOnly aria-label="Grant public key" value={pem}
+                  onFocus={(e) => e.target.select()} />
+              )}
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             <input className="input-field w-56" aria-label="Local tool address" value={address} onChange={(e) => setAddress(e.target.value)} />
             <input className="input-field w-64" type="password" autoComplete="off" aria-label="Local tool token" placeholder="Token" value={token} onChange={(e) => setToken(e.target.value)} />

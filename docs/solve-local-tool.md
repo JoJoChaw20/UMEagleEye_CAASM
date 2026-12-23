@@ -28,9 +28,11 @@ This writes `dist/eagleeye-local-mcp.mjs`.
 
 The tool needs EagleEye's public key to check grants.
 
-1. Sign in to the dashboard.
-2. Open `/api/v1/solve/public-key` on your EagleEye API (with your Bearer token, or copy the `public_key_pem` value from the response).
-3. Save the PEM text, from `-----BEGIN PUBLIC KEY-----` to `-----END PUBLIC KEY-----`, in a file such as `grant-public.pem`.
+1. Sign in to the dashboard and open the advisory.
+2. In the "Solve on this computer" panel, press **Copy public key**. If your browser blocks the clipboard, the key appears in a box below the button. Select it and copy it by hand.
+3. Paste it into a new file named `grant-public.pem`, in the folder you start the tool from. The text runs from `-----BEGIN PUBLIC KEY-----` to `-----END PUBLIC KEY-----`.
+
+Without the panel, you can also fetch `/api/v1/solve/public-key` from your EagleEye API with your Bearer token and save its `public_key_pem` value.
 
 The key is public. It can only check signatures.
 
