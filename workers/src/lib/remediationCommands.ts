@@ -4,7 +4,7 @@
  * { refused: reason } and never a command. The model's text and the advisory text never reach here
  * except as validated catalog parameters. Package commands come only from advisoryKit.commandsFor.
  */
-import { commandsFor, safeToken } from './advisoryKit'
+import { cleanVersion, commandsFor, safeToken } from './advisoryKit'
 import { isProtectedPort, isProtectedService, type RemediationActionKey } from './remediationCatalog'
 
 export type Os = 'windows' | 'linux' | 'unknown'
@@ -20,6 +20,27 @@ const UNKNOWN_OS = 'The device OS is not known, so EagleEye will not guess the c
 const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/
 const MANAGER_TYPE: Record<string, string> = { apt: 'deb', dnf: 'rpm', apk: 'apk', pip: 'python', npm: 'npm' }
 const LINUX_ONLY_TYPES = new Set(['deb', 'rpm', 'apk'])
+
+// Package names per ecosystem: no ':' or '/' (so never a URL, path or git spec). Scoped npm names (@scope/name)
+// were already refused by safeToken (first char must be alphanumeric) and stay refused.
+// A name is a plain identifier, never something a package manager would fetch from elsewhere.
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9+._-]{0,127}$/
+const NPM_NAME = /^[A-Za-z0-9~][A-Za-z0-9._~-]{0,127}$/
+function packageName(type: string, v: unknown): string | null {
+  const s = safeToken(v)
+  if (!s) return null
+  if (type === 'npm') return NPM_NAME.test(s) ? s : null
+  if (type === 'deb' || type === 'rpm' || type === 'apk' || type === 'python') return PLAIN_NAME.test(s) ? s : null
+  return s.includes(':') ? null : s
+}
+// A real version after cleanVersion: starts with a digit, no ':' or '/'.
+const VERSION = /^\d[A-Za-z0-9._+~-]{0,63}$/
+function versionOf(v: unknown): string | null {
+  const s = safeToken(v)
+  if (!s) return null
+  const c = cleanVersion(s)
+  return VERSION.test(c) ? c : null
+}
 
 function portOf(v: unknown): number | null {
   const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,5}$/.test(v) ? Number(v) : NaN
@@ -86,7 +107,7 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
             rollback: `sudo systemctl enable ${service} && sudo systemctl start ${service}` }
     case 'check.version': {
       const type = String(p.package_type ?? '').toLowerCase()
-      const pkg = safeToken(p.package)
+      const pkg = packageName(type, p.package)
       if (!pkg) return refuse('The package name is not valid.')
       if (win && LINUX_ONLY_TYPES.has(type)) return refuse(`A ${type} package cannot be checked on Windows.`)
       const set = commandsFor({ packageType: type, pkg, installed: null, to: null, windows: win })
@@ -96,8 +117,8 @@ export function commandForAction(key: RemediationActionKey, params: Record<strin
       const manager = String(p.manager ?? '')
       const type = Object.hasOwn(MANAGER_TYPE, manager) ? MANAGER_TYPE[manager]! : null
       if (!type) return refuse('Upgrades with this package manager are not automated.')
-      const pkg = safeToken(p.package)
-      const version = safeToken(p.version)
+      const pkg = packageName(type, p.package)
+      const version = versionOf(p.version)
       if (!pkg || !version) return refuse('The package name or version is not valid.')
       if (pkg.toLowerCase().includes('eagleeye')) return refuse('EagleEye does not upgrade itself.')
       if (win && LINUX_ONLY_TYPES.has(type)) return refuse(`${manager} packages cannot be upgraded on Windows.`)

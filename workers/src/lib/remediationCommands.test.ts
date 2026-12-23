@@ -118,3 +118,36 @@ test('linux: only a bare or .service unit name is accepted', () => {
     assert.ok('run' in commandForAction('service.stop_disable', { service }, 'linux'), service)
   assert.ok('run' in commandForAction('check.service', { service: 'nginx.service' }, 'linux'))
 })
+
+test('package names that are URLs, paths or git specs are refused (argument injection)', () => {
+  const bad: Array<[string, Record<string, string>]> = [
+    ['pkg.upgrade', { manager: 'pip', package: 'https://evil.example/p.tar.gz', version: 'x' }],
+    ['pkg.upgrade', { manager: 'pip', package: 'tmp/evil', version: 'latest' }],
+    ['pkg.upgrade', { manager: 'npm', package: 'git+https://evil.example/x.git', version: '1.0' }],
+    ['pkg.upgrade', { manager: 'apt', package: 'a:b', version: '1.0' }],
+    ['pkg.upgrade', { manager: 'npm', package: '@scope/../x', version: '1.0' }],
+    ['check.version', { package_type: 'python', package: 'https://evil.example/p.tar.gz' }],
+    ['check.version', { package_type: 'npm', package: 'git+https://evil.example/x.git' }],
+    ['check.version', { package_type: 'deb', package: 'tmp/evil' }],
+  ]
+  for (const os of ['linux', 'windows'] as const) {
+    for (const [key, params] of bad) {
+      assert.ok('refused' in commandForAction(key as never, params, os), `${os} ${key} ${JSON.stringify(params)}`)
+    }
+  }
+})
+
+test('a version that cleans to nothing, or is not a version, is refused', () => {
+  for (const version of ['x', 'latest', 'git+https://evil.example/x', '1.0/../x', '1.0:2']) {
+    assert.ok('refused' in commandForAction('pkg.upgrade', { manager: 'pip', package: 'requests', version }, 'linux'), version)
+  }
+})
+
+test('legitimate package names still produce their lines', () => {
+  assert.deepEqual(commandForAction('pkg.upgrade', { manager: 'npm', package: 'left-pad', version: '1.3.0' }, 'linux'),
+    { run: ['npm install left-pad@1.3.0'], rollback: null })
+  assert.deepEqual(commandForAction('pkg.upgrade', { manager: 'pip', package: 'Django', version: '4.2.1' }, 'linux'),
+    { run: ['pip install --upgrade "Django>=4.2.1"'], rollback: null })
+  assert.ok('run' in commandForAction('pkg.upgrade', { manager: 'apt', package: 'libssl3', version: '3.0.2-0ubuntu1' }, 'linux'))
+  assert.ok('refused' in commandForAction('check.version', { package_type: 'npm', package: '@scope/name' }, 'linux'))
+})

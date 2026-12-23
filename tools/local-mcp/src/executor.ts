@@ -18,6 +18,8 @@ import { scrub } from './scrub'
 export interface ExecCtx {
   hostname: string
   os: Os
+  /** True when this process already has root (linux) / Administrator (windows). The tool never raises its own privileges. */
+  isElevated: boolean
   run: (file: string, args: string[]) => Promise<{ code: number; text: string }>
 }
 export interface ExecResult { status: 'done' | 'failed' | 'refused'; detail: string }
@@ -25,22 +27,26 @@ export interface ExecResult { status: 'done' | 'failed' | 'refused'; detail: str
 const shortName = (h: string) => String(h ?? '').trim().toLowerCase().split('.')[0] ?? ''
 const refused = (detail: string): ExecResult => ({ status: 'refused', detail: scrub(detail) })
 
+function powershellPath(): string {
+  const root = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
+  return `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+}
+
 function shellArgv(line: string, os: Os): [string, string[]] {
   return os === 'windows'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', line]]
+    ? [powershellPath(), ['-NoProfile', '-NonInteractive', '-Command', line]]
     : ['/bin/sh', ['-c', line]]
 }
 
-export async function executeGrant(grant: Grant, ctx: ExecCtx): Promise<ExecResult> {
-  const want = shortName(grant.target?.hostname)
-  if (!want || want !== shortName(ctx.hostname)) return refused('Refused: this is not your device, the grant is for another machine.')
-  if (ctx.os === 'unknown') return refused('Refused: the OS of this machine is not known.')
-  if (!ROUND1_ACTIONS.includes(grant.action_key as RemediationActionKey)) return refused('Refused: that action is not in the supported catalog.')
-  const cmd = commandForAction(grant.action_key as RemediationActionKey, grant.params ?? {}, ctx.os)
-  if ('refused' in cmd) return refused(`Refused: ${cmd.refused}`)
+const NEEDS_SUDO = 'This step needs administrator rights: start the local tool with sudo.'
+const NEEDS_ADMIN = 'This step needs administrator rights: start the local tool as Administrator.'
+const WINDOWS_ADMIN_ACTIONS = new Set(['firewall.block_port', 'service.stop_disable'])
+const SUDO = /(^|&&\s*)sudo\s+/g
 
+/** Runs the given lines in order through the OS shell; stops at the first non-zero exit. Lines must come from commandForAction. */
+export async function runLines(_grant: Grant, ctx: ExecCtx, lines: string[]): Promise<ExecResult> {
   let last = ''
-  for (const line of cmd.run) {
+  for (const line of lines) {
     const [file, args] = shellArgv(line, ctx.os)
     try {
       const r = await ctx.run(file, args)
@@ -51,4 +57,22 @@ export async function executeGrant(grant: Grant, ctx: ExecCtx): Promise<ExecResu
     }
   }
   return { status: 'done', detail: scrub(last) }
+}
+
+export async function executeGrant(grant: Grant, ctx: ExecCtx): Promise<ExecResult> {
+  const want = shortName(grant.target?.hostname)
+  if (!want || want !== shortName(ctx.hostname)) return refused('Refused: this is not your device, the grant is for another machine.')
+  if (ctx.os === 'unknown') return refused('Refused: the OS of this machine is not known.')
+  if (!ROUND1_ACTIONS.includes(grant.action_key as RemediationActionKey)) return refused('Refused: that action is not in the supported catalog.')
+  const cmd = commandForAction(grant.action_key as RemediationActionKey, grant.params ?? {}, ctx.os)
+  if ('refused' in cmd) return refused(`Refused: ${cmd.refused}`)
+
+  let lines = cmd.run
+  if (ctx.os === 'windows') {
+    if (WINDOWS_ADMIN_ACTIONS.has(grant.action_key) && !ctx.isElevated) return refused(NEEDS_ADMIN)
+  } else if (lines.some((l) => /(^|&&\s*)sudo\s/.test(l))) {
+    if (!ctx.isElevated) return refused(NEEDS_SUDO)
+    lines = lines.map((l) => l.replace(SUDO, '$1'))
+  }
+  return runLines(grant, ctx, lines)
 }

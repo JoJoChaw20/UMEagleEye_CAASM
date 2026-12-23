@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { executeGrant, type ExecCtx } from './executor'
+import { executeGrant, runLines, type ExecCtx } from './executor'
 import { scrub } from './scrub'
 import type { Grant } from '../../../workers/src/lib/solveGrant'
 
@@ -11,7 +11,7 @@ const grant = (action_key: string, params: Record<string, string | number>, host
 function ctx(over: Partial<ExecCtx> = {}) {
   const calls: Array<{ file: string; args: string[] }> = []
   const c: ExecCtx = {
-    hostname: 'BOX.example.local', os: 'linux',
+    hostname: 'BOX.example.local', os: 'linux', isElevated: true,
     run: async (file, args) => { calls.push({ file, args }); return { code: 0, text: 'ok' } },
     ...over,
   }
@@ -81,16 +81,84 @@ test('valid check.port runs once as argv, no shell string built from the grant (
 test('valid check.port on windows uses PowerShell argv', async () => {
   const { c, calls } = ctx({ os: 'windows' })
   await executeGrant(grant('check.port', { port: 8080 }), c)
-  assert.equal(calls[0]!.file, 'powershell.exe')
+  assert.match(calls[0]!.file, /System32.WindowsPowerShell.v1.0.powershell\.exe$/)
   assert.deepEqual(calls[0]!.args.slice(0, -1), ['-NoProfile', '-NonInteractive', '-Command'])
   assert.equal(calls[0]!.args.at(-1), 'Get-NetTCPConnection -LocalPort 8080 -State Listen')
 })
-test('multi-line actions run each line in order and stop at the first failure', async () => {
+test('multi-line: the second line never runs after the first fails (seam)', async () => {
   const seen: string[] = []
-  const { c } = ctx({ run: async (_f, a) => { seen.push(a.at(-1)!); return { code: seen.length === 1 ? 1 : 0, text: 'boom' } } })
-  const r = await executeGrant(grant('pkg.upgrade', { manager: 'npm', package: 'left-pad', version: '1.3.0' }), c)
+  const { c } = ctx({ run: async (_f, a) => { seen.push(a.at(-1)!); return { code: 1, text: 'boom' } } })
+  const r = await runLines(grant('pkg.upgrade', { manager: 'apt', package: 'curl', version: '8.0.0' }), c, ['echo one', 'echo two'])
   assert.equal(r.status, 'failed')
-  assert.equal(seen.length, 1)
+  assert.deepEqual(seen, ['echo one'])
+})
+test('multi-line: all lines run in order when each succeeds', async () => {
+  const seen: string[] = []
+  const { c } = ctx({ run: async (_f, a) => { seen.push(a.at(-1)!); return { code: 0, text: 'ok' } } })
+  const r = await runLines(grant('pkg.upgrade', { manager: 'apt', package: 'curl', version: '8.0.0' }), c, ['echo one', 'echo two'])
+  assert.equal(r.status, 'done')
+  assert.deepEqual(seen, ['echo one', 'echo two'])
+})
+test('pkg.upgrade argument injection (URL, path, git spec) is refused, run never called', async () => {
+  const bad: Array<Record<string, string>> = [
+    { manager: 'pip', package: 'https://evil.example/p.tar.gz', version: 'x' },
+    { manager: 'pip', package: 'tmp/evil', version: 'latest' },
+    { manager: 'npm', package: 'git+https://evil.example/x.git', version: '1.0' },
+  ]
+  for (const params of bad) for (const os of ['linux', 'windows'] as const) {
+    const { c, calls } = ctx({ os })
+    assert.equal((await executeGrant(grant('pkg.upgrade', params), c)).status, 'refused', `${os} ${JSON.stringify(params)}`)
+    assert.equal(calls.length, 0)
+  }
+})
+test('windows uses the absolute System32 powershell.exe path', async () => {
+  const old = process.env.SystemRoot
+  process.env.SystemRoot = 'C:\\Win'
+  try {
+    const { c, calls } = ctx({ os: 'windows' })
+    await executeGrant(grant('check.port', { port: 8080 }), c)
+    assert.equal(calls[0]!.file, 'C:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+    delete process.env.SystemRoot
+    const again = ctx({ os: 'windows' })
+    await executeGrant(grant('check.port', { port: 8080 }), again.c)
+    assert.equal(again.calls[0]!.file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+  } finally { if (old === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = old }
+})
+test('linux sudo steps: stripped when elevated, refused (nothing runs) when not', async () => {
+  const el = ctx({ isElevated: true })
+  assert.equal((await executeGrant(grant('firewall.block_port', { port: 8080 }), el.c)).status, 'done')
+  assert.deepEqual(el.calls[0]!.args, ['-c', 'ufw deny in 8080/tcp'])
+  const st = ctx({ isElevated: true })
+  await executeGrant(grant('service.stop_disable', { service: 'nginx' }), st.c)
+  assert.deepEqual(st.calls[0]!.args, ['-c', 'systemctl stop nginx && systemctl disable nginx'])
+  const no = ctx({ isElevated: false })
+  const r = await executeGrant(grant('firewall.block_port', { port: 8080 }), no.c)
+  assert.equal(r.status, 'refused')
+  assert.match(r.detail, /start the local tool with sudo/)
+  assert.equal(no.calls.length, 0)
+  const pk = ctx({ isElevated: false })
+  assert.equal((await executeGrant(grant('pkg.upgrade', { manager: 'apt', package: 'curl', version: '8.0.0' }), pk.c)).status, 'refused')
+  assert.equal(pk.calls.length, 0)
+  const chk = ctx({ isElevated: false })
+  assert.equal((await executeGrant(grant('check.port', { port: 8080 }), chk.c)).status, 'done')
+})
+test('linux sudo stripping also applies after && (apt update && apt install)', async () => {
+  const el = ctx({ isElevated: true })
+  await executeGrant(grant('pkg.upgrade', { manager: 'apt', package: 'curl', version: '8.0.0' }), el.c)
+  assert.doesNotMatch(el.calls[0]!.args[1]!, /sudo/)
+})
+test('windows service/firewall steps refused when not elevated, run when elevated', async () => {
+  for (const [key, params] of [['firewall.block_port', { port: 8080 }], ['service.stop_disable', { service: 'Spooler' }]] as const) {
+    const no = ctx({ os: 'windows', isElevated: false })
+    const r = await executeGrant(grant(key, { ...params }), no.c)
+    assert.equal(r.status, 'refused')
+    assert.match(r.detail, /start the local tool as Administrator/)
+    assert.equal(no.calls.length, 0)
+    const yes = ctx({ os: 'windows', isElevated: true })
+    assert.equal((await executeGrant(grant(key, { ...params }), yes.c)).status, 'done')
+  }
+  const chk = ctx({ os: 'windows', isElevated: false })
+  assert.equal((await executeGrant(grant('check.service', { service: 'Spooler' }), chk.c)).status, 'done')
 })
 test('non-zero exit is failed; run throwing is failed, not thrown', async () => {
   const a = ctx({ run: async () => ({ code: 2, text: 'nope' }) })

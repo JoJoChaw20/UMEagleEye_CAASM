@@ -20,7 +20,7 @@ export type VerifyResult =
   | { ok: true; grant: Grant }
   | { ok: false; reason: 'bad_signature' | 'expired' | 'catalog_version' | 'malformed' }
 
-const subtle = (): SubtleCrypto => crypto.subtle
+const subtle = () => crypto.subtle
 
 /** JSON with object keys sorted recursively, so the signed bytes do not depend on key order. */
 export function canonicalJson(value: unknown): string {

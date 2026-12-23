@@ -5,9 +5,12 @@
   "type": "module",
   "description": "Local server that runs catalog-only fix steps on the engineer's own machine.",
   "scripts": {
-    "test": "node scripts/test/run.mjs"
+    "test": "node scripts/test/run.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "esbuild": "^0.25.0"
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0"
   }
 }
