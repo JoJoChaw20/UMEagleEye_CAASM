@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Env } from '../types'
-import { asksLicences, asksMycert, asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
+import { asksAlertFacts, asksLicences, asksThreatFeed, asksMycert, asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
 import type { ChatMessage, ModelReply } from './guard'
 
 const T = '11111111-1111-4111-8111-111111111111'
@@ -365,4 +365,11 @@ test('asksMycert: MyCERT advisories about us, an MA id; not "what is MyCERT"', (
 test('asksLicences: our packages and licences; not what a licence means', () => {
   for (const q of ['Do we have any GPL packages?', 'Which devices have copyleft licences?', 'Any unknown licences in our SBOM?', 'List AGPL software on our servers']) assert.ok(asksLicences(q), q)
   for (const q of ['What is copyleft?', 'What does AGPL require?', 'Explain the GPL']) assert.ok(!asksLicences(q), q)
+})
+
+test('feed freshness goes to threat_feed; asksAlertFacts: one alert by id, or how many the AI triage closed', () => {
+  for (const q of ['When did the threat feed last update?', 'Is our threat feed current?']) assert.ok(asksThreatFeed(q), q)
+  const id = '3f2a1b4c-1111-4111-8111-111111111111'
+  for (const q of [`Why was alert ${id} closed?`, `What did the AI triage say about ${id}?`, 'How many alerts did AI triage close?', `Is ${id} a malware alert?`]) assert.ok(asksAlertFacts(q), q)
+  for (const q of ['What is AI triage?', 'Which alerts are open?']) assert.ok(!asksAlertFacts(q), q)
 })

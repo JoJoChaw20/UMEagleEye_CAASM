@@ -21,6 +21,7 @@ function fakes(asked: (string | undefined)[] = []): SectionLoaders {
     sla_performance: async (t, v) => { asked.push(t); return { days: 30, value: v } },
     mycert: rec({ summary: { total: 0 }, items: [] }),
     licences: rec({ classes: {}, items: [] }),
+    alert_facts: rec({ alert: null }),
   }
 }
 

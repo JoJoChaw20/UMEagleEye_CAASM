@@ -619,10 +619,10 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets. "mycert": MyCERT advisories: the newest, how many affect our devices, which name an exploited CVE; value an advisory id (MA-1506), a CVE id or words to find one. "licences": open-source licences in our SBOMs: packages and devices with copyleft (GPL, AGPL, LGPL, MPL) or unknown licences; value a package name or licence id.',
+    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets. "mycert": MyCERT advisories: the newest, how many affect our devices, which name an exploited CVE; value an advisory id (MA-1506), a CVE id or words to find one. "licences": open-source licences in our SBOMs: packages and devices with copyleft (GPL, AGPL, LGPL, MPL) or unknown licences; value a package name or licence id. "alert_facts": one alert by its id (value): status, the AI triage verdict and reason and whether it closed the alert, the malware flag, the threat-intel match kind and rule; with no value, how many package alerts the AI triage closed or marked in the last 30 days. "threat_feed" also says when each feed last loaded.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
-      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d. mycert: an advisory id, CVE id or words. licences: a package name or licence id.'),
+      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d. mycert: an advisory id, CVE id or words. licences: a package name or licence id. alert_facts: an alert id.'),
     } },
     args: z.object({ section: z.enum(SECTION_NAMES), value: z.string().trim().min(1).max(300).optional() }).strict(),
     cost: SECTION_SUBREQUESTS,
@@ -632,7 +632,8 @@ const TOOLS: ToolSpec[] = [
     run: async (args: { section: SectionName; value?: string }, s) => {
       if (!s.ctx.sections) return { error: 'Sections are not available here.' }
       // The value the user asked about, when the model left it out (staging, 9 Dec 2026: a hash question got "I don't know").
-      const value = args.value ?? (args.section === 'threat_feed' ? feedValueOf(s.question ?? '') ?? undefined : undefined)
+      const value = args.value ?? (args.section === 'threat_feed' ? feedValueOf(s.question ?? '') ?? undefined
+        : args.section === 'alert_facts' ? alertIdOf(s.question ?? '') ?? undefined : undefined)
       const result = await s.ctx.sections(args.section, { value })
       const ref = () => s.book.add(`section:${args.section}:${s.countAccess.tenantId ?? 'all'}`, `Dashboard section: ${args.section.replace(/_/g, ' ')}`, 'section')
       const plain = plainOutcome(result)
@@ -1013,7 +1014,7 @@ export function asksThreatFeed(question: string): boolean {
   return FEED_WORDS.test(question) && !MATCHED_WORDS.test(question)
 }
 
-const THREAT_FEED_RULE = 'This question is about the threat feed. Call get_section with section "threat_feed": it gives the feed\'s total indicators, the counts by type and by source, and with value (an IP, domain or file hash) whether that value is in the feed. The graph holds only the indicators matched to this company\'s alerts, so count_nodes and search_graph do not answer it.'
+const THREAT_FEED_RULE = 'This question is about the threat feed. Call get_section with section "threat_feed": it gives the feed\'s total indicators, the counts by type and by source, and with value (an IP, domain or file hash) whether that value is in the feed. It also says when each feed last loaded (feeds, last_ingest_at), for "is the feed current". The graph holds only the indicators matched to this company\'s alerts, so count_nodes and search_graph do not answer it.'
 const FEED_NOT_IN_GRAPH = 'The graph holds only the indicators matched to this company\'s alerts, not the threat feed. For the feed\'s total, its sources, or whether a value is in it, call get_section with section "threat_feed".'
 /** For the live tools' plain outcomes (plainOutcome): they are the answer, not a reason for "I don't know". */
 const OUTCOME_RULE = 'A result with an "outcome" (such as no live integration set up, or a role that cannot see a section) is a fact about this company: tell the user that outcome plainly, citing its ref, instead of "I don\'t know". A result with "match": null means the value is not in the feed.'
@@ -1050,6 +1051,18 @@ export function asksLicences(question: string): boolean {
   if (/^\s*(?:what\s+(?:is|are|does|do)|explain|define)\b/i.test(question) && !refersToOwnOrganisation(question)) return false
   return /\b(?:we|our|us|any|which|list|how many|devices?|servers?|packages?|software|sbom)\b/i.test(question)
 }
+
+const ALERT_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
+/** Whether the question asks about one alert's triage or malware facts (it names an alert id), or how many alerts
+ *  the AI triage closed: get_section alert_facts answers both; "what is AI triage" is general. */
+export function asksAlertFacts(question: string): boolean {
+  if (ALERT_ID.test(question)) return /\b(?:why|clos(?:e|ed|ing)|accept(?:ed)?|triage|malware|malicious|verdict|resolv(?:e|ed)|dismiss(?:ed)?|status|match(?:ed)?)\b/i.test(question)
+  return /\bAI[- ]triage\b/i.test(question) && /\b(?:how many|count|closed|accepted|marked|judged)\b/i.test(question) && !/^\s*(?:what\s+is|explain)\b/i.test(question)
+}
+/** The alert id a question names, for alert_facts when the model leaves value out. */
+export const alertIdOf = (question: string): string | null => ALERT_ID.exec(question)?.[0] ?? null
+
+const ALERT_FACTS_RULE = 'This question is about one alert\'s triage or malware facts, or what the AI triage did. Call get_section with section "alert_facts", with value the alert id when the question names one: it gives the status, the AI triage verdict, reason and whether it closed the alert, the malware flag and the threat-intel match kind; with no value, the AI triage counts of the last 30 days.'
 
 const LICENCES_RULE = 'This question is about the open-source licences in the company\'s software. Call get_section with section "licences": it gives the totals, the packages and devices per class (strong copyleft such as GPL and AGPL, weak copyleft such as LGPL and MPL, unknown) and the packages behind them; pass value (a package name or licence id) for one. It is not legal advice.'
 
@@ -1554,7 +1567,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // data, so it takes the grounded path, where an invented count cannot pass verification.
     if (kind === 'general' && refersToOwnOrganisation(question)) kind = 'system'
     // So does "how quickly must I fix ...", when the company's fix-time targets can be read.
-    if (kind === 'general' && ctx.sections && (asksFixTime(question) || asksSlaPerformance(question) || asksMycert(question) || asksLicences(question))) kind = 'system'
+    if (kind === 'general' && ctx.sections && (asksFixTime(question) || asksSlaPerformance(question) || asksMycert(question) || asksLicences(question) || asksAlertFacts(question))) kind = 'system'
     // And "how compliant am I with RMiT", when the company's framework figures can be read, or a question that
     // names one of the company's devices or addresses (staging, 9 Dec 2026: both got general guidance).
     if (kind === 'general' && ((ctx.frameworks && asksOwnFramework(question)) || namesOwnAsset(question))) kind = 'system'
@@ -1634,7 +1647,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // advisoryMessage or knowledgeMessage (those need fix or an advisory), so the K and evidence order is unchanged.
     const sysKb = kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (ctx.sections && asksMycert(question) ? `\n${MYCERT_RULE}` : '') + (ctx.sections && asksLicences(question) ? `\n${LICENCES_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (ctx.sections && asksMycert(question) ? `\n${MYCERT_RULE}` : '') + (ctx.sections && asksLicences(question) ? `\n${LICENCES_RULE}` : '') + (ctx.sections && asksAlertFacts(question) ? `\n${ALERT_FACTS_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...sysKb,

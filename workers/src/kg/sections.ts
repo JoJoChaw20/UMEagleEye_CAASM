@@ -7,7 +7,7 @@
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { descPg } from '../db/d1Sql'
-import { assets, breachRegister, ctiIndicators, dependencies, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
+import { assets, breachRegister, ctiIndicators, dependencies, events, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
 import { licenceClass, licenceNames, type LicenceClass } from '../lib/licenceClass'
 import { decide } from '../lib/actions'
 import { ACK_KEYS, SLA_DEFAULTS, cleanSlaPolicy, type ResolutionKey, type SlaKey } from '../lib/alertRank'
@@ -17,6 +17,7 @@ import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import { ISO27001 } from '../lib/frameworks/iso27001'
 import type { ToolUser } from '../mcp/tools'
 import { gather } from '../services/frameworkMeasures'
+import { ACTIVE_FEEDS, LAST_INGEST_KEY, type LastIngest } from '../services/cti'
 import { listMycertAdvisories, mycertSummary } from '../services/mycertAdvisories'
 import { listPublicAddresses } from '../services/publicAddresses'
 import { SLA_LISTS, slaAlertList, slaPerformance, type SlaList } from '../services/slaPerformance'
@@ -38,6 +39,7 @@ export const SECTION_COSTS: Record<SectionName, number> = {
   sla_performance: 10,
   mycert: 1,
   licences: 2,
+  alert_facts: 2,
 }
 /** A section's cost; an unknown name gets the default (the tool call fails its schema check before anything runs). */
 export function sectionCost(section: string): number {
@@ -49,7 +51,7 @@ export type SectionLoaders = Record<SectionName, SectionLoader>
 
 const PERMISSION = {
   alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view',
-  sla_performance: 'alert.view', mycert: 'cti.view', licences: 'sbom.view',
+  sla_performance: 'alert.view', mycert: 'cti.view', licences: 'sbom.view', alert_facts: 'alert.view',
 } as const
 
 /** The SLA targets in force: the defaults with the tenant's own values over them (unknown keys ignored). Resolution
@@ -128,6 +130,10 @@ function defaultLoaders(env: Env): SectionLoaders {
       const byType = await db().select({ k: ctiIndicators.indicatorType, n }).from(ctiIndicators).where(scope).groupBy(ctiIndicators.indicatorType)
       const bySource = await db().select({ k: ctiIndicators.source, n }).from(ctiIndicators).where(scope).groupBy(ctiIndicators.source)
       const out: Record<string, unknown> = { total: byType.reduce((s, r) => s + Number(r.n), 0), by_type: count(byType), by_source: count(bySource) }
+      // when each feed the nightly run loads last loaded (the Threat Intel page's feed health): one KV read
+      const last = await env.KV_CACHE.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null)
+      out.feeds = ACTIVE_FEEDS.map(source => ({ source, ok: last?.feeds?.[source]?.ok ?? null, last_ok_at: last?.feeds?.[source]?.last_ok_at ?? null }))
+      out.last_ingest_at = last?.at ?? null
       if (value && tenantId) {
         const [m] = await db().select({
           indicator_type: ctiIndicators.indicatorType, source: ctiIndicators.source, malware_family: ctiIndicators.malwareFamily,
@@ -177,6 +183,51 @@ function defaultLoaders(env: Env): SectionLoaders {
         .from(dependencies).innerJoin(assets, mine).where(candidate).limit(LICENCE_ROWS)
       return licencesView(rows, { packages: Number(totals?.packages ?? 0), devices: Number(totals?.devices ?? 0) }, value, rows.length >= LICENCE_ROWS)
     },
+    // One alert of this company: its status and only the triage, malware and threat-intel match facts of its details.
+    // With no id: the package alerts the AI triage judged in the last 30 days, per verdict, closed or only marked.
+    async alert_facts(tenantId, value) {
+      if (value !== undefined) {
+        if (!UUID.test(value)) return { error: ALERT_NOT_FOUND }
+        const [row] = await db().select({ eventId: events.eventId, eventType: events.eventType, status: events.status, severity: events.severity, resolutionNote: events.resolutionNote, details: events.details })
+          .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+          .where(and(eq(events.eventId, value.toLowerCase()), eq(assets.tenantId, tenantId!))).limit(1)
+        return row ? { alert: alertFactsView(row) } : { error: ALERT_NOT_FOUND }
+      }
+      const since = new Date(Date.now() - 30 * 86_400_000).toISOString()
+      const verdict = sql<string | null>`json_extract(${events.details}, '$.ai_triage.exploitability')`
+      const closed = sql<number | null>`json_extract(${events.details}, '$.ai_triage.closed')`
+      const rows = await db().select({ verdict, closed, n: sql<number>`count(*)` })
+        .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+        .where(and(eq(assets.tenantId, tenantId!), eq(events.eventType, 'cve_detected'), sql`json_extract(${events.details}, '$.ai_triage.at') >= ${since}`))
+        .groupBy(verdict, closed)
+      const ai_triage_30d: Record<string, { closed: number; marked: number }> = {}
+      for (const r of rows) {
+        const k = r.verdict ?? 'unknown'
+        const c = (ai_triage_30d[k] ??= { closed: 0, marked: 0 })
+        if (Number(r.closed) === 1) c.closed += Number(r.n); else c.marked += Number(r.n)
+      }
+      return { ai_triage_30d }
+    },
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** The same answer for a bad id, an unknown one and another company's: nothing says which. */
+export const ALERT_NOT_FOUND = 'Alert not found'
+
+/** One alert's facts for the chat: status and only these keys of its details (never the rest, which can hold raw
+ *  scanner output): the AI triage verdict, the malware flag and scope, the threat-intel match kind and rule, the package. */
+export function alertFactsView(row: { eventId: string; eventType: string; status: string; severity: string | null; resolutionNote: string | null; details: unknown }) {
+  const d = (row.details && typeof row.details === 'object' ? row.details : {}) as Record<string, unknown>
+  const t = (d.ai_triage && typeof d.ai_triage === 'object' ? d.ai_triage : null) as Record<string, unknown> | null
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null)
+  return {
+    event_id: row.eventId, event_type: row.eventType, status: row.status, severity: row.severity, resolution_note: row.resolutionNote ?? null,
+    ai_triage: t ? { verdict: str(t.exploitability), confidence: str(t.confidence), reason: str(t.reason), closed: t.closed === true, at: str(t.at) } : null,
+    malware: d.malware === true || d.match_kind === 'malicious_package',
+    malware_scope: str(d.malware_scope) ?? str(d.match_scope),
+    match_kind: str(d.match_kind), rule: str(d.rule),
+    package: str(d.package_name) ?? str(d.installed_name) ?? str(d.package),
   }
 }
 
@@ -214,7 +265,7 @@ export function licencesView(rows: { name: string; version: string; licenses: un
 }
 
 /** Sections a Platform Superadmin must pick a company for (no all-company figures). */
-const NEEDS_COMPANY: ReadonlySet<SectionName> = new Set<SectionName>(['alert_rules', 'report_history', 'sla_performance', 'licences'])
+const NEEDS_COMPANY: ReadonlySet<SectionName> = new Set<SectionName>(['alert_rules', 'report_history', 'sla_performance', 'licences', 'alert_facts'])
 
 /** The chat's get_section. Scope as coverageRunner: the user's own company; the Platform Superadmin the picked one
  *  or none, and then counts only for the feed and the addresses, nothing for the integrations. */

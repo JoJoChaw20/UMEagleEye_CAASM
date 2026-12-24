@@ -8,6 +8,7 @@ import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { PRESETS } from '../lib/actions'
 import { ctiIndicators, dependencies, eventCtiIndicators, tiEvents } from '../db/schema.d1'
 import { sectionCost, sectionsRunner } from './sections'
+import { LAST_INGEST_KEY, ACTIVE_FEEDS } from '../services/cti'
 
 before(() => { mock.method(console, 'error', () => {}); mock.method(console, 'log', () => {}) })
 after(() => { mock.restoreAll() })
@@ -115,5 +116,50 @@ test('licences: copyleft and unknown packages of this company only, counted per 
     assert.match(String((await sectionsRunner(w.env, noSbom, null)('licences', {}) as any).error), /cannot see/)
     const platform = { userId: 'p', role: 'superadmin', tenantId: null, actions: ALL_ACTIONS }
     assert.deepEqual(await sectionsRunner(w.env, platform, null)('licences', {}), { error: 'Pick an organisation to see this.' })
+  } finally { w.t.close() }
+})
+
+test('threat_feed: when each active feed last loaded, from the feed-health record; none recorded is null, not an error', async () => {
+  const w = await world()
+  try {
+    const run = sectionsRunner(w.env, w.user, null)
+    const before = await run('threat_feed', {}) as any
+    assert.deepEqual(before.feeds, ACTIVE_FEEDS.map(source => ({ source, ok: null, last_ok_at: null })))
+    assert.equal(before.last_ingest_at, null)
+    await w.env.KV_CACHE.put(LAST_INGEST_KEY, JSON.stringify({ at: '2026-12-24T00:00:00.000Z', feeds: { ThreatFox: { ok: true, count: 9, last_ok_at: '2026-12-24T00:00:00.000Z' } } }))
+    const { r, n } = await w.count(() => run('threat_feed', { value: 'evil.example' }))
+    const out = r as any
+    assert.deepEqual(out.feeds.find((f: any) => f.source === 'ThreatFox'), { source: 'ThreatFox', ok: true, last_ok_at: '2026-12-24T00:00:00.000Z' })
+    assert.equal(out.last_ingest_at, '2026-12-24T00:00:00.000Z')
+    assert.ok(n + 1 <= sectionCost('threat_feed'), `${n} statements plus one KV read`)
+  } finally { w.t.close() }
+})
+
+test('alert_facts: one alert of this company with only the triage, malware and match facts; another company\'s is not found; no id counts AI triage', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const triage = (closed: boolean, exploitability = 'not_affected') => ({ exploitability, justification: null, confidence: 'high', reason: 'only in a test fixture', model: 'm', run: 'r', at: new Date().toISOString(), input_hash: 'h', cve_count: 2, closed })
+    const mine = await seedEvent(d, { assetId: w.web, eventType: 'cve_detected', severity: 'high', status: 'accepted_risk', resolutionNote: 'AI triage: not affected',
+      details: { ai_triage: triage(true), malware: true, malware_scope: 'version', package_name: 'left-pad', raw: 'SECRET-ish blob' } } as never)
+    await seedEvent(d, { assetId: w.web, eventType: 'cve_detected', severity: 'high', details: { ai_triage: triage(false, 'affected') } } as never)
+    await seedEvent(d, { assetId: w.web, eventType: 'cve_detected', severity: 'high', details: { ai_triage: { ...triage(true), at: new Date(Date.now() - 40 * DAY).toISOString() } } } as never)
+    const theirs = await seedEvent(d, { assetId: w.other, eventType: 'cve_detected', severity: 'high', details: { ai_triage: triage(true) } } as never)
+    const run = sectionsRunner(w.env, w.user, null)
+    const { r, n } = await w.count(() => run('alert_facts', { value: mine }))
+    const a = (r as any).alert
+    assert.equal(a.event_id, mine)
+    assert.equal(a.status, 'accepted_risk')
+    assert.equal(a.resolution_note, 'AI triage: not affected')
+    assert.deepEqual(a.ai_triage, { verdict: 'not_affected', confidence: 'high', reason: 'only in a test fixture', closed: true, at: a.ai_triage.at })
+    assert.deepEqual([a.malware, a.malware_scope, a.match_kind, a.rule, a.package], [true, 'version', null, null, 'left-pad'])
+    assert.ok(!JSON.stringify(r).includes('SECRET-ish'))
+    assert.ok(n <= sectionCost('alert_facts'), `${n} statements`)
+    assert.deepEqual(await run('alert_facts', { value: theirs }), { error: 'Alert not found' })
+    assert.deepEqual(await run('alert_facts', { value: 'not-a-uuid' }), { error: 'Alert not found' })
+    const counts = await run('alert_facts', {}) as any
+    assert.deepEqual(counts.ai_triage_30d, { not_affected: { closed: 1, marked: 0 }, affected: { closed: 0, marked: 1 } })
+    const platform = { userId: 'p', role: 'superadmin', tenantId: null, actions: ALL_ACTIONS }
+    assert.deepEqual(await sectionsRunner(w.env, platform, null)('alert_facts', {}), { error: 'Pick an organisation to see this.' })
   } finally { w.t.close() }
 })
