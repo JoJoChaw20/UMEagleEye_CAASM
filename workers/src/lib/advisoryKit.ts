@@ -130,6 +130,13 @@ export function malwareUrgency(scope: 'version' | 'name', base: Parameters<typeo
   return { level: 'now', window: `investigate ${within(SLA_DEFAULTS.compromise)}`, reasons: ['the installed release is listed as malicious', ...normal.reasons] }
 }
 
+/** A MyCERT (R12) alert: MyCERT's own "exploited" flag makes it urgent, said as MyCERT, never as the CISA KEV list. */
+export function mycertUrgency(exploited: boolean, base: Parameters<typeof urgencyFor>[0]): Urgency {
+  const normal = urgencyFor({ ...base, kev: false, threatIntel: false })
+  if (!exploited) return normal
+  return { level: 'now', window: within(base.internetFacing ? SLA_DEFAULTS.kev_exposed : SLA_DEFAULTS.kev), reasons: ['MyCERT reports attackers are already using it', ...normal.reasons] }
+}
+
 /** "within 24 hours", "within 14 days" */
 function within(hours: number): string {
   return hours < 48 ? `within ${hours} hours` : `within ${Math.round(hours / 24)} days`
@@ -165,35 +172,68 @@ export interface AdvisoryFacts {
 
 export interface MycertFacts {
   title: string; product: string; installedName: string; installedVersion: string | null
-  fixedVersion: string | null; lastAffectedVersion: string | null; copies: string[]; exploited: boolean
+  fixedVersion: string | null; lastAffectedVersion: string | null
+  /** every installed copy, each with its own target ("version 24.1 or later", "a version newer than 21.0.9") */
+  copies: Array<{ label: string; target: string }>; exploited: boolean
   url: string | null; line: string | null
 }
 
 const MYCERT_URL = 'https://www.mycert.org.my/'
 const str = (v: unknown, max: number): string | null => (typeof v === 'string' && v.trim() ? sanitizeText(v, max) || null : null)
+/** A malware advisory id safe to put in a link (MAL-2022-4848, GHSA-qrq6-47g6-mmq7). */
+export const MALWARE_ID = /^[A-Z]+-[A-Za-z0-9-]+$/
 
-/** The malware scope of a package alert (lib/packageAlerts.ts details.malware / malware_scope), or null. */
-export function malwareScopeOf(details: Record<string, unknown>): 'version' | 'name' | null {
-  if (details.malware !== true) return null
-  return details.malware_scope === 'version' || details.malware_scope === 'name' ? details.malware_scope : null
+/** "version 24.1 or later", "a version newer than 17.0.17", or the maker's latest when neither is known */
+export function mycertTarget(fixed: string | null, lastAffected: string | null): string {
+  return fixed ? `version ${fixed} or later` : lastAffected ? `a version newer than ${lastAffected}` : 'the latest version from its maker'
 }
 
-/** The MyCERT facts of an R12 alert (lib/advisoryProducts.ts r12Details), read by name, so no detail is cut off. */
+/** The malware scope of a package alert (lib/packageAlerts.ts details.malware / malware_scope), or null. A malware
+ *  alert with a missing or unknown scope counts as a name-only match, as lib/alertRank.ts ranks it. */
+export function malwareScopeOf(details: Record<string, unknown>): 'version' | 'name' | null {
+  if (details.malware !== true) return null
+  return details.malware_scope === 'version' ? 'version' : 'name'
+}
+
+/** An alert about a malicious package: a package alert flagged malware, or the R8 cti_match (match_kind 'malicious_package'). */
+export const isMalwareAlertDetails = (details: Record<string, unknown> | null | undefined): boolean =>
+  !!details && (details.malware === true || details.match_kind === 'malicious_package')
+
+/** The package facts of an R8 malicious-package alert (lib/maliciousPackages.ts malDetails), shaped like a package
+ *  alert's so the same malware advice applies; undefined for any other alert. */
+export function malwarePackageFactsOf(details: Record<string, unknown>): NonNullable<AdvisoryFacts['cve']> | undefined {
+  if (details.match_kind !== 'malicious_package') return undefined
+  const pkg = str(details.package_name, 80)
+  if (!pkg) return undefined
+  const ids = (Array.isArray(details.advisory_ids) ? details.advisory_ids : [])
+    .filter((id): id is string => typeof id === 'string' && MALWARE_ID.test(id)).slice(0, 3)
+  return {
+    id: ids[0] ?? 'malware', pkg, packageType: str(details.ecosystem, 40), installed: str(details.package_version, 40),
+    cvss: null, epss: null, kev: false, threatIntel: false, tiTitles: [], cwe: [], description: str(details.summary, 300),
+    group: { openCves: 0, kevCves: 0, fixTo: null, fixedCount: 0, noFixCount: 0 },
+    malware: { scope: details.match_scope === 'version' ? 'version' : 'name', ids },
+  }
+}
+
+/** The MyCERT facts of an R12 alert (lib/advisoryProducts.ts r12Details), read by name, so no detail is cut off.
+ *  Any R12 alert gets them, even with a missing title or name, so it never falls to the indicator-match advice. */
 export function mycertFactsOf(details: Record<string, unknown>): MycertFacts | undefined {
   if (details.rule !== 'R12') return undefined
   const titles = Array.isArray(details.ti_event_titles) ? details.ti_event_titles : []
-  const title = str(titles[0], 160)
-  const installedName = str(details.installed_name, 80)
-  if (!title || !installedName) return undefined
-  const copies = (Array.isArray(details.installed) ? details.installed as Array<Record<string, unknown>> : [])
-    .map(c => str(`${c?.name ?? ''} ${c?.version ?? ''}`, 80))
-    .filter((c): c is string => !!c)
+  const installed = Array.isArray(details.installed) ? details.installed as Array<Record<string, unknown>> : []
+  const advisoryId = str(String(details.indicator_value ?? '').split(':')[0], 60)
+  const title = str(titles[0], 160) ?? `MyCERT advisory ${advisoryId ?? ''}`.trim()
+  const installedName = str(details.installed_name, 80) ?? str(installed[0]?.name, 80) ?? str(details.product, 80) ?? 'the program'
+  const fixedVersion = str(details.fixed_version, 40)
+  const lastAffectedVersion = str(details.last_affected_version, 40)
+  const copies = installed
+    .map(c => ({ label: str(`${c?.name ?? ''} ${c?.version ?? ''}`, 80), target: mycertTarget(str(c?.fixed_version, 40), str(c?.last_affected_version, 40)) }))
+    .filter((c): c is { label: string; target: string } => !!c.label)
     .slice(0, 10)
   const url = typeof details.advisory_url === 'string' && details.advisory_url.startsWith(MYCERT_URL) ? sanitizeText(details.advisory_url, 200) : null
   return {
     title, product: str(details.product, 80) ?? installedName, installedName,
-    installedVersion: str(details.installed_version, 40),
-    fixedVersion: str(details.fixed_version, 40), lastAffectedVersion: str(details.last_affected_version, 40),
+    installedVersion: str(details.installed_version, 40), fixedVersion, lastAffectedVersion,
     copies, exploited: details.exploited === true, url: url || null, line: str(details.advisory_line, 300),
   }
 }
@@ -286,20 +326,25 @@ export function ruleBasedDraft(f: AdvisoryFacts): AdvisoryDraft {
   // A MyCERT advisory names this program version (rule R12): update it; this is exposure, not compromise
   if (f.mycert) {
     const m = f.mycert
-    const target = m.fixedVersion ? `version ${m.fixedVersion} or later`
-      : m.lastAffectedVersion ? `a version newer than ${m.lastAffectedVersion}` : 'the latest version from its maker'
-    const copies = m.copies.length ? m.copies.join('; ') : `${m.installedName}${m.installedVersion ? ` ${m.installedVersion}` : ''}`
+    const target = mycertTarget(m.fixedVersion, m.lastAffectedVersion)
+    const one = `${m.installedName}${m.installedVersion ? ` ${m.installedVersion}` : ''}`
+    const copies = m.copies.length ? m.copies : [{ label: one, target }]
+    // each copy has its own fixed version (two Java lines, for example): one target for all would mislead
+    const sameTarget = copies.every(c => c.target === copies[0]!.target)
+    const update = sameTarget
+      ? `Update ${copies.length > 1 ? 'every copy of ' : ''}${m.installedName} on ${a.label} to ${copies[0]!.target}.`
+      : `Update each copy of ${m.installedName} on ${a.label}: ${copies.slice(0, 4).map(c => `${c.label} to ${c.target}`).join('; ')}${copies.length > 4 ? `; and ${copies.length - 4} more (see the note)` : ''}.`
     return {
-      summary: `MyCERT advisory "${m.title}" covers ${m.product}. ${where} has ${m.installedName}${m.installedVersion ? ` ${m.installedVersion}` : ''}, which the advisory lists as vulnerable.${m.exploited ? ' Attackers are already using this weakness.' : ''}${reach}`,
+      summary: `MyCERT advisory "${m.title}" covers ${m.product}. ${where} has ${one}, which the advisory lists as vulnerable.${m.exploited ? ' Attackers are already using this weakness.' : ''}${reach}`,
       ...split([
-        [`Update ${m.copies.length > 1 ? 'every copy of ' : ''}${m.installedName} on ${a.label} to ${target}.`,
-         `Affected copies found: ${copies}.${m.line ? ` Advisory text: ${m.line}.` : ''} Use the maker's own installer or update channel.`],
+        [update,
+         `Affected copies found: ${copies.map(c => `${c.label} (needs ${c.target})`).join('; ')}.${m.line ? ` Advisory text: ${m.line}.` : ''} Use the maker's own installer or update channel.`],
         ['If you cannot update yet, limit who can use or reach this program until you can.',
          'Restrict access to the application (remove it from shared machines, block its network service at the firewall) until the fixed version is installed.'],
         [`After the update, wait for the next software check of ${a.label}. The alert closes by itself once it shows the new version.`,
          'The agent inventory or SBOM scan re-reads installed program versions; the R12 alert resolves when the version is past the advisory\'s fixed version.'],
       ]),
-      whyNow, verify: `Confirm ${m.installedName} shows ${target} in the device's software list.`,
+      whyNow, verify: sameTarget ? `Confirm ${m.installedName} shows ${copies[0]!.target} in the device's software list.` : `Confirm every copy of ${m.installedName} shows its own target version in the device's software list.`,
       rollback: 'If the update causes problems, contact the software maker; do not stay on the vulnerable version longer than needed.',
       confidence: { level: 'High', reason: 'MyCERT advisory names this program version' },
     }

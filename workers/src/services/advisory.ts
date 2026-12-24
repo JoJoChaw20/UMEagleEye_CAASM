@@ -18,12 +18,12 @@ import { enrichCve } from '../lib/advisoryEnrich'
 import { answerLanguage, type Lang } from '../lib/language'
 import {
   sanitizeText, commandsFor, urgencyFor, buildSources, ruleBasedDraft, parseAiDraftWithReason, cveIdsIn,
-  formatAdvisoryText, groupSummary, malwareScopeOf, mycertFactsOf, malwareUrgency, usesAi, MALWARE_BASIS,
+  formatAdvisoryText, groupSummary, malwareScopeOf, mycertFactsOf, malwareUrgency, usesAi, MALWARE_BASIS, MALWARE_ID,
+  malwarePackageFactsOf, mycertUrgency,
   type AdvisoryFacts, type AdvisoryDraft,
 } from '../lib/advisoryKit'
 import { isMalwareFinding } from '../lib/maliciousPackages'
 
-const MALWARE_ID = /^[A-Z]+-[A-Za-z0-9-]+$/
 
 interface AIMessage {
   role: 'system' | 'user' | 'assistant'
@@ -228,16 +228,26 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
 
   // A MyCERT advisory names this program version (rule R12): exposure, not compromise. Its facts are read by name,
   // in place of the 12-key spill below, which cut off the title, the exploited flag and the link.
+  const plainUrgency = {
+    kev: false, threatIntel: false, epss: null, cvss: null,
+    internetFacing: base.asset.internetFacing, criticality: base.asset.criticality, severity: event.severity,
+  }
   const mycert = event.eventType === 'cti_match' ? mycertFactsOf(d) : undefined
   if (mycert) {
     return {
-      ...base, mycert, other: {},
-      urgency: urgencyFor({
-        kev: mycert.exploited, threatIntel: false, epss: null, cvss: null,
-        internetFacing: base.asset.internetFacing, criticality: base.asset.criticality, severity: event.severity,
-      }),
+      ...base, mycert, other: {}, urgency: mycertUrgency(mycert.exploited, plainUrgency),
       commands: { upgrade: [], verify: null, rollback: null },
       sources: mycert.url ? [{ label: 'MyCERT advisory', url: mycert.url }] : [],
+    }
+  }
+  // A malicious package found by rule R8 (services/maliciousPackages.ts): the same fixed malware advice as a
+  // package alert flagged malware; no AI, no automatic step, its OSV records as sources
+  const malPkg = event.eventType === 'cti_match' ? malwarePackageFactsOf(d) : undefined
+  if (malPkg) {
+    return {
+      ...base, cve: malPkg, other: {}, urgency: malwareUrgency(malPkg.malware!.scope, plainUrgency),
+      commands: { upgrade: [], verify: null, rollback: null },
+      sources: malPkg.malware!.ids.map(id => ({ label: id, url: `https://osv.dev/vulnerability/${id}` })),
     }
   }
 
@@ -325,7 +335,7 @@ Write for an admin who must act today. Rules:
 - Use only the facts given. Never invent versions, CVE ids, ports, tools or links. Do not output URLs or shell commands (commands are added separately).
 - If cve.group.fixTo is set, the fix is "upgrade to that version"; if null, say no fix is published and give a mitigation.
 - Mention exposure (internetFacing), asset criticality and neighbours only when they change the advice.
-- If facts.mycert is set, this is a vulnerable program version named in a MyCERT advisory, not a sign of compromise: advise updating to the fixed version; never advise isolating the device or hunting for compromise because of this alert alone.
+- If facts.mycert is set, this is a vulnerable program version named in a MyCERT advisory, not a sign of compromise: advise updating every copy in mycert.copies to its own target version; never advise isolating the device or hunting for compromise because of this alert alone.
 - Steps must be concrete and ordered, max 5, each under 300 characters.
 - Step text is plain words that someone who is not a security specialist can follow: say what to do in everyday language. No acronyms (CVE, KEV, CTI, DHCP, VLAN, PID), no tool or command names, no file paths and no terms such as inbound, subnet, baseline, mitigation, indicator or attack surface. Keep the exact package name and version when a step says to update a package.
 Each step is an object {"text": "...", "expert_note": "..."}. expert_note holds the technical detail behind the plain step: the tools, terms and settings involved, what the step changes, what it can break, prerequisites and how to undo it, from general security practice (max 280 characters). Never put environment facts in expert_note that are not in the facts given.

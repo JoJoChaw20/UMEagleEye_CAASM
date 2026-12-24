@@ -6,7 +6,7 @@ import { TOOLS, toolsFor, runTool, type ToolContext, type ToolUser } from './too
 import { testDb } from '../db/testing/sqliteDb'
 import { testEnv } from '../db/testing/appEnv'
 import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
-import { advisories, agents, tenants } from '../db/schema.d1'
+import { advisories, agents, events, tenants } from '../db/schema.d1'
 import { PRESETS } from '../lib/actions'
 
 const NAME = 'get_advisory_fix_plan'
@@ -117,4 +117,17 @@ test('osOfAsset fails closed on an ambiguous or unknown OS name', async () => {
   assert.equal(osOfAsset(inv('Debian GNU/Linux (windows-compat)')), 'unknown')
   assert.equal(osOfAsset(inv('FreeBSD')), 'unknown')
   assert.equal(osOfAsset(null), 'unknown')
+})
+
+test('an advisory on a malware alert offers no automatic step, even if its saved content has one', async () => {
+  const w = await world(); await w.on(true)
+  try {
+    const [a] = await w.t.db.select({ eventId: advisories.eventId }).from(advisories).where(eq(advisories.advisoryId, w.mine.advisoryId))
+    for (const details of [{ malware: true, malware_scope: 'version' }, { match_kind: 'malicious_package', rule: 'R8' }]) {
+      await w.t.db.update(events).set({ details }).where(eq(events.eventId, a!.eventId!))
+      const r = await w.call(w.mine.advisoryId)
+      assert.equal(r.error, undefined)
+      assert.ok(r.steps.every((s: any) => s.kind !== 'auto' && s.command === null), JSON.stringify(details))
+    }
+  } finally { w.t.close() }
 })

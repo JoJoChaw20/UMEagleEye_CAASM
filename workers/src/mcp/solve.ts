@@ -14,6 +14,7 @@ import { deviceInfoFor } from '../services/advisory'
 import type { AdvisoryContent, DeviceInfo } from '../lib/advisoryContent'
 import type { Os } from '../lib/remediationCommands'
 import { buildFixPlan } from '../lib/fixPlan'
+import { isMalwareAlertDetails } from '../lib/advisoryKit'
 import { OUTCOMES, recordStepResult } from '../lib/solveRuns'
 import type { ToolContext, ToolDef } from './tools'
 
@@ -49,15 +50,20 @@ export async function loadSolveAdvisory(ctx: ToolContext, advisoryId: string): P
   if (!ctx.tenantId) return { error: 'Solve needs a company; none is selected.' }
   if (!(await solveEnabled(ctx.db, ctx.tenantId))) return { error: SOLVE_OFF }
   if (!UUID.test(advisoryId)) return { error: ADVISORY_NOT_FOUND }
-  const [row] = await ctx.db.select({ a: advisories, asset: { id: assets.assetId, tenantId: assets.tenantId, inv: assets.endpointInventory } })
+  const [row] = await ctx.db.select({ a: advisories, details: events.details, asset: { id: assets.assetId, tenantId: assets.tenantId, inv: assets.endpointInventory } })
     .from(advisories)
     .innerJoin(events, eq(advisories.eventId, events.eventId))
     .innerJoin(assets, eq(events.assetId, assets.assetId))
     .where(and(eq(advisories.advisoryId, advisoryId.toLowerCase()), advScope(ctx), eq(assets.tenantId, ctx.tenantId)))
     .limit(1)
   if (!row) return { error: ADVISORY_NOT_FOUND }
-  const content = row.a.content as AdvisoryContent | null
-  if (!content || !Array.isArray(content.steps)) return { error: NO_FIX_STEPS }
+  const saved = row.a.content as AdvisoryContent | null
+  if (!saved || !Array.isArray(saved.steps)) return { error: NO_FIX_STEPS }
+  // A malicious package is removed and investigated by a person: an advisory saved before that rule (with an
+  // automatic upgrade step) offers nothing to run. Grants and the run snapshot both come through here.
+  const content: AdvisoryContent = isMalwareAlertDetails(row.details as Record<string, unknown> | null)
+    ? { ...saved, steps: saved.steps.map(({ action: _a, ...s }) => (s.kind === 'auto' ? { ...s, kind: 'manual' as const } : s)) }
+    : saved
   return {
     advisoryId: row.a.advisoryId, tenantId: ctx.tenantId, assetId: row.asset.id, status: row.a.status,
     content, device: await deviceInfoFor(ctx.db, row.asset.id), os: osOfAsset(row.asset.inv),

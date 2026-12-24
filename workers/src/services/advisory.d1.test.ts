@@ -48,6 +48,27 @@ async function saved(t: ReturnType<typeof testDb>, eventId: string): Promise<Adv
 }
 
 const aiCalls = (calls: Call[]) => calls.filter(c => /openrouter|deepseek/.test(c.url))
+// the prompt rule for R12, verbatim (JSON-escaped as it travels in the request body, which has no quotes in it)
+const R12_RULE = 'If facts.mycert is set, this is a vulnerable program version named in a MyCERT advisory, not a sign of compromise: advise updating every copy in mycert.copies to its own target version; never advise isolating the device or hunting for compromise because of this alert alone.'
+
+test('R8 malicious package alert (cti_match): no AI call, remove-and-investigate steps, no action, OSV sources', async () => {
+  const { t, eventId } = await world('cti_match', {
+    match_scope: 'version', indicator_type: 'software', indicator_value: 'npm:ngllibmanager@1.0', match_kind: 'malicious_package',
+    rule: 'R8', matched_on: 'package', observed: 'ngllibmanager@1.0', ecosystem: 'npm', package_name: 'ngllibmanager', package_version: '1.0',
+    advisory_ids: ['MAL-2022-4848'], summary: 'Malicious code in ngllibmanager', sources: ['OSV'],
+  })
+  try {
+    await withFetch(async (calls) => {
+      await generateAdvisory(t.db, eventId, 'test-key', undefined, undefined, {})
+      assert.deepEqual(aiCalls(calls).map(c => c.url), [])
+    })
+    const c = await saved(t, eventId)
+    assert.equal(c.basis, MALWARE_BASIS)
+    assert.ok(c.steps.some(s => /\bremove\b/i.test(s.text)))
+    assert.ok(c.steps.every(s => !s.action && !/cut the device off/i.test(s.text)))
+    assert.deepEqual(c.sources, [{ label: 'MAL-2022-4848', url: 'https://osv.dev/vulnerability/MAL-2022-4848' }])
+  } finally { t.close() }
+})
 
 test('malware package alert: no AI call, fixed steps, no action, OSV source', async () => {
   const { t, eventId } = await world('cve_detected', packageDetails({ malware: true, malware_scope: 'version' }),
@@ -97,7 +118,7 @@ test('R12 alert: MyCERT facts reach the AI, and the fallback names the advisory 
       const ai = aiCalls(calls)
       assert.ok(ai.length >= 1)
       assert.ok(ai[0]!.body.includes('mycert') && ai[0]!.body.includes('MA-1 Vulnerability in Foo'))
-      assert.ok(ai[0]!.body.includes('If facts.mycert is set, this is a vulnerable program version named in a MyCERT advisory, not a sign of compromise: advise updating to the fixed version; never advise isolating the device or hunting for compromise because of this alert alone.'))
+      assert.ok(ai[0]!.body.includes(R12_RULE))
     })
     const c = await saved(t, eventId)
     assert.ok(c.summary.includes('MA-1 Vulnerability in Foo'))

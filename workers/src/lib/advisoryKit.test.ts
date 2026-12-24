@@ -183,7 +183,48 @@ test('malwareScopeOf reads the scope only for a malware alert', () => {
   assert.equal(malwareScopeOf({ malware: true, malware_scope: 'name' }), 'name')
   assert.equal(malwareScopeOf({ malware: false, malware_scope: 'version' }), null)
   assert.equal(malwareScopeOf({}), null)
-  assert.equal(malwareScopeOf({ malware: true, malware_scope: 'x' }), null)
+  // a malware alert with a missing or odd scope is still malware: treated as a name-only match (as lib/alertRank.ts does)
+  assert.equal(malwareScopeOf({ malware: true, malware_scope: 'x' }), 'name')
+  assert.equal(malwareScopeOf({ malware: true }), 'name')
+})
+
+test('final fixes: R8 malicious_package alerts, per-copy MyCERT targets, MyCERT urgency, Solve strips malware actions', async () => {
+  const { malwarePackageFactsOf, mycertUrgency, isMalwareAlertDetails } = await import('./advisoryKit')
+  // R8: the cti_match alert services/maliciousPackages.ts raises (lib/maliciousPackages.ts malDetails)
+  const r8 = { match_scope: 'version', indicator_type: 'software', indicator_value: 'npm:ngllibmanager@1.0', match_kind: 'malicious_package',
+    rule: 'R8', matched_on: 'package', observed: 'ngllibmanager@1.0', ecosystem: 'npm', package_name: 'ngllibmanager', package_version: '1.0',
+    advisory_ids: ['MAL-2022-4848', 'GHSA-qrq6-47g6-mmq7', 'bad id;x'], summary: 'Malicious code in ngllibmanager', sources: ['OSV'] }
+  const cve = malwarePackageFactsOf(r8)!
+  assert.deepEqual(cve.malware, { scope: 'version', ids: ['MAL-2022-4848', 'GHSA-qrq6-47g6-mmq7'] })
+  assert.equal(cve.pkg, 'ngllibmanager'); assert.equal(cve.installed, '1.0'); assert.equal(cve.group.fixTo, null)
+  assert.equal(malwarePackageFactsOf({ ...r8, match_scope: 'name' })!.malware!.scope, 'name')
+  assert.equal(malwarePackageFactsOf({ ...r8, match_kind: 'watchlist' }), undefined)
+  const d = ruleBasedDraft(facts({ eventType: 'cti_match', other: {}, cve }))
+  assert.ok(d.steps.some(s => /\bremove\b/i.test(s)))
+  assert.ok(d.steps.every(s => !/cut the device off/i.test(s)))
+  // Solve: an advisory on a malware alert never offers an automatic step, whatever its saved content says
+  assert.equal(isMalwareAlertDetails(r8), true)
+  assert.equal(isMalwareAlertDetails({ malware: true }), true)
+  assert.equal(isMalwareAlertDetails({ malware: false, match_kind: 'watchlist' }), false)
+  // R12: each copy gets its own target (the JDK case: 17.0.8 needs > 17.0.17, 21.0.1 needs > 21.0.9)
+  const jdk = mycertFactsOf(r12({
+    installed: [{ name: 'Java 17', version: '17.0.8', last_affected_version: '17.0.17' }, { name: 'Java 21', version: '21.0.1', last_affected_version: '21.0.9' }],
+    installed_name: 'Java 17', installed_version: '17.0.8', fixed_version: undefined, last_affected_version: '17.0.17',
+  }))!
+  const jd = ruleBasedDraft(facts({ eventType: 'cti_match', other: {}, mycert: jdk }))
+  assert.ok(jd.steps.some(s => s.includes('newer than 17.0.17') && s.includes('newer than 21.0.9')), jd.steps.join(' | '))
+  for (const s of jd.steps) assert.equal(JARGON.test(s), false, s)
+  // R12 with a missing title or installed name keeps the MyCERT path (never the compromise steps)
+  const noTitle = mycertFactsOf(r12({ ti_event_titles: [] }))!
+  assert.match(noTitle.title, /MyCERT advisory MA-1/)
+  assert.equal(mycertFactsOf(r12({ installed_name: '' }))!.installedName, 'Foo Reader')
+  // MyCERT's exploited flag is not the CISA KEV list
+  const base = { kev: false, threatIntel: false, epss: null, cvss: null, internetFacing: false, criticality: null, severity: 'high' }
+  const u = mycertUrgency(true, base)
+  assert.equal(u.level, 'now')
+  assert.ok(u.reasons.some(r => /MyCERT/.test(r)))
+  assert.ok(u.reasons.every(r => !/CISA|Known Exploited/i.test(r)))
+  assert.deepEqual(mycertUrgency(false, base), urgencyFor(base))
 })
 
 test('mycertFactsOf reads an R12 alert, past its first 12 detail keys', () => {
@@ -238,7 +279,7 @@ test('R12 draft names the MyCERT advisory and the versions, and never advises is
   for (const t of allTexts(d)) assert.deepEqual(unsafeRecommendations(t), [], t)
   assert.equal(d.stepNotes?.length, d.steps.length)
   assert.ok(d.stepNotes![0]!.includes('Foo Reader 23.0') && d.stepNotes![0]!.includes('Foo Reader (x86) 22.5'))
-  const last = ruleBasedDraft(facts({ eventType: 'cti_match', other: {}, mycert: mcf({ fixedVersion: null, lastAffectedVersion: '23.9', exploited: false }) }))
+  const last = ruleBasedDraft(facts({ eventType: 'cti_match', other: {}, mycert: mcf({ fixedVersion: null, lastAffectedVersion: '23.9', exploited: false, copies: [] }) }))
   assert.ok(last.steps.some(s => s.includes('newer than 23.9')))
   assert.ok(last.steps.every(s => !s.includes('null')))
   assert.doesNotMatch(last.summary, /already using/i)
