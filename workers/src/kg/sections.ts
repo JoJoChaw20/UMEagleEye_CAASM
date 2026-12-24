@@ -6,7 +6,7 @@
  */
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { descPg } from '../db/d1Sql'
+import { ciLike, descPg } from '../db/d1Sql'
 import { assets, breachRegister, ctiIndicators, dependencies, events, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
 import { licenceClass, licenceNames, type LicenceClass } from '../lib/licenceClass'
 import { decide } from '../lib/actions'
@@ -178,7 +178,7 @@ function defaultLoaders(env: Env): SectionLoaders {
       const mine = and(eq(dependencies.assetId, assets.assetId), eq(assets.tenantId, tenantId!))
       const [totals] = await db().select({ packages: sql<number>`count(DISTINCT ${dependencies.name} || '@' || ${dependencies.version})`, devices: sql<number>`count(DISTINCT ${dependencies.assetId})` })
         .from(dependencies).innerJoin(assets, mine)
-      const candidate = or(isNull(dependencies.licenses), sql`${dependencies.licenses} = '[]'`, ...LICENCE_HINTS.map(h => sql`${dependencies.licenses} LIKE ${`%${h}%`}`))
+      const candidate = or(isNull(dependencies.licenses), sql`${dependencies.licenses} = '[]'`, ...LICENCE_HINTS.map(h => ciLike(dependencies.licenses, `%${h}%`)))
       const rows = await db().select({ name: dependencies.name, version: dependencies.version, licenses: dependencies.licenses, assetId: dependencies.assetId })
         .from(dependencies).innerJoin(assets, mine).where(candidate).limit(LICENCE_ROWS)
       return licencesView(rows, { packages: Number(totals?.packages ?? 0), devices: Number(totals?.devices ?? 0) }, value, rows.length >= LICENCE_ROWS)
