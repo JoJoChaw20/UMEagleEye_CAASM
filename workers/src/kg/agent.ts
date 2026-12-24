@@ -35,6 +35,7 @@ import type { AdvisoryContext } from './advisoryContext'
 import { KNOWLEDGE, scoredKnowledge, searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
+import { PRODUCT_SOURCE, searchProductHelp } from './productHelp'
 import { FRAMEWORKS_SUBREQUESTS, SECTION_SUBREQUESTS, frameworksChatView, sectionCost } from './sections'
 import { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName } from './sectionNames'
 import { LIVE_INTEGRATION_SUBREQUESTS, type LookupArgs } from './integrationLookup'
@@ -715,7 +716,7 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'search_knowledge', title: 'Checking security guidance',
-    description: 'The curated security knowledge base (NIST, CISA, MITRE, CIS, OWASP, FIRST, vendor docs): how to fix, harden, restrict, patch, roll back or verify. Search with general words such as "port 22 exposed" or "rollback apt update", never with company names, hosts or addresses. Each entry has a ref such as K2 to cite under Expert guidance.',
+    description: 'The curated security knowledge base (NIST, CISA, MITRE, CIS, OWASP, FIRST, vendor docs): how to fix, harden, restrict, patch, roll back or verify. Search with general words such as "port 22 exposed" or "rollback apt update", never with company names, hosts or addresses. Each entry has a ref such as K2 to cite under Expert guidance. Also returns "product" entries that explain how UMEagleEye itself works (SLA targets and clock, priorities, risk score, detection rules, feeds, SBOM, triage, baseline, frameworks); cite them as how this product works, never as a standard.',
     parameters: { type: 'object', additionalProperties: false, required: ['query'], properties: {
       query: stringProp('General words about the security topic.'),
       tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags such as ssh, rdp, windows, ubuntu, rhel, firewall, kev, rollback.' },
@@ -724,8 +725,14 @@ const TOOLS: ToolSpec[] = [
     cost: 0,
     run: async (args: z.infer<typeof KnowledgeArgs>, s) => {
       const hits = searchKnowledge(args.query, args.tags ?? [], 4)
-      if (hits.length === 0) return { results: [], note: 'No knowledge-base entry matched. Try other general words.' }
-      return { results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })) }
+      // how UMEagleEye itself behaves: its own list, so a guidance hit never pushes it out or the other way round
+      const help = searchProductHelp(args.query, 2)
+      const product = help.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge'), title: e.title, guidance: e.guidance, where: e.where, source: PRODUCT_SOURCE }))
+      if (hits.length === 0 && product.length === 0) return { results: [], note: 'No knowledge-base entry matched. Try other general words.' }
+      return {
+        results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })),
+        ...(product.length ? { product } : {}),
+      }
     },
   },
   {

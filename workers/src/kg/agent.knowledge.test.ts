@@ -116,3 +116,23 @@ test('I3: companyClaimProblems flags claims, not advice', async () => {
   assert.equal(companyClaimProblems('If your devices still use v2c, change the community strings [K1].').length, 0)
   assert.equal(companyClaimProblems('Use SNMPv3 with authPriv [K1].').length, 0)
 })
+
+// ── Product help: how UMEagleEye itself works, returned beside the guidance, labelled as product behaviour ──
+test('search_knowledge: a product question also gets product-help entries, labelled and without an outside link', async () => {
+  const r = run('How does UMEagleEye calculate the risk score?', 'system', [call('search_knowledge', '{"query":"how does UMEagleEye calculate the risk score"}'), text('It weighs CVSS, EPSS and criticality [K1].')])
+  await r.go()
+  const tool = r.seen[1]!.find(m => m.role === 'tool')
+  const body = JSON.parse(String(tool?.content ?? '').replace(/^[\s\S]*?<untrusted_data>\n/, '').replace(/\n<\/untrusted_data>[\s\S]*$/, ''))
+  assert.ok(Array.isArray(body.results) && body.results.length <= 4)
+  assert.equal(body.product[0].source, 'UMEagleEye (how this product works)')
+  assert.match(body.product[0].title, /risk score/i)
+  assert.ok(body.product[0].where)
+  assert.match(body.product[0].ref, /^K\d+$/)
+})
+
+test('search_knowledge: a question with no product match has no product key', async () => {
+  const r = run(SNMP, 'system', [call('search_knowledge', '{"query":"secure SNMP community strings"}'), text('Use SNMPv3 [K1].')])
+  await r.go()
+  const tool = r.seen[1]!.find(m => m.role === 'tool')
+  assert.doesNotMatch(String(tool?.content ?? ''), /"product"/)
+})

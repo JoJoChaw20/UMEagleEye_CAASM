@@ -49,7 +49,8 @@ const PORT_WORDS: Record<string, string[]> = {
   '5900': ['vnc', 'remote-access'], '6379': ['redis', 'database'], '8080': ['http', 'web'], '27017': ['mongodb', 'database'],
 }
 
-function words(text: string): string[] {
+/** The search words of a text: lowercased, stop words dropped, port numbers expanded (shared with kg/productHelp.ts). */
+export function words(text: string): string[] {
   const out: string[] = []
   for (const w of text.toLowerCase().split(/[^a-z0-9.+-]+/)) {
     const t = w.replace(/^[.+-]+|[.+-]+$/g, '')
