@@ -157,3 +157,107 @@ test('an AI draft that recommends anything unsafe is not used (the rule-based ad
   })
   assert.equal(parseAiDraftWithReason(safe, fallback).reason, 'ok')
 })
+
+// ── Malware (R8) and MyCERT (R12) advisories ─────────────────────
+import { malwareScopeOf, mycertFactsOf, malwareUrgency, urgencyFor, usesAi, MALWARE_BASIS, type MycertFacts } from './advisoryKit'
+
+const r12 = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
+  installed: [{ name: 'Foo Reader', version: '23.0', fixed_version: '24.1' }, { name: 'Foo Reader (x86)', version: '22.5', fixed_version: '24.1' }],
+  match_kind: 'watchlist', rule: 'R12', indicator_type: 'advisory_product', indicator_value: 'MA-1:foo',
+  matched_on: 'software', observed: 'Foo Reader 23.0, Foo Reader (x86) 22.5', product: 'foo-reader',
+  installed_name: 'Foo Reader', installed_version: '23.0', fixed_version: '24.1',
+  advisory_line: 'Foo Reader versions before 24.1', exploited: true,
+  advisory_url: 'https://www.mycert.org.my/portal/advisory?id=MA-1', sources: ['MyCERT'],
+  ti_event_titles: ['MA-1 Vulnerability in Foo'], ti_event_ids: ['t1'], ...o,
+})
+const mcf = (o: Partial<MycertFacts> = {}): MycertFacts => ({ ...mycertFactsOf(r12())!, ...o })
+const malCve = (scope: 'version' | 'name', fixTo: string | null) => ({
+  id: 'MAL-2022-4848', pkg: 'ngllibmanager', packageType: 'npm', installed: '1.0', cvss: null, epss: null, kev: false, threatIntel: false,
+  tiTitles: [], cwe: [], description: 'Malware in ngllibmanager', malware: { scope, ids: ['MAL-2022-4848'] },
+  group: { openCves: 1, kevCves: 0, fixTo, fixedCount: fixTo ? 1 : 0, noFixCount: fixTo ? 0 : 1 },
+})
+const allTexts = (d: AdvisoryDraft) => [d.summary, ...d.steps, ...(d.stepNotes ?? []), d.whyNow, d.verify, d.rollback].filter((t): t is string => !!t)
+
+test('malwareScopeOf reads the scope only for a malware alert', () => {
+  assert.equal(malwareScopeOf({ malware: true, malware_scope: 'version' }), 'version')
+  assert.equal(malwareScopeOf({ malware: true, malware_scope: 'name' }), 'name')
+  assert.equal(malwareScopeOf({ malware: false, malware_scope: 'version' }), null)
+  assert.equal(malwareScopeOf({}), null)
+  assert.equal(malwareScopeOf({ malware: true, malware_scope: 'x' }), null)
+})
+
+test('mycertFactsOf reads an R12 alert, past its first 12 detail keys', () => {
+  const m = mycertFactsOf(r12())!
+  assert.ok(Object.keys(r12()).length > 12)
+  assert.equal(m.title, 'MA-1 Vulnerability in Foo')
+  assert.equal(m.fixedVersion, '24.1')
+  assert.equal(m.exploited, true)
+  assert.equal(m.url, 'https://www.mycert.org.my/portal/advisory?id=MA-1')
+  assert.equal(m.copies.length, 2)
+  const { rule: _r, ...noRule } = r12()
+  assert.equal(mycertFactsOf(noRule), undefined)
+  assert.equal(mycertFactsOf(r12({ advisory_url: 'https://evil.example/x' }))!.url, null)
+  assert.equal(mycertFactsOf(r12({ advisory_url: 'http://www.mycert.org.my/portal/advisory?id=MA-1' }))!.url, null)
+})
+
+test('malware drafts: remove and investigate, plain words, notes, safe, never only update', () => {
+  for (const scope of ['version', 'name'] as const) {
+    for (const fixTo of ['1.1', null]) {
+      for (const internetFacing of [false, true]) {
+        const f = facts({ eventType: 'cve_detected', asset: { label: 'h1', type: 'server', os: null, owner: null, criticality: null, internetFacing, windows: false, ports: [] }, cve: malCve(scope, fixTo) })
+        const d = ruleBasedDraft(f)
+        const where = `${scope} fix=${fixTo} internet=${internetFacing}`
+        assert.equal(d.stepNotes?.length, d.steps.length, where)
+        d.stepNotes!.forEach((n, i) => assert.ok(n.length >= 10, `${where}: no note for "${d.steps[i]}"`))
+        for (const s of d.steps) assert.equal(JARGON.test(s), false, `${where}: jargon in "${s}"`)
+        for (const t of allTexts(d)) assert.deepEqual(unsafeRecommendations(t), [], `${where}: ${t}`)
+        assert.ok(d.steps.some(s => /\bremove\b/i.test(s)), where)
+        assert.match(d.rollback ?? '', /do not reinstall/i, where)
+        if (scope === 'version') {
+          assert.ok(d.steps.some(s => /password|key/i.test(s)), where)
+          assert.ok(d.steps.some(s => /misuse|signs/i.test(s)), where)
+        } else {
+          assert.ok(d.steps.some(s => /where .* came from/i.test(s)), where)
+          assert.ok(d.steps.some(s => /false alarm/i.test(s)), where)
+        }
+      }
+    }
+  }
+})
+
+test('R12 draft names the MyCERT advisory and the versions, and never advises isolating the device', () => {
+  const d = ruleBasedDraft(facts({ eventType: 'cti_match', other: {}, mycert: mcf() }))
+  assert.ok(d.summary.includes('MA-1 Vulnerability in Foo'))
+  assert.ok(d.summary.includes('23.0'))
+  assert.match(d.summary, /already using/i)
+  assert.ok(d.steps.some(s => s.includes('24.1')))
+  for (const s of d.steps) {
+    assert.doesNotMatch(s, /isolat|compromis|cut .* off/i)
+    assert.equal(JARGON.test(s), false, `jargon in "${s}"`)
+  }
+  for (const t of allTexts(d)) assert.deepEqual(unsafeRecommendations(t), [], t)
+  assert.equal(d.stepNotes?.length, d.steps.length)
+  assert.ok(d.stepNotes![0]!.includes('Foo Reader 23.0') && d.stepNotes![0]!.includes('Foo Reader (x86) 22.5'))
+  const last = ruleBasedDraft(facts({ eventType: 'cti_match', other: {}, mycert: mcf({ fixedVersion: null, lastAffectedVersion: '23.9', exploited: false }) }))
+  assert.ok(last.steps.some(s => s.includes('newer than 23.9')))
+  assert.ok(last.steps.every(s => !s.includes('null')))
+  assert.doesNotMatch(last.summary, /already using/i)
+})
+
+test('an indicator match (not R12) keeps its compromise steps', () => {
+  const d = ruleBasedDraft(facts({ eventType: 'cti_match', other: {} }))
+  assert.ok(d.steps.some(s => /cut the device off/i.test(s)))
+})
+
+test('malwareUrgency: a bad release is investigated now; a name-only record keeps the normal urgency', () => {
+  const base = { kev: false, threatIntel: false, epss: null, cvss: null, internetFacing: false, criticality: null, severity: 'low' }
+  assert.equal(malwareUrgency('version', base).level, 'now')
+  assert.match(malwareUrgency('version', base).window, /^investigate within/)
+  assert.deepEqual(malwareUrgency('name', base), urgencyFor(base))
+})
+
+test('usesAi is false only for malware', () => {
+  assert.equal(usesAi(facts({ eventType: 'cve_detected', cve: malCve('version', null) })), false)
+  assert.equal(usesAi(facts()), true)
+  assert.equal(MALWARE_BASIS, 'Rule-based (malware: fixed steps)')
+})

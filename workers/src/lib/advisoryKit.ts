@@ -122,6 +122,14 @@ export function urgencyFor(f: {
   return { level: severe ? 'soon' : 'planned', window: within(SLA_DEFAULTS[sev]), reasons }
 }
 
+/** A malware package alert: a listed bad release is investigated at once, like a compromise; a name-only record
+ *  (possibly another product's package of the same name) keeps the normal urgency for its severity. */
+export function malwareUrgency(scope: 'version' | 'name', base: Parameters<typeof urgencyFor>[0]): Urgency {
+  const normal = urgencyFor(base)
+  if (scope === 'name') return normal
+  return { level: 'now', window: `investigate ${within(SLA_DEFAULTS.compromise)}`, reasons: ['the installed release is listed as malicious', ...normal.reasons] }
+}
+
 /** "within 24 hours", "within 14 days" */
 function within(hours: number): string {
   return hours < 48 ? `within ${hours} hours` : `within ${Math.round(hours / 24)} days`
@@ -144,12 +152,55 @@ export interface AdvisoryFacts {
     nvd?: { vector: string | null; attackVector: string | null; complexity: string | null
             privileges: string | null; userInteraction: string | null; published: string | null }
     osv?: { summary: string | null; aliases: string[] }
+    /** the package itself is malicious (rule R8): fixed rule-based steps, no AI, no automatic action */
+    malware?: { scope: 'version' | 'name'; ids: string[] }
   }
+  /** a MyCERT advisory names this program version (rule R12): exposure, not compromise */
+  mycert?: MycertFacts
   other: Record<string, unknown>
   urgency: Urgency
   commands: CommandSet
   sources: Array<{ label: string; url: string }>
 }
+
+export interface MycertFacts {
+  title: string; product: string; installedName: string; installedVersion: string | null
+  fixedVersion: string | null; lastAffectedVersion: string | null; copies: string[]; exploited: boolean
+  url: string | null; line: string | null
+}
+
+const MYCERT_URL = 'https://www.mycert.org.my/'
+const str = (v: unknown, max: number): string | null => (typeof v === 'string' && v.trim() ? sanitizeText(v, max) || null : null)
+
+/** The malware scope of a package alert (lib/packageAlerts.ts details.malware / malware_scope), or null. */
+export function malwareScopeOf(details: Record<string, unknown>): 'version' | 'name' | null {
+  if (details.malware !== true) return null
+  return details.malware_scope === 'version' || details.malware_scope === 'name' ? details.malware_scope : null
+}
+
+/** The MyCERT facts of an R12 alert (lib/advisoryProducts.ts r12Details), read by name, so no detail is cut off. */
+export function mycertFactsOf(details: Record<string, unknown>): MycertFacts | undefined {
+  if (details.rule !== 'R12') return undefined
+  const titles = Array.isArray(details.ti_event_titles) ? details.ti_event_titles : []
+  const title = str(titles[0], 160)
+  const installedName = str(details.installed_name, 80)
+  if (!title || !installedName) return undefined
+  const copies = (Array.isArray(details.installed) ? details.installed as Array<Record<string, unknown>> : [])
+    .map(c => str(`${c?.name ?? ''} ${c?.version ?? ''}`, 80))
+    .filter((c): c is string => !!c)
+    .slice(0, 10)
+  const url = typeof details.advisory_url === 'string' && details.advisory_url.startsWith(MYCERT_URL) ? sanitizeText(details.advisory_url, 200) : null
+  return {
+    title, product: str(details.product, 80) ?? installedName, installedName,
+    installedVersion: str(details.installed_version, 40),
+    fixedVersion: str(details.fixed_version, 40), lastAffectedVersion: str(details.last_affected_version, 40),
+    copies, exploited: details.exploited === true, url: url || null, line: str(details.advisory_line, 300),
+  }
+}
+
+/** Malware advisories are written by the rules only: the AI is never asked. */
+export const usesAi = (f: AdvisoryFacts): boolean => !f.cve?.malware
+export const MALWARE_BASIS = 'Rule-based (malware: fixed steps)'
 
 export function buildSources(cve: AdvisoryFacts['cve'] | undefined, extra: Array<{ label: string; url: string }> = []) {
   const out: Array<{ label: string; url: string }> = []
@@ -189,6 +240,70 @@ export function ruleBasedDraft(f: AdvisoryFacts): AdvisoryDraft {
   const whyNow = f.urgency.reasons.length ? `${UPPER(f.urgency.reasons.join('; '))}.` : null
   const reach = f.neighbours.total > 0
     ? ` It is connected to ${f.neighbours.total} other asset${f.neighbours.total === 1 ? '' : 's'}${f.neighbours.critical ? `, ${f.neighbours.critical} of them critical` : ''}.` : ''
+
+  // A malicious package (rule R8): fixed steps, never "update it" alone, and no AI (services/advisory.ts usesAi)
+  if (f.cve?.malware) {
+    const c = f.cve
+    const pkg = c.pkg ?? 'the package'
+    const ids = c.malware!.ids.length ? ` (${c.malware!.ids.join(', ')})` : ''
+    const rescan: PlainStep = [`Check the software on ${a.label} again: on the SBOM page, press "Run SBOM scan". The alert closes by itself once ${pkg} is gone.`,
+      'The SBOM rescan re-reads the installed packages; the alert resolves when the malicious package is no longer reported.']
+    const rollback = 'There is no undo for this fix: do not reinstall the harmful package.'
+    if (c.malware!.scope === 'version') {
+      return {
+        summary: `${pkg}${c.installed ? ` ${c.installed}` : ''} on ${where} is a release listed as malicious software${ids}. Treat the device as possibly misused until it has been checked.${reach}`,
+        ...split([
+          [`Remove ${pkg} from ${a.label}.`,
+           `The installed release is listed in a malware advisory${ids}. Uninstall it with the tool that installed it, delete cached copies, and check lock files so it is not installed again.`],
+          [`If a program on ${a.label} needs ${pkg}, reinstall a safe version from its official source, never the same release.`,
+           `Pin a known-good version${c.group.fixTo ? ` such as ${c.group.fixTo} or later` : ''} from the official registry and confirm the publisher before installing.`],
+          [`Check ${a.label} for signs of misuse: programs you do not know, new user accounts and unusual network connections.`,
+           'Look for persistence (services, scheduled tasks, startup items), new local accounts and unexpected outbound connections; preserve logs before cleaning up.'],
+          [`Change the passwords and keys that were stored on ${a.label} or typed on it while the package was installed.`,
+           'Rotate credentials, API tokens, SSH keys and browser sessions the package could read; malicious packages often steal secrets when they are installed.'],
+          rescan,
+        ]),
+        whyNow, verify: 'Rescan the SBOM and confirm the package is gone, and that the checks of the device found nothing unexpected.',
+        rollback, confidence: { level: 'High', reason: 'malware advisory match' },
+      }
+    }
+    return {
+      summary: `${pkg} on ${where} has the same name as a package listed as malicious software${ids}. It may be a harmless package of another program that shares the name, so check where it came from first.${reach}`,
+      ...split([
+        [`Find out where ${pkg} on ${a.label} came from and which program installed it.`,
+         'The malware record covers every version of the name, so it can match a vendor\'s own internal module of the same name (dependency confusion). Check the install path, the publisher and the registry it came from.'],
+        ['If it belongs to a program you trust and came from that program\'s maker, write that down and mark the alert as a false alarm.',
+         'Record the owning program and publisher; marking it a false positive stops the same match from reopening.'],
+        ['If you cannot confirm where it came from, treat it as harmful: remove it, check the device for signs of misuse, and change the passwords and keys used on it.',
+         'Then follow the steps for a known malicious release: uninstall it, look for persistence and unexpected connections, and rotate credentials.'],
+        rescan,
+      ]),
+      whyNow, verify: 'Confirm where the package came from, or that it was removed, and that the alert is closed.',
+      rollback, confidence: { level: 'Medium', reason: 'name-only malware record; may be a same-name package' },
+    }
+  }
+
+  // A MyCERT advisory names this program version (rule R12): update it; this is exposure, not compromise
+  if (f.mycert) {
+    const m = f.mycert
+    const target = m.fixedVersion ? `version ${m.fixedVersion} or later`
+      : m.lastAffectedVersion ? `a version newer than ${m.lastAffectedVersion}` : 'the latest version from its maker'
+    const copies = m.copies.length ? m.copies.join('; ') : `${m.installedName}${m.installedVersion ? ` ${m.installedVersion}` : ''}`
+    return {
+      summary: `MyCERT advisory "${m.title}" covers ${m.product}. ${where} has ${m.installedName}${m.installedVersion ? ` ${m.installedVersion}` : ''}, which the advisory lists as vulnerable.${m.exploited ? ' Attackers are already using this weakness.' : ''}${reach}`,
+      ...split([
+        [`Update ${m.copies.length > 1 ? 'every copy of ' : ''}${m.installedName} on ${a.label} to ${target}.`,
+         `Affected copies found: ${copies}.${m.line ? ` Advisory text: ${m.line}.` : ''} Use the maker's own installer or update channel.`],
+        ['If you cannot update yet, limit who can use or reach this program until you can.',
+         'Restrict access to the application (remove it from shared machines, block its network service at the firewall) until the fixed version is installed.'],
+        [`After the update, wait for the next software check of ${a.label}. The alert closes by itself once it shows the new version.`,
+         'The agent inventory or SBOM scan re-reads installed program versions; the R12 alert resolves when the version is past the advisory\'s fixed version.'],
+      ]),
+      whyNow, verify: `Confirm ${m.installedName} shows ${target} in the device's software list.`,
+      rollback: 'If the update causes problems, contact the software maker; do not stay on the vulnerable version longer than needed.',
+      confidence: { level: 'High', reason: 'MyCERT advisory names this program version' },
+    }
+  }
 
   if (f.cve) {
     const c = f.cve
