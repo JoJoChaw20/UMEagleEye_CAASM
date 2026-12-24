@@ -19,6 +19,12 @@ test('each new topic has enough entries', () => {
   assert.ok(n('sbom') >= 6, `sbom ${n('sbom')}`)
 })
 
+test('the ISO threat-intelligence entry quotes ISO/IEC 27002:2022 5.7: relevant, insightful, contextual and actionable', () => {
+  const g = KNOWLEDGE.find(e => e.id === 'kb-244')!.guidance
+  assert.match(g, /relevant, insightful, contextual and actionable/)
+  assert.doesNotMatch(g, /timely/)
+})
+
 test('the right entry is in the top 4 for each new question', () => {
   for (const [q, tag] of [['what is MTTR', 'mttr'], ['traffic light protocol TLP', 'tlp'], ['ISO 27001 statement of applicability', 'iso27001'],
     ['Cyber Security Act 2024 NCII', 'nacsa'], ['what is a MAL- id osv', 'osv'], ['SBOM minimum elements', 'sbom'], ['PCI DSS 6.3.3 patch', 'pci'],

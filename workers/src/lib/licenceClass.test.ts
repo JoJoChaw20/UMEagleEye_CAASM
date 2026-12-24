@@ -24,3 +24,9 @@ test('licenceClass: strong copyleft, weak copyleft, unknown, other; the stronges
   assert.equal(licenceClass(['MIT', 'Apache-2.0']), 'other')
   assert.equal(licenceClass(['NOASSERTION', 'MIT']), 'other')
 })
+
+test('licenceClass: the RPM and Fedora names Syft copies verbatim (version straight after the name)', () => {
+  for (const l of ['GPLv2+', 'GPLv3+', 'GPLv2', 'AGPLv3', 'AGPLv3+', 'GPLv2+ and LGPLv2+', 'GPL+ or Artistic']) assert.equal(licenceClass([l]), 'copyleft_strong', l)
+  for (const l of ['LGPLv2+', 'LGPLv3', 'MPLv2.0', 'MPLv1.1', 'EPLv1', 'EPLv2.0']) assert.equal(licenceClass([l]), 'copyleft_weak', l)
+  for (const l of ['MIT', 'BSD', 'ASL 2.0', 'Apache-2.0', 'GPLOT']) assert.equal(licenceClass([l]), 'other', l)
+})

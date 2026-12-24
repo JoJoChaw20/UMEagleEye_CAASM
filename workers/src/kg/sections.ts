@@ -6,7 +6,7 @@
  */
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
-import { ciLike, descPg } from '../db/d1Sql'
+import { ciLike, descPg, escapeLike } from '../db/d1Sql'
 import { assets, breachRegister, ctiIndicators, dependencies, events, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
 import { licenceClass, licenceNames, type LicenceClass } from '../lib/licenceClass'
 import { decide } from '../lib/actions'
@@ -38,7 +38,7 @@ export const SECTION_COSTS: Record<SectionName, number> = {
   // slaPerformance runs 8 statements, slaAlertList 2
   sla_performance: 10,
   mycert: 1,
-  licences: 2,
+  licences: 4,
   alert_facts: 2,
 }
 /** A section's cost; an unknown name gets the default (the tool call fails its schema check before anything runs). */
@@ -172,16 +172,34 @@ function defaultLoaders(env: Env): SectionLoaders {
         items: found.slice(0, 10).map(a => ({ id: a.id, headline: a.headline, published_at: a.published_at, threat_level: a.threat_level, exploited_cves: a.exploited_cves, devices: a.devices, alerts: a.alerts, url: a.url })),
       }
     },
-    // Open-source licences in the company's SBOMs: the totals, then only the packages whose licence is copyleft or
-    // unknown (a LIKE pre-filter, classified here by lib/licenceClass.ts), counted per class, top 20 by devices.
+    // Open-source licences in the company's SBOMs, counted in SQL so a large fleet is counted whole: the totals; each
+    // distinct stored licence list, classed here (lib/licenceClass.ts); per class the distinct packages and devices;
+    // then the top 20 packages, strong copyleft first. Four statements.
     async licences(tenantId, value) {
       const mine = and(eq(dependencies.assetId, assets.assetId), eq(assets.tenantId, tenantId!))
+      const lic = sql<string | null>`${dependencies.licenses}` // the stored JSON text, unparsed, to group and compare
+      const inList = (texts: string[]) => sql`${lic} IN (SELECT value FROM json_each(${JSON.stringify(texts)}))`
       const [totals] = await db().select({ packages: sql<number>`count(DISTINCT ${dependencies.name} || '@' || ${dependencies.version})`, devices: sql<number>`count(DISTINCT ${dependencies.assetId})` })
         .from(dependencies).innerJoin(assets, mine)
-      const candidate = or(isNull(dependencies.licenses), sql`${dependencies.licenses} = '[]'`, ...LICENCE_HINTS.map(h => ciLike(dependencies.licenses, `%${h}%`)))
-      const rows = await db().select({ name: dependencies.name, version: dependencies.version, licenses: dependencies.licenses, assetId: dependencies.assetId })
-        .from(dependencies).innerJoin(assets, mine).where(candidate).limit(LICENCE_ROWS)
-      return licencesView(rows, { packages: Number(totals?.packages ?? 0), devices: Number(totals?.devices ?? 0) }, value, rows.length >= LICENCE_ROWS)
+      const lists = await db().select({ lic }).from(dependencies).innerJoin(assets, mine).groupBy(lic).orderBy(sql`count(*) DESC`).limit(LICENCE_LISTS)
+      const q = value?.trim().toLowerCase() || undefined
+      const g = licenceGroups(lists.map(r => r.lic), q)
+      const wanted = or(isNull(dependencies.licenses), inList(g.flagged))
+      const rank = sql<number>`CASE WHEN ${inList(g.strong)} THEN 0 WHEN ${inList(g.weak)} THEN 1 ELSE 2 END`
+      const per = await db().select({ rank, packages: sql<number>`count(DISTINCT ${dependencies.name} || '@' || ${dependencies.version})`, devices: sql<number>`count(DISTINCT ${dependencies.assetId})` })
+        .from(dependencies).innerJoin(assets, mine).where(wanted).groupBy(rank)
+      const picked = q ? and(wanted, or(inList(g.matched), ciLike(dependencies.name, `${escapeLike(q)}%`))) : wanted
+      const top = await db().select({ name: dependencies.name, version: dependencies.version, lic, devices: sql<number>`count(DISTINCT ${dependencies.assetId})` })
+        .from(dependencies).innerJoin(assets, mine).where(picked).groupBy(dependencies.name, dependencies.version, lic)
+        .orderBy(rank, sql`count(DISTINCT ${dependencies.assetId}) DESC`, dependencies.name).limit(20)
+      const classes = { copyleft_strong: { packages: 0, devices: 0 }, copyleft_weak: { packages: 0, devices: 0 }, unknown: { packages: 0, devices: 0 } }
+      const byRank = ['copyleft_strong', 'copyleft_weak', 'unknown'] as const
+      for (const r of per) classes[byRank[Number(r.rank)]!] = { packages: Number(r.packages), devices: Number(r.devices) }
+      const items = top.map(r => {
+        const names = licenceNames(parseJson(r.lic))
+        return { package: r.name, version: r.version, licences: names, class: licenceClass(names), devices: Number(r.devices) }
+      })
+      return { totals: { packages: Number(totals?.packages ?? 0), devices: Number(totals?.devices ?? 0) }, classes, items, ...(lists.length >= LICENCE_LISTS ? { truncated: true } : {}) }
     },
     // One alert of this company: its status and only the triage, malware and threat-intel match facts of its details.
     // With no id: the package alerts the AI triage judged in the last 30 days, per verdict, closed or only marked.
@@ -231,37 +249,29 @@ export function alertFactsView(row: { eventId: string; eventType: string; status
   }
 }
 
-/** Words a copyleft or unknown licence list contains; a package without one is "other" and is only counted. */
-const LICENCE_HINTS = ['GPL', 'General Public', 'MPL', 'Mozilla', 'EPL', 'Eclipse', 'CDDL', 'Common Development', 'NOASSERTION', 'NONE', 'UNKNOWN']
-/** The most candidate rows the licences section reads (one company's copyleft and unknown packages, per device). */
-const LICENCE_ROWS = 5000
-const LICENCE_ORDER: Record<LicenceClass, number> = { copyleft_strong: 0, copyleft_weak: 1, unknown: 2, other: 3 }
+/** The most distinct licence lists the licences section classes (one company's; a fleet has hundreds). Past it the
+ *  rarest are left out and the result says truncated. */
+const LICENCE_LISTS = 2000
 
-/** The licences section's result from its candidate rows: per class the distinct packages (name@version) and devices,
- *  and the packages (with their device count) top 20, strong copyleft first; value keeps a package or licence. */
-export function licencesView(rows: { name: string; version: string; licenses: unknown; assetId: string }[], totals: { packages: number; devices: number }, value?: string, truncated = false) {
-  const pkgs = new Map<string, { package: string; version: string; licences: string[]; class: LicenceClass; assets: Set<string> }>()
-  for (const r of rows) {
-    const names = licenceNames(r.licenses)
-    const cls = licenceClass(names)
+const parseJson = (text: string | null): unknown => {
+  if (text === null) return null
+  try { return JSON.parse(text) } catch { return null }
+}
+
+/** One company's distinct stored licence lists (JSON text; null, no licence, is left to SQL) sorted into strong and
+ *  weak copyleft, and flagged (those two plus unknown, the ones the section lists); matched: the lists with a licence
+ *  name containing q, so "gpl" finds GPL-3.0-only and GPLv2+. "Other" lists (MIT, Apache) are only in the totals. */
+export function licenceGroups(texts: (string | null)[], q?: string) {
+  const strong: string[] = [], weak: string[] = [], unknown: string[] = [], matched: string[] = []
+  for (const t of texts) {
+    if (t === null) continue
+    const names = licenceNames(parseJson(t))
+    const cls: LicenceClass = licenceClass(names)
     if (cls === 'other') continue
-    const key = `${r.name}@${r.version}`
-    const p = pkgs.get(key) ?? { package: r.name, version: r.version, licences: names, class: cls, assets: new Set<string>() }
-    p.assets.add(r.assetId)
-    pkgs.set(key, p)
+    ;(cls === 'copyleft_strong' ? strong : cls === 'copyleft_weak' ? weak : unknown).push(t)
+    if (q && names.some(n => n.toLowerCase().includes(q))) matched.push(t)
   }
-  const classes = { copyleft_strong: { packages: 0, devices: 0 }, copyleft_weak: { packages: 0, devices: 0 }, unknown: { packages: 0, devices: 0 } }
-  for (const cls of Object.keys(classes) as (keyof typeof classes)[]) {
-    const of = [...pkgs.values()].filter(p => p.class === cls)
-    classes[cls] = { packages: of.length, devices: new Set(of.flatMap(p => [...p.assets])).size }
-  }
-  const q = value?.trim().toLowerCase()
-  const items = [...pkgs.values()]
-    .filter(p => !q || p.package.toLowerCase() === q || p.licences.some(l => l.toLowerCase() === q))
-    .sort((a, b) => LICENCE_ORDER[a.class] - LICENCE_ORDER[b.class] || b.assets.size - a.assets.size || a.package.localeCompare(b.package))
-    .slice(0, 20)
-    .map(p => ({ package: p.package, version: p.version, licences: p.licences, class: p.class, devices: p.assets.size }))
-  return { totals, classes, items, ...(truncated ? { truncated: true } : {}) }
+  return { strong, weak, flagged: [...strong, ...weak, ...unknown], matched }
 }
 
 /** Sections a Platform Superadmin must pick a company for (no all-company figures). */
@@ -281,7 +291,8 @@ export function sectionsRunner(env: Env, user: ToolUser, pickedTenant: string | 
     }
     const tenantId = intelTenant(user, pickedTenant)
     if (platform && !tenantId && NEEDS_COMPANY.has(section)) return { error: 'Pick an organisation to see this.' }
-    const value = platform ? undefined : args.value?.trim().slice(0, 300) || undefined
+    // a Platform Superadmin with a company picked gets that company's view, value included; with none, no value
+    const value = platform && !tenantId ? undefined : args.value?.trim().slice(0, 300) || undefined
     try {
       const r = await (loaders ?? defaultLoaders(env))[section](tenantId, value)
       if (platform && section === 'public_addresses' && r && typeof r === 'object' && 'items' in r) {

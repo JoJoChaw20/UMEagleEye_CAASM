@@ -81,6 +81,9 @@ test('mycert: summary and the newest advisories with this company\'s devices and
     const all = await sectionsRunner(w.env, platform, null)('mycert', {}) as any
     assert.equal(all.summary.total, 2)
     assert.equal('items' in all, false)
+    // a Platform Superadmin with this company picked gets the company view, value included
+    const picked = await sectionsRunner(w.env, platform, w.A)('mycert', { value: 'MA-9.112026' }) as any
+    assert.deepEqual(picked.items.map((i: any) => i.id), ['MA-9.112026'])
     const noCti = { ...w.user, actions: ['alert.view'] }
     assert.match(String((await sectionsRunner(w.env, noCti, null)('mycert', {}) as any).error), /cannot see/)
   } finally { w.t.close() }
@@ -112,10 +115,36 @@ test('licences: copyleft and unknown packages of this company only, counted per 
     assert.ok(n <= sectionCost('licences'), `${n} statements`)
     assert.deepEqual((await run('licences', { value: 'gpl-3.0-only' }) as any).items.map((i: any) => i.package), ['readline'])
     assert.deepEqual((await run('licences', { value: 'glibc' }) as any).items.map((i: any) => i.package), ['glibc'])
+    // the word a model naturally passes finds the GPL packages, not an empty list beside a non-zero count
+    assert.ok((await run('licences', { value: 'GPL' }) as any).items.some((i: any) => i.package === 'readline'))
     const noSbom = { ...w.user, actions: ['alert.view', 'cti.view'] }
     assert.match(String((await sectionsRunner(w.env, noSbom, null)('licences', {}) as any).error), /cannot see/)
     const platform = { userId: 'p', role: 'superadmin', tenantId: null, actions: ALL_ACTIONS }
     assert.deepEqual(await sectionsRunner(w.env, platform, null)('licences', {}), { error: 'Pick an organisation to see this.' })
+  } finally { w.t.close() }
+})
+
+test('licences: a fleet with thousands of unlicensed packages still counts its GPL ones (RPM names too)', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const devices = [w.web]
+    for (let i = 0; i < 9; i++) devices.push(await seedAsset(d, { tenantId: w.A, hostname: `host-${i}`, deviceType: 'server' } as never))
+    // 5,200 packages with no licence (as Syft leaves many OS and Windows packages), stored before the GPL ones
+    const blank = Array.from({ length: 5200 }, (_, i) => ({ assetId: devices[i % devices.length]!, name: `nolicence-${i}`, version: '1', licenses: null }))
+    for (let i = 0; i < blank.length; i += 20) await d.insert(dependencies).values(blank.slice(i, i + 20) as never)
+    await d.insert(dependencies).values([
+      { assetId: w.web, name: 'bash', version: '5.1', licenses: ['GPLv3+'] },
+      { assetId: devices[1]!, name: 'bash', version: '5.1', licenses: ['GPLv3+'] },
+      { assetId: w.web, name: 'readline', version: '8.2', licenses: ['GPL-3.0-only'] },
+    ] as never)
+    const { r, n } = await w.count(() => sectionsRunner(w.env, w.user, null)('licences', {}))
+    const out = r as any
+    assert.deepEqual(out.classes.copyleft_strong, { packages: 2, devices: 2 })
+    assert.deepEqual(out.classes.unknown, { packages: 5200, devices: 10 })
+    assert.deepEqual(out.items.slice(0, 2).map((i: any) => [i.package, i.devices]), [['bash', 2], ['readline', 1]])
+    assert.equal(out.truncated, undefined)
+    assert.ok(n <= sectionCost('licences'), `${n} statements`)
   } finally { w.t.close() }
 })
 

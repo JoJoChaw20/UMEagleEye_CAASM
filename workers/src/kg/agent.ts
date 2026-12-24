@@ -1038,8 +1038,11 @@ export function asksFixTime(question: string): boolean {
 /** Whether the question asks how the company performed against its SLA (MTTA/MTTR, breached, met), which
  *  get_section sla_performance answers; "how fast must we fix" asks for the targets (asksFixTime) instead. */
 export function asksSlaPerformance(question: string): boolean {
-  return /\bmtt[ar]\b|\bmean time to (?:acknowledge|respond|resolve|fix|remediate)\b|\b(?:breach(?:ed|es)?|miss(?:ed)?|met|meet(?:ing)?)\b.{0,30}\bslas?\b|\bslas?\b.{0,30}\b(?:performance|breach(?:ed|es)?|met|missed|compliance)\b|\bno response in time\b/i.test(question)
+  if (!/\bmtt[ar]\b|\bmean time to (?:acknowledge|respond|resolve|fix|remediate)\b|\b(?:breach(?:ed|es)?|miss(?:ed)?|met|meet(?:ing)?)\b.{0,30}\bslas?\b|\bslas?\b.{0,30}\b(?:performance|breach(?:ed|es)?|met|missed|compliance)\b|\bno response in time\b/i.test(question)) return false
+  // "What is MTTR?" asks what the metric means (general guidance), unless it is ours or for a priority or period
+  return !(METRIC_DEFINITION.test(question) && !refersToOwnOrganisation(question) && !/\b(?:P[1-4]|this|last|past|month|week|days?|current(?:ly)?|now)\b/i.test(question))
 }
+const METRIC_DEFINITION = /^\s*(?:what\s+(?:is|are|does|do)|explain|define)\b|\bdefin(?:e|es|ition)\b|\bmeaning\s+of\b|\bstands?\s+for\b|\bmean\??\s*$/i
 
 const SLA_PERFORMANCE_RULE = 'This question is about how the company performed against its SLA. Call get_section with section "sla_performance": it gives MTTA and MTTR per priority P1-P4, the % met, and the alerts that breached (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"). alert_rules gives only the targets.'
 
@@ -1054,9 +1057,14 @@ export function asksMycert(question: string): boolean {
 /** Whether the question asks about licences in the company's own software ("do we have GPL packages"), which
  *  get_section licences answers; "what is copyleft" or "what does AGPL require" is general guidance. */
 export function asksLicences(question: string): boolean {
-  if (!/\blicen[cs]es?\b|\b(?:A|L)?GPL\b|\bcopyleft\b|\bMPL\b|\bNOASSERTION\b/i.test(question)) return false
+  const openSource = /\b(?:A|L)?GPL(?:v?\d)?\b|\bcopyleft\b|\bMPL\b|\bNOASSERTION\b/i.test(question)
+  // a bare "licence" is open source only beside package or SBOM words: "which licence for Windows Server" or "how
+  // many Microsoft 365 licences" are buying licences, not what the SBOM says
+  if (!openSource && !(/\blicen[cs]es?\b/i.test(question) && /\b(?:open[- ]?source|oss|packages?|sbom|components?|dependenc(?:y|ies)|librar(?:y|ies))\b/i.test(question))) return false
   if (/^\s*(?:what\s+(?:is|are|does|do)|explain|define)\b/i.test(question) && !refersToOwnOrganisation(question)) return false
-  return /\b(?:we|our|us|any|which|list|how many|devices?|servers?|packages?|software|sbom)\b/i.test(question)
+  // "Is copyleft software safe to use?" asks for advice; "Is there GPL software on our servers?" asks about ours
+  if (/^\s*(?:is|can|should)\b(?!\s+there\b)/i.test(question) && !refersToOwnOrganisation(question)) return false
+  return /\b(?:we|our|any|which|list|how many|devices?|servers?|packages?|software|sbom)\b/i.test(question) || refersToOwnOrganisation(question)
 }
 
 const ALERT_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
@@ -1071,7 +1079,7 @@ export const alertIdOf = (question: string): string | null => ALERT_ID.exec(ques
 
 const ALERT_FACTS_RULE = 'This question is about one alert\'s triage or malware facts, or what the AI triage did. Call get_section with section "alert_facts", with value the alert id when the question names one: it gives the status, the AI triage verdict, reason and whether it closed the alert, the malware flag and the threat-intel match kind; with no value, the AI triage counts of the last 30 days.'
 
-const LICENCES_RULE = 'This question is about the open-source licences in the company\'s software. Call get_section with section "licences": it gives the totals, the packages and devices per class (strong copyleft such as GPL and AGPL, weak copyleft such as LGPL and MPL, unknown) and the packages behind them; pass value (a package name or licence id) for one. It is not legal advice.'
+const LICENCES_RULE = 'This question is about the open-source licences in the company\'s software. Call get_section with section "licences": it gives the totals, the packages and devices per class (strong copyleft such as GPL and AGPL, weak copyleft such as LGPL and MPL, unknown) and the packages behind them; pass value (a package name, or a licence id or word such as "GPL") for those. "truncated": true means the counts are partial, so say so and never "none". It is not legal advice.'
 
 const MYCERT_RULE = 'This question is about MyCERT advisories. Call get_section with section "mycert": it gives the summary (how many, how many affect our devices, how many name an exploited CVE) and the newest advisories with the devices and open alerts each drives; pass value (an MA id, a CVE or words) for one advisory.'
 

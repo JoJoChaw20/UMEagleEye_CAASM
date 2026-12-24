@@ -20,9 +20,11 @@ export function licenceNames(raw: unknown): string[] {
 }
 
 const NO_ASSERTION = /^(?:NOASSERTION|NONE|UNKNOWN)$/i
-// GPL and AGPL, not LGPL ("GPL" not after an L; the long name not after "Lesser" or "Library")
-const STRONG = /(?:^|[^L])GPL\b|(?:^|[^L])GPL-|(?<!(?:Lesser|Library)\s)General Public Licen[cs]e|Affero/i
-const WEAK = /\bLGPL|Lesser General Public|Library General Public|\bMPL\b|MPL-|Mozilla Public|\bEPL\b|EPL-|Eclipse Public|\bCDDL|Common Development and Distribution/i
+// GPL and AGPL, not LGPL ("GPL" not after an L; the long name not after "Lesser" or "Library"). A version may follow
+// the short name straight away, as in the RPM License tags Syft copies ("GPLv2+", "AGPLv3", "MPLv2.0", "EPLv1").
+const VERSION_OR_END = String.raw`(?:v?\d|\b|-)`
+const STRONG = new RegExp(String.raw`(?:^|[^L])GPL${VERSION_OR_END}|(?<!(?:Lesser|Library)\s)General Public Licen[cs]e|Affero`, 'i')
+const WEAK = new RegExp(String.raw`\bLGPL|Lesser General Public|Library General Public|\bMPL${VERSION_OR_END}|Mozilla Public|\bEPL${VERSION_OR_END}|Eclipse Public|\bCDDL|Common Development and Distribution`, 'i')
 
 /** The class of a package from all its licence names: the strongest wins (strong, then weak, then other). */
 export function licenceClass(names: string[]): LicenceClass {

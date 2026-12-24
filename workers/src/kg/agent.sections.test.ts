@@ -336,6 +336,13 @@ test('asksSlaPerformance: MTTR, breached, met SLA; not fix-time targets or the w
   for (const q of ['How fast must we fix critical?', 'What is our SLA for KEV?', 'What is an SLA?']) assert.ok(!asksSlaPerformance(q), q)
 })
 
+test('asksSlaPerformance: what a metric means is guidance, not the company figures', () => {
+  for (const q of ['What is MTTR?', 'What does MTTA mean?', 'Explain MTTR', 'What is SLA compliance?', 'what is the SLA met definition', 'Define mean time to resolve'])
+    assert.ok(!asksSlaPerformance(q), q)
+  for (const q of ['What is our MTTR?', 'What is the MTTR for P1 this month?', 'Explain why our MTTR went up', 'What is my SLA compliance?'])
+    assert.ok(asksSlaPerformance(q), q)
+})
+
 test('get_section: each section reserves its own cost; sla_performance refused when it does not fit, alert_rules still runs', async () => {
   let toolResults: string[] = []
   const tc = (id: string, section: string) => ({ id, type: 'function' as const, function: { name: 'get_section', arguments: JSON.stringify({ section }) } })
@@ -365,6 +372,26 @@ test('asksMycert: MyCERT advisories about us, an MA id; not "what is MyCERT"', (
 test('asksLicences: our packages and licences; not what a licence means', () => {
   for (const q of ['Do we have any GPL packages?', 'Which devices have copyleft licences?', 'Any unknown licences in our SBOM?', 'List AGPL software on our servers']) assert.ok(asksLicences(q), q)
   for (const q of ['What is copyleft?', 'What does AGPL require?', 'Explain the GPL']) assert.ok(!asksLicences(q), q)
+})
+
+test('asksLicences: buying or legal licences are not open-source licences in our SBOM', () => {
+  for (const q of ['Which licence do I need for Windows Server?', 'How many Microsoft 365 licences do we need?', 'Does the US require a licence to export encryption?', 'Is copyleft software safe to use?'])
+    assert.ok(!asksLicences(q), q)
+  for (const q of ['Are there any GPL packages?', 'Which open-source licences do our packages use?', 'Is there GPL software on our servers?', 'How many packages have no licence?'])
+    assert.ok(asksLicences(q), q)
+})
+
+test('licences rule: says a truncated result is partial', async () => {
+  let system = ''
+  const ai = async (messages: ChatMessage[], tools?: unknown[]) => {
+    if (String(messages[0]?.content ?? '').includes('Sort the question')) return text('system')
+    system += messages.filter(m => m.role === 'system').map(m => String(m.content)).join('\n')
+    return text("I don't know.")
+  }
+  const ctx = { query: (async () => []) as any, env: {} as Env, ai, user: { ...user, actions: [...user.actions, 'sbom.view'] }, pickedTenant: null, sections: async () => ({}) } as unknown as GraphCtx
+  await runGraphAgent(ctx, 'Do we have any GPL packages?', [], async () => {})
+  assert.match(system, /section "licences"/)
+  assert.match(system, /truncated/)
 })
 
 test('feed freshness goes to threat_feed; asksAlertFacts: one alert by id, or how many the AI triage closed', () => {
