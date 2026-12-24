@@ -619,10 +619,10 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets. "mycert": MyCERT advisories: the newest, how many affect our devices, which name an exploited CVE; value an advisory id (MA-1506), a CVE id or words to find one.',
+    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets. "mycert": MyCERT advisories: the newest, how many affect our devices, which name an exploited CVE; value an advisory id (MA-1506), a CVE id or words to find one. "licences": open-source licences in our SBOMs: packages and devices with copyleft (GPL, AGPL, LGPL, MPL) or unknown licences; value a package name or licence id.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
-      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d. mycert: an advisory id, CVE id or words.'),
+      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d. mycert: an advisory id, CVE id or words. licences: a package name or licence id.'),
     } },
     args: z.object({ section: z.enum(SECTION_NAMES), value: z.string().trim().min(1).max(300).optional() }).strict(),
     cost: SECTION_SUBREQUESTS,
@@ -1042,6 +1042,16 @@ export function asksMycert(question: string): boolean {
   if (!/\bmycert\b/i.test(question)) return false
   return !/^\s*(?:what\s+(?:is|does)|explain|who\s+is)\b/i.test(question)
 }
+
+/** Whether the question asks about licences in the company's own software ("do we have GPL packages"), which
+ *  get_section licences answers; "what is copyleft" or "what does AGPL require" is general guidance. */
+export function asksLicences(question: string): boolean {
+  if (!/\blicen[cs]es?\b|\b(?:A|L)?GPL\b|\bcopyleft\b|\bMPL\b|\bNOASSERTION\b/i.test(question)) return false
+  if (/^\s*(?:what\s+(?:is|are|does|do)|explain|define)\b/i.test(question) && !refersToOwnOrganisation(question)) return false
+  return /\b(?:we|our|us|any|which|list|how many|devices?|servers?|packages?|software|sbom)\b/i.test(question)
+}
+
+const LICENCES_RULE = 'This question is about the open-source licences in the company\'s software. Call get_section with section "licences": it gives the totals, the packages and devices per class (strong copyleft such as GPL and AGPL, weak copyleft such as LGPL and MPL, unknown) and the packages behind them; pass value (a package name or licence id) for one. It is not legal advice.'
 
 const MYCERT_RULE = 'This question is about MyCERT advisories. Call get_section with section "mycert": it gives the summary (how many, how many affect our devices, how many name an exploited CVE) and the newest advisories with the devices and open alerts each drives; pass value (an MA id, a CVE or words) for one advisory.'
 
@@ -1544,7 +1554,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // data, so it takes the grounded path, where an invented count cannot pass verification.
     if (kind === 'general' && refersToOwnOrganisation(question)) kind = 'system'
     // So does "how quickly must I fix ...", when the company's fix-time targets can be read.
-    if (kind === 'general' && ctx.sections && (asksFixTime(question) || asksSlaPerformance(question) || asksMycert(question))) kind = 'system'
+    if (kind === 'general' && ctx.sections && (asksFixTime(question) || asksSlaPerformance(question) || asksMycert(question) || asksLicences(question))) kind = 'system'
     // And "how compliant am I with RMiT", when the company's framework figures can be read, or a question that
     // names one of the company's devices or addresses (staging, 9 Dec 2026: both got general guidance).
     if (kind === 'general' && ((ctx.frameworks && asksOwnFramework(question)) || namesOwnAsset(question))) kind = 'system'
@@ -1624,7 +1634,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // advisoryMessage or knowledgeMessage (those need fix or an advisory), so the K and evidence order is unchanged.
     const sysKb = kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (ctx.sections && asksMycert(question) ? `\n${MYCERT_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (ctx.sections && asksMycert(question) ? `\n${MYCERT_RULE}` : '') + (ctx.sections && asksLicences(question) ? `\n${LICENCES_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...sysKb,

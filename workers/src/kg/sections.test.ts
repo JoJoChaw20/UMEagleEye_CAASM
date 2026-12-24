@@ -20,6 +20,7 @@ function fakes(asked: (string | undefined)[] = []): SectionLoaders {
     public_addresses: async (t) => { asked.push(t); return t ? { items: [{ ip: '1.2.3.4', status: 'ours' }] } : { counts: { by_status: { ours: 1 } } } },
     sla_performance: async (t, v) => { asked.push(t); return { days: 30, value: v } },
     mycert: rec({ summary: { total: 0 }, items: [] }),
+    licences: rec({ classes: {}, items: [] }),
   }
 }
 

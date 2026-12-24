@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Env } from '../types'
-import { asksMycert, asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
+import { asksLicences, asksMycert, asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
 import type { ChatMessage, ModelReply } from './guard'
 
 const T = '11111111-1111-4111-8111-111111111111'
@@ -360,4 +360,9 @@ test('get_section: each section reserves its own cost; sla_performance refused w
 test('asksMycert: MyCERT advisories about us, an MA id; not "what is MyCERT"', () => {
   for (const q of ['Any new MyCERT advisories?', 'Does MA-1506 affect us?', 'Which MyCERT advisories affect our devices?', 'Latest MyCERT alerts']) assert.ok(asksMycert(q), q)
   for (const q of ['What is MyCERT?', 'Explain what MyCERT does']) assert.ok(!asksMycert(q), q)
+})
+
+test('asksLicences: our packages and licences; not what a licence means', () => {
+  for (const q of ['Do we have any GPL packages?', 'Which devices have copyleft licences?', 'Any unknown licences in our SBOM?', 'List AGPL software on our servers']) assert.ok(asksLicences(q), q)
+  for (const q of ['What is copyleft?', 'What does AGPL require?', 'Explain the GPL']) assert.ok(!asksLicences(q), q)
 })

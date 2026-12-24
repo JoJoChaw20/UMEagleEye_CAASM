@@ -7,7 +7,8 @@
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { descPg } from '../db/d1Sql'
-import { breachRegister, ctiIndicators, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
+import { assets, breachRegister, ctiIndicators, dependencies, integrations, publicAddresses, tenants, weeklySnapshots } from '../db/schema.d1'
+import { licenceClass, licenceNames, type LicenceClass } from '../lib/licenceClass'
 import { decide } from '../lib/actions'
 import { ACK_KEYS, SLA_DEFAULTS, cleanSlaPolicy, type ResolutionKey, type SlaKey } from '../lib/alertRank'
 import { evaluateFramework } from '../lib/frameworks/measures'
@@ -36,6 +37,7 @@ export const SECTION_COSTS: Record<SectionName, number> = {
   // slaPerformance runs 8 statements, slaAlertList 2
   sla_performance: 10,
   mycert: 1,
+  licences: 2,
 }
 /** A section's cost; an unknown name gets the default (the tool call fails its schema check before anything runs). */
 export function sectionCost(section: string): number {
@@ -47,7 +49,7 @@ export type SectionLoaders = Record<SectionName, SectionLoader>
 
 const PERMISSION = {
   alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view',
-  sla_performance: 'alert.view', mycert: 'cti.view',
+  sla_performance: 'alert.view', mycert: 'cti.view', licences: 'sbom.view',
 } as const
 
 /** The SLA targets in force: the defaults with the tenant's own values over them (unknown keys ignored). Resolution
@@ -164,11 +166,55 @@ function defaultLoaders(env: Env): SectionLoaders {
         items: found.slice(0, 10).map(a => ({ id: a.id, headline: a.headline, published_at: a.published_at, threat_level: a.threat_level, exploited_cves: a.exploited_cves, devices: a.devices, alerts: a.alerts, url: a.url })),
       }
     },
+    // Open-source licences in the company's SBOMs: the totals, then only the packages whose licence is copyleft or
+    // unknown (a LIKE pre-filter, classified here by lib/licenceClass.ts), counted per class, top 20 by devices.
+    async licences(tenantId, value) {
+      const mine = and(eq(dependencies.assetId, assets.assetId), eq(assets.tenantId, tenantId!))
+      const [totals] = await db().select({ packages: sql<number>`count(DISTINCT ${dependencies.name} || '@' || ${dependencies.version})`, devices: sql<number>`count(DISTINCT ${dependencies.assetId})` })
+        .from(dependencies).innerJoin(assets, mine)
+      const candidate = or(isNull(dependencies.licenses), sql`${dependencies.licenses} = '[]'`, ...LICENCE_HINTS.map(h => sql`${dependencies.licenses} LIKE ${`%${h}%`}`))
+      const rows = await db().select({ name: dependencies.name, version: dependencies.version, licenses: dependencies.licenses, assetId: dependencies.assetId })
+        .from(dependencies).innerJoin(assets, mine).where(candidate).limit(LICENCE_ROWS)
+      return licencesView(rows, { packages: Number(totals?.packages ?? 0), devices: Number(totals?.devices ?? 0) }, value, rows.length >= LICENCE_ROWS)
+    },
   }
 }
 
+/** Words a copyleft or unknown licence list contains; a package without one is "other" and is only counted. */
+const LICENCE_HINTS = ['GPL', 'General Public', 'MPL', 'Mozilla', 'EPL', 'Eclipse', 'CDDL', 'Common Development', 'NOASSERTION', 'NONE', 'UNKNOWN']
+/** The most candidate rows the licences section reads (one company's copyleft and unknown packages, per device). */
+const LICENCE_ROWS = 5000
+const LICENCE_ORDER: Record<LicenceClass, number> = { copyleft_strong: 0, copyleft_weak: 1, unknown: 2, other: 3 }
+
+/** The licences section's result from its candidate rows: per class the distinct packages (name@version) and devices,
+ *  and the packages (with their device count) top 20, strong copyleft first; value keeps a package or licence. */
+export function licencesView(rows: { name: string; version: string; licenses: unknown; assetId: string }[], totals: { packages: number; devices: number }, value?: string, truncated = false) {
+  const pkgs = new Map<string, { package: string; version: string; licences: string[]; class: LicenceClass; assets: Set<string> }>()
+  for (const r of rows) {
+    const names = licenceNames(r.licenses)
+    const cls = licenceClass(names)
+    if (cls === 'other') continue
+    const key = `${r.name}@${r.version}`
+    const p = pkgs.get(key) ?? { package: r.name, version: r.version, licences: names, class: cls, assets: new Set<string>() }
+    p.assets.add(r.assetId)
+    pkgs.set(key, p)
+  }
+  const classes = { copyleft_strong: { packages: 0, devices: 0 }, copyleft_weak: { packages: 0, devices: 0 }, unknown: { packages: 0, devices: 0 } }
+  for (const cls of Object.keys(classes) as (keyof typeof classes)[]) {
+    const of = [...pkgs.values()].filter(p => p.class === cls)
+    classes[cls] = { packages: of.length, devices: new Set(of.flatMap(p => [...p.assets])).size }
+  }
+  const q = value?.trim().toLowerCase()
+  const items = [...pkgs.values()]
+    .filter(p => !q || p.package.toLowerCase() === q || p.licences.some(l => l.toLowerCase() === q))
+    .sort((a, b) => LICENCE_ORDER[a.class] - LICENCE_ORDER[b.class] || b.assets.size - a.assets.size || a.package.localeCompare(b.package))
+    .slice(0, 20)
+    .map(p => ({ package: p.package, version: p.version, licences: p.licences, class: p.class, devices: p.assets.size }))
+  return { totals, classes, items, ...(truncated ? { truncated: true } : {}) }
+}
+
 /** Sections a Platform Superadmin must pick a company for (no all-company figures). */
-const NEEDS_COMPANY: ReadonlySet<SectionName> = new Set<SectionName>(['alert_rules', 'report_history', 'sla_performance'])
+const NEEDS_COMPANY: ReadonlySet<SectionName> = new Set<SectionName>(['alert_rules', 'report_history', 'sla_performance', 'licences'])
 
 /** The chat's get_section. Scope as coverageRunner: the user's own company; the Platform Superadmin the picked one
  *  or none, and then counts only for the feed and the addresses, nothing for the integrations. */

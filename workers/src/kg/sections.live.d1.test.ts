@@ -6,7 +6,7 @@ import { testDb } from '../db/testing/sqliteDb'
 import { testEnv } from '../db/testing/appEnv'
 import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { PRESETS } from '../lib/actions'
-import { ctiIndicators, eventCtiIndicators, tiEvents } from '../db/schema.d1'
+import { ctiIndicators, dependencies, eventCtiIndicators, tiEvents } from '../db/schema.d1'
 import { sectionCost, sectionsRunner } from './sections'
 
 before(() => { mock.method(console, 'error', () => {}); mock.method(console, 'log', () => {}) })
@@ -82,5 +82,38 @@ test('mycert: summary and the newest advisories with this company\'s devices and
     assert.equal('items' in all, false)
     const noCti = { ...w.user, actions: ['alert.view'] }
     assert.match(String((await sectionsRunner(w.env, noCti, null)('mycert', {}) as any).error), /cannot see/)
+  } finally { w.t.close() }
+})
+
+test('licences: copyleft and unknown packages of this company only, counted per class, with totals; value narrows; sbom.view', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const pc = await seedAsset(d, { tenantId: w.A, hostname: 'pc-01', deviceType: 'workstation' } as never)
+    await d.insert(dependencies).values([
+      { assetId: w.web, name: 'readline', version: '8.2', licenses: ['GPL-3.0-only'] },
+      { assetId: pc, name: 'readline', version: '8.2', licenses: ['GPL-3.0-only'] },
+      { assetId: w.web, name: 'glibc', version: '2.39', licenses: ['LGPL-2.1-or-later'] },
+      { assetId: w.web, name: 'mystery', version: '1.0', licenses: null },
+      { assetId: w.web, name: 'blank', version: '1.0', licenses: ['NOASSERTION'] },
+      { assetId: w.web, name: 'left-pad', version: '1.3.0', licenses: ['MIT'] },
+      { assetId: w.other, name: 'theirs-gpl', version: '1.0', licenses: ['AGPL-3.0-only'] },
+    ] as never)
+    const run = sectionsRunner(w.env, w.user, null)
+    const { r, n } = await w.count(() => run('licences', {}))
+    const out = r as any
+    assert.deepEqual(out.totals, { packages: 5, devices: 2 })
+    assert.deepEqual(out.classes, { copyleft_strong: { packages: 1, devices: 2 }, copyleft_weak: { packages: 1, devices: 1 }, unknown: { packages: 2, devices: 1 } })
+    assert.deepEqual(out.items[0], { package: 'readline', version: '8.2', licences: ['GPL-3.0-only'], class: 'copyleft_strong', devices: 2 })
+    assert.equal(out.items.length, 4)
+    assert.ok(!JSON.stringify(out).includes('theirs-gpl'))
+    assert.ok(!JSON.stringify(out).includes('left-pad'))
+    assert.ok(n <= sectionCost('licences'), `${n} statements`)
+    assert.deepEqual((await run('licences', { value: 'gpl-3.0-only' }) as any).items.map((i: any) => i.package), ['readline'])
+    assert.deepEqual((await run('licences', { value: 'glibc' }) as any).items.map((i: any) => i.package), ['glibc'])
+    const noSbom = { ...w.user, actions: ['alert.view', 'cti.view'] }
+    assert.match(String((await sectionsRunner(w.env, noSbom, null)('licences', {}) as any).error), /cannot see/)
+    const platform = { userId: 'p', role: 'superadmin', tenantId: null, actions: ALL_ACTIONS }
+    assert.deepEqual(await sectionsRunner(w.env, platform, null)('licences', {}), { error: 'Pick an organisation to see this.' })
   } finally { w.t.close() }
 })
