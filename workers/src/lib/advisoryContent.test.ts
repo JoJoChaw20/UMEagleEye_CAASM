@@ -372,3 +372,11 @@ test('steps the rules add are plain words, with the technical detail in an exper
   }
   assert.match(added[2]!.expert_note!, /UDP/)
 })
+
+test('a malware alert never gets an automatic action, even with a clean version and a matching step', () => {
+  const f = cveFacts('openssl', '3.0.14')
+  f.cve!.malware = { scope: 'version', ids: [] }
+  const out = mapSteps(f, T('Upgrade openssl to 3.0.14.'), dev())
+  assert.ok(out.every(s => !s.action))
+  assert.ok(out.every(s => s.kind === 'manual'))
+})

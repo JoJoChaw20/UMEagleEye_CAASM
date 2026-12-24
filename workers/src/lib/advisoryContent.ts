@@ -79,6 +79,8 @@ const UNSAFE_SOURCE = /github:|^git\+|:\/\//i
 const KB_ID = /^KB\d{6,8}$/
 /** The one automatic action the facts allow, with the rule that attaches it to a step. */
 function planAction(facts: AdvisoryFacts): Plan | null {
+  // a malicious package is removed and investigated by a person: no automatic step for Solve to run
+  if (facts.cve?.malware) return null
   const c = facts.cve
   if (c) {
     const type = (c.packageType ?? '').toLowerCase()
