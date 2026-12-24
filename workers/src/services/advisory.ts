@@ -18,8 +18,12 @@ import { enrichCve } from '../lib/advisoryEnrich'
 import { answerLanguage, type Lang } from '../lib/language'
 import {
   sanitizeText, commandsFor, urgencyFor, buildSources, ruleBasedDraft, parseAiDraftWithReason, cveIdsIn,
-  formatAdvisoryText, groupSummary, type AdvisoryFacts, type AdvisoryDraft,
+  formatAdvisoryText, groupSummary, malwareScopeOf, mycertFactsOf, malwareUrgency, usesAi, MALWARE_BASIS,
+  type AdvisoryFacts, type AdvisoryDraft,
 } from '../lib/advisoryKit'
+import { isMalwareFinding } from '../lib/maliciousPackages'
+
+const MALWARE_ID = /^[A-Z]+-[A-Za-z0-9-]+$/
 
 interface AIMessage {
   role: 'system' | 'user' | 'assistant'
@@ -131,7 +135,7 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
   if (event.eventType === 'cve_detected' && isPackageAlert(d)) {
     const rows = await db.select({
         cveId: cveFindings.cveId, kev: cveFindings.kev, epss: cveFindings.epss, cvss: cveFindings.cvss,
-        fixVersions: cveFindings.fixVersions, description: cveFindings.description,
+        fixVersions: cveFindings.fixVersions, description: cveFindings.description, cweIds: cveFindings.cweIds,
       })
       .from(cveFindings)
       .where(and(eq(cveFindings.eventId, event.eventId), isNull(cveFindings.fixedAt), eq(cveFindings.dismissed, false)))
@@ -161,10 +165,23 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
         description: lead.description ? sanitizeText(lead.description, 300) : null,
         group, nvd: enrich.nvd, osv: enrich.osv, all: [...byCve.keys()].slice(0, 200),
       }
-      const urgency = urgencyFor({
+      const urgencyIn = {
         kev: d.kev === true, threatIntel: cve.threatIntel, epss: num(d.max_epss), cvss: num(d.max_cvss),
         internetFacing: base.asset.internetFacing, criticality: base.asset.criticality, severity: event.severity,
-      })
+      }
+      // A malicious package (rule R8): no upgrade commands, no NVD link for a malware id; its OSV record instead
+      const scope = malwareScopeOf(d)
+      if (scope) {
+        const ids = [...new Set(rows
+          .filter(r => isMalwareFinding({ cveId: r.cveId, description: r.description ?? '', cweIds: strArr(r.cweIds) }))
+          .map(r => r.cveId).filter(id => MALWARE_ID.test(id)))].slice(0, 3)
+        return {
+          ...base, cve: { ...cve, malware: { scope, ids } }, other: {}, urgency: malwareUrgency(scope, urgencyIn),
+          commands: { upgrade: [], verify: null, rollback: null },
+          sources: ids.map(id => ({ label: id, url: `https://osv.dev/vulnerability/${id}` })),
+        }
+      }
+      const urgency = urgencyFor(urgencyIn)
       return {
         ...base, cve, other: {}, urgency,
         commands: commandsFor({ packageType: cve.packageType, pkg: cve.pkg, installed: cve.installed, to: group.fixTo, windows }),
@@ -206,6 +223,21 @@ async function gatherFacts(db: DB, event: typeof events.$inferSelect, asset: typ
       ...base, cve, other: {}, urgency,
       commands: commandsFor({ packageType: cve.packageType, pkg: cve.pkg, installed: cve.installed, to: group.fixTo, windows }),
       sources: buildSources(cve, enrich.refs),
+    }
+  }
+
+  // A MyCERT advisory names this program version (rule R12): exposure, not compromise. Its facts are read by name,
+  // in place of the 12-key spill below, which cut off the title, the exploited flag and the link.
+  const mycert = event.eventType === 'cti_match' ? mycertFactsOf(d) : undefined
+  if (mycert) {
+    return {
+      ...base, mycert, other: {},
+      urgency: urgencyFor({
+        kev: mycert.exploited, threatIntel: false, epss: null, cvss: null,
+        internetFacing: base.asset.internetFacing, criticality: base.asset.criticality, severity: event.severity,
+      }),
+      commands: { upgrade: [], verify: null, rollback: null },
+      sources: mycert.url ? [{ label: 'MyCERT advisory', url: mycert.url }] : [],
     }
   }
 
@@ -293,6 +325,7 @@ Write for an admin who must act today. Rules:
 - Use only the facts given. Never invent versions, CVE ids, ports, tools or links. Do not output URLs or shell commands (commands are added separately).
 - If cve.group.fixTo is set, the fix is "upgrade to that version"; if null, say no fix is published and give a mitigation.
 - Mention exposure (internetFacing), asset criticality and neighbours only when they change the advice.
+- If facts.mycert is set, this is a vulnerable program version named in a MyCERT advisory, not a sign of compromise: advise updating to the fixed version; never advise isolating the device or hunting for compromise because of this alert alone.
 - Steps must be concrete and ordered, max 5, each under 300 characters.
 - Step text is plain words that someone who is not a security specialist can follow: say what to do in everyday language. No acronyms (CVE, KEV, CTI, DHCP, VLAN, PID), no tool or command names, no file paths and no terms such as inbound, subnet, baseline, mitigation, indicator or attack surface. Keep the exact package name and version when a step says to update a package.
 Each step is an object {"text": "...", "expert_note": "..."}. expert_note holds the technical detail behind the plain step: the tools, terms and settings involved, what the step changes, what it can break, prerequisites and how to undo it, from general security practice (max 280 characters). Never put environment facts in expert_note that are not in the facts given.
@@ -347,12 +380,14 @@ export async function generateAdvisory(
   let draft: AdvisoryDraft & { stepNotes?: string[] } = fallback
   let basis = 'Rule-based (no AI)'
   const enriched = [facts.cve?.nvd ? 'NVD' : '', facts.cve?.osv ? 'OSV' : ''].filter(Boolean)
-  try {
+  // A malicious package is never worded by the model: the fixed rule-based steps stand (no AI call at all)
+  if (!usesAi(facts)) basis = MALWARE_BASIS
+  else try {
     const aiMessages: AIMessage[] = [
       { role: 'system', content: `${SYSTEM_PROMPT}\n\nLanguage: ${answerLanguage(opts.lang ?? 'en')} The JSON keys stay in English.` },
       { role: 'user', content: JSON.stringify({
         eventType: facts.eventType, severity: facts.severity, asset: facts.asset, neighbours: facts.neighbours,
-        cve: facts.cve, otherDetails: facts.other, urgency: facts.urgency,
+        cve: facts.cve, mycert: facts.mycert, otherDetails: facts.other, urgency: facts.urgency,
       }) },
     ]
     let { content: raw, finishReason } = await callAI(aiMessages, deepseekKey, openrouterKey, model)
