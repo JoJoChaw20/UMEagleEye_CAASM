@@ -619,10 +619,10 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets.',
+    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets. "mycert": MyCERT advisories: the newest, how many affect our devices, which name an exploited CVE; value an advisory id (MA-1506), a CVE id or words to find one.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
-      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d.'),
+      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d. mycert: an advisory id, CVE id or words.'),
     } },
     args: z.object({ section: z.enum(SECTION_NAMES), value: z.string().trim().min(1).max(300).optional() }).strict(),
     cost: SECTION_SUBREQUESTS,
@@ -1034,6 +1034,16 @@ export function asksSlaPerformance(question: string): boolean {
 }
 
 const SLA_PERFORMANCE_RULE = 'This question is about how the company performed against its SLA. Call get_section with section "sla_performance": it gives MTTA and MTTR per priority P1-P4, the % met, and the alerts that breached (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"). alert_rules gives only the targets.'
+
+/** Whether the question asks about MyCERT advisories as they touch the company ("any new MyCERT advisories",
+ *  "does MA-1506 affect us"), which get_section mycert answers; "what is MyCERT" is general guidance. */
+export function asksMycert(question: string): boolean {
+  if (/\bMA-\d+/i.test(question)) return true
+  if (!/\bmycert\b/i.test(question)) return false
+  return !/^\s*(?:what\s+(?:is|does)|explain|who\s+is)\b/i.test(question)
+}
+
+const MYCERT_RULE = 'This question is about MyCERT advisories. Call get_section with section "mycert": it gives the summary (how many, how many affect our devices, how many name an exploited CVE) and the newest advisories with the devices and open alerts each drives; pass value (an MA id, a CVE or words) for one advisory.'
 
 const SLA_DEFINITION = /\bwhat\s+(?:is|are|does)\s+(?:an?\s+|the\s+)?slas?\b(?!\s+(?:for|of|on)\b)|\bdefin(?:e|es|ition)\b|\bmeaning\s+of\b|\bexplain\b|\bstands?\s+for\b/i
 
@@ -1534,7 +1544,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // data, so it takes the grounded path, where an invented count cannot pass verification.
     if (kind === 'general' && refersToOwnOrganisation(question)) kind = 'system'
     // So does "how quickly must I fix ...", when the company's fix-time targets can be read.
-    if (kind === 'general' && ctx.sections && (asksFixTime(question) || asksSlaPerformance(question))) kind = 'system'
+    if (kind === 'general' && ctx.sections && (asksFixTime(question) || asksSlaPerformance(question) || asksMycert(question))) kind = 'system'
     // And "how compliant am I with RMiT", when the company's framework figures can be read, or a question that
     // names one of the company's devices or addresses (staging, 9 Dec 2026: both got general guidance).
     if (kind === 'general' && ((ctx.frameworks && asksOwnFramework(question)) || namesOwnAsset(question))) kind = 'system'
@@ -1614,7 +1624,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // advisoryMessage or knowledgeMessage (those need fix or an advisory), so the K and evidence order is unchanged.
     const sysKb = kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (ctx.sections && asksMycert(question) ? `\n${MYCERT_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...sysKb,

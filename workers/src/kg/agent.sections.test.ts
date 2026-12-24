@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Env } from '../types'
-import { asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
+import { asksMycert, asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
 import type { ChatMessage, ModelReply } from './guard'
 
 const T = '11111111-1111-4111-8111-111111111111'
@@ -355,4 +355,9 @@ test('get_section: each section reserves its own cost; sla_performance refused w
   assert.match(toolResults[0]!, /"section":"sla_performance"/)
   assert.match(toolResults[4]!, /No more lookups fit/)
   assert.match(toolResults[5]!, /"section":"alert_rules"/)
+})
+
+test('asksMycert: MyCERT advisories about us, an MA id; not "what is MyCERT"', () => {
+  for (const q of ['Any new MyCERT advisories?', 'Does MA-1506 affect us?', 'Which MyCERT advisories affect our devices?', 'Latest MyCERT alerts']) assert.ok(asksMycert(q), q)
+  for (const q of ['What is MyCERT?', 'Explain what MyCERT does']) assert.ok(!asksMycert(q), q)
 })

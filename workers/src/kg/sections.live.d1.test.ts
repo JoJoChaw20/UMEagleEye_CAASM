@@ -6,6 +6,7 @@ import { testDb } from '../db/testing/sqliteDb'
 import { testEnv } from '../db/testing/appEnv'
 import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
 import { PRESETS } from '../lib/actions'
+import { ctiIndicators, eventCtiIndicators, tiEvents } from '../db/schema.d1'
 import { sectionCost, sectionsRunner } from './sections'
 
 before(() => { mock.method(console, 'error', () => {}); mock.method(console, 'log', () => {}) })
@@ -45,5 +46,41 @@ test('sla_performance: the summary and the first 10 breached alerts of this comp
     assert.equal(ninety.days, 90)
     const noResp = await sectionsRunner(w.env, w.user, null)('sla_performance', { value: 'no_response' }) as any
     assert.equal(noResp.list.kind, 'no_response')
+  } finally { w.t.close() }
+})
+
+test('mycert: summary and the newest advisories with this company\'s devices and alerts; value finds one; platform gets the summary only', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const adv = (id: string, over: Partial<typeof tiEvents.$inferInsert> = {}) => d.insert(tiEvents).values({
+      tenantId: null, title: `MyCERT MA-${id.split('.')[0]!.slice(3)}: Flaw ${id}`, status: 'published', distribution: 'platform', origin: 'mycert', externalId: id, threatLevel: 'high',
+      sourceMeta: { kind: 'advisory', url: `https://www.mycert.org.my/portal/advisory?id=${id}`, products: ['Outlook'] }, ...over,
+    }).returning().then(r => r[0]!)
+    const a1 = await adv('MA-10.122026', { publishedAt: ago(2 * DAY), exploitedCves: ['CVE-2026-1'] })
+    const a2 = await adv('MA-9.112026', { publishedAt: ago(40 * DAY) })
+    const [c1] = await d.insert(ctiIndicators).values({ indicatorType: 'cve', value: 'CVE-2026-1', source: 'MyCERT', tiEventId: a1.tiEventId } as never).returning()
+    await d.insert(ctiIndicators).values({ indicatorType: 'cve', value: 'CVE-2026-2', source: 'MyCERT', tiEventId: a2.tiEventId } as never)
+    const mine = await seedEvent(d, { assetId: w.web, eventType: 'cve_detected', severity: 'high', details: {} } as never)
+    const theirs = await seedEvent(d, { assetId: w.other, eventType: 'cve_detected', severity: 'high', details: {} } as never)
+    await d.insert(eventCtiIndicators).values([{ eventId: mine, indicatorId: c1!.indicatorId }, { eventId: theirs, indicatorId: c1!.indicatorId }])
+    const run = sectionsRunner(w.env, w.user, null)
+    const { r, n } = await w.count(() => run('mycert', {}))
+    const out = r as any
+    assert.deepEqual({ ...out.summary, newest_at: undefined }, { total: 2, last_30d: 1, affecting: 1, exploited: 1, exploited_affecting: 1, newest_at: undefined })
+    assert.deepEqual(out.items.map((i: any) => i.id), ['MA-10.122026', 'MA-9.112026'])
+    assert.deepEqual([out.items[0].devices, out.items[0].alerts, out.items[0].exploited_cves], [1, 1, ['CVE-2026-1']])
+    assert.equal(out.items[0].url, 'https://www.mycert.org.my/portal/advisory?id=MA-10.122026')
+    assert.equal('_cves' in out.items[0], false)
+    assert.ok(n <= sectionCost('mycert'), `${n} statements`)
+    assert.deepEqual((await run('mycert', { value: 'MA-9.112026' }) as any).items.map((i: any) => i.id), ['MA-9.112026'])
+    assert.deepEqual((await run('mycert', { value: 'cve-2026-1' }) as any).items.map((i: any) => i.id), ['MA-10.122026'])
+    assert.deepEqual((await run('mycert', { value: 'zzz' }) as any).items, [])
+    const platform = { userId: 'p', role: 'superadmin', tenantId: null, actions: ALL_ACTIONS }
+    const all = await sectionsRunner(w.env, platform, null)('mycert', {}) as any
+    assert.equal(all.summary.total, 2)
+    assert.equal('items' in all, false)
+    const noCti = { ...w.user, actions: ['alert.view'] }
+    assert.match(String((await sectionsRunner(w.env, noCti, null)('mycert', {}) as any).error), /cannot see/)
   } finally { w.t.close() }
 })

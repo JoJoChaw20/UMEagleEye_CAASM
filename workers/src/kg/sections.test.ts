@@ -19,6 +19,7 @@ function fakes(asked: (string | undefined)[] = []): SectionLoaders {
     threat_feed: async (t, v) => { asked.push(t); return v ? { total: 1, by_type: {}, by_source: {}, match: null } : { total: 1, by_type: {}, by_source: {} } },
     public_addresses: async (t) => { asked.push(t); return t ? { items: [{ ip: '1.2.3.4', status: 'ours' }] } : { counts: { by_status: { ours: 1 } } } },
     sla_performance: async (t, v) => { asked.push(t); return { days: 30, value: v } },
+    mycert: rec({ summary: { total: 0 }, items: [] }),
   }
 }
 

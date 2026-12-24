@@ -16,6 +16,7 @@ import { RMIT_ORG } from '../lib/frameworks/rmitOrg'
 import { ISO27001 } from '../lib/frameworks/iso27001'
 import type { ToolUser } from '../mcp/tools'
 import { gather } from '../services/frameworkMeasures'
+import { listMycertAdvisories, mycertSummary } from '../services/mycertAdvisories'
 import { listPublicAddresses } from '../services/publicAddresses'
 import { SLA_LISTS, slaAlertList, slaPerformance, type SlaList } from '../services/slaPerformance'
 import type { Env } from '../types'
@@ -34,6 +35,7 @@ export const SECTION_COSTS: Record<SectionName, number> = {
   alert_rules: 1, report_history: 1, integrations: 1, threat_feed: 4, public_addresses: 2,
   // slaPerformance runs 8 statements, slaAlertList 2
   sla_performance: 10,
+  mycert: 1,
 }
 /** A section's cost; an unknown name gets the default (the tool call fails its schema check before anything runs). */
 export function sectionCost(section: string): number {
@@ -45,7 +47,7 @@ export type SectionLoaders = Record<SectionName, SectionLoader>
 
 const PERMISSION = {
   alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view',
-  sla_performance: 'alert.view',
+  sla_performance: 'alert.view', mycert: 'cti.view',
 } as const
 
 /** The SLA targets in force: the defaults with the tenant's own values over them (unknown keys ignored). Resolution
@@ -148,6 +150,19 @@ function defaultLoaders(env: Env): SectionLoaders {
       const kind: SlaList = (SLA_LISTS as readonly string[]).includes(value ?? '') ? value as SlaList : 'breached'
       const [summary, list] = await Promise.all([slaPerformance(db(), tenantId, days), slaAlertList(db(), tenantId, kind, 1, 10)])
       return { ...summary, list: { kind, total: list.total, items: list.items } }
+    },
+    // The MyCERT page's advisories: its summary tiles, then the 10 newest (or those matching value: an MA id, a CVE or
+    // title words, as the page's search). With no company (Platform Superadmin), the summary only.
+    async mycert(tenantId, value) {
+      const all = await listMycertAdvisories(db(), tenantId ? sql`a.tenant_id = ${tenantId}` : sql`1 = 1`)
+      const summary = mycertSummary(all)
+      if (!tenantId) return { summary }
+      const q = value?.trim().toLowerCase()
+      const found = q ? all.filter(a => a.id.toLowerCase().includes(q) || a.title.toLowerCase().includes(q) || a._cves.some(v => v.toLowerCase() === q)) : all
+      return {
+        summary, total: found.length,
+        items: found.slice(0, 10).map(a => ({ id: a.id, headline: a.headline, published_at: a.published_at, threat_level: a.threat_level, exploited_cves: a.exploited_cves, devices: a.devices, alerts: a.alerts, url: a.url })),
+      }
     },
   }
 }
