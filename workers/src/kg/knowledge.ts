@@ -30,6 +30,9 @@ export const ALLOWED_SOURCE_HOSTS: readonly string[] = [
   'docs.aws.amazon.com', 'support.apple.com', 'source.android.com', 'www.bnm.gov.my',
   'www.pdp.gov.my', 'spdx.org', 'spdx.dev', 'opensource.org',
   'docs.docker.com', 'www.postgresql.org', 'dev.mysql.com',
+  // added 24 Dec 2026 for the SLA, threat-intel, SBOM and compliance entries
+  'www.pcisecuritystandards.org', 'www.misp-project.org', 'www.mycert.org.my', 'osv.dev', 'www.iso.org', 'www.ntia.gov',
+  'cyclonedx.org', 'www.nacsa.gov.my',
 ]
 
 export const GUIDANCE_MAX = 900

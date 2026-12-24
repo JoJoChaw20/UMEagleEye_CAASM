@@ -67,7 +67,8 @@ test('expansion 2 batch D: ten entries on OT/ICS, API security, CVSS/EPSS, ATT&C
   assert.ok(n('ot') + n('ics') >= 2 && n('api') >= 2 && (n('epss') + n('cvss')) >= 2)
   assert.ok(n('attack') >= 1 && n('mitre') >= 1 && n('risk-acceptance') >= 2 && n('asset-criticality') >= 1)
   assert.ok(KNOWLEDGE.length >= 232)
-  assert.equal(KNOWLEDGE[KNOWLEDGE.length - 1].id, 'kb-232')
+  // ids run kb-001 to the last with no gap (entries are only ever appended)
+  KNOWLEDGE.forEach((e, i) => assert.equal(e.id, `kb-${String(i + 1).padStart(3, '0')}`))
   assert.equal(new Set(KNOWLEDGE.map(e => e.id)).size, KNOWLEDGE.length)
 })
 
