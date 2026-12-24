@@ -35,7 +35,7 @@ import type { AdvisoryContext } from './advisoryContext'
 import { KNOWLEDGE, scoredKnowledge, searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
-import { FRAMEWORKS_SUBREQUESTS, SECTION_SUBREQUESTS, frameworksChatView } from './sections'
+import { FRAMEWORKS_SUBREQUESTS, SECTION_SUBREQUESTS, frameworksChatView, sectionCost } from './sections'
 import { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName } from './sectionNames'
 import { LIVE_INTEGRATION_SUBREQUESTS, type LookupArgs } from './integrationLookup'
 import { LIVE_LIST_SUBREQUESTS, type ListArgs } from './integrationList'
@@ -341,6 +341,8 @@ interface ToolSpec {
   run: (args: never, s: RunState) => Promise<unknown>
   /** The most subrequests one call can make. Default TOOL_SUBREQUESTS. */
   cost?: number
+  /** The cost of this call, from its raw arguments, when it depends on them (get_section: the asked section's own). */
+  costOf?: (rawArgs: string) => number
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
@@ -617,13 +619,14 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on.',
+    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
-      value: stringProp('An IP, domain or hash to look up. Only for threat_feed.'),
+      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d.'),
     } },
     args: z.object({ section: z.enum(SECTION_NAMES), value: z.string().trim().min(1).max(300).optional() }).strict(),
     cost: SECTION_SUBREQUESTS,
+    costOf: raw => sectionCost(sectionOf(raw)),
     live: true,
     needs: 'sections',
     run: async (args: { section: SectionName; value?: string }, s) => {
@@ -794,6 +797,16 @@ async function executeTool(spec: ToolSpec, rawArgs: string, s: RunState): Promis
 
 const isError = (r: unknown) => Boolean(r && typeof r === 'object' && 'error' in r)
 
+/** What one call may spend: its own cost when the tool prices by its arguments, else the tool's. */
+function callCost(spec: ToolSpec, rawArgs: string, fallback = TOOL_SUBREQUESTS): number {
+  return spec.costOf ? spec.costOf(rawArgs) : spec.cost ?? fallback
+}
+
+/** The section a get_section call asks for, read leniently from its raw JSON (bad JSON: ''). */
+function sectionOf(rawArgs: string): string {
+  try { const a = JSON.parse(rawArgs) as { section?: unknown }; return typeof a?.section === 'string' ? a.section : '' } catch { return '' }
+}
+
 async function handleToolCall(call: ToolCall, s: RunState, tools: ToolStep[], emit: Emit): Promise<ChatMessage> {
   const spec = BY_NAME.get(call.function.name)
   let result: unknown
@@ -801,13 +814,13 @@ async function handleToolCall(call: ToolCall, s: RunState, tools: ToolStep[], em
     result = { error: `Unknown tool ${clip(call.function.name, 40)}.` }
   } else if (s.calls >= MAX_TOOL_CALLS) {
     result = { error: 'Tool call limit reached for this question; answer with what you have.' }
-  } else if (!s.budget.fits(spec.cost ?? TOOL_SUBREQUESTS)) {
+  } else if (!s.budget.fits(callCost(spec, call.function.arguments))) {
     result = { error: 'No more lookups fit in this question; answer with what you have.' }
   } else if (spec.needs && !s.ctx[spec.needs]) {
     result = { error: 'That lookup is not available here.' }
   } else {
     // A live lookup spends outside the metered context, so its most is counted before it runs.
-    if (spec.live) for (let i = 0; i < (spec.cost ?? 0); i++) s.budget.take()
+    if (spec.live) for (let i = 0; i < callCost(spec, call.function.arguments, 0); i++) s.budget.take()
     s.calls++
     await emit({ tool: { name: spec.name, title: spec.title, status: 'running' } })
     result = await executeTool(spec, call.function.arguments, s)
@@ -1013,6 +1026,14 @@ export function asksFixTime(question: string): boolean {
   // "what is our SLA" and "the SLA for critical" ask for the company's own targets (staging, 9 Dec 2026).
   return /\bsla\b/i.test(question) && !(SLA_DEFINITION.test(question) && !refersToOwnOrganisation(question))
 }
+
+/** Whether the question asks how the company performed against its SLA (MTTA/MTTR, breached, met), which
+ *  get_section sla_performance answers; "how fast must we fix" asks for the targets (asksFixTime) instead. */
+export function asksSlaPerformance(question: string): boolean {
+  return /\bmtt[ar]\b|\bmean time to (?:acknowledge|respond|resolve|fix|remediate)\b|\b(?:breach(?:ed|es)?|miss(?:ed)?|met|meet(?:ing)?)\b.{0,30}\bslas?\b|\bslas?\b.{0,30}\b(?:performance|breach(?:ed|es)?|met|missed|compliance)\b|\bno response in time\b/i.test(question)
+}
+
+const SLA_PERFORMANCE_RULE = 'This question is about how the company performed against its SLA. Call get_section with section "sla_performance": it gives MTTA and MTTR per priority P1-P4, the % met, and the alerts that breached (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"). alert_rules gives only the targets.'
 
 const SLA_DEFINITION = /\bwhat\s+(?:is|are|does)\s+(?:an?\s+|the\s+)?slas?\b(?!\s+(?:for|of|on)\b)|\bdefin(?:e|es|ition)\b|\bmeaning\s+of\b|\bexplain\b|\bstands?\s+for\b/i
 
@@ -1513,7 +1534,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // data, so it takes the grounded path, where an invented count cannot pass verification.
     if (kind === 'general' && refersToOwnOrganisation(question)) kind = 'system'
     // So does "how quickly must I fix ...", when the company's fix-time targets can be read.
-    if (kind === 'general' && ctx.sections && asksFixTime(question)) kind = 'system'
+    if (kind === 'general' && ctx.sections && (asksFixTime(question) || asksSlaPerformance(question))) kind = 'system'
     // And "how compliant am I with RMiT", when the company's framework figures can be read, or a question that
     // names one of the company's devices or addresses (staging, 9 Dec 2026: both got general guidance).
     if (kind === 'general' && ((ctx.frameworks && asksOwnFramework(question)) || namesOwnAsset(question))) kind = 'system'
@@ -1593,7 +1614,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // advisoryMessage or knowledgeMessage (those need fix or an advisory), so the K and evidence order is unchanged.
     const sysKb = kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...sysKb,

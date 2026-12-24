@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Env } from '../types'
-import { namesFramework, runGraphAgent, type GraphCtx } from './agent'
+import { asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
 import type { ChatMessage, ModelReply } from './guard'
 
 const T = '11111111-1111-4111-8111-111111111111'
@@ -328,4 +328,31 @@ test('I1: own hosts, private addresses, and a public address asked about the com
   for (const q of ['How was the device type of KGTEST-alpha-web-01 identified?', 'Is srv-db-02 patched?', 'What runs on 192.168.10.25?', 'Is 52.1.2.3 one of our addresses?', 'Is 45.33.2.1 on a blocklist?']) {
     assert.equal(await kindOf(q, { sections: async () => SECTION }), 'system', q)
   }
+})
+
+test('asksSlaPerformance: MTTR, breached, met SLA; not fix-time targets or the word', () => {
+  for (const q of ['What is our MTTR for P1?', 'Which alerts breached SLA?', 'How many alerts missed the SLA this month?', 'SLA performance last 90 days', 'What % met the response SLA?', 'What is our mean time to acknowledge?'])
+    assert.ok(asksSlaPerformance(q), q)
+  for (const q of ['How fast must we fix critical?', 'What is our SLA for KEV?', 'What is an SLA?']) assert.ok(!asksSlaPerformance(q), q)
+})
+
+test('get_section: each section reserves its own cost; sla_performance refused when it does not fit, alert_rules still runs', async () => {
+  let toolResults: string[] = []
+  const tc = (id: string, section: string) => ({ id, type: 'function' as const, function: { name: 'get_section', arguments: JSON.stringify({ section }) } })
+  const ai = async (messages: ChatMessage[], tools?: unknown[]) => {
+    if (String(messages[0]?.content ?? '').includes('Sort the question')) return text('system')
+    const tools_ = messages.filter(m => m.role === 'tool').map(m => String(m.content))
+    if (tools_.length) { toolResults = tools_; return text('Done [S1].') }
+    if (!tools) return text('Done.')
+    // one reply: sla_performance (10), three alert_rules (1 each) to spend the budget down to under 10, then
+    // sla_performance again (does not fit) and alert_rules (fits)
+    return { text: '', truncated: false, toolCalls: [tc('a', 'sla_performance'), tc('b', 'alert_rules'), tc('c', 'alert_rules'), tc('d', 'alert_rules'), tc('e', 'sla_performance'), tc('f', 'alert_rules')] } as ModelReply
+  }
+  const sections = async (section: string) => ({ section })
+  const ctx = { query: (async () => []) as any, env: {} as Env, ai, user, pickedTenant: null, sections } as unknown as GraphCtx
+  await runGraphAgent(ctx, 'How did we do against the SLA, and what are the targets?', [], async () => {})
+  assert.equal(toolResults.length, 6)
+  assert.match(toolResults[0]!, /"section":"sla_performance"/)
+  assert.match(toolResults[4]!, /No more lookups fit/)
+  assert.match(toolResults[5]!, /"section":"alert_rules"/)
 })

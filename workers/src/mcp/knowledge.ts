@@ -14,7 +14,7 @@ import type { ToolContext, ToolDef } from './tools'
 const getSection: ToolDef<{ section: z.ZodEnum<[typeof SECTION_NAMES[number], ...typeof SECTION_NAMES[number][]]>; value: z.ZodOptional<z.ZodString> }> = {
   name: 'get_section',
   title: 'Dashboard section',
-  description: 'One section of the dashboard, live. section "alert_rules": fix-time targets (SLA) per severity. "report_history": the weekly trend and past reports. "integrations": each integration status and last sync (Tenant Superadmin only). "threat_feed": pass value (an IP, domain or file hash) to check it against the threat feed. "public_addresses": our public IPs and the blocklists they appear on.',
+  description: 'One section of the dashboard, live. section "alert_rules": fix-time targets (SLA) per severity. "report_history": the weekly trend and past reports. "integrations": each integration status and last sync (Tenant Superadmin only). "threat_feed": pass value (an IP, domain or file hash) to check it against the threat feed. "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": MTTA and MTTR per priority, % met, and the first 10 alerts that breached (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for 90 days.',
   input: {
     section: z.enum(SECTION_NAMES),
     value: z.string().trim().min(1).max(300).optional(),

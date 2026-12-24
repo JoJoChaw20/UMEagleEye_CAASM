@@ -17,6 +17,7 @@ import { ISO27001 } from '../lib/frameworks/iso27001'
 import type { ToolUser } from '../mcp/tools'
 import { gather } from '../services/frameworkMeasures'
 import { listPublicAddresses } from '../services/publicAddresses'
+import { SLA_LISTS, slaAlertList, slaPerformance, type SlaList } from '../services/slaPerformance'
 import type { Env } from '../types'
 import { intelTenant } from './intelRunner'
 import { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName } from './sectionNames'
@@ -24,13 +25,28 @@ import { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName } from
 /** Re-exported so existing importers keep working; the values live in the leaf module sectionNames.ts. */
 export { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName }
 
-/** The most database queries one section makes (the Worker's subrequest budget is shared with the chat). */
+/** The most database queries one section makes by default (the Worker's subrequest budget is shared with the chat). */
 export const SECTION_SUBREQUESTS = 3
+
+/** The most queries (and KV reads) each section makes: get_section reserves the asked section's own, so a cheap
+ *  section still fits when the chat's budget is nearly spent and a heavy one (sla_performance) is refused instead. */
+export const SECTION_COSTS: Record<SectionName, number> = {
+  alert_rules: 1, report_history: 1, integrations: 1, threat_feed: 4, public_addresses: 2,
+  // slaPerformance runs 8 statements, slaAlertList 2
+  sla_performance: 10,
+}
+/** A section's cost; an unknown name gets the default (the tool call fails its schema check before anything runs). */
+export function sectionCost(section: string): number {
+  return (SECTION_COSTS as Record<string, number>)[section] ?? SECTION_SUBREQUESTS
+}
 
 export type SectionLoader = (tenantId: string | undefined, value?: string) => Promise<unknown>
 export type SectionLoaders = Record<SectionName, SectionLoader>
 
-const PERMISSION = { alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view' } as const
+const PERMISSION = {
+  alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view',
+  sla_performance: 'alert.view',
+} as const
 
 /** The SLA targets in force: the defaults with the tenant's own values over them (unknown keys ignored). Resolution
  *  targets (time to fix) in hours and in days (hours / 24, to one decimal) so an answer can read "7 days"; response
@@ -125,8 +141,19 @@ function defaultLoaders(env: Env): SectionLoaders {
       const rows = await listPublicAddresses(db(), tenantId)
       return { items: rows.map(r => ({ ip: r.ip, source: r.source, status: r.status, blocklists: r.blocklists, last_seen: r.last_seen })) }
     },
+    // The Alerts > SLA performance page's figures (MTTA, MTTR, % met per P1-P4), and the first 10 of one of its lists:
+    // value "breached" (default), "no_response" or "at_risk"; "90" or "90d" for 90 days instead of 30.
+    async sla_performance(tenantId, value) {
+      const days = /^90d?$/i.test(value ?? '') ? 90 : 30
+      const kind: SlaList = (SLA_LISTS as readonly string[]).includes(value ?? '') ? value as SlaList : 'breached'
+      const [summary, list] = await Promise.all([slaPerformance(db(), tenantId, days), slaAlertList(db(), tenantId, kind, 1, 10)])
+      return { ...summary, list: { kind, total: list.total, items: list.items } }
+    },
   }
 }
+
+/** Sections a Platform Superadmin must pick a company for (no all-company figures). */
+const NEEDS_COMPANY: ReadonlySet<SectionName> = new Set<SectionName>(['alert_rules', 'report_history', 'sla_performance'])
 
 /** The chat's get_section. Scope as coverageRunner: the user's own company; the Platform Superadmin the picked one
  *  or none, and then counts only for the feed and the addresses, nothing for the integrations. */
@@ -141,10 +168,10 @@ export function sectionsRunner(env: Env, user: ToolUser, pickedTenant: string | 
       return { error: 'This user\'s role cannot see that section.' }
     }
     const tenantId = intelTenant(user, pickedTenant)
-    if (platform && !tenantId && (section === 'alert_rules' || section === 'report_history')) return { error: 'Pick an organisation to see this.' }
+    if (platform && !tenantId && NEEDS_COMPANY.has(section)) return { error: 'Pick an organisation to see this.' }
     const value = platform ? undefined : args.value?.trim().slice(0, 300) || undefined
     try {
-      const r = await (loaders ?? defaultLoaders(env))[section](tenantId, section === 'threat_feed' ? value : undefined)
+      const r = await (loaders ?? defaultLoaders(env))[section](tenantId, value)
       if (platform && section === 'public_addresses' && r && typeof r === 'object' && 'items' in r) {
         const by_status: Record<string, number> = {}
         for (const i of (r as { items: { status: string }[] }).items) by_status[i.status] = (by_status[i.status] ?? 0) + 1
