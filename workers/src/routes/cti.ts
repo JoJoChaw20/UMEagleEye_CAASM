@@ -12,6 +12,7 @@ import { ciLike, csLike, descPg, inJson, jsonList, rows as sqlRows, type Decode 
 import { ACTIVE_FEEDS, CTI_INGEST_LOCK, FEED_UNITS, LAST_INGEST_KEY, feedRefresh, type LastIngest } from '../services/cti'
 import { maybeHarvestMycert } from '../services/mycert'
 import { MYCERT_ORIGIN, MYCERT_SOURCE } from '../lib/mycert'
+import { listMycertAdvisories, mycertSummary } from '../services/mycertAdvisories'
 import { MATCH_KINDS } from './events'
 import { indicatorUseSql } from '../services/threatIntel'
 import { ctiIndicators, assets, assetAddresses, tiEvents, events, eventCtiIndicators } from '../db/schema.d1'
@@ -610,65 +611,8 @@ app.get('/mycert', authMiddleware, requireAction('cti.view'), async (c) => {
     const here = user.role === 'superadmin'
       ? (picked && /^[0-9a-f-]{36}$/i.test(picked) ? sql`a.tenant_id = ${picked}` : sql`true`)
       : sql`a.tenant_id = ${user.tenantId ?? NO_TENANT}`
-    type Row = {
-      event_id: string; external_id: string; title: string; description: string | null; threat_level: string
-      published_at: string | null; exploited_cves: string[]; source_meta: Record<string, unknown> | null; tags: string[]
-      cve_count: number; ioc_count: number; cves: string[] | null; devices: number; alerts: number
-    }
-    const advisoryRows = await sqlRows<Row>(db, sql`
-      SELECT te.ti_event_id AS event_id, te.external_id, te.title, te.description, te.threat_level, te.published_at,
-             COALESCE(te.exploited_cves, '[]') AS exploited_cves, te.source_meta, te.tags,
-             (SELECT count(*) FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type = 'cve') AS cve_count,
-             (SELECT count(*) FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type <> 'cve') AS ioc_count,
-             (SELECT json_group_array(c.value) FROM cti_indicators c WHERE c.ti_event_id = te.ti_event_id AND c.indicator_type = 'cve') AS cves,
-             (SELECT count(DISTINCT e.asset_id)
-                FROM cti_indicators c
-                JOIN event_cti_indicators l ON l.indicator_id = c.indicator_id
-                JOIN events e ON e.event_id = l.event_id AND e.status IN ('open', 'in_progress')
-                JOIN assets a ON a.asset_id = e.asset_id
-                WHERE c.ti_event_id = te.ti_event_id AND ${here}) AS devices,
-             (SELECT count(DISTINCT e.event_id)
-                FROM cti_indicators c
-                JOIN event_cti_indicators l ON l.indicator_id = c.indicator_id
-                JOIN events e ON e.event_id = l.event_id AND e.status IN ('open', 'in_progress')
-                JOIN assets a ON a.asset_id = e.asset_id
-                WHERE c.ti_event_id = te.ti_event_id AND ${here}) AS alerts
-      FROM ti_events te
-      WHERE te.origin = ${MYCERT_ORIGIN} AND te.status = 'published'
-      ORDER BY te.published_at DESC NULLS LAST, te.external_id DESC
-    `, { exploited_cves: 'json', source_meta: 'json', tags: 'json', cves: 'json' } satisfies Decode<Row>)
-    const all = advisoryRows.map((r) => {
-      const meta = r.source_meta ?? {}
-      return {
-        event_id: r.event_id,
-        id: r.external_id,
-        title: r.title,
-        // the title without "MyCERT MA-1506: "
-        headline: r.title.replace(/^MyCERT MA-\d+:\s*/, ''),
-        summary: (r.description ?? '').split('\n\nSource:')[0]!.slice(0, 600),
-        published_at: r.published_at,
-        threat_level: r.threat_level,
-        kind: meta['kind'] ?? null,
-        rating: meta['rating'] ?? null,
-        url: meta['url'] ?? null,
-        products: Array.isArray(meta['products']) ? meta['products'] : [],
-        cve_count: r.cve_count,
-        exploited_cves: r.exploited_cves,
-        ioc_count: r.ioc_count,
-        devices: r.devices,
-        alerts: r.alerts,
-        _cves: r.cves ?? [],
-      }
-    })
-    const monthAgo = Date.now() - 30 * 86_400_000
-    const summary = {
-      total: all.length,
-      last_30d: all.filter((a) => a.published_at && new Date(a.published_at).getTime() >= monthAgo).length,
-      affecting: all.filter((a) => a.devices > 0).length,
-      exploited: all.filter((a) => a.exploited_cves.length > 0).length,
-      exploited_affecting: all.filter((a) => a.devices > 0 && a.exploited_cves.length > 0).length,
-      newest_at: all[0]?.published_at ?? null,
-    }
+    const all = await listMycertAdvisories(db, here)
+    const summary = mycertSummary(all)
     const q = c.req.query('q')?.trim().toLowerCase()
     const items = all.filter((a) =>
       (c.req.query('affecting') !== '1' || a.devices > 0)

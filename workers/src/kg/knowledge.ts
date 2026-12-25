@@ -30,6 +30,9 @@ export const ALLOWED_SOURCE_HOSTS: readonly string[] = [
   'docs.aws.amazon.com', 'support.apple.com', 'source.android.com', 'www.bnm.gov.my',
   'www.pdp.gov.my', 'spdx.org', 'spdx.dev', 'opensource.org',
   'docs.docker.com', 'www.postgresql.org', 'dev.mysql.com',
+  // added 24 Dec 2026 for the SLA, threat-intel, SBOM and compliance entries
+  'www.pcisecuritystandards.org', 'www.misp-project.org', 'www.mycert.org.my', 'osv.dev', 'www.iso.org', 'www.ntia.gov',
+  'cyclonedx.org', 'www.nacsa.gov.my',
 ]
 
 export const GUIDANCE_MAX = 900
@@ -46,7 +49,8 @@ const PORT_WORDS: Record<string, string[]> = {
   '5900': ['vnc', 'remote-access'], '6379': ['redis', 'database'], '8080': ['http', 'web'], '27017': ['mongodb', 'database'],
 }
 
-function words(text: string): string[] {
+/** The search words of a text: lowercased, stop words dropped, port numbers expanded (shared with kg/productHelp.ts). */
+export function words(text: string): string[] {
   const out: string[] = []
   for (const w of text.toLowerCase().split(/[^a-z0-9.+-]+/)) {
     const t = w.replace(/^[.+-]+|[.+-]+$/g, '')

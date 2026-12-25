@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Env } from '../types'
-import { sectionsRunner, slaTargets, integrationSummary, type SectionLoaders } from './sections'
+import { sectionsRunner, slaTargets, integrationSummary, sectionCost, SECTION_SUBREQUESTS, type SectionLoaders } from './sections'
 
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
@@ -18,6 +18,10 @@ function fakes(asked: (string | undefined)[] = []): SectionLoaders {
     integrations: rec({ integrations: [{ name: 'x' }] }),
     threat_feed: async (t, v) => { asked.push(t); return v ? { total: 1, by_type: {}, by_source: {}, match: null } : { total: 1, by_type: {}, by_source: {} } },
     public_addresses: async (t) => { asked.push(t); return t ? { items: [{ ip: '1.2.3.4', status: 'ours' }] } : { counts: { by_status: { ours: 1 } } } },
+    sla_performance: async (t, v) => { asked.push(t); return { days: 30, value: v } },
+    mycert: rec({ summary: { total: 0 }, items: [] }),
+    licences: rec({ classes: {}, items: [] }),
+    alert_facts: rec({ alert: null }),
   }
 }
 
@@ -131,4 +135,20 @@ test('alert_rules also gives the targets in days', () => {
   assert.equal(r.targets_days?.critical, 15)
   assert.equal(r.targets_days?.high, 1.5)
   assert.equal(r.targets_hours.critical, 360)
+})
+
+test('sla_performance: alert.view, the value reaches the loader, platform must pick a company', async () => {
+  const asked: (string | undefined)[] = []
+  assert.deepEqual(await sectionsRunner({} as Env, tenantUser, null, fakes(asked))('sla_performance', { value: 'no_response' }), { days: 30, value: 'no_response' })
+  assert.deepEqual(asked, [A])
+  const noAlerts = { ...tenantUser, actions: ['report.view'] }
+  assert.match(String((await sectionsRunner({} as Env, noAlerts, null, fakes())('sla_performance', {}) as any).error), /cannot see/)
+  assert.deepEqual(await sectionsRunner({} as Env, platform, null, fakes())('sla_performance', {}), { error: 'Pick an organisation to see this.' })
+})
+
+test('sectionCost: each section its own, the default for an unknown name', () => {
+  assert.equal(sectionCost('sla_performance'), 10)
+  assert.equal(sectionCost('alert_rules'), 1)
+  assert.equal(sectionCost('threat_feed'), 4)
+  assert.equal(sectionCost('nope'), SECTION_SUBREQUESTS)
 })

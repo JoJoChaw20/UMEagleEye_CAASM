@@ -14,7 +14,7 @@ import { eq } from 'drizzle-orm'
 import { PRESETS } from '../lib/actions'
 import { sealSecret } from '../lib/secretBox'
 import { loadOverview, OVERVIEW_SUBREQUESTS } from './overview'
-import { frameworksRunner, loadFrameworksForChat, sectionsRunner, SECTION_SUBREQUESTS } from './sections'
+import { frameworksRunner, loadFrameworksForChat, sectionCost, sectionsRunner, SECTION_SUBREQUESTS } from './sections'
 import { integrationListRunner } from './integrationList'
 import { integrationRunner } from './integrationLookup'
 import { fetchAdvisoryRows, loadAdvisoryContext } from './advisoryContext'
@@ -390,6 +390,6 @@ test('the heaviest tool calls stay within their statement budgets', async () => 
       getAsset: await count(() => runT(w, 'get_asset', { asset_id: w.ids.web })),
     }
     assert.deepEqual(counts, { overview: 6, threat_feed: 3, advisoryContext: 4, searchAssets: 1, getAsset: 5 })
-    assert.ok(counts.overview <= OVERVIEW_SUBREQUESTS && counts.threat_feed <= SECTION_SUBREQUESTS)
+    assert.ok(counts.overview <= OVERVIEW_SUBREQUESTS && counts.threat_feed <= sectionCost('threat_feed'))
   } finally { w.t.close() }
 })

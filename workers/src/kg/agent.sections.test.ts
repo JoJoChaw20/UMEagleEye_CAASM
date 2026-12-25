@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Env } from '../types'
-import { namesFramework, runGraphAgent, type GraphCtx } from './agent'
+import { asksAlertFacts, asksLicences, asksThreatFeed, asksMycert, asksSlaPerformance, namesFramework, runGraphAgent, type GraphCtx } from './agent'
 import type { ChatMessage, ModelReply } from './guard'
 
 const T = '11111111-1111-4111-8111-111111111111'
@@ -328,4 +328,75 @@ test('I1: own hosts, private addresses, and a public address asked about the com
   for (const q of ['How was the device type of KGTEST-alpha-web-01 identified?', 'Is srv-db-02 patched?', 'What runs on 192.168.10.25?', 'Is 52.1.2.3 one of our addresses?', 'Is 45.33.2.1 on a blocklist?']) {
     assert.equal(await kindOf(q, { sections: async () => SECTION }), 'system', q)
   }
+})
+
+test('asksSlaPerformance: MTTR, breached, met SLA; not fix-time targets or the word', () => {
+  for (const q of ['What is our MTTR for P1?', 'Which alerts breached SLA?', 'How many alerts missed the SLA this month?', 'SLA performance last 90 days', 'What % met the response SLA?', 'What is our mean time to acknowledge?'])
+    assert.ok(asksSlaPerformance(q), q)
+  for (const q of ['How fast must we fix critical?', 'What is our SLA for KEV?', 'What is an SLA?']) assert.ok(!asksSlaPerformance(q), q)
+})
+
+test('asksSlaPerformance: what a metric means is guidance, not the company figures', () => {
+  for (const q of ['What is MTTR?', 'What does MTTA mean?', 'Explain MTTR', 'What is SLA compliance?', 'what is the SLA met definition', 'Define mean time to resolve'])
+    assert.ok(!asksSlaPerformance(q), q)
+  for (const q of ['What is our MTTR?', 'What is the MTTR for P1 this month?', 'Explain why our MTTR went up', 'What is my SLA compliance?'])
+    assert.ok(asksSlaPerformance(q), q)
+})
+
+test('get_section: each section reserves its own cost; sla_performance refused when it does not fit, alert_rules still runs', async () => {
+  let toolResults: string[] = []
+  const tc = (id: string, section: string) => ({ id, type: 'function' as const, function: { name: 'get_section', arguments: JSON.stringify({ section }) } })
+  const ai = async (messages: ChatMessage[], tools?: unknown[]) => {
+    if (String(messages[0]?.content ?? '').includes('Sort the question')) return text('system')
+    const tools_ = messages.filter(m => m.role === 'tool').map(m => String(m.content))
+    if (tools_.length) { toolResults = tools_; return text('Done [S1].') }
+    if (!tools) return text('Done.')
+    // one reply: sla_performance (10), three alert_rules (1 each) to spend the budget down to under 10, then
+    // sla_performance again (does not fit) and alert_rules (fits)
+    return { text: '', truncated: false, toolCalls: [tc('a', 'sla_performance'), tc('b', 'alert_rules'), tc('c', 'alert_rules'), tc('d', 'alert_rules'), tc('e', 'sla_performance'), tc('f', 'alert_rules')] } as ModelReply
+  }
+  const sections = async (section: string) => ({ section })
+  const ctx = { query: (async () => []) as any, env: {} as Env, ai, user, pickedTenant: null, sections } as unknown as GraphCtx
+  await runGraphAgent(ctx, 'How did we do against the SLA, and what are the targets?', [], async () => {})
+  assert.equal(toolResults.length, 6)
+  assert.match(toolResults[0]!, /"section":"sla_performance"/)
+  assert.match(toolResults[4]!, /No more lookups fit/)
+  assert.match(toolResults[5]!, /"section":"alert_rules"/)
+})
+
+test('asksMycert: MyCERT advisories about us, an MA id; not "what is MyCERT"', () => {
+  for (const q of ['Any new MyCERT advisories?', 'Does MA-1506 affect us?', 'Which MyCERT advisories affect our devices?', 'Latest MyCERT alerts']) assert.ok(asksMycert(q), q)
+  for (const q of ['What is MyCERT?', 'Explain what MyCERT does']) assert.ok(!asksMycert(q), q)
+})
+
+test('asksLicences: our packages and licences; not what a licence means', () => {
+  for (const q of ['Do we have any GPL packages?', 'Which devices have copyleft licences?', 'Any unknown licences in our SBOM?', 'List AGPL software on our servers']) assert.ok(asksLicences(q), q)
+  for (const q of ['What is copyleft?', 'What does AGPL require?', 'Explain the GPL']) assert.ok(!asksLicences(q), q)
+})
+
+test('asksLicences: buying or legal licences are not open-source licences in our SBOM', () => {
+  for (const q of ['Which licence do I need for Windows Server?', 'How many Microsoft 365 licences do we need?', 'Does the US require a licence to export encryption?', 'Is copyleft software safe to use?'])
+    assert.ok(!asksLicences(q), q)
+  for (const q of ['Are there any GPL packages?', 'Which open-source licences do our packages use?', 'Is there GPL software on our servers?', 'How many packages have no licence?'])
+    assert.ok(asksLicences(q), q)
+})
+
+test('licences rule: says a truncated result is partial', async () => {
+  let system = ''
+  const ai = async (messages: ChatMessage[], tools?: unknown[]) => {
+    if (String(messages[0]?.content ?? '').includes('Sort the question')) return text('system')
+    system += messages.filter(m => m.role === 'system').map(m => String(m.content)).join('\n')
+    return text("I don't know.")
+  }
+  const ctx = { query: (async () => []) as any, env: {} as Env, ai, user: { ...user, actions: [...user.actions, 'sbom.view'] }, pickedTenant: null, sections: async () => ({}) } as unknown as GraphCtx
+  await runGraphAgent(ctx, 'Do we have any GPL packages?', [], async () => {})
+  assert.match(system, /section "licences"/)
+  assert.match(system, /truncated/)
+})
+
+test('feed freshness goes to threat_feed; asksAlertFacts: one alert by id, or how many the AI triage closed', () => {
+  for (const q of ['When did the threat feed last update?', 'Is our threat feed current?']) assert.ok(asksThreatFeed(q), q)
+  const id = '3f2a1b4c-1111-4111-8111-111111111111'
+  for (const q of [`Why was alert ${id} closed?`, `What did the AI triage say about ${id}?`, 'How many alerts did AI triage close?', `Is ${id} a malware alert?`]) assert.ok(asksAlertFacts(q), q)
+  for (const q of ['What is AI triage?', 'Which alerts are open?']) assert.ok(!asksAlertFacts(q), q)
 })

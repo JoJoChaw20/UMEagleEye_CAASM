@@ -3,7 +3,7 @@
  * so the tool schemas that build z.enum() over these at module scope (mcp/knowledge.ts, kg/agent.ts) never depend on the
  * import cycle kg/intelRunner -> mcp/tools -> mcp/knowledge -> kg/sections -> kg/intelRunner.
  */
-export const SECTION_NAMES = ['alert_rules', 'report_history', 'integrations', 'threat_feed', 'public_addresses'] as const
+export const SECTION_NAMES = ['alert_rules', 'report_history', 'integrations', 'threat_feed', 'public_addresses', 'sla_performance', 'mycert', 'licences', 'alert_facts'] as const
 export type SectionName = typeof SECTION_NAMES[number]
 
 /** The frameworks get_frameworks can be narrowed to. */
