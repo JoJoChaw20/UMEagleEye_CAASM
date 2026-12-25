@@ -78,7 +78,9 @@ crons = [
 [vars]
 APP_ENV = "production"
 MFA_EXEMPT_SUPERADMINS = "true"
-OPENROUTER_MODEL = "deepseek/deepseek-v4-pro"
+# Advisory generator and AI device identification: Claude Sonnet 5.5 on the lecturer's paid key, as staging since
+# 9 Dec (DeepSeek is blocked by the key's guardrail since 8 Dec). Production switched 25 Dec 2026, owner's OK.
+OPENROUTER_MODEL = "anthropic/claude-sonnet-5.5"
 SCAN_DEFAULT_SUBNET = "192.168.1.0/24"
 JWT_EXPIRE_MINUTES = "1440"
 FRONTEND_URL = "https://umeagleeye.csnet.my"
@@ -88,6 +90,16 @@ OIDC_ISSUER = "https://umeagleeye-api.syntaxch404.workers.dev/oidc"
 WA_DAILY_NEURONS_CAP = "7000"
 GROQ_DAILY_REQUESTS_CAP = "400"
 OR_DAILY_REQUESTS_CAP = "40"
+# Chatbot base model, as staging (25 Dec 2026, owner's OK): Claude Sonnet 5.5 on the lecturer's paid OpenRouter key
+# answers first; the free models are picker alternatives and its fallbacks.
+CHAT_ALLOW_PAID = "1"
+CHAT_DEFAULT_MODEL = "paid:anthropic/claude-sonnet-5.5"
+CHAT_PAID_MODELS = "anthropic/claude-sonnet-5.5,deepseek/deepseek-v4-pro-0813,anthropic/claude-haiku-5.5,openai/gpt-6-luna,deepseek/deepseek-v4.1-flash"
+# The paid key is the lecturer's: only Sonnet 5.5 (the model the lecturer approved, 9 Dec) is offered; the other paid
+# models, and the free models with few answers a day or weak answers in the 4 Dec test, are hidden. Same list as staging.
+CHAT_HIDDEN_MODELS = "or:google/gemma-4-31b-it:free,or:nvidia/nemotron-3.5-super-vl:free,wa:gpt-oss-120b,wa:llama-3.3-70b,groq:llama-3.3-70b,paid:deepseek-chat,paid:deepseek/deepseek-v4-pro-0813,paid:anthropic/claude-haiku-5.5,paid:openai/gpt-6-luna,paid:deepseek/deepseek-v4.1-flash"
+# A user who picks a free model stays on free models (no fallback to Sonnet on the lecturer's key).
+CHAT_FREE_STAYS_FREE = "1"
 
 [ai]
 binding = "AI"
