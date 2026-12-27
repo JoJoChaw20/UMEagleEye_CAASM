@@ -41,8 +41,8 @@ function ConfBar({ score }) {
 }
 
 // One line per source: its count in its own unit ("89 advisories", "1,805 CVEs"), when it last loaded, and a
-// warning when it failed or is old. Production loads them nightly (next_ingest_at); staging has no schedule,
-// so there the Platform Superadmin loads them by hand (can_ingest, POST /cti/ingest).
+// warning when it failed or is old. Production loads them nightly (next_ingest_at); staging has no schedule.
+// On both, the Platform Superadmin can load them now (can_ingest, POST /cti/ingest).
 function FeedHealth({ stats, ingesting, onIngest }) {
   const feeds = stats?.feeds ?? []
   const hoursOld = (ts) => (ts ? (Date.now() - new Date(ts).getTime()) / 3600000 : Infinity)
@@ -73,7 +73,9 @@ function FeedHealth({ stats, ingesting, onIngest }) {
         {stats && !stats.next_ingest_at && <span>No schedule on this server</span>}
         {stats?.can_ingest && (
           <button onClick={onIngest} disabled={ingesting} className="btn-secondary text-xs py-1 px-2.5 inline-flex items-center gap-1.5 disabled:opacity-60"
-            title="Load all sources now, for every tenant (staging has no nightly schedule)">
+            title={stats?.next_ingest_at
+              ? 'Load all sources now, for every tenant, without waiting for the nightly update'
+              : 'Load all sources now, for every tenant (this server has no nightly schedule)'}>
             <RefreshCw className={`w-3.5 h-3.5 ${ingesting ? 'animate-spin' : ''}`} />
             {ingesting ? 'Updating…' : 'Update sources now'}
           </button>
@@ -228,7 +230,7 @@ function ThreatIntelContent({ view, showToast }) {
   }, [])
   useEffect(() => { if (!view) loadStats() }, [view, loadStats, panel.version])
 
-  // Staging only (stats.can_ingest): the run takes a minute or two, one source per queue job
+  // Platform Superadmin only (stats.can_ingest): the run takes a minute or two, one source per queue job
   const ingest = async () => {
     setIngesting(true)
     try {

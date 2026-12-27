@@ -7,9 +7,9 @@ import { kevTechniques } from '../lib/kevAttack'
 import { testDb } from '../db/testing/sqliteDb'
 import { ctiIndicators } from '../db/schema.d1'
 
-test('feeds: on schedule in production, by hand only on staging (no crons there)', () => {
-  assert.deepEqual(feedRefresh('production'), { scheduled: true, manual: false })
-  assert.deepEqual(feedRefresh(undefined), { scheduled: true, manual: false })
+test('feeds: on schedule in production and by hand too; by hand only on staging (no crons there)', () => {
+  assert.deepEqual(feedRefresh('production'), { scheduled: true, manual: true })
+  assert.deepEqual(feedRefresh(undefined), { scheduled: true, manual: true })
   assert.deepEqual(feedRefresh('staging'), { scheduled: false, manual: true })
 })
 

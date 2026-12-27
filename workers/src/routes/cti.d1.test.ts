@@ -299,7 +299,13 @@ test('feed update: staging queues it once, other environments refuse; the debug 
     assert.deepEqual([dbg.otx_ok, dbg.otx_pulses_in_response, dbg.threatfox_ioc_count], [true, 1, 1])
     assert.equal((await w.get('/debug')).status, 403)
     const prod = await world('production')
-    try { assert.equal((await callApi(prod.env, 'POST', '/api/v1/cti/ingest', { headers: prod.saHeaders })).status, 404) } finally { prod.t.close() }
+    try {
+      // production: the superadmin may load the feeds now too (user, 27 Dec 2026); a tenant user still may not
+      assert.equal((await callApi(prod.env, 'POST', '/api/v1/cti/ingest', { headers: prod.headers })).status, 403)
+      assert.equal((await json(await callApi(prod.env, 'POST', '/api/v1/cti/ingest', { headers: prod.saHeaders }))).queued, true)
+      const stats = await json(await prod.get('/stats', prod.saHeaders))
+      assert.deepEqual([stats.can_ingest, typeof stats.next_ingest_at], [true, 'string'])
+    } finally { prod.t.close() }
     assert.deepEqual(errors.messages, [])
   } finally { globalThis.fetch = real; errors.restore(); w.t.close() }
 })

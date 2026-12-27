@@ -268,8 +268,8 @@ app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
       // closed threat-intel alerts, last 90 days, by kind (sighting, ioc, malicious_package, watchlist) and outcome
       outcomes_90d: outcomes,
       // Feed health: each feed's count, and when it last loaded (null before the first
-      // recorded run). next_ingest_at is the nightly run: null on staging, which has no crons;
-      // there can_ingest lets the Platform Superadmin load them (feedRefresh).
+      // recorded run). next_ingest_at is the nightly run: null on staging, which has no crons.
+      // can_ingest lets the Platform Superadmin load them now, on either server (feedRefresh).
       // The feeds the nightly chain loads, in its order (a retired feed's rows are counted above, not here)
       feeds: ACTIVE_FEEDS.map((source) => ({
         source,
@@ -672,9 +672,8 @@ app.get('/matches/summary', authMiddleware, requireAction('cti.view'), requireAc
   }
 })
 
-// ── POST /ingest ─── staging only: load the shared feeds now (feedRefresh) ──
+// ── POST /ingest ─── Platform Superadmin: load the shared feeds now (feedRefresh) ──
 app.post('/ingest', authMiddleware, requirePlatformSuperadmin, async (c) => {
-  if (!feedRefresh(c.env.APP_ENV).manual) return c.json({ detail: 'Feeds load on schedule here.' }, 404)
   try {
     if (await c.env.KV_CACHE.get(CTI_INGEST_LOCK)) {
       return c.json({ message: 'A feed update is already running or ran in the last hour', queued: false })

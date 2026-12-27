@@ -440,13 +440,13 @@ export const FEED_UNITS: Record<string, [string, string]> = {
 export const CTI_INGEST_LOCK = 'cti_ingest_lock'
 
 /**
- * How the shared feeds get loaded here. Production: the nightly cron only (the feeds are shared by
- * every tenant, so nobody starts an early run: access-control spec, item 9). Staging has no crons, so
- * there the Platform Superadmin loads them by hand (POST /cti/ingest), or they would never refresh.
+ * How the shared feeds get loaded here. Production: the nightly cron, and the Platform Superadmin may
+ * also load them by hand (POST /cti/ingest) when the schedule should not be waited on (user, 27 Dec
+ * 2026; tenant users still cannot: the feeds are shared by every tenant, access-control spec item 9).
+ * Staging has no crons, so there the hand-started run is the only one.
  */
 export function feedRefresh(appEnv: string | undefined): { scheduled: boolean; manual: boolean } {
-  const staging = appEnv === 'staging'
-  return { scheduled: !staging, manual: staging }
+  return { scheduled: appEnv !== 'staging', manual: true }
 }
 
 /**

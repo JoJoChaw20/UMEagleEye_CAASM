@@ -76,7 +76,12 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
 
       case 'cti-ingestion': {
         // Queued like "Update feeds now": one feed per queue job (services/cti.ts
-        // runIngestStep), since all of them in this run exceed the CPU limit.
+        // runIngestStep), since all of them in this run exceed the CPU limit. A run the superadmin
+        // started by hand that is still going is not doubled: tonight's run is that one.
+        if (await env.KV_CACHE.get(CTI_INGEST_LOCK)) {
+          console.log('[cti-ingestion] a feed update is already running: skipped')
+          break
+        }
         await env.KV_CACHE.put(CTI_INGEST_LOCK, '1', { expirationTtl: 3600 })
         await env.ADVISORY_QUEUE.send({ type: 'cti_ingest', triggeredBy: 'schedule' })
         console.log('[cti-ingestion] CTI feed ingestion queued')
