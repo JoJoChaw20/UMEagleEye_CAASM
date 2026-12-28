@@ -91,6 +91,9 @@ SBOM_FIRST_DELAY = 15 * 60
 # that comes due during it (Ubuntu VM, 9 Nov: a dashboard SBOM ended at 06:52 and the first daily run,
 # 15 min after the restart, listed the same 900 packages again at 06:53).
 SBOM_ANSWERED_WITHIN = 60 * 60
+# An SBOM the agent's own stop cut short (a settings reload, the service stopping, a shutdown) runs again
+# this soon after the agent starts, instead of a day later (29 Dec: a reload stopped one 17 min in).
+SBOM_RESUME_DELAY = 120
 SBOM_RETRY_SECONDS = 3600
 # A failed automatic inventory (typically at start-up, before Wi-Fi is up) is retried after
 # 5 min, doubling while it keeps failing, never later than the normal interval.
@@ -175,6 +178,10 @@ class AgentService:
         last_sbom_ok = self.schedule_state.job_time("sbom")
         self._next_sbom = max(time.time() + SBOM_FIRST_DELAY,
                               last_sbom_ok + self.settings.sbom_interval if last_sbom_ok else 0.0)
+        interrupted = self.schedule_state.job_time("sbom_interrupted")
+        if interrupted > last_sbom_ok and time.time() - interrupted < 86400:
+            self._next_sbom = time.time() + SBOM_RESUME_DELAY
+            log.info("The last SBOM was stopped before it finished: it runs again in %d min", SBOM_RESUME_DELAY // 60)
         self.sbom_cache = sbom_tools.FolderCache(sbom_cache_path)   # also holds the weekly run's time
         self.sbom_mode: Optional[str] = None                 # full | quick while an SBOM runs
         self._sbom_last: Optional[tuple[str, bool]] = None   # (mode, succeeded) of the run that just ended
@@ -339,6 +346,11 @@ class AgentService:
             self.schedule_state.mark_job("sbom", started_at)
             if ran_full:
                 self.schedule_state.mark_job("sbom_full", time.time())
+            if self.schedule_state.job_time("sbom_interrupted"):
+                self.schedule_state.mark_job("sbom_interrupted", 0.0)
+        elif result.status == "cancelled" and self._stop.is_set():
+            # Stopped by the agent's own stop, not a Cancel on the dashboard: run it again after the restart
+            self.schedule_state.mark_job("sbom_interrupted", time.time())
         # The weekly full run: a scheduled one moves the week. Run now does not, except when there has
         # never been one (production's first full SBOM came from the dashboard, and the next scheduled
         # run listed every folder again as "the weekly one", 29 Dec).

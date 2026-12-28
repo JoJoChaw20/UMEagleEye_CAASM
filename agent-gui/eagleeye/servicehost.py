@@ -120,6 +120,9 @@ class ServiceHost:
         if cmd == "status":
             return self.status()
         if cmd == "reload":
+            # Who asked: a reload restarts the agent and stops what it runs (a laptop's SBOM, 17 min in,
+            # was stopped by a reload nobody could explain, 29 Dec). The pid comes from the OS (ipc.py).
+            log.info("Reload of the settings requested by %s", ipc.describe_process(request.get(ipc.PEER_KEY)))
             self.reload()
             return {"reloading": True}
         if cmd == "request":

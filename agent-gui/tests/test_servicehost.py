@@ -6,6 +6,7 @@ outside tmp_path."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -199,3 +200,29 @@ def test_the_service_says_which_tools_it_finds_itself(machine_dir, monkeypatch, 
     assert tools["Runs as"]["ok"] and "agent service" in tools["Runs as"]["detail"]
     assert sbom.missing_tools() == ["Grype"]
     assert "grype" in sbom.where_to_put().lower()
+
+
+# ── who asked for a reload (29 Dec: a reload nobody could explain stopped a laptop's SBOM) ──
+def test_the_server_names_the_caller_and_a_client_cannot_claim_another(machine_dir):
+    from eagleeye import ipc
+    seen = []
+    ipc._answer(seen.append, json.dumps({"cmd": "reload", ipc.PEER_KEY: 4}).encode(), 1234)
+    ipc._answer(seen.append, json.dumps({"cmd": "reload", ipc.PEER_KEY: 4}).encode(), None)
+    assert seen[0][ipc.PEER_KEY] == 1234                 # from the OS, not the message
+    assert ipc.PEER_KEY not in seen[1]                   # a client's own value is never kept
+
+
+def test_a_process_id_reads_as_its_program(machine_dir):
+    from eagleeye import ipc
+    me = ipc.describe_process(os.getpid())
+    assert f"(pid {os.getpid()})" in me and "python" in me.lower()
+    assert ipc.describe_process(None) == "an unknown process"
+
+
+def test_a_reload_is_logged_with_who_asked(machine_dir, caplog):
+    import logging
+    host = ServiceHost("t", make_service=lambda s: FakeAgent(s), load=lambda: Settings(), ipc_address=None)
+    with caplog.at_level(logging.INFO, logger="eagleeye.servicehost"):
+        assert host.handle({"cmd": "reload", "_peer_pid": os.getpid()}) == {"reloading": True}
+    assert any("Reload of the settings requested by" in r.getMessage() and f"pid {os.getpid()}" in r.getMessage()
+               for r in caplog.records)

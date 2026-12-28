@@ -39,11 +39,17 @@ def address(instance: str = "") -> str:
     return str(machine_dir() / f"agent{suffix}.sock")
 
 
-def _answer(handler: Callable[[dict[str, Any]], Any], raw: bytes) -> bytes:
+PEER_KEY = "_peer_pid"       # added by the server from the OS; a client's own value is never kept
+
+
+def _answer(handler: Callable[[dict[str, Any]], Any], raw: bytes, peer_pid: Optional[int] = None) -> bytes:
     try:
         request = json.loads(raw.decode("utf-8"))
         if not isinstance(request, dict):
             raise ValueError("a request is a JSON object")
+        request.pop(PEER_KEY, None)
+        if peer_pid:
+            request[PEER_KEY] = peer_pid
         result: Any = {"ok": True, "result": handler(request)}
     except Exception as exc:  # noqa: BLE001 - every answer is JSON
         result = {"ok": False, "error": str(exc)}
@@ -97,13 +103,20 @@ class Server:
             with conn:
                 conn.settimeout(5)
                 data = b""
+                peer: Optional[int] = None
+                try:                                     # who is asking (logged for reloads)
+                    import struct
+                    cred = conn.getsockopt(socket.SOL_SOCKET, getattr(socket, "SO_PEERCRED", 17), struct.calcsize("3i"))
+                    peer = struct.unpack("3i", cred)[0] or None
+                except (OSError, ValueError):
+                    peer = None
                 try:
                     while not data.endswith(b"\n") and len(data) < MAX_MESSAGE:
                         chunk = conn.recv(65536)
                         if not chunk:
                             break
                         data += chunk
-                    conn.sendall(_answer(self.handler, data))
+                    conn.sendall(_answer(self.handler, data, peer))
                 except OSError as exc:
                     log.debug("IPC request failed: %s", exc)
 
@@ -122,6 +135,7 @@ class Server:
         k32.ConnectNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p]
         k32.ReadFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
         k32.WriteFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+        k32.GetNamedPipeClientProcessId.argtypes = [wt.HANDLE, ctypes.POINTER(wt.ULONG)]
         for fn in (k32.FlushFileBuffers, k32.DisconnectNamedPipe, k32.CloseHandle):
             fn.argtypes = [wt.HANDLE]
         adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
@@ -152,13 +166,46 @@ class Server:
                     data += buf.raw[:got.value]
                 if self._stop.is_set():
                     break
-                out = _answer(self.handler, data)
+                client = wt.ULONG()                      # who is asking (logged for reloads)
+                peer = client.value if k32.GetNamedPipeClientProcessId(h, ctypes.byref(client)) else None
+                out = _answer(self.handler, data, peer)
                 sent = wt.DWORD()
                 k32.WriteFile(h, out, len(out), ctypes.byref(sent), None)
                 k32.FlushFileBuffers(h)
                 k32.DisconnectNamedPipe(h)
             finally:
                 k32.CloseHandle(h)
+
+
+def describe_process(pid: Optional[int]) -> str:
+    """'eagleeye.exe (pid 1234)' for a log line: the program behind a request. Best effort."""
+    if not pid:
+        return "an unknown process"
+    name = ""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            import ctypes.wintypes as wt
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = wt.HANDLE
+            k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+            k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+            k32.CloseHandle.argtypes = [wt.HANDLE]
+            h = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+            if h:
+                try:
+                    size = wt.DWORD(1024)
+                    path = ctypes.create_unicode_buffer(size.value)
+                    if k32.QueryFullProcessImageNameW(h, 0, path, ctypes.byref(size)):
+                        name = path.value
+                finally:
+                    k32.CloseHandle(h)
+        else:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+            name = " ".join(p.decode("utf-8", "replace") for p in raw.split(b"\0") if p)[:200]
+    except (OSError, AttributeError, ValueError):
+        name = ""
+    return f"{name or 'a process that has already exited'} (pid {pid})"
 
 
 # ── client ───────────────────────────────────────────────────────────────────

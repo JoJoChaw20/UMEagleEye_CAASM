@@ -270,3 +270,29 @@ def test_the_first_full_sbom_counts_as_the_week_even_from_run_now_later_ones_do_
     svc._maybe_sbom(force=True)
     wait_sbom(svc)
     assert svc.sbom_cache.last_full == first_week        # Run now still never moves the week
+
+
+def test_an_sbom_stopped_by_the_agents_own_stop_runs_again_soon_after_the_restart(runs, tmp_path):
+    from eagleeye.service import SBOM_RESUME_DELAY
+    gate = hold(runs)
+    first = _svc(SbomClient(), tmp_path)
+    first._maybe_sbom(force=True)
+    until(lambda: first.sbom_running)
+    first._stop.set()                                    # a settings reload / the service stopping
+    gate.set()
+    wait_sbom(first)
+    assert first.schedule_state.job_time("sbom_interrupted") > 0
+    runs["gate"] = None
+    again = _svc(SbomClient(), tmp_path)                 # the restart
+    assert abs(again._next_sbom - (time.time() + SBOM_RESUME_DELAY)) < 30
+    again._next_sbom = 0                                  # let it come due now: it runs and clears the mark
+    again.poll_once()
+    wait_sbom(again)
+    assert again.schedule_state.job_time("sbom_interrupted") == 0
+
+
+def test_a_cancel_from_the_dashboard_is_not_run_again(runs, tmp_path):
+    from eagleeye.schedule import ScheduleState
+    svc = _svc(SbomClient(), tmp_path)
+    assert ScheduleState(tmp_path / "state.json", "a").job_time("sbom_interrupted") == 0
+    assert svc._next_sbom > time.time() + 60             # nothing to resume: the normal first delay
