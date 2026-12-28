@@ -169,13 +169,19 @@ class AgentService:
         self._update_thread: Optional[threading.Thread] = None
         self._update_settled = False
         self._sbom_future: Optional[Future[Optional[PipelineResult]]] = None
-        self._next_sbom = time.time() + SBOM_FIRST_DELAY     # the daily run (in memory: a restart starts over)
+        # The daily run: 15 min after start, but never sooner than a day after the last SBOM that worked.
+        # Kept across restarts (schedule_state): an update restarted both agents of a laptop and each
+        # listed all its folders again 70 min after a full SBOM had finished (29 Dec).
+        last_sbom_ok = self.schedule_state.job_time("sbom")
+        self._next_sbom = max(time.time() + SBOM_FIRST_DELAY,
+                              last_sbom_ok + self.settings.sbom_interval if last_sbom_ok else 0.0)
         self.sbom_cache = sbom_tools.FolderCache(sbom_cache_path)   # also holds the weekly run's time
         self.sbom_mode: Optional[str] = None                 # full | quick while an SBOM runs
         self._sbom_last: Optional[tuple[str, bool]] = None   # (mode, succeeded) of the run that just ended
         self._sbom_wanted: Optional[str] = None              # "queued" | "covered": a Build SBOM now waiting
         self._sbom_due_waiting: Optional[float] = None       # a daily/weekly run that came due during a run
-        self._sbom_full_ok_at: Optional[float] = None         # when a full SBOM last succeeded
+        # when a full SBOM last succeeded (kept across restarts, for SBOM_ANSWERED_WITHIN)
+        self._sbom_full_ok_at: Optional[float] = self.schedule_state.job_time("sbom_full") or None
 
     # ── pipelines ──
     def _active_pipeline(self, subnet: str, communities: Optional[list[str]] = None) -> Pipeline:
@@ -327,8 +333,17 @@ class AgentService:
                            cache=self.sbom_cache, full=full),
             CveCheckStage(), SbomUploadStage(self.client),
         ], self.on_event).run(ctx)
-        if result.ok and trigger == "schedule" and ctx.summary.get("sbom_full", full):
-            self.sbom_cache.last_full = started_at      # only a scheduled one: Run now never moves the week
+        ran_full = bool(ctx.summary.get("sbom_full", full))
+        if result.ok:
+            # Remembered across restarts: the next daily run counts from here (__init__)
+            self.schedule_state.mark_job("sbom", started_at)
+            if ran_full:
+                self.schedule_state.mark_job("sbom_full", time.time())
+        # The weekly full run: a scheduled one moves the week. Run now does not, except when there has
+        # never been one (production's first full SBOM came from the dashboard, and the next scheduled
+        # run listed every folder again as "the weekly one", 29 Dec).
+        if result.ok and ran_full and (trigger == "schedule" or self.sbom_cache.last_full is None):
+            self.sbom_cache.last_full = started_at
             self.sbom_cache.save()
         self._finish(started_id, result)
         if result.status == "cancelled":    # no-op when the dashboard already cancelled it

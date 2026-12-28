@@ -225,3 +225,48 @@ def test_a_failed_scheduled_full_run_leaves_the_week_due(runs):
     svc.poll_once()
     wait_sbom(svc)
     assert runs["modes"] == ["full"] and svc.sbom_cache.last_full is None
+
+
+# ── across restarts (29 Dec: an update restarted both agents of a laptop; each listed all its
+#    folders again 70 min after a full SBOM) ──
+def _svc(client, tmp_path):
+    from eagleeye.config import Settings
+    from eagleeye.service import AgentService
+    return AgentService(Settings(api_url="http://x", api_key="k", agent_id="a", inventory=False), client=client,
+                        on_event=lambda e: None, state_path=tmp_path / "state.json",
+                        sbom_cache_path=tmp_path / "sbom-cache.json")
+
+
+def test_a_restart_soon_after_an_sbom_does_not_run_another(runs, tmp_path):
+    client = SbomClient()
+    first = _svc(client, tmp_path)
+    first._next_sbom = 0
+    first.poll_once()
+    wait_sbom(first)
+    assert runs["modes"] == ["full"]
+    again = _svc(client, tmp_path)                       # the restart
+    assert again._next_sbom > time.time() + DAY - 120    # the next daily run counts from the last SBOM, not the restart
+    assert again._sbom_full_ok_at is not None            # and the 60 min guard still knows that full SBOM
+    again.poll_once()
+    wait_sbom(again)
+    assert runs["modes"] == ["full"]
+
+
+def test_a_restart_long_after_the_last_sbom_runs_it_15_minutes_after_start(runs, tmp_path):
+    from eagleeye.schedule import ScheduleState
+    from eagleeye.service import SBOM_FIRST_DELAY
+    ScheduleState(tmp_path / "state.json", "a").mark_job("sbom", time.time() - 3 * DAY)
+    svc = _svc(SbomClient(), tmp_path)
+    assert abs(svc._next_sbom - (time.time() + SBOM_FIRST_DELAY)) < 60
+
+
+def test_the_first_full_sbom_counts_as_the_week_even_from_run_now_later_ones_do_not(runs, tmp_path):
+    client = SbomClient()
+    svc = _svc(client, tmp_path)
+    svc._maybe_sbom(force=True)                          # Run now, no weekly run ever
+    wait_sbom(svc)
+    first_week = svc.sbom_cache.last_full
+    assert first_week is not None                        # so the next scheduled run need not list every folder
+    svc._maybe_sbom(force=True)
+    wait_sbom(svc)
+    assert svc.sbom_cache.last_full == first_week        # Run now still never moves the week
