@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, or, isNull, inArray, sql, getTableColumns, type SQL, type SQLWrapper } from 'drizzle-orm'
+import { eq, and, or, ne, isNull, inArray, sql, getTableColumns, type SQL, type SQLWrapper } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
@@ -2214,7 +2214,9 @@ app.post('/:assetId/collect-inventory', authMiddleware, requireAction('asset.inv
     const [agent] = await db
       .select({ agentId: agents.agentId, kind: agents.kind, lastHeartbeat: agents.lastHeartbeat })
       .from(agents)
-      .where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt)))
+      // Not a network agent on the same machine (it reports no inventory): the computer's own agent,
+      // even when the network agent checked in last (lab-ubuntu runs both, 28 Dec).
+      .where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt), ne(agents.kind, 'network')))
       .orderBy(descPg(agents.lastHeartbeat))
       .limit(1)
     if (!agent) {
@@ -2291,7 +2293,9 @@ app.post('/:assetId/scan-sbom', authMiddleware, requireAction('sbom.scan'), asyn
           online: sql<boolean>`(${agents.lastHeartbeat} > ${isoShift('-2 minutes')})`.mapWith(Boolean),
         })
         .from(agents)
-        .where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt)))
+        // Not a network agent on the same machine (it builds no SBOM): the computer's own agent,
+        // even when the network agent checked in last (lab-ubuntu runs both, 28 Dec).
+        .where(and(eq(agents.hostAssetId, assetId), isNull(agents.retiredAt), ne(agents.kind, 'network')))
         .orderBy(descPg(agents.lastHeartbeat))
         .limit(1)
       if (!agent) {

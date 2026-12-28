@@ -724,3 +724,31 @@ test('GET assets search with a long term holding _ stays within D1\'s 100 parame
     }
   } finally { w.t.close() }
 })
+
+test('scan-sbom and collect-inventory go to the computer agent, never a network agent on the same machine', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const id = await seedAsset(d, { tenantId: w.tenantId, hostname: 'lab-ubuntu', ipAddress: '192.168.36.50' })
+    // lab-ubuntu runs both; the network agent checked in last (28 Dec: "a network agent doesn't run SBOM jobs")
+    const [host] = await d.insert(agents).values({ tenantId: w.tenantId, name: 'lab-ubuntu', kind: 'host', apiKeyHash: 'h', hostAssetId: id,
+      lastHeartbeat: new Date(Date.now() - 20_000) }).returning()
+    await d.insert(agents).values({ tenantId: w.tenantId, name: 'Network Agent', kind: 'network', apiKeyHash: 'n', hostAssetId: id,
+      lastHeartbeat: new Date() })
+    assert.equal((await json(await w.send('POST', `/${id}/scan-sbom`))).status, 'pending')
+    assert.equal((await w.send('POST', `/${id}/collect-inventory`)).status, 202)
+    const jobs = await d.select().from(scanResults).where(eq(scanResults.subnet, id))
+    assert.deepEqual(jobs.map((j) => [j.scanType, j.agentId]).sort(), [['inventory', host!.agentId], ['sbom', host!.agentId]])
+  } finally { w.t.close() }
+})
+
+test('a machine with only a network agent still answers 409 for scan-sbom and collect-inventory', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const id = await seedAsset(d, { tenantId: w.tenantId, hostname: 'netbox', ipAddress: '10.99.0.30' })
+    await d.insert(agents).values({ tenantId: w.tenantId, name: 'Network Agent', kind: 'network', apiKeyHash: 'n', hostAssetId: id, lastHeartbeat: new Date() })
+    assert.equal((await w.send('POST', `/${id}/scan-sbom`)).status, 409)
+    assert.equal((await w.send('POST', `/${id}/collect-inventory`)).status, 409)
+  } finally { w.t.close() }
+})
