@@ -52,7 +52,12 @@ export default function AlertRulesPage() {
       <div className="glass-card p-6 space-y-3">
         <h3 className="text-lg font-semibold text-dark-100 flex items-center gap-2"><ListChecks className="w-4 h-4 text-eagle-400" /> Rules</h3>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[68rem] table-fixed text-sm">
+            {/* Fixed widths: the long text columns share the rest, so one long entry can't squeeze the others. */}
+            <colgroup>
+              <col className="w-[7.5rem]" /><col className="w-[11rem]" /><col className="w-[12rem]" />
+              <col /><col /><col className="w-[11rem]" /><col className="w-[14rem]" />
+            </colgroup>
             <thead><tr className="text-xs text-dark-400 border-b border-dark-700/60">
               <th className="py-2 text-left font-medium">Rule</th><th className="py-2 text-left font-medium">Alert</th>
               <th className="py-2 text-left font-medium">Priority</th><th className="py-2 text-left font-medium">When</th>
@@ -69,15 +74,15 @@ export default function AlertRulesPage() {
                     return (
                       <tr key={type} className="border-b border-dark-700/30 align-top">
                         <td className="py-2 pr-3 font-mono text-xs text-dark-300 whitespace-nowrap">{r?.id ?? '—'}</td>
-                        <td className="py-2 pr-3 text-dark-100 whitespace-nowrap">{EVENT_TYPE_LABELS[type] ?? type}</td>
-                        <td className="py-2 pr-3 min-w-[9rem]">
+                        <td className="py-2 pr-3 text-dark-100">{EVENT_TYPE_LABELS[type] ?? type}</td>
+                        <td className="py-2 pr-3">
                           {t && <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded border font-semibold whitespace-nowrap ${t.cls}`}>{t.p}<span className="font-normal">{t.label}</span></span>}
                           {r?.raised && <p className="mt-1 text-[11px] text-dark-500">{r.raised}</p>}
                         </td>
                         <td className="py-2 pr-3 text-dark-300">{when}</td>
                         <td className="py-2 pr-3 text-dark-400">{r?.from ?? '—'}</td>
                         <td className="py-2 pr-3 text-dark-400">{r?.closes ?? '—'}</td>
-                        <td className="py-2 text-dark-400 whitespace-nowrap">{r?.work ?? '—'}</td>
+                        <td className="py-2 text-dark-400">{r?.work ?? '—'}</td>
                       </tr>
                     )
                   })}
