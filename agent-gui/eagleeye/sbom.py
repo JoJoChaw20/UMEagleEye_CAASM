@@ -822,7 +822,8 @@ def slim_document(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_grype(grype: str, doc: dict[str, Any], runner: Optional[Callable[[list[str], int], str]] = None,
-              cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+              cancelled: Callable[[], bool] = lambda: False,
+              waiting: Callable[[str], None] = log.info) -> dict[str, Any]:
     """Grype's JSON report for the SBOM document."""
     with tempfile.TemporaryDirectory(prefix="eagleeye-grype-") as tmp:
         sbom_path = Path(tmp) / "sbom.json"
@@ -834,7 +835,9 @@ def run_grype(grype: str, doc: dict[str, Any], runner: Optional[Callable[[list[s
         cmd = [grype, f"sbom:{sbom_path}", "-o", f"json={out_path}"]
         if runner:
             return json.loads(runner(cmd, GRYPE_TIMEOUT))
-        _run(cmd, GRYPE_TIMEOUT, cancelled, env=grype_env())
+        # Grype may download its database on this run too: one at a time per computer (GrypeDbLock)
+        with GrypeDbLock(grype_db_dir(), cancelled, waiting):
+            _run(cmd, GRYPE_TIMEOUT, cancelled, env=grype_env())
         return json.loads(out_path.read_text(encoding="utf-8", errors="replace"))
 
 
@@ -882,6 +885,84 @@ def prepare_grype_db() -> Optional[Path]:
     return target
 
 
+class GrypeDbLock:
+    """One Grype at a time on this computer: every agent on it (a staging and a production agent,
+    28 Dec) shares the service's database folder, and Grype may download its 3 GB database on any
+    run. Two downloading at once filled the Ubuntu VM's disk and left a 2.3 GB half-download behind.
+    A lock file in the folder, held while Grype runs; once held, half-downloads left by an
+    interrupted run (grype-db-download*) are removed, since no other Grype is writing then."""
+
+    POLL = 2.0
+
+    def __init__(self, folder: Optional[Path], cancelled: Callable[[], bool] = lambda: False,
+                 waiting: Callable[[str], None] = log.info, timeout: float = 4 * 3600) -> None:
+        self.folder, self.cancelled, self.waiting, self.timeout = folder, cancelled, waiting, timeout
+        self._fh: Any = None
+
+    def _try(self) -> bool:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self._fh.seek(0)
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def __enter__(self) -> "GrypeDbLock":
+        if self.folder is None:                    # Grype's own folder of this user: nothing shared
+            return self
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._fh = open(self.folder / ".eagleeye-grype.lock", "a+")
+        started, told = time.monotonic(), False
+        while not self._try():
+            if self.cancelled():
+                self._close()
+                raise SbomCancelled("cancelled while waiting for another agent's Grype")
+            if time.monotonic() - started > self.timeout:
+                self._close()
+                raise SbomError("another EagleEye agent on this computer has been using Grype's database for hours")
+            if not told:
+                self.waiting("Another EagleEye agent on this computer is using Grype's database: waiting for it")
+                told = True
+            time.sleep(self.POLL)
+        remove_partial_downloads(self.folder)
+        return self
+
+    def _close(self) -> None:
+        if self._fh is not None:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    self._fh.seek(0)
+                    try:
+                        msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                self._fh.close()                     # closing also releases flock
+            finally:
+                self._fh = None
+
+    def __exit__(self, *exc: Any) -> None:
+        self._close()
+
+
+def remove_partial_downloads(folder: Path) -> list[str]:
+    """Grype's temporary download folders (grype-db-download<digits>) left by an interrupted update:
+    up to 2-3 GB each, never reused. Only called while holding GrypeDbLock."""
+    removed = []
+    for p in folder.glob("grype-db-download*"):
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+            removed.append(p.name)
+    if removed:
+        log.info("Removed %d half-finished Grype database download(s) from %s", len(removed), folder)
+    return removed
+
+
 def grype_env() -> Optional[dict[str, str]]:
     """Grype's environment: ours, with its database folder (None: ours as it is)."""
     folder = prepare_grype_db()
@@ -914,9 +995,12 @@ def grype_free_space_note() -> str:
 
 
 def update_grype_db(grype: str, cancelled: Callable[[], bool] = lambda: False) -> Optional[str]:
-    """`grype db update` once, to see why its own update failed: None when it worked, else the reason."""
+    """`grype db update` once, to see why its own update failed: None when it worked, else the reason.
+    Under GrypeDbLock: another agent on this computer may be updating it already (then this one
+    waits, and its own update finds the database current)."""
     try:
-        _run([grype, "db", "update"], GRYPE_TIMEOUT, cancelled, env=grype_env())
+        with GrypeDbLock(grype_db_dir(), cancelled):
+            _run([grype, "db", "update"], GRYPE_TIMEOUT, cancelled, env=grype_env())
         return None
     except SbomCancelled:
         raise

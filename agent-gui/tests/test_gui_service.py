@@ -163,3 +163,21 @@ def test_the_notice_is_recorded_per_user(machine_dir):
     assert remote.notice_read() == 0
     remote.record_notice(5)
     assert remote.notice_read() == 5
+
+
+# ── two agents on one computer: finding the other one and opening its window ──
+def test_instances_are_read_from_service_names():
+    from eagleeye.serviceinstall import instances_from_names
+    names = [" EagleEyeAgent", "EagleEyeAgent-production", "Spooler", "EagleEyeAgentX", "EagleEyeAgent-"]
+    assert instances_from_names(names, "EagleEyeAgent") == ["", "production"]
+    units = ["eagleeye-agent", "eagleeye-agent-production", "eagleeye-agent-netprod", "eagleeye-update-1766"]
+    assert instances_from_names(units, "eagleeye-agent") == ["", "netprod", "production"]
+
+
+def test_another_agents_window_is_this_program_with_its_instance(tmp_path):
+    from eagleeye.gui.app import agent_window_command
+    exe = str(tmp_path / "EagleEyeAgent.exe")
+    assert agent_window_command("production", True, exe) == [exe, "--instance", "production"]
+    assert agent_window_command("", True, exe) == [exe]                       # the main agent: no --instance
+    py = str(tmp_path / "python.exe")
+    assert agent_window_command("production", False, py)[-5:] == ["-m", "eagleeye", "gui", "--instance", "production"]

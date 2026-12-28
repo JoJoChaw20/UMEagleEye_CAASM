@@ -81,6 +81,12 @@ program and starts them all again.
 & "C:\Program Files\EagleEye Agent\eagleeye.exe" service enrol --instance production --connection-code-file C:\temp\code.txt
 & "C:\Program Files\EagleEye Agent\eagleeye.exe" service status --instance production
 ```
+Each agent has its own window: the tray menu lists the other agents on the computer ("Open EagleEye Agent
+(production)"), or start one directly with `EagleEyeAgent.exe --instance production` (`eagleeye gui --instance
+production` from source). Its Log page follows that agent's service log (`logs-production`), and the tray tooltip
+names the agent. The agents share Grype's database folder: one Grype runs at a time (a lock in that folder; the
+other agent's SBOM waits, then finds the database current), and half-finished database downloads left by an
+interrupted run are removed before the next.
 
 ## Endpoint inventory
 While `run` is active the agent collects the inventory of its own machine on the first poll and then every

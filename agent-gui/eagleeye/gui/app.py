@@ -256,12 +256,31 @@ class MainWindow(QMainWindow):
         self.tray_inventory = QAction("Collect inventory now", self)
         self.tray_inventory.triggered.connect(lambda: self.controller.service and self.controller.service.request_inventory())
         menu.addAction(self.tray_inventory)
-        menu.addSeparator()
+        # The other agents installed on this computer (a production agent next to a staging one):
+        # each opens its own window. Listed when the menu opens, so a newly installed one shows up.
+        self._tray_menu = menu
+        self._other_agents: list[QAction] = []
+        self._other_anchor = menu.addSeparator()
+        menu.aboutToShow.connect(self._refresh_other_agents)
         menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
             lambda reason: self.show_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
         self.tray.show()
+
+    def _refresh_other_agents(self) -> None:
+        from ..serviceinstall import installed_instances
+        for act in self._other_agents:
+            self._tray_menu.removeAction(act)
+        self._other_agents = []
+        me = instance_name()
+        for name in installed_instances():
+            if name == me:
+                continue
+            act = QAction(f"Open EagleEye Agent ({name or 'main'})", self)
+            act.triggered.connect(lambda _checked=False, n=name: open_agent_window(n))
+            self._tray_menu.insertAction(self._other_anchor, act)
+            self._other_agents.append(act)
 
     def show_window(self) -> None:
         self.showNormal()
@@ -382,7 +401,8 @@ class MainWindow(QMainWindow):
         if self.tray is not None:
             self.tray_toggle.setText("Stop agent" if running else "Start agent")
             self.tray_inventory.setEnabled(running and self.store.settings.inventory)
-            self.tray.setToolTip(f"{APP_NAME}: {'running' if running else 'stopped'}")
+            # Two agents give two identical icons: the tooltip names which one this is
+            self.tray.setToolTip(f"{APP_NAME}{f' ({inst})' if inst else ''}: {'running' if running else 'stopped'}")
         self.status_page.refresh()
 
     def _refresh_state(self) -> None:
@@ -494,6 +514,28 @@ class SingleInstance:
 TASK_NAME = "EagleEye Agent"      # the sign-in task the installer creates (packaging/installer.iss)
 
 
+def agent_window_command(instance: str, frozen: bool, executable: str) -> list[str]:
+    """How to start the window of another agent on this computer: this program with --instance
+    (nothing for the main agent)."""
+    extra = ["--instance", instance] if instance else []
+    if frozen:
+        return [executable, *extra]
+    pythonw = Path(executable).with_name("pythonw.exe")
+    return [str(pythonw if pythonw.is_file() else executable), "-m", "eagleeye", "gui", *extra]
+
+
+def open_agent_window(instance: str) -> None:
+    """Start another agent's window. Without this window's EAGLEEYE_CONFIG: it would otherwise
+    open this same agent again (the main agent's window takes no --instance)."""
+    env = {k: v for k, v in os.environ.items() if k != "EAGLEEYE_CONFIG"}
+    cmd = agent_window_command(instance, bool(getattr(sys, "frozen", False)), sys.executable)
+    flags = 0x8 | 0x200 if sys.platform == "win32" else 0          # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen(cmd, env=env, close_fds=True, creationflags=flags)
+    except OSError as exc:
+        log.warning("Could not open the window of agent %s: %s", instance or "main", exc)
+
+
 def start_via_task(guard: SingleInstance, wait_seconds: float = 10.0) -> bool:
     """Opening EagleEyeAgent.exe normally starts the agent through the installer's sign-in
     task, so it runs with the Administrator rights it needs (passive listening, the full
@@ -574,7 +616,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="EagleEyeAgent")
     parser.add_argument("--minimized", action="store_true", help="start in the system tray")
     parser.add_argument("--no-task", action="store_true", help="start here, not through the sign-in task")
+    parser.add_argument("--instance", default="", help="the window of a second agent on this computer, e.g. production")
     args, _ = parser.parse_known_args(argv)
+    # `--instance production` is the same as starting it with EAGLEEYE_CONFIG=...config-production.json:
+    # its own window, lock and logs, talking to the service EagleEyeAgent-production (tray menu: "Open ...").
+    chosen = "".join(ch for ch in args.instance if ch.isalnum() or ch in "-_")[:40]
+    if chosen:
+        os.environ["EAGLEEYE_CONFIG"] = str(config_dir() / f"config-{chosen}.json")
 
     for stream in ("stdout", "stderr"):          # windowed builds have no console
         if getattr(sys, stream) is None:
@@ -629,7 +677,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             store.save()
         log.info("Data-collection notice read (version %s)", CONSENT_VERSION)
 
-    window = MainWindow(store, log_dir, ServiceController(inst) if service_mode else None)
+    # With the service, the Log page shows (and opens) the service's own log folder of this instance.
+    from ..machine import machine_log_dir
+    window = MainWindow(store, machine_log_dir(inst) if service_mode else log_dir,
+                        ServiceController(inst) if service_mode else None)
     guard.listen(window.show_window)
 
     configured = not store.settings.problems()

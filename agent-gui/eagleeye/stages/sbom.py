@@ -87,7 +87,7 @@ class CveCheckStage(Stage):
 
     def _grype(self, ctx: PipelineContext, retry: bool) -> dict:
         try:
-            return sbom.run_grype(ctx.summary["grype"], ctx.summary["sbom"], self.runner, ctx.cancelled)
+            return sbom.run_grype(ctx.summary["grype"], ctx.summary["sbom"], self.runner, ctx.cancelled, ctx.progress)
         except sbom.SbomCancelled as exc:
             raise Cancelled(str(exc)) from exc
         except (sbom.SbomError, ValueError, OSError) as exc:

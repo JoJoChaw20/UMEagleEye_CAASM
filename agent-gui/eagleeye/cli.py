@@ -136,6 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     gui = sub.add_parser("gui", help="open the desktop app (needs PySide6)")
     gui.add_argument("--minimized", action="store_true", help="start in the system tray")
+    gui.add_argument("--instance", default="", help="the window of a second agent on this computer, e.g. production")
 
     svc = sub.add_parser("service", help="the agent as a system service: install, uninstall, start, stop, status, run")
     svc.add_argument("action", choices=("install", "uninstall", "start", "stop", "status", "run", "scm", "apply", "enrol"))
@@ -585,7 +586,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         except ImportError as exc:
             print(f"The desktop app needs PySide6 (pip install PySide6): {exc}", file=sys.stderr)
             return 1
-        return gui_main(["--minimized"] if args.minimized else [])
+        return gui_main((["--minimized"] if args.minimized else []) + (["--instance", args.instance] if args.instance else []))
     if args.command is None:
         parser.print_help()
         return 0

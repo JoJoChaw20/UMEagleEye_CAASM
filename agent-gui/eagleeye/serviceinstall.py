@@ -23,8 +23,8 @@ from typing import Optional
 
 from .config import ConfigError, another_agent, default_config_path, load_settings, save_settings, with_credentials
 from .keychain import Keychain
-from .machine import (DESCRIPTION, DISPLAY_NAME, MachineSecrets, machine_config_path, machine_dir, machine_log_dir,
-                      secure, service_name)
+from .machine import (DESCRIPTION, DISPLAY_NAME, SERVICE_NAME, MachineSecrets, machine_config_path, machine_dir,
+                      machine_log_dir, secure, service_name)
 
 # Stands for a secret the service keeps: the agent app cannot read it (only SYSTEM and
 # administrators can), so its settings carry this instead, and `apply` keeps the secret.
@@ -118,6 +118,35 @@ def _run(args: list[str], check: bool = False) -> subprocess.CompletedProcess:
     if check and r.returncode != 0:
         raise RuntimeError(f"{' '.join(args[:3])} failed: {(r.stdout + r.stderr).strip()}")
     return r
+
+
+def instances_from_names(names: list[str], prefix: str) -> list[str]:
+    """The instance names in a list of service names: "EagleEyeAgent" -> "", "EagleEyeAgent-production"
+    -> "production" (case kept); other services are left out."""
+    out: list[str] = []
+    for n in names:
+        n = n.strip()
+        if n.lower() == prefix.lower():
+            out.append("")
+        elif n.lower().startswith(prefix.lower() + "-") and len(n) > len(prefix) + 1:
+            out.append(n[len(prefix) + 1:])
+    return sorted(set(out))
+
+
+def installed_instances() -> list[str]:
+    """Every agent installed as a service on this computer: "" (the main one) and its --instance names."""
+    try:
+        if sys.platform == "win32":
+            r = _run(["sc.exe", "query", "type=", "service", "state=", "all"])
+            names = [line.split(":", 1)[1] for line in r.stdout.splitlines() if line.strip().upper().startswith("SERVICE_NAME:")]
+            return instances_from_names(names, SERVICE_NAME)
+        if sys.platform == "darwin":
+            return instances_from_names([p.stem for p in Path("/Library/LaunchDaemons").glob("com.umeagleeye.agent*.plist")],
+                                        "com.umeagleeye.agent")
+        return instances_from_names([p.stem for p in Path("/etc/systemd/system").glob("eagleeye-agent*.service")],
+                                    "eagleeye-agent")
+    except (OSError, subprocess.SubprocessError):
+        return []
 
 
 def is_installed(instance: str = "") -> bool:

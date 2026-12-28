@@ -419,3 +419,58 @@ def test_grype_runs_with_the_database_folder(monkeypatch, tmp_path):
     monkeypatch.setattr(sbom, "grype_env", lambda: {"GRYPE_DB_CACHE_DIR": str(tmp_path)})
     assert sbom.run_grype("grype", {"components": []}) == {"matches": []}
     assert seen["env"] == {"GRYPE_DB_CACHE_DIR": str(tmp_path)}
+
+
+# ── GrypeDbLock: one Grype at a time per computer (two agents share the database folder) ──
+def _fast_lock(monkeypatch):
+    from eagleeye import sbom as _s
+    monkeypatch.setattr(_s.GrypeDbLock, "POLL", 0.02)
+    return _s
+
+
+def test_a_second_agent_waits_for_the_first_then_runs(tmp_path, monkeypatch):
+    import threading
+    s = _fast_lock(monkeypatch)
+    order, said = [], []
+    first = s.GrypeDbLock(tmp_path)
+    first.__enter__()
+
+    def second():
+        with s.GrypeDbLock(tmp_path, waiting=said.append):
+            order.append("second")
+    t = threading.Thread(target=second)
+    t.start()
+    import time as _t
+    _t.sleep(0.2)
+    assert order == [] and said and "waiting" in said[0]           # still waiting while the first holds it
+    order.append("first done")
+    first.__exit__(None, None, None)
+    t.join(5)
+    assert order == ["first done", "second"]
+
+
+def test_cancelling_while_waiting_stops_the_wait(tmp_path, monkeypatch):
+    s = _fast_lock(monkeypatch)
+    with s.GrypeDbLock(tmp_path):
+        with pytest.raises(s.SbomCancelled):
+            with s.GrypeDbLock(tmp_path, cancelled=lambda: True):
+                pass
+
+
+def test_half_downloads_are_removed_only_once_the_lock_is_held(tmp_path, monkeypatch):
+    s = _fast_lock(monkeypatch)
+    (tmp_path / "6").mkdir()
+    (tmp_path / "6" / "vulnerability.db").write_text("db")
+    left = tmp_path / "grype-db-download3001064916"
+    left.mkdir()
+    (left / "vulnerability.db").write_text("partial")
+    with s.GrypeDbLock(tmp_path):
+        assert not left.exists()                                    # the leftover is gone
+        assert (tmp_path / "6" / "vulnerability.db").exists()       # the database itself is kept
+
+
+def test_no_shared_folder_means_no_lock(tmp_path):
+    from eagleeye import sbom as s
+    with s.GrypeDbLock(None):
+        with s.GrypeDbLock(None):                                   # nothing to wait for
+            pass
