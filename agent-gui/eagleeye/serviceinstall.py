@@ -120,6 +120,15 @@ def _run(args: list[str], check: bool = False) -> subprocess.CompletedProcess:
     return r
 
 
+def is_installed(instance: str = "") -> bool:
+    """Whether this instance's service exists (Windows service, systemd unit or launchd daemon)."""
+    if sys.platform == "win32":
+        return _run(["sc.exe", "query", service_name(instance)]).returncode == 0
+    if sys.platform == "darwin":
+        return launchd_plist(instance).exists()
+    return Path(f"/etc/systemd/system/{unit_name(instance)}.service").exists()
+
+
 def install(instance: str = "", source: Optional[Path] = None, start: bool = True) -> list[str]:
     done = []
     base = machine_dir()

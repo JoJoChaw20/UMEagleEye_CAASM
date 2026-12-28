@@ -71,6 +71,17 @@ $env:EAGLEEYE_CONFIG = "$env:APPDATA\EagleEye\config-production.json"
 & "C:\Program Files\EagleEye Agent\eagleeye.exe" run          # or without a window
 ```
 
+As a second **service** (the usual way): `service enrol --instance <name>` connects it and, if that instance has
+no service yet, creates and starts it (`EagleEye Agent (<name>)` on Windows, `eagleeye-agent-<name>` on Linux),
+with its own settings, state and logs in the machine folder. Updates from the dashboard act on that instance only:
+on Linux its own unit, folder and `update-state-<name>.json` (a folder another instance still runs from is never
+removed or unpacked over); on Windows the installer stops every `EagleEyeAgent*` service before replacing the
+program and starts them all again.
+```powershell
+& "C:\Program Files\EagleEye Agent\eagleeye.exe" service enrol --instance production --connection-code-file C:\temp\code.txt
+& "C:\Program Files\EagleEye Agent\eagleeye.exe" service status --instance production
+```
+
 ## Endpoint inventory
 While `run` is active the agent collects the inventory of its own machine on the first poll and then every
 `inventory_interval` seconds (default 6 hours), and posts it to `POST /agents/:id/inventory`. The server matches it

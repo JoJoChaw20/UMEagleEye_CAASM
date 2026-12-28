@@ -10,7 +10,12 @@
      * Linux: unpack into a new /opt/eagleeye-agent-<build> with its own venv from the bundled
        wheels, then a separate transient systemd unit switches the service to it and restarts it.
        If the new build has not checked in within ROLLBACK_AFTER, the service goes back to the old
-       folder. The previous folder is kept; older ones are removed.
+       folder. The previous folder is kept; older ones are removed, except folders another agent
+       unit still runs from.
+
+A computer may run several agents (`--instance`, e.g. production next to staging): each update acts
+on its own instance only, its unit, its state file (update-state-<instance>.json) and its folder;
+the Windows installer stops and restarts every EagleEyeAgent* service around the file copy.
 
 What happened is kept in STATE: the new agent marks it healthy after its first heartbeat, and the
 job fails with the reason when the install failed or was rolled back (report_outcome).
@@ -31,17 +36,20 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .. import BUILD
-from ..machine import machine_dir, secure
+from ..machine import machine_dir, secure, service_instance
 from .package import Refused, check_manifest, install_kind, install_root
 
 log = logging.getLogger("eagleeye.update")
 
 ROLLBACK_AFTER = 300
 WINDOWS_GIVE_UP = 15 * 60                       # an installer that never brought the new build up (they take 1-4 minutes)
+SYSTEMD_DIR = Path("/etc/systemd/system")
 
 
 def state_path() -> Path:
-    return machine_dir() / "update-state.json"
+    """Per instance: a production agent next to a staging one keeps its own update state."""
+    name = service_instance()
+    return machine_dir() / (f"update-state-{name}.json" if name else "update-state.json")
 
 
 def read_state() -> dict[str, Any]:
@@ -124,20 +132,30 @@ def clean_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
     return env
 
 
+def reuse_folder(target: Path, in_use: set[Path]) -> bool:
+    """A build folder another agent unit runs from, with its venv in place: used as it is."""
+    return target.resolve() in in_use and (target / ".venv" / "bin" / "python").exists()
+
+
 def prepare_linux(archive: Path, build: str,
                   run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> Path:  # pragma: no cover - needs Linux
     current = install_root()
     target = linux_target(build)
     if current is not None and target.resolve() == current.resolve():
         raise Refused("this build is already the installed folder")
-    unpack(archive, target)
-    python = getattr(sys, "_base_executable", None) or sys.executable
     venv_py = target / ".venv" / "bin" / "python"
-    steps = [[python, "-m", "venv", str(target / ".venv")]]
-    wheels = target / "wheels"
-    pip = [str(venv_py), "-m", "pip", "install", "--disable-pip-version-check", "--quiet"]
-    steps.append(pip + (["--no-index", "--find-links", str(wheels)] if wheels.is_dir() else []) + [str(target)])
-    steps.append([str(venv_py), "-m", "eagleeye", "version"])
+    if reuse_folder(target, folders_in_use()):
+        # Another agent on this computer (another instance) already runs this build from there:
+        # never unpack over a running service; just check the folder answers with this build.
+        steps = [[str(venv_py), "-m", "eagleeye", "version"]]
+    else:
+        unpack(archive, target)
+        python = getattr(sys, "_base_executable", None) or sys.executable
+        steps = [[python, "-m", "venv", str(target / ".venv")]]
+        wheels = target / "wheels"
+        pip = [str(venv_py), "-m", "pip", "install", "--disable-pip-version-check", "--quiet"]
+        steps.append(pip + (["--no-index", "--find-links", str(wheels)] if wheels.is_dir() else []) + [str(target)])
+        steps.append([str(venv_py), "-m", "eagleeye", "version"])
     env = clean_env()
     for step in steps:
         r = run(step, capture_output=True, text=True, timeout=900, env=env, cwd="/")   # not the unpacked tree
@@ -148,29 +166,47 @@ def prepare_linux(archive: Path, build: str,
     return target
 
 
+def switch_command(target: Path, previous: Optional[Path], build: str, instance: str = "") -> list[str]:
+    """The transient unit's command: `update switch` for this instance (its service, its state)."""
+    return (["systemd-run", "--collect", f"--unit=eagleeye-update-{int(time.time())}",
+             str(target / ".venv" / "bin" / "python"), "-m", "eagleeye", "update", "switch",
+             "--to", str(target), "--build", build] + (["--from", str(previous)] if previous else [])
+            + (["--instance", instance] if instance else []))
+
+
 def launch_switch(target: Path, previous: Optional[Path], build: str) -> None:  # pragma: no cover - needs systemd
     """The switch runs as its own transient unit: restarting the agent's service does not stop it."""
-    cmd = ["systemd-run", "--collect", f"--unit=eagleeye-update-{int(time.time())}",
-           str(target / ".venv" / "bin" / "python"), "-m", "eagleeye", "update", "switch",
-           "--to", str(target), "--build", build] + (["--from", str(previous)] if previous else [])
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(switch_command(target, previous, build, service_instance()),
+                       capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise Refused(f"could not start the switch: {(r.stdout + r.stderr).strip()[-300:]}")
 
 
-def _service_install(root: Path) -> None:  # pragma: no cover - needs systemd
+def service_install_commands(root: Path, instance: str = "") -> list[list[str]]:
+    """Point this instance's unit at `root` and restart it; never another instance's (the
+    default unit is a staging agent's when this is the production one)."""
     from ..serviceinstall import unit_name
-    subprocess.run([str(root / ".venv" / "bin" / "python"), "-m", "eagleeye", "service", "install", "--no-start"],
-                   check=True, capture_output=True, text=True, timeout=120, env=clean_env(), cwd="/")
-    subprocess.run(["systemctl", "restart", unit_name()], check=True, capture_output=True, text=True, timeout=120)
+    inst = ["--instance", instance] if instance else []
+    return [[str(root / ".venv" / "bin" / "python"), "-m", "eagleeye", "service", "install", "--no-start", *inst],
+            ["systemctl", "restart", unit_name(instance)]]
+
+
+def _service_install(root: Path, instance: str = "") -> None:  # pragma: no cover - needs systemd
+    install_cmd, restart_cmd = service_install_commands(root, instance)
+    subprocess.run(install_cmd, check=True, capture_output=True, text=True, timeout=120, env=clean_env(), cwd="/")
+    subprocess.run(restart_cmd, check=True, capture_output=True, text=True, timeout=120)
 
 
 def switch(target: Path, previous: Optional[Path], build: str,
-           service_install: Callable[[Path], None] = _service_install,
+           service_install: Optional[Callable[[Path], None]] = None,
            sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.time,
            rollback_after: float = ROLLBACK_AFTER) -> str:
     """Point the service at `target` and restart it; go back to `previous` if the new build does not
-    check in (mark its state healthy) within `rollback_after`. Returns 'healthy' or 'rolled_back'."""
+    check in (mark its state healthy) within `rollback_after`. Returns 'healthy' or 'rolled_back'.
+    Acts on this process's instance (set_service_instance), as `update switch --instance` gives it."""
+    if service_install is None:
+        instance = service_instance()
+        service_install = lambda root: _service_install(root, instance)   # noqa: E731
     state = read_state()
     state.update(state="switching", switched_at=clock())
     write_state(state)
@@ -197,10 +233,29 @@ def switch(target: Path, previous: Optional[Path], build: str,
     return "rolled_back"
 
 
-def _tidy(keep: Path, previous: Optional[Path]) -> None:
-    """Remove older install folders, keeping the new one and the one before it."""
-    for p in Path("/opt").glob("eagleeye-agent-*"):
-        if p.is_dir() and p.resolve() not in {keep.resolve(), (previous or keep).resolve()} and not p.name.endswith(".unpacking"):
+def folders_in_use(unit_dir: Path = SYSTEMD_DIR, opt: Path = Path("/opt")) -> set[Path]:
+    """The /opt install folders an agent unit still runs from (any instance: a staging and a
+    production agent, or a host and a network agent, may share one folder until one updates)."""
+    used: set[Path] = set()
+    base = opt.as_posix().rstrip("/") + "/"
+    for unit in unit_dir.glob("eagleeye-agent*.service"):
+        try:
+            text = unit.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for word in text.replace("=", " ").split():
+            word = word.replace("\\", "/")
+            if word.startswith(base + "eagleeye-agent-"):
+                used.add((opt / word[len(base):].split("/", 1)[0]).resolve())
+    return used
+
+
+def _tidy(keep: Path, previous: Optional[Path], in_use: Optional[set[Path]] = None, opt: Path = Path("/opt")) -> None:
+    """Remove older install folders, keeping the new one, the one before it and any folder
+    another agent unit still runs from."""
+    keep_set = {keep.resolve(), (previous or keep).resolve()} | (folders_in_use(opt=opt) if in_use is None else in_use)
+    for p in opt.glob("eagleeye-agent-*"):
+        if p.is_dir() and p.resolve() not in keep_set and not p.name.endswith(".unpacking"):
             shutil.rmtree(p, ignore_errors=True)
 
 

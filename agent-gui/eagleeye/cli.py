@@ -159,12 +159,15 @@ def build_parser() -> argparse.ArgumentParser:
     sw.add_argument("--to", type=Path, required=True, dest="to")
     sw.add_argument("--from", type=Path, dest="previous")
     sw.add_argument("--build", required=True)
+    sw.add_argument("--instance", default="", help="the instance whose service switches (default: the main one)")
     return parser
 
 
 def cmd_update(args: argparse.Namespace) -> int:
+    from .machine import set_service_instance
     from .update import install as update_install
     if args.update_command == "switch":
+        set_service_instance("".join(ch for ch in getattr(args, "instance", "") if ch.isalnum() or ch in "-_")[:40])
         result = update_install.switch(args.to, args.previous, args.build)
         print(result)
         return 0 if result == "healthy" else 1
@@ -225,6 +228,11 @@ def cmd_service(args: argparse.Namespace) -> int:
         except ConnectionCodeError as exc:
             print(f"Could not connect: {exc}", file=sys.stderr)
             return 1
+        # A second agent (--instance) has no service until one is made; the main one gets it
+        # from the installer, so only an instance is installed here (and started).
+        if instance and not serviceinstall.is_installed(instance):
+            for line in serviceinstall.install(instance):
+                print(line)
     elif args.action == "apply":                   # run elevated by the agent app (gui/remote.py)
         if not args.from_config:
             print("apply needs --from-config", file=sys.stderr)

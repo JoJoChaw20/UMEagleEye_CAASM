@@ -255,3 +255,73 @@ def test_a_refused_package_fails_the_job_without_downloading(state_dir, monkeypa
 def test_state_file_is_json(state_dir):
     install.write_state({"a": 1})
     assert json.loads((state_dir / "update-state.json").read_text()) == {"a": 1}
+
+
+# ── several agents on one computer (--instance, e.g. production next to staging) ──
+@pytest.fixture
+def as_instance():
+    from eagleeye import machine
+    def set_(name):
+        machine.set_service_instance(name)
+    yield set_
+    machine.set_service_instance("")
+
+
+def test_each_instance_keeps_its_own_update_state(state_dir, as_instance):
+    install.write_state({"build": "main"})
+    as_instance("production")
+    install.write_state({"build": "prod"})
+    assert (state_dir / "update-state-production.json").exists()
+    assert install.read_state() == {"build": "prod"}
+    as_instance("")
+    assert install.read_state() == {"build": "main"}
+
+
+def test_the_switch_and_restart_name_this_instance_never_the_main_unit(tmp_path):
+    cmd = install.switch_command(tmp_path / "new", tmp_path / "old", "B2", "production")
+    assert cmd[-2:] == ["--instance", "production"]
+    install_cmd, restart_cmd = install.service_install_commands(tmp_path / "new", "production")
+    assert install_cmd[-3:] == ["--no-start", "--instance", "production"]
+    assert restart_cmd == ["systemctl", "restart", "eagleeye-agent-production"]
+    # the main agent keeps the plain names
+    assert "--instance" not in install.switch_command(tmp_path / "new", None, "B2", "")
+    assert install.service_install_commands(tmp_path / "new", "")[1] == ["systemctl", "restart", "eagleeye-agent"]
+
+
+def test_switch_uses_this_processes_instance_by_default(state_dir, tmp_path, as_instance, monkeypatch):
+    as_instance("production")
+    calls = []
+    monkeypatch.setattr(install, "_service_install", lambda root, instance="": calls.append((root, instance)))
+    install.write_state({"job": "j1", "build": "B2", "state": "installing"})
+    clock = Clock()
+    install.switch(tmp_path / "new", tmp_path / "old", "B2", sleep=clock.sleep, clock=clock, rollback_after=10)
+    assert calls == [(tmp_path / "new", "production"), (tmp_path / "old", "production")]
+
+
+def test_folders_another_unit_runs_from_are_found(tmp_path):
+    units, opt = tmp_path / "units", tmp_path / "opt"
+    units.mkdir()
+    (opt / "eagleeye-agent-A").mkdir(parents=True)
+    (opt / "eagleeye-agent-B").mkdir()
+    (units / "eagleeye-agent.service").write_text("[Service]\nExecStart=/usr/bin/python3 -m eagleeye service run\n")
+    (units / "eagleeye-agent-netprod.service").write_text(
+        f"[Service]\nExecStart={opt}/eagleeye-agent-A/.venv/bin/python -m eagleeye service run --instance netprod\n")
+    assert install.folders_in_use(units, opt) == {(opt / "eagleeye-agent-A").resolve()}
+
+
+def test_tidy_keeps_a_folder_another_instance_runs_from(tmp_path):
+    opt = tmp_path / "opt"
+    for name in ("eagleeye-agent-old", "eagleeye-agent-prev", "eagleeye-agent-new", "eagleeye-agent-shared"):
+        (opt / name).mkdir(parents=True)
+    install._tidy(opt / "eagleeye-agent-new", opt / "eagleeye-agent-prev",
+                  in_use={(opt / "eagleeye-agent-shared").resolve()}, opt=opt)
+    assert sorted(p.name for p in opt.iterdir()) == ["eagleeye-agent-new", "eagleeye-agent-prev", "eagleeye-agent-shared"]
+
+
+def test_a_build_folder_in_use_is_reused_not_unpacked_again(tmp_path):
+    folder = tmp_path / "eagleeye-agent-B2"
+    (folder / ".venv" / "bin").mkdir(parents=True)
+    assert not install.reuse_folder(folder, set())                      # nobody runs it: unpack fresh
+    assert not install.reuse_folder(folder, {folder.resolve()})         # in use but no venv yet
+    (folder / ".venv" / "bin" / "python").write_text("")
+    assert install.reuse_folder(folder, {folder.resolve()})

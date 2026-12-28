@@ -42,6 +42,21 @@ def machine_dir() -> Path:
     return Path("/var/lib/eagleeye")
 
 
+# Which instance this process runs as a service (servicehost.ServiceHost sets it; `update switch`
+# sets it from --instance). Code that acts on "its own" service (updates) reads it here, so a
+# production agent next to a staging one never touches the other's service, folder or state.
+_SERVICE_INSTANCE = ""
+
+
+def set_service_instance(instance: str) -> None:
+    global _SERVICE_INSTANCE
+    _SERVICE_INSTANCE = instance or ""
+
+
+def service_instance() -> str:
+    return _SERVICE_INSTANCE
+
+
 def service_name(instance: str = "") -> str:
     return f"{SERVICE_NAME}-{instance}" if instance else SERVICE_NAME
 

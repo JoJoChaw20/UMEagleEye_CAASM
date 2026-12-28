@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 from . import VERSION, ipc
 from .config import ConfigError, Settings, load_settings, sbom_cache_path, sightings_list_path, state_path
-from .machine import MachineSecrets, machine_config_path, machine_log_dir
+from .machine import MachineSecrets, machine_config_path, machine_log_dir, set_service_instance
 from .policy import policy_path
 
 log = logging.getLogger("eagleeye.servicehost")
@@ -36,6 +36,7 @@ class ServiceHost:
     def __init__(self, instance: str = "", make_service: Optional[Callable[[Settings], Any]] = None,
                  load: Optional[Callable[[], Settings]] = None, ipc_address: Optional[str] = None) -> None:
         self.instance = instance
+        set_service_instance(instance)                  # updates act on this instance's service only
         self.config_path = machine_config_path(instance)
         # Its state, SBOM cache and applied policy live next to this config (config.py).
         os.environ["EAGLEEYE_CONFIG"] = str(self.config_path)

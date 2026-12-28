@@ -100,6 +100,8 @@ var
   CodeFileName: String;
   ServiceStopped: Boolean;    // Setup stopped a running service (PrepareToInstall)
   FilesInstalled: Boolean;    // reached ssPostInstall: the new files are in place
+  StoppedServices: TArrayOfString;  // every EagleEyeAgent* service Setup stopped (a second agent,
+                                    // e.g. EagleEyeAgent-production, runs the same program)
 
 function HasCode: Boolean;
 begin
@@ -125,12 +127,29 @@ end;
 // Connect the service when a code was given (`eagleeye.exe service enrol`). Its order with the
 // [Run] section does not matter: `service install` keeps settings that already exist, and a
 // running service is told to reload them.
+// Start the services Setup stopped. The main one is started by `service install` ([Run]) after an
+// install, so it is only started here when the install did not finish (AlsoMain).
+procedure StartStoppedServices(AlsoMain: Boolean);
+var
+  Code, I: Integer;
+begin
+  for I := 0 to GetArrayLength(StoppedServices) - 1 do
+    if AlsoMain or (CompareText(StoppedServices[I], 'EagleEyeAgent') <> 0) then
+    begin
+      Log('Starting the service ' + StoppedServices[I] + ' again');
+      Exec(ExpandConstant('{sys}\sc.exe'), 'start "' + StoppedServices[I] + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
 begin
   if CurStep = ssPostInstall then
+  begin
     FilesInstalled := True;
+    StartStoppedServices(False);     // the second agents, on the new program
+  end;
   if (CurStep = ssPostInstall) and HasCode then
   begin
     WizardForm.StatusLabel.Caption := 'Connecting the agent to your EagleEye dashboard...';
@@ -165,24 +184,53 @@ end;
 // STOPPED comes a moment before eagleeye.exe has exited: Restart Manager then found it still
 // running, could not close it, and a silent install aborted ("Some applications could not be
 // shut down", dashboard update 2026-11-23). So wait for the process too, and end it after 30 s.
+// Every agent service of this program: EagleEyeAgent and EagleEyeAgent-<instance> (a second agent,
+// e.g. production next to staging, runs the same eagleeye.exe). Stopping only the main one left the
+// others' eagleeye.exe running, so the 30 s wait below ended them by force (2026-12-28).
+// sc.exe's SERVICE_NAME and state words are not translated.
+procedure StopAgentServices;
+var
+  Code, I, J: Integer;
+  ListFile, Name: String;
+  Lines: TArrayOfString;
+begin
+  SetArrayLength(StoppedServices, 0);
+  ListFile := ExpandConstant('{tmp}\eagleeye-services.txt');
+  Exec(ExpandConstant('{cmd}'), '/c sc.exe query type= service state= all | findstr /B /C:"SERVICE_NAME: EagleEyeAgent" > "'
+       + ListFile + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not LoadStringsFromFile(ListFile, Lines) then
+    SetArrayLength(Lines, 0);
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Name := Trim(Copy(Lines[I], Length('SERVICE_NAME:') + 1, Length(Lines[I])));
+    if Name = '' then
+      Continue;
+    if Exec(ExpandConstant('{sys}\sc.exe'), 'stop "' + Name + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    begin
+      Log('Stopped the service ' + Name);
+      SetArrayLength(StoppedServices, GetArrayLength(StoppedServices) + 1);
+      StoppedServices[GetArrayLength(StoppedServices) - 1] := Name;
+      if CompareText(Name, 'EagleEyeAgent') = 0 then
+        ServiceStopped := True;
+      for J := 1 to 90 do
+      begin
+        Exec(ExpandConstant('{cmd}'), '/c sc.exe query "' + Name + '" | find "STOPPED" > nul', '', SW_HIDE,
+             ewWaitUntilTerminated, Code);
+        if Code = 0 then
+          Break;
+        Sleep(1000);
+      end;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code, I: Integer;
 begin
   Result := '';
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM EagleEyeAgent.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  if Exec(ExpandConstant('{sys}\sc.exe'), 'stop EagleEyeAgent', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
-  begin
-    ServiceStopped := True;
-    for I := 1 to 90 do
-    begin
-      Exec(ExpandConstant('{cmd}'), '/c sc.exe query EagleEyeAgent | find "STOPPED" > nul', '', SW_HIDE,
-           ewWaitUntilTerminated, Code);
-      if Code = 0 then
-        Break;
-      Sleep(1000);
-    end;
-  end;
+  StopAgentServices;
   for I := 1 to 30 do
   begin
     Exec(ExpandConstant('{cmd}'), '/c tasklist /FI "IMAGENAME eq eagleeye.exe" /NH | find /I "eagleeye.exe" > nul', '', SW_HIDE,
@@ -202,13 +250,11 @@ end;
 // A cancelled or failed install leaves the old files in place: start the service Setup stopped,
 // so the computer is never left without its agent.
 procedure DeinitializeSetup;
-var
-  Code: Integer;
 begin
-  if ServiceStopped and not FilesInstalled then
+  if (GetArrayLength(StoppedServices) > 0) and not FilesInstalled then
   begin
-    Log('Setup did not finish: starting the EagleEye Agent service again');
-    Exec(ExpandConstant('{sys}\sc.exe'), 'start EagleEyeAgent', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Log('Setup did not finish: starting the EagleEye Agent services again');
+    StartStoppedServices(True);
   end;
 end;
 
