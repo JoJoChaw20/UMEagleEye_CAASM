@@ -89,6 +89,30 @@ export function inventoryIps(inv: InventoryPayload): string[] {
   return ips
 }
 
+/** The machine's other physical cards, one address per network: each card's IPv4 beyond the
+ *  primary, with its network key and the card's MAC. A network the primary (or an earlier card)
+ *  is already on is skipped: planAgentAddress would read a second IP there as a DHCP change and
+ *  end the first. Without these rows a computer with two cards (a lab VM on two subnets) counted
+ *  as an agent on both networks but as a device on one only (Network page, 28 Dec). */
+export const MAX_EXTRA_CARD_NETWORKS = 8      // a real machine has a handful; the upload stays within D1's statement limit
+
+export function extraCardAddresses(
+  inv: InventoryPayload, primaryKey: string | null, keyFor: (ip: string) => string | null,
+  limit: number = MAX_EXTRA_CARD_NETWORKS,
+): { ip: string; mac: string | null; networkKey: string | null }[] {
+  const seen = new Set<string | null>([primaryKey])
+  const out: { ip: string; mac: string | null; networkKey: string | null }[] = []
+  for (const ip of inventoryIps(inv).slice(1)) {
+    if (out.length >= limit) break
+    const networkKey = keyFor(ip)
+    if (networkKey === null || seen.has(networkKey)) continue
+    seen.add(networkKey)
+    const nic = (inv.network.interfaces ?? []).find(n => (n.ipv4 ?? []).includes(ip))
+    out.push({ ip, mac: nic ? identityMac(nic.mac).mac : null, networkKey })
+  }
+  return out
+}
+
 // ── Binding ──────────────────────────────────────────────────────
 export interface BindingCandidate {
   assetId: string

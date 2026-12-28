@@ -37,7 +37,7 @@ import { checkTenantAddresses, recordPublicAddress } from '../services/publicAdd
 import { reportKey, type HubCheck } from '../lib/agentHub'
 import { hubOf } from '../services/agentHub'
 import {
-  bindMachine, deviceTypeFor, diffSoftware, identityMacs, inventoryHostKey, inventoryIps, planAgentAddress, primaryMac,
+  bindMachine, deviceTypeFor, diffSoftware, extraCardAddresses, identityMacs, inventoryHostKey, inventoryIps, planAgentAddress, primaryMac,
   resolveAgentDeviceType, fitInventory, storedInventoryFull, type BindingCandidate, type InventoryPayload,
 } from '../lib/endpointInventory'
 import { cloudMacs, hardwareUuidForms, machineIdentifiers } from '../lib/machineIdentity'
@@ -756,7 +756,8 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
     const ip = ips[0] ?? null
     const mac = primaryMac(inv)
     // Same key as the scans of this tenant use for the address (lib/networkScope.ts).
-    const networkKey = ip ? (await resolveNetworkScope(db, tenantId, null)).keyFor(ip) : null
+    const scope = ip ? await resolveNetworkScope(db, tenantId, null) : null
+    const networkKey = ip && scope ? scope.keyFor(ip) : null
     const reportedType = deviceTypeFor(inv)
     const agentRole = typeof inv.os?.role === 'string' ? inv.os.role : null
     // Criticality v3: the roles its software names and the programs listening (lib/assetRoles.ts)
@@ -935,6 +936,37 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
         // No new_device alert and straight into My Assets: an agent is installed by IT, so
         // its computer is a managed device by definition. New devices are what network scans find.
       )
+    }
+
+    // The machine's other cards: an address on each further network it reports, kept in step
+    // the same way as the primary one (lib/endpointInventory.ts extraCardAddresses), so a
+    // computer on two subnets counts as a device on both, as its agent does.
+    const cards = ip && scope ? extraCardAddresses(inv, networkKey, (x) => scope.keyFor(x)) : []
+    if (cards.length) {
+      const ownIps = (inv.network.interfaces ?? []).flatMap(nic => nic.ipv4 ?? [])
+      // One read for all cards: this machine's current rows and the current holders of the cards' IPs
+      // (planAgentAddress matches network and IP itself, so a holder of another card's IP is ignored).
+      const current = await db.select({
+        addressId: assetAddresses.addressId, assetId: assetAddresses.assetId, networkKey: assetAddresses.networkKey,
+        ipAddress: assetAddresses.ipAddress, macAddress: assetAddresses.macAddress,
+      }).from(assetAddresses).where(and(
+        eq(assetAddresses.tenantId, tenantId), isNull(assetAddresses.endedAt),
+        or(eq(assetAddresses.assetId, assetId), inJson(assetAddresses.ipAddress, cards.map(c => c.ip))),
+      ))
+      for (const card of cards) {
+        for (const op of planAgentAddress(assetId, card.ip, card.mac, card.networkKey, current, ownIps)) {
+          if (op.k === 'refresh') {
+            statements.push(db.update(assetAddresses).set({ lastSeen: now, macAddress: op.macAddress, networkKey: op.networkKey })
+              .where(eq(assetAddresses.addressId, op.addressId)))
+          } else if (op.k === 'end') {
+            statements.push(db.update(assetAddresses).set({ endedAt: now }).where(eq(assetAddresses.addressId, op.addressId)))
+          } else {
+            statements.push(db.insert(assetAddresses).values({
+              assetId, tenantId, networkKey: op.networkKey, ipAddress: op.ipAddress, macAddress: op.macAddress, firstSeen: now, lastSeen: now,
+            }))
+          }
+        }
+      }
     }
 
     // Machine identifiers: history, refreshed on every inventory.

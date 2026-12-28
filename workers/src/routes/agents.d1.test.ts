@@ -9,7 +9,7 @@ import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { catchErrors } from '../db/testing/pending'
 import { seedAsset, seedTenant, seedUser } from '../db/testing/seed'
 import { agents, assetAddresses, assetDrift, assetIdentifiers, assetSoftware, assets, auditLogs, events, scanResults, tenants } from '../db/schema.d1'
-import { storedInventory } from '../lib/endpointInventory'
+import { MAX_EXTRA_CARD_NETWORKS, storedInventory } from '../lib/endpointInventory'
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const json = async (r: Response) => (await r.json()) as Record<string, any>
@@ -544,7 +544,31 @@ test('a CREATING upload at the real maxima (5,000 packages, 5,000 listening port
     process.stdout.write(`# CREATING ${used}\n`)
     assert.ok(used < 100, `${used} statements for the creating request`)
     assert.equal(softCount(w, out.asset_id), 5000)
-    assert.equal((await w.t.db.select().from(assetAddresses).where(eq(assetAddresses.assetId, out.asset_id))).length, 1)
+    // the primary address plus one per further network its cards are on, capped (extraCardAddresses)
+    assert.equal((await w.t.db.select().from(assetAddresses).where(eq(assetAddresses.assetId, out.asset_id))).length,
+      1 + MAX_EXTRA_CARD_NETWORKS)
+  } finally { w.t.close() }
+})
+
+test('a computer with cards on two networks gets a current address on each (a device on both, as its agent is)', async () => {
+  const w = await world()
+  try {
+    const a = await w.mk()
+    const twoCards = inventory({
+      network: { primary_ip: '192.168.36.50', interfaces: [
+        { name: 'ens33', mac: '00:0c:29:04:6c:77', physical: true, ipv4: ['192.168.36.50'] },
+        { name: 'ens37', mac: '00:0c:29:04:6c:81', physical: true, ipv4: ['192.168.217.135'] },
+      ], listening: [] },
+    })
+    const out = await json(await upload(w, a.agentId, twoCards))
+    const rows = await w.t.db.select().from(assetAddresses).where(eq(assetAddresses.assetId, out.asset_id))
+    assert.deepEqual(rows.filter(r => !r.endedAt).map(r => r.ipAddress).sort(), ['192.168.217.135', '192.168.36.50'])
+    assert.equal(rows.find(r => r.ipAddress === '192.168.217.135')?.macAddress, '00:0c:29:04:6c:81')
+    // the next upload refreshes them, it does not end one for the other
+    await upload(w, a.agentId, twoCards)
+    const again = await w.t.db.select().from(assetAddresses).where(eq(assetAddresses.assetId, out.asset_id))
+    assert.equal(again.filter(r => !r.endedAt).length, 2)
+    assert.equal(again.length, 2)
   } finally { w.t.close() }
 })
 

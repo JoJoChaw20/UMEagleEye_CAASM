@@ -44,3 +44,39 @@ test('an agent joins the one asset a cloud connector listed with its cloud MAC; 
   assert.equal(bindMachine({ ...NONE, hardwareUuid: 'aaaaaaaa-0000-0000-0000-000000000001',
     cloudMacMatches: [cand('listed', { hardwareUuids: ['bbbbbbbb-0000-0000-0000-000000000002'] })] }).decision, null)
 })
+
+// ── extraCardAddresses: a computer on two subnets is a device on both ──
+import { extraCardAddresses, type InventoryPayload } from './endpointInventory'
+
+const labVm = (interfaces: InventoryPayload['network']['interfaces'], primary = '192.168.36.50'): InventoryPayload => ({
+  schema: 1, platform: 'linux', collected_at: '2026-12-28T00:00:00Z', identity: { hostname: 'lab-ubuntu' },
+  network: { primary_ip: primary, interfaces }, software: [],
+})
+const key24 = (ip: string) => ip.split('.').slice(0, 3).join('.') + '.0/24'
+
+test('extraCardAddresses: each further physical card gives an address on its own network, with its MAC', () => {
+  const inv = labVm([
+    { name: 'ens33', mac: '00:0c:29:04:6c:77', physical: true, ipv4: ['192.168.36.50', '10.99.0.10'] },
+    { name: 'ens37', mac: '00:0c:29:04:6c:81', physical: true, ipv4: ['192.168.217.135'] },
+  ])
+  assert.deepEqual(extraCardAddresses(inv, key24('192.168.36.50'), key24), [
+    { ip: '10.99.0.10', mac: '00:0c:29:04:6c:77', networkKey: '10.99.0.0/24' },
+    { ip: '192.168.217.135', mac: '00:0c:29:04:6c:81', networkKey: '192.168.217.0/24' },
+  ])
+})
+
+test('extraCardAddresses: skips the primary network, a second IP on one network, virtual cards and link-local', () => {
+  const inv = labVm([
+    { name: 'eth0', mac: '00:0c:29:00:00:01', physical: true, ipv4: ['192.168.36.50', '192.168.36.51'] },
+    { name: 'eth1', mac: '00:0c:29:00:00:02', physical: true, ipv4: ['192.168.217.135', '192.168.217.136', '169.254.1.2'] },
+    { name: 'VMnet1', mac: '00:50:56:c0:00:01', physical: false, virtual: true, ipv4: ['10.99.0.20'] },
+  ])
+  assert.deepEqual(extraCardAddresses(inv, key24('192.168.36.50'), key24).map(a => a.ip), ['192.168.217.135'])
+})
+
+test('extraCardAddresses: one card, or no network key, gives nothing', () => {
+  const one = labVm([{ name: 'eth0', mac: '00:0c:29:00:00:01', physical: true, ipv4: ['192.168.36.50'] }])
+  assert.deepEqual(extraCardAddresses(one, key24('192.168.36.50'), key24), [])
+  const two = labVm([{ name: 'eth0', mac: '00:0c:29:00:00:01', physical: true, ipv4: ['192.168.36.50', '10.99.0.10'] }])
+  assert.deepEqual(extraCardAddresses(two, key24('192.168.36.50'), () => null), [])
+})
