@@ -7,12 +7,19 @@ import { SLA_DEFAULTS, baseScore, tierOf } from '../lib/alertRank'
 import { computeRiskScore } from '../lib/riskScore'
 import { FEED_FRESH_DAYS } from '../services/threatIntel'
 import { SBOM_STALE_HOURS } from '../lib/sbomCoverage'
+import { readFileSync } from 'node:fs'
+import { ACTIONS, ACTION_BY_KEY, ACTION_KEYS, GROUPS, PRESETS, decide } from '../lib/actions'
+import { analystAccess, accessFor } from './access'
+import { MAX_EXTRA_CARD_NETWORKS } from '../lib/endpointInventory'
+import { MAX_WEEKLY_PREFIX } from '../services/discoverySensor'
+import { weekRange } from '../lib/weekly'
+import { reportTitle } from '../../../frontend/src/utils/reportTitle.js'
 
 const byTag = (t: string) => { const e = PRODUCT_HELP.find(x => x.tags.includes(t)); assert.ok(e, `no entry tagged ${t}`); return e! }
 const has = (text: string, phrase: string) => assert.match(text, new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`), phrase)
 
 test('entries follow the product-help rules', () => {
-  assert.ok(PRODUCT_HELP.length >= 12 && PRODUCT_HELP.length <= 20, `got ${PRODUCT_HELP.length}`)
+  assert.ok(PRODUCT_HELP.length >= 12 && PRODUCT_HELP.length <= 30, `got ${PRODUCT_HELP.length}`)
   for (const e of PRODUCT_HELP) assert.equal(helpProblems(e), null, e.id)
   PRODUCT_HELP.forEach((e, i) => assert.equal(e.id, `ph-${String(i + 1).padStart(3, '0')}`))
   assert.equal(helpProblems({ id: 'ph-1', title: 't', tags: ['a'], guidance: 'g', where: 'w' }), 'ph-1: bad id')
@@ -62,10 +69,87 @@ test('the freshness and SBOM entries state the windows the code uses', () => {
   has(byTag('sbom-pipeline').guidance, `${SBOM_STALE_HOURS} hours`)
 })
 
+test('the roles entry states the catalog and preset sizes the code holds', () => {
+  const g = byTag('presets').guidance
+  has(g, `${ACTION_KEYS.length} actions in ${GROUPS.length} groups`)
+  const size = (k: string) => PRESETS.find(p => p.key === k)!.actions.length
+  has(g, `Viewer (${size('viewer')} actions`)
+  has(g, `Analyst (${size('analyst')}`)
+  has(g, `Operator (${size('operator')}`)
+  // the Platform Superadmin views but never changes; the Tenant Superadmin holds every action of its tenant
+  assert.ok(ACTIONS.every(a => decide({ role: 'superadmin', actions: [] }, a.key).ok === a.readOnly))
+  assert.ok(ACTIONS.every(a => decide({ role: 'tenant_superadmin', tenantId: 't', actions: [] }, a.key).ok))
+  assert.ok(PRESETS.find(p => p.key === 'viewer')!.actions.every(k => ACTION_BY_KEY[k].readOnly), 'the Viewer preset changes nothing')
+})
+
+test('the task entry names what each preset holds, and every high-impact action is in no preset', () => {
+  const g = byTag('high-impact').guidance
+  const holds = (preset: string, k: string) => (PRESETS.find(p => p.key === preset)!.actions as readonly string[]).includes(k)
+  assert.deepEqual([...ACTION_BY_KEY['advisory.close_via_chat'].requires].sort(), ['advisory.update', 'chatbot.use'])
+  assert.ok(holds('analyst', 'advisory.close_via_chat') && holds('operator', 'advisory.close_via_chat') && !holds('viewer', 'advisory.close_via_chat'))
+  assert.ok(holds('operator', 'scan.active.run') && !holds('analyst', 'scan.active.run'))
+  const high = ACTIONS.filter(a => a.impact === 'high')
+  assert.equal(high.length, 12)
+  for (const a of high) for (const p of PRESETS) assert.ok(!holds(p.key, a.key), `${a.key} in ${p.key}`)
+  for (const p of PRESETS) assert.ok(!holds(p.key, 'breach.view'), `breach.view in ${p.key}`)
+  for (const phrase of ['deleting or merging assets', 'deleting SBOMs, reports or threat events', 'clearing software inventory', 'enrolling agents',
+    'replacing agent keys', 'updating or removing agents', 'threat sightings', 'recording breaches', 'View the breach register']) has(g, phrase)
+})
+
+test('the assistant entry matches kg/access.ts', () => {
+  const g = byTag('counts-only').guidance
+  has(g, 'five view actions')
+  const viewer = { role: 'tenant_user', tenantId: 't', actions: PRESETS.find(p => p.key === 'viewer')!.actions }
+  assert.equal(analystAccess(viewer), true)
+  for (const k of ['asset.view', 'alert.view', 'advisory.view', 'scan.view', 'relationship.view'])
+    assert.equal(analystAccess({ ...viewer, actions: viewer.actions.filter(a => a !== k) }), false, k)
+  assert.equal(accessFor(viewer).breach, false)
+  assert.equal(accessFor({ ...viewer, actions: [...viewer.actions, 'breach.view'] }).breach, true)
+  assert.equal(accessFor({ role: 'tenant_user', tenantId: null, actions: [] }).none, true)
+  assert.equal(accessFor({ role: 'superadmin', actions: [] }).platform, true)
+  assert.equal(accessFor(viewer).platform, false)
+})
+
+test('the discovery and SBOM schedule entries state the numbers the agent and Worker use', () => {
+  const disc = byTag('discovery-sensor').guidance
+  const config = readFileSync('../agent-gui/eagleeye/config.py', 'utf8')
+  const inv = Number(/inventory_interval: int = (\d+)/.exec(config)?.[1])
+  has(disc, `${inv / 3600} hours`)
+  has(disc, `up to ${MAX_EXTRA_CARD_NETWORKS} further networks`)
+  has(disc, (2 ** (32 - MAX_WEEKLY_PREFIX)).toLocaleString('en-US'))
+
+  const g = byTag('sbom-schedule').guidance
+  const service = readFileSync('../agent-gui/eagleeye/service.py', 'utf8')
+  const sbom = readFileSync('../agent-gui/eagleeye/sbom.py', 'utf8')
+  const num = (src: string, re: RegExp) => { const m = re.exec(src); assert.ok(m, String(re)); return Number(m![1]) * Number(m![2] ?? 1) }
+  assert.equal(num(config, /sbom_interval: int = (\d+)/), 86400)                   // once a day
+  has(g, `${num(service, /SBOM_FIRST_DELAY = (\d+) \* (\d+)/) / 60} minutes after the agent starts`)
+  has(g, `${num(service, /SBOM_RESUME_DELAY = (\d+)/) / 60} minutes after the agent starts`)
+  assert.equal(num(sbom, /WEEK_SECONDS = (\d+) \* (\d+)/), 7 * 86400)               // the weekly full run
+  has(g, `${num(sbom, /SYFT_TIMEOUT = (\d+) \* (\d+)/) / 60} minutes for a daily run`)
+  has(g, `${num(sbom, /SYFT_FULL_TIMEOUT = (\d+) \* (\d+)/) / 60} for a full one`)
+})
+
+test('the change-alert entry follows the drift schedule and the reports entry the file names', () => {
+  has(byTag('config-change').guidance, 'every 6 hours')
+  assert.match(readFileSync('src/cron/triggers.ts', 'utf8'), /'0 \*\/6 \* \* \*':\s*'drift-audit'/)
+  assert.match(readFileSync('src/services/drift.ts', 'utf8'), /Packages are not compared/)
+  const title = reportTitle(`weekly_${weekRange('2026-12-21')}_e0322546.pdf`)
+  assert.equal(title, 'Weekly Summary · 21–27 Dec 2026')
+  assert.ok(byTag('weekly-report').guidance.includes(title))
+  assert.equal(reportTitle('weekly_2026-W52_e0322546.pdf'), title)
+})
+
 test('product questions find the right entry', () => {
   for (const [q, tag] of [['how does UMEagleEye calculate the risk score', 'risk-score'], ['why is this alert P1', 'priority'], ['what is rule R12', 'rules'],
     ['why did this indicator stop alerting', 'freshness'], ['is the baseline score RMiT compliance', 'baseline'], ['how is the SLA deadline set', 'sla-defaults'],
-    ['how does the AI triage close alerts', 'ai-triage'], ['when is the monthly report made', 'monthly-report']] as const)
+    ['how does the AI triage close alerts', 'ai-triage'], ['when is the monthly report made', 'monthly-report'],
+    ['what can a viewer do', 'presets'], ['what roles and permissions are there', 'rbac'], ['which permission do I need to close an advisory from the chat', 'close-advisory'],
+    ['what can the platform superadmin see in the assistant', 'counts-only'], ['how does the discovery sensor find devices', 'discovery-sensor'],
+    ['how is a device identified', 'identification'], ['why are two assets marked as duplicate', 'duplicate'],
+    ['when does the agent run the weekly full SBOM', 'sbom-schedule'], ['why did the SBOM run again after a restart', 'sbom-schedule'],
+    ['what does a config_change alert mean', 'config-change'], ['what is a version_downgrade alert', 'version-downgrade'],
+    ['why are there no new_package alerts', 'new-package'], ['how is the weekly report named', 'weekly-report']] as const)
     assert.ok(searchProductHelp(q).some(e => e.tags.includes(tag)), q)
   assert.deepEqual(searchProductHelp('how do I harden ssh on ubuntu'), [])
 })

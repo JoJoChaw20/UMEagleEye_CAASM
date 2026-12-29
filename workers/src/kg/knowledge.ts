@@ -33,6 +33,8 @@ export const ALLOWED_SOURCE_HOSTS: readonly string[] = [
   // added 24 Dec 2026 for the SLA, threat-intel, SBOM and compliance entries
   'www.pcisecuritystandards.org', 'www.misp-project.org', 'www.mycert.org.my', 'osv.dev', 'www.iso.org', 'www.ntia.gov',
   'cyclonedx.org', 'www.nacsa.gov.my',
+  // added 29 Dec 2026 for the Linux kernel hardening entries (sysctl values documented by the kernel itself)
+  'docs.kernel.org',
 ]
 
 export const GUIDANCE_MAX = 900

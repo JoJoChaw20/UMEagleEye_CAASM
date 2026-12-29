@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { KNOWLEDGE, entryProblems, searchKnowledge } from './knowledge'
 
-const added = KNOWLEDGE.filter(e => Number(e.id.slice(3)) >= 233)
+const added = KNOWLEDGE.filter(e => Number(e.id.slice(3)) >= 233 && Number(e.id.slice(3)) <= 257)
 
 test('the added entries follow the knowledge-base rules', () => {
   assert.ok(added.length >= 25 && added.length <= 35, `got ${added.length}`)
