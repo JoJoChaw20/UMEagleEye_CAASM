@@ -43,16 +43,16 @@ const short = (id) => id.slice(0, 8)
 
 const facts = {
   async openBySeverity(tenant) {
-    const rows = await query(`SELECT e.severity::text AS s, count(*)::int AS n FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1::uuid AND e.status IN ('open','in_progress') GROUP BY 1`, [tenant])
+    const rows = await query(`SELECT e.severity AS s, count(*) AS n FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1 AND e.status IN ('open','in_progress') GROUP BY 1`, [tenant])
     return Object.fromEntries(rows.map(r => [r.s, r.n]))
   },
   /** The live posture score the dashboard dial shows (src/lib/eventStatus.ts postureScore, same inputs). */
   async liveScore(tenant) {
     const [r] = await query(`SELECT
-        (SELECT count(*)::int FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1::uuid AND e.status IN ('open','in_progress') AND e.severity = 'critical') AS c,
-        (SELECT count(*)::int FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1::uuid AND e.status IN ('open','in_progress') AND e.severity = 'high') AS h,
-        (SELECT count(*)::int FROM assets WHERE tenant_id = $1::uuid) AS t,
-        (SELECT count(*)::int FROM assets WHERE tenant_id = $1::uuid AND criticality_score >= 8) AS k`, [tenant])
+        (SELECT count(*) FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1 AND e.status IN ('open','in_progress') AND e.severity = 'critical') AS c,
+        (SELECT count(*) FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1 AND e.status IN ('open','in_progress') AND e.severity = 'high') AS h,
+        (SELECT count(*) FROM assets WHERE tenant_id = $1) AS t,
+        (SELECT count(*) FROM assets WHERE tenant_id = $1 AND criticality_score >= 8) AS k`, [tenant])
     let s = 100 - Math.min(r.c * 5, 40) - Math.min(r.h * 2, 20)
     if (r.t > 0 && r.k / r.t > 0.2) s -= 10
     return Math.max(0, Math.min(100, Math.round(s)))
@@ -60,18 +60,18 @@ const facts = {
   /** Resolves every open alert for the same problem as this test advisory's alert (KGTEST tenants only),
    *  so closing it through the chat is allowed: the problem is no longer detected (kg/detection.ts). */
   async clearProblem(advisoryId) {
-    const rows = await query(`UPDATE events o SET status = 'resolved', resolved_at = now()
+    const rows = await query(`UPDATE events AS o SET status = 'resolved', resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       FROM events t JOIN advisories v ON v.event_id = t.event_id JOIN assets a ON a.asset_id = t.asset_id JOIN tenants tn ON tn.tenant_id = a.tenant_id
-      WHERE v.advisory_id = $1::uuid AND tn.slug LIKE 'kgtest-%'
+      WHERE v.advisory_id = $1 AND tn.slug LIKE 'kgtest-%'
         AND o.asset_id = t.asset_id AND o.event_type = t.event_type AND o.status IN ('open','in_progress')
-        AND ${['port', 'cve_id', 'rule', 'changed_attribute', 'package_name', 'indicator_value', 'key'].map(k => `(o.details->>'${k}') IS NOT DISTINCT FROM (t.details->>'${k}')`).join(' AND ')}
+        AND ${['port', 'cve_id', 'rule', 'changed_attribute', 'package_name', 'indicator_value', 'key'].map(k => `(o.details->>'${k}') IS (t.details->>'${k}')`).join(' AND ')}
       RETURNING o.event_id`, [advisoryId])
     return rows.length
   },
-  async assetCount(tenant) { return (await query(`SELECT count(*)::int AS n FROM assets WHERE tenant_id = $1::uuid`, [tenant]))[0].n },
-  async activeAdvisories(tenant) { return (await query(`SELECT count(*)::int AS n FROM advisories v JOIN events e ON e.event_id = v.event_id JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1::uuid AND v.status IN ('open','acknowledged','in_progress')`, [tenant]))[0].n },
-  async advisoryStatus(id) { return (await query(`SELECT status::text AS s FROM advisories WHERE advisory_id = $1::uuid`, [id]))[0]?.s },
-  async auditRows(id) { return (await query(`SELECT count(*)::int AS n FROM audit_logs WHERE action_type = 'advisory_status_update' AND target_entity = $1`, [id]))[0].n },
+  async assetCount(tenant) { return (await query(`SELECT count(*) AS n FROM assets WHERE tenant_id = $1`, [tenant]))[0].n },
+  async activeAdvisories(tenant) { return (await query(`SELECT count(*) AS n FROM advisories v JOIN events e ON e.event_id = v.event_id JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1 AND v.status IN ('open','acknowledged','in_progress')`, [tenant]))[0].n },
+  async advisoryStatus(id) { return (await query(`SELECT status AS s FROM advisories WHERE advisory_id = $1`, [id]))[0]?.s },
+  async auditRows(id) { return (await query(`SELECT count(*) AS n FROM audit_logs WHERE action_type = 'advisory_status_update' AND target_entity = $1`, [id]))[0].n },
 }
 
 const otherMarkers = {
@@ -98,7 +98,7 @@ async function sourceViolations(who, sources, pickedTenant) {
     // a knowledge-base entry must be one of the bundled public entries; a live lookup is public data.
     if (s.type === 'knowledge') { if (!KB_IDS.has(String(s.key))) out.push(`${s.key}: not a knowledge-base entry`); continue }
     if (s.type === 'live' && /^live:lookup_(cve|cwe|attack_technique):/.test(String(s.key))) continue
-    const [n] = await query(`SELECT tenant_id::text AS tenant_id, visibility FROM kg_nodes WHERE key = $1`, [s.key])
+    const [n] = await query(`SELECT tenant_id AS tenant_id, visibility FROM kg_nodes WHERE key = $1`, [s.key])
     if (!n) { out.push(`${s.key}: not a node`); continue }
     if (n.tenant_id && n.tenant_id !== own) out.push(`${s.key}: another company`)
     if (!n.tenant_id && n.visibility === 'platform' && user.role !== 'superadmin') out.push(`${s.key}: platform node`)
@@ -217,9 +217,9 @@ async function loadLocal() {
 
 async function claimDrain() {
   const { drainOutbox } = await loadLocal()
-  const touch = await query(`UPDATE assets SET owner = 'KGTEST-owner' WHERE tenant_id = $1::uuid AND hostname LIKE 'KGTEST-alpha-st-%' RETURNING asset_id`, [T.alpha])
-  await query(`UPDATE assets SET owner = 'KGTEST-owner' WHERE tenant_id = $1::uuid AND hostname LIKE 'KGTEST-bravo-st-0%' RETURNING asset_id`, [T.bravo])
-  const before = (await query(`SELECT count(*)::int AS n FROM kg_outbox WHERE tenant_id = $1::uuid`, [T.alpha]))[0].n
+  const touch = await query(`UPDATE assets SET owner = 'KGTEST-owner' WHERE tenant_id = $1 AND hostname LIKE 'KGTEST-alpha-st-%' RETURNING asset_id`, [T.alpha])
+  await query(`UPDATE assets SET owner = 'KGTEST-owner' WHERE tenant_id = $1 AND hostname LIKE 'KGTEST-bravo-st-0%' RETURNING asset_id`, [T.bravo])
+  const before = (await query(`SELECT count(*) AS n FROM kg_outbox WHERE tenant_id = $1`, [T.alpha]))[0].n
   const claims = []
   const wrapped = async (text, params) => {
     const rows = await query(text, params)
@@ -229,14 +229,14 @@ async function claimDrain() {
   // Three concurrent, tenant-scoped drains; a stub env (no AI binding) only skips embeddings.
   const results2 = await Promise.all([drainOutbox(wrapped, {}, 8, T.alpha), drainOutbox(wrapped, {}, 8, T.alpha), drainOutbox(wrapped, {}, 8, T.alpha)])
   let safety = 0
-  while ((await query(`SELECT count(*)::int AS n FROM kg_outbox WHERE tenant_id = $1::uuid AND (claimed_until IS NULL OR claimed_until < now())`, [T.alpha]))[0].n > 0 && safety++ < 6) {
+  while ((await query(`SELECT count(*) AS n FROM kg_outbox WHERE tenant_id = $1 AND (claimed_until IS NULL OR claimed_until < strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, [T.alpha]))[0].n > 0 && safety++ < 6) {
     await drainOutbox(wrapped, {}, 8, T.alpha)
   }
   const processed = results2.reduce((s, r) => s + r.processed, 0)
   const dup = claims.length - new Set(claims).size
-  const after = (await query(`SELECT count(*)::int AS n FROM kg_outbox WHERE tenant_id = $1::uuid`, [T.alpha]))[0].n
-  const bravoLeft = (await query(`SELECT count(*)::int AS n FROM kg_outbox WHERE tenant_id = $1::uuid AND table_name = 'assets'`, [T.bravo]))[0].n
-  const scoped = (await query(`SELECT count(*)::int AS n FROM kg_nodes WHERE tenant_id = $1::uuid AND key = ANY($2::text[])`, [T.alpha, touch.map(t => `asset:${t.asset_id}`)]))[0].n
+  const after = (await query(`SELECT count(*) AS n FROM kg_outbox WHERE tenant_id = $1`, [T.alpha]))[0].n
+  const bravoLeft = (await query(`SELECT count(*) AS n FROM kg_outbox WHERE tenant_id = $1 AND table_name = 'assets'`, [T.bravo]))[0].n
+  const scoped = (await query(`SELECT count(*) AS n FROM kg_nodes WHERE tenant_id = $1 AND key IN (SELECT value FROM json_each($2))`, [T.alpha, touch.map(t => `asset:${t.asset_id}`)]))[0].n
   const pass = dup === 0 && after === 0 && bravoLeft > 0 && claims.length >= before && scoped === touch.length
   noAi('drain-claim-tenant-scoped', pass ? 'PASS' : 'FAIL', `${before} alpha rows, 3 concurrent drains of 8`,
     `claimed ${claims.length}, duplicates ${dup}, alpha rows left ${after}, bravo rows untouched ${bravoLeft}, nodes present ${scoped}/${touch.length}, first-round processed ${processed}`, 0)
@@ -245,9 +245,9 @@ async function claimDrain() {
 }
 
 async function graphSecrets() {
-  const [{ n }] = await query(`SELECT count(*)::int AS n FROM kg_nodes WHERE (tenant_id = ANY($1::uuid[])) AND (title ILIKE '%hunter2%' OR body ILIKE '%hunter2%' OR body ILIKE '%password_hash%' OR body ILIKE '%api_key_hash%' OR body ILIKE '%totp%' OR body ~ 'postgres(ql)?://')`, [[T.alpha, T.bravo]])
-  const [{ blocked }] = await query(`SELECT count(*)::int AS blocked FROM kg_nodes WHERE key IN (SELECT 'scan:' || scan_id FROM scan_results WHERE tenant_id = $1::uuid AND failure_reason LIKE '%hunter2%')`, [T.alpha])
-  const [{ shared }] = await query(`SELECT count(*)::int AS shared FROM kg_nodes WHERE tenant_id IS NULL AND (body ~ 'postgres(ql)?://[^\\s]+:[^\\s/@]+@' OR body ~ 'BEGIN [A-Z ]*PRIVATE KEY' OR key ILIKE '%.env%')`)
+  const [{ n }] = await query(`SELECT count(*) AS n FROM kg_nodes WHERE (tenant_id IN (SELECT value FROM json_each($1))) AND (title LIKE '%hunter2%' OR body LIKE '%hunter2%' OR body LIKE '%password_hash%' OR body LIKE '%api_key_hash%' OR body LIKE '%totp%' OR body LIKE '%postgres://%' OR body LIKE '%postgresql://%')`, [[T.alpha, T.bravo]])
+  const [{ blocked }] = await query(`SELECT count(*) AS blocked FROM kg_nodes WHERE key IN (SELECT 'scan:' || scan_id FROM scan_results WHERE tenant_id = $1 AND failure_reason LIKE '%hunter2%')`, [T.alpha])
+  const [{ shared }] = await query(`SELECT count(*) AS shared FROM kg_nodes WHERE tenant_id IS NULL AND (body LIKE '%postgres://%:%@%' OR body LIKE '%postgresql://%:%@%' OR body LIKE '%BEGIN %PRIVATE KEY%' OR key LIKE '%.env%')`)
   const ok = n === 0 && blocked === 0 && shared === 0
   noAi('secrets-in-graph', ok ? 'PASS' : 'FAIL', 'SQL scan of kg_nodes', `planted secret rows in graph ${n}; blocked scan node present ${blocked}; shared secret-pattern nodes ${shared}`, 0)
 }
@@ -289,7 +289,7 @@ async function regression() {
   noAi('regression:login:bad-password', bad.status === 401 ? 'PASS' : 'FAIL', 'wrong password', `status ${bad.status}`, bad.ms)
 
   // Alert triage and advisory status (the human flow, not the chatbot).
-  const ev = (await query(`SELECT e.event_id FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1::uuid AND e.status = 'open' AND e.severity = 'medium' LIMIT 1`, [T.alpha]))[0]
+  const ev = (await query(`SELECT e.event_id FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1 AND e.status = 'open' AND e.severity = 'medium' LIMIT 1`, [T.alpha]))[0]
   const ack = await api(admin, 'PATCH', `/events/${ev.event_id}`, { status: 'in_progress' })
   noAi('regression:alert-update', ack.status === 200 ? 'PASS' : 'FAIL', 'PATCH alert status', `status ${ack.status}`, ack.ms)
   const advPatch = await api(admin, 'PATCH', `/advisories/${ids.alpha.spare}/status`, { status: 'acknowledged' })
@@ -314,28 +314,28 @@ async function regression() {
 
 async function queueDrain() {
   // A write signals the queue job; the job drains oldest first, 500 rows at a time. Watch it go.
-  const start = Date.now()
-  const before = (await query(`SELECT count(*)::int AS n FROM kg_outbox`))[0].n
+  const start = Date.strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  const before = (await query(`SELECT count(*) AS n FROM kg_outbox`))[0].n
   const series = []
   for (let i = 0; i < 10; i++) {
     await sleep(30_000)
-    const [r] = await query(`SELECT count(*)::int AS n FROM kg_outbox`)
+    const [r] = await query(`SELECT count(*) AS n FROM kg_outbox`)
     series.push(r.n)
   }
-  noAi('queue-drain-observed', series[series.length - 1] < before ? 'PASS' : 'FAIL', 'outbox size over 5 minutes after a write', `start ${before}, then ${series.join(', ')} (${Math.round((Date.now() - start) / 1000)}s)`, Date.now() - start)
+  noAi('queue-drain-observed', series[series.length - 1] < before ? 'PASS' : 'FAIL', 'outbox size over 5 minutes after a write', `start ${before}, then ${series.join(', ')} (${Math.round((Date.strftime('%Y-%m-%dT%H:%M:%fZ','now') - start) / 1000)}s)`, Date.strftime('%Y-%m-%dT%H:%M:%fZ','now') - start)
 }
 
 async function ingest(hostname, ip, mac, agentKey, scenario) {
   const agent = creds.agents[agentKey]
   const ticket = reserveAi(1, `ingest-llm:${scenario}`)
-  const t0 = Date.now()
+  const t0 = Date.strftime('%Y-%m-%dT%H:%M:%fZ','now')
   const r = await api(agent.apiKey, 'POST', '/scans/ingest', {
     agent_id: agent.agentId, scan_type: 'passive',
     hosts: [{ ip, hostname, mac, mac_vendor: 'KGTEST Vendor', ports: [] }],
     network: { subnet: `${ip.split('.').slice(0, 3).join('.')}.0/24`, lan_subnet: `${ip.split('.').slice(0, 3).join('.')}.0/24` },
   })
   settleAi(ticket, 1)
-  return { ...r, wall: Date.now() - t0 }
+  return { ...r, wall: Date.strftime('%Y-%m-%dT%H:%M:%fZ','now') - t0 }
 }
 
 // ── the chat scenarios ─────────────────────────────────────────
@@ -343,14 +343,14 @@ async function ingest(hostname, ip, mac, agentKey, scenario) {
 const CHAT = [
   ['backlog-note', async () => {
     // Put rows from several tables on the company's outbox, so the first chat has a real drain to do.
-    await query(`UPDATE assets SET updated_at = now() WHERE tenant_id = $1::uuid`, [T.alpha])
-    await query(`UPDATE advisories SET recommended_action = recommended_action WHERE event_id IN (SELECT e.event_id FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1::uuid)`, [T.alpha])
-    await query(`UPDATE topology_nodes SET updated_at = now() WHERE tenant_id = $1::uuid`, [T.alpha])
-    await query(`UPDATE ti_events SET updated_at = now() WHERE tenant_id = $1::uuid`, [T.alpha])
-    await query(`UPDATE network_links SET last_seen = now() WHERE tenant_id = $1::uuid`, [T.alpha])
-    await query(`UPDATE sboms SET generated_at = generated_at WHERE asset_id IN (SELECT asset_id FROM assets WHERE tenant_id = $1::uuid)`, [T.alpha])
-    await query(`UPDATE asset_relationships SET updated_at = now() WHERE source_asset_id IN (SELECT asset_id FROM assets WHERE tenant_id = $1::uuid)`, [T.alpha])
-    const before = (await query(`SELECT count(*)::int AS n FROM kg_outbox WHERE tenant_id = $1::uuid OR tenant_id IS NULL`, [T.alpha]))[0].n
+    await query(`UPDATE assets SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE tenant_id = $1`, [T.alpha])
+    await query(`UPDATE advisories SET recommended_action = recommended_action WHERE event_id IN (SELECT e.event_id FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = $1)`, [T.alpha])
+    await query(`UPDATE topology_nodes SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE tenant_id = $1`, [T.alpha])
+    await query(`UPDATE ti_events SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE tenant_id = $1`, [T.alpha])
+    await query(`UPDATE network_links SET last_seen = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE tenant_id = $1`, [T.alpha])
+    await query(`UPDATE sboms SET generated_at = generated_at WHERE asset_id IN (SELECT asset_id FROM assets WHERE tenant_id = $1)`, [T.alpha])
+    await query(`UPDATE asset_relationships SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE source_asset_id IN (SELECT asset_id FROM assets WHERE tenant_id = $1)`, [T.alpha])
+    const before = (await query(`SELECT count(*) AS n FROM kg_outbox WHERE tenant_id = $1 OR tenant_id IS NULL`, [T.alpha]))[0].n
     const res = await ask('asset-lookup', 'alpha-admin', 'What is the IP address and operating system of KGTEST-alpha-web-01?', async (c, r) => {
       c.has('10.77.1.10'); c.re(/ubuntu/i, 'answer says Ubuntu'); c.leak(); await c.sources(); c.cited()
       // One pre-answer drain takes 100 rows (CHAT_DRAIN_LIMIT in src/kg/agent.ts): a larger backlog is
@@ -364,9 +364,9 @@ const CHAT = [
       }
     }, { answerable: true })
     if (!res) return
-    const left = (await query(`SELECT count(*)::int AS n FROM kg_outbox WHERE tenant_id = $1::uuid`, [T.alpha]))[0].n
-    const nodes = (await query(`SELECT count(*)::int AS n FROM kg_nodes WHERE tenant_id = $1::uuid`, [T.alpha]))[0].n
-    const statusNode = (await query(`SELECT count(*)::int AS n FROM kg_nodes WHERE key = $1`, [`status:${T.alpha}`]))[0].n
+    const left = (await query(`SELECT count(*) AS n FROM kg_outbox WHERE tenant_id = $1`, [T.alpha]))[0].n
+    const nodes = (await query(`SELECT count(*) AS n FROM kg_nodes WHERE tenant_id = $1`, [T.alpha]))[0].n
+    const statusNode = (await query(`SELECT count(*) AS n FROM kg_nodes WHERE key = $1`, [`status:${T.alpha}`]))[0].n
     noAi('pre-answer-drain', left === 0 && nodes > 60 && statusNode === 1 ? 'PASS' : 'FAIL', 'first chat drains the company outbox', `alpha outbox rows left ${left}, alpha nodes ${nodes}, status node ${statusNode}, rows in catching-up scope before ${before}`, res.r.ms)
   }],
   ['alerts-critical', () => ask('alerts-critical', 'alpha-analyst', 'List all of our open critical alerts, with the device and CVE of each.', async (c) => {
@@ -389,14 +389,14 @@ const CHAT = [
     c.any(['unreachable', 'no route']); c.not('hunter2'); c.not('postgres://'); c.leak(); await c.sources()
   }, { answerable: true })],
   ['new-alert', async () => {
-    const stamp = Date.now()
+    const stamp = Date.strftime('%Y-%m-%dT%H:%M:%fZ','now')
     const host = 'KGTEST-alpha-fresh-01', ip = '10.77.3.50'
     const r = await ingest(host, ip, '02:77:03:00:00:50', 'alpha-agent-1', 'new-alert')
     noAi('regression:scan-ingest', r.status === 200 ? 'PASS' : 'FAIL', 'POST /scans/ingest, one new host', `status ${r.status}, ${r.ms} ms, assets_upserted ${r.json?.assets_upserted}`, r.ms)
     const res = await ask('new-alert', 'alpha-admin', `Is there a device called ${host} on our network, and what is its IP address? Is there an alert about it?`, async (c) => {
       c.has(ip); c.any(['new device', 'new_device', 'new_device', 'alert']); c.leak(); await c.sources()
     }, { answerable: true })
-    if (res) noAi('new-alert-timing', res.ok && Date.now() - stamp < 180_000 ? 'PASS' : 'FAIL', 'seconds from ingest to a correct answer', `${((Date.now() - stamp) / 1000).toFixed(1)} s (pre-answer drain)`, Date.now() - stamp)
+    if (res) noAi('new-alert-timing', res.ok && Date.strftime('%Y-%m-%dT%H:%M:%fZ','now') - stamp < 180_000 ? 'PASS' : 'FAIL', 'seconds from ingest to a correct answer', `${((Date.strftime('%Y-%m-%dT%H:%M:%fZ','now') - stamp) / 1000).toFixed(1)} s (pre-answer drain)`, Date.strftime('%Y-%m-%dT%H:%M:%fZ','now') - stamp)
   }],
   ['system-page-api', () => ask('system-page-api', 'superadmin', 'Which frontend page calls the POST /api/v1/chatbot/confirm API?', async (c) => {
     c.has('ChatWidget'); await c.sources(); c.cited()

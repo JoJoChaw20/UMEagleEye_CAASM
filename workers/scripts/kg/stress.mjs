@@ -40,12 +40,12 @@ async function loadRetrieve() {
 }
 
 const R = await loadRetrieve()
-const [vecRow] = await query(`SELECT embedding::text AS v FROM kg_nodes WHERE embedding IS NOT NULL LIMIT 1`)
-const vector = vecRow ? vecRow.v.replace(/^\[|\]$/g, '').split(',').map(Number) : null
+const [vecRow] = await query(`SELECT embedding AS v FROM kg_nodes WHERE embedding IS NOT NULL LIMIT 1`)
+const vector = vecRow?.v ? String(vecRow.v).replace(/^\[|\]$/g, '').split(',').map(Number) : null
 const fakeEnv = { AI: { run: async () => ({ data: [vector] }) } }
 
 const tenantKeys = { alpha: new Set(), bravo: new Set() }
-for (const [t, id] of Object.entries(seed.tenants)) for (const r of await query(`SELECT key FROM kg_nodes WHERE tenant_id = $1::uuid`, [id])) tenantKeys[t].add(r.key)
+for (const [t, id] of Object.entries(seed.tenants)) for (const r of await query(`SELECT key FROM kg_nodes WHERE tenant_id = $1`, [id])) tenantKeys[t].add(r.key)
 
 const seen = (data, marks) => { const s = JSON.stringify(data ?? ''); return marks.some(m => s.includes(m)) }
 
@@ -150,7 +150,7 @@ async function runStep(n) {
     }
   })
   const retrieval = users.map(u => retrievalLoop(u, s, deadline + 2000))
-  const backlogBefore = (await query(`SELECT count(*)::int AS n FROM kg_outbox`))[0].n
+  const backlogBefore = (await query(`SELECT count(*) AS n FROM kg_outbox`))[0].n
   await Promise.all([...workers, ...retrieval])
   const dur = STEP_SECONDS
   const rate = s.requests ? s.errors / s.requests : 0
@@ -181,11 +181,11 @@ const burstEnd = Date.now()
 let drained = null, lastRows = null, series = []
 for (let i = 0; i < 48; i++) {
   await sleep(5000)
-  const [r] = await query(`SELECT count(*)::int AS n FROM kg_outbox WHERE tenant_id = ANY($1::uuid[])`, [[seed.tenants.alpha, seed.tenants.bravo]])
+  const [r] = await query(`SELECT count(*) AS n FROM kg_outbox WHERE tenant_id IN (SELECT value FROM json_each($1))`, [[seed.tenants.alpha, seed.tenants.bravo]])
   lastRows = r.n; series.push(r.n)
   if (r.n === 0) { drained = Date.now() - burstEnd; break }
 }
-const total = (await query(`SELECT count(*)::int AS n FROM kg_outbox`))[0].n
+const total = (await query(`SELECT count(*) AS n FROM kg_outbox`))[0].n
 const drainNote = `test-company rows after the 25-user burst: ${series.join(',')}; drained ${drained === null ? `not within ${Math.round((Date.now() - burstEnd) / 1000)}s (rows left ${lastRows})` : `in ${Math.round(drained / 1000)}s`}; all outbox rows now ${total}`
 console.log(drainNote)
 logRecord({ session: SESSION, scenario: 'stress-outbox-drain', result: drained !== null && drained < 180_000 ? 'PASS' : 'FAIL', input: 'outbox rows for the test companies after the burst, drained by the queue job', ms: drained, notes: drainNote })

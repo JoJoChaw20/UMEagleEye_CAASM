@@ -29,6 +29,11 @@ if (process.argv.includes('--print-rollback')) {
   process.exit(0)
 }
 
+// Neon-era script: it checks Postgres migration 0063 through Neon READ ONLY transactions and the Neon
+// endpoint names above. Both environments are on D1 since 23 Dec 2026 and lib.mjs now talks to D1 only.
+console.error('verify-0063.mjs is a Neon-era script and has not been ported to D1. Nothing was run.')
+process.exit(2)
+
 const { sql, db, dbHost } = guardTarget()
 function refuse(msg) {
   console.error(`\nREFUSED: ${msg}`)

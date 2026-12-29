@@ -14,7 +14,7 @@ import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { authenticator } from 'otplib'
-import { assertStagingBranch, clearState, guardTarget, hashPassword, loadCreds, loadSeed, randomPassword, saveCreds, saveSeed } from './lib.mjs'
+import { assertStagingBranch, clearState, guardTarget, hashPassword, loadCreds, loadSeed, randomPassword, saveCreds, saveSeed, sqlLiteral } from './lib.mjs'
 
 const { query, db } = guardTarget()
 await assertStagingBranch(query)
@@ -29,15 +29,22 @@ const daysAgo = (n) => iso(now.getTime() - n * 86_400_000)
 const hoursAgo = (n) => iso(now.getTime() - n * 3_600_000)
 const uuid = () => randomUUID()
 
-/** Inserts rows through jsonb_populate_recordset, so enums, json and uuids are typed by the table. */
+/** Inserts rows as one multi-row INSERT per 50 rows; objects and arrays are stored as JSON text, booleans as 0/1. */
 async function insert(table, rows) {
   if (!rows.length) return
   const cols = [...new Set(rows.flatMap(r => Object.keys(r)))]
   const quoted = cols.map(c => `"${c}"`).join(', ')
   for (let i = 0; i < rows.length; i += 50) {
-    const part = rows.slice(i, i + 50).map(r => Object.fromEntries(cols.map(c => [c, r[c] === undefined ? null : r[c]])))
-    await query(`INSERT INTO ${table} (${quoted}) SELECT ${quoted} FROM jsonb_populate_recordset(null::public.${table}, $1::jsonb)`, [JSON.stringify(part)])
+    const values = rows.slice(i, i + 50).map(r => `(${cols.map(c => sqlLiteral(r[c] === undefined ? null : r[c])).join(', ')})`).join(',\n')
+    await query(`INSERT INTO ${table} (${quoted}) VALUES ${values}`)
   }
+}
+
+/** Counts rows matching `sqlText` (one json_each($1) of keys) over the keys in chunks, so each statement stays small. */
+async function countByKeys(sqlText, keys) {
+  let n = 0
+  for (let i = 0; i < keys.length; i += 60) n += Number((await query(sqlText, [keys.slice(i, i + 60)]))[0].n)
+  return n
 }
 
 /** Bundles one TypeScript module of the Worker (e.g. src/lib/hostEvidence.ts) and imports it. */
@@ -65,38 +72,41 @@ async function remove() {
     const rows = await query(sqlText, [tenants])
     pks.set(name, rows.map(r => r[col]))
   }
-  await collect('assets', `SELECT asset_id FROM assets WHERE tenant_id = ANY($1::uuid[])`, 'asset_id')
-  await collect('asset_addresses', `SELECT address_id FROM asset_addresses WHERE tenant_id = ANY($1::uuid[])`, 'address_id')
-  await collect('asset_software', `SELECT s.software_id FROM asset_software s JOIN assets a ON a.asset_id = s.asset_id WHERE a.tenant_id = ANY($1::uuid[])`, 'software_id')
-  await collect('asset_identifiers', `SELECT identifier_id FROM asset_identifiers WHERE tenant_id = ANY($1::uuid[])`, 'identifier_id')
-  await collect('asset_relationships', `SELECT r.relationship_id FROM asset_relationships r JOIN assets a ON a.asset_id = r.source_asset_id WHERE a.tenant_id = ANY($1::uuid[])`, 'relationship_id')
-  await collect('sboms', `SELECT s.sbom_id FROM sboms s JOIN assets a ON a.asset_id = s.asset_id WHERE a.tenant_id = ANY($1::uuid[])`, 'sbom_id')
-  await collect('dependencies', `SELECT d.dependency_id FROM dependencies d JOIN assets a ON a.asset_id = d.asset_id WHERE a.tenant_id = ANY($1::uuid[])`, 'dependency_id')
-  await collect('events', `SELECT e.event_id FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = ANY($1::uuid[])`, 'event_id')
-  await collect('advisories', `SELECT v.advisory_id FROM advisories v JOIN events e ON e.event_id = v.event_id JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id = ANY($1::uuid[])`, 'advisory_id')
-  await collect('ti_events', `SELECT ti_event_id FROM ti_events WHERE tenant_id = ANY($1::uuid[])`, 'ti_event_id')
-  await collect('agents', `SELECT agent_id FROM agents WHERE tenant_id = ANY($1::uuid[])`, 'agent_id')
-  await collect('topology_nodes', `SELECT node_id FROM topology_nodes WHERE tenant_id = ANY($1::uuid[])`, 'node_id')
-  await collect('network_links', `SELECT link_id FROM network_links WHERE tenant_id = ANY($1::uuid[])`, 'link_id')
-  await collect('scan_results', `SELECT scan_id FROM scan_results WHERE tenant_id = ANY($1::uuid[])`, 'scan_id')
-  await collect('posture_metrics', `SELECT snapshot_id FROM posture_metrics WHERE tenant_id = ANY($1::uuid[])`, 'snapshot_id')
+  await collect('assets', `SELECT asset_id FROM assets WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'asset_id')
+  await collect('asset_addresses', `SELECT address_id FROM asset_addresses WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'address_id')
+  await collect('asset_software', `SELECT s.software_id FROM asset_software s JOIN assets a ON a.asset_id = s.asset_id WHERE a.tenant_id IN (SELECT value FROM json_each($1))`, 'software_id')
+  await collect('asset_identifiers', `SELECT identifier_id FROM asset_identifiers WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'identifier_id')
+  await collect('asset_relationships', `SELECT r.relationship_id FROM asset_relationships r JOIN assets a ON a.asset_id = r.source_asset_id WHERE a.tenant_id IN (SELECT value FROM json_each($1))`, 'relationship_id')
+  await collect('sboms', `SELECT s.sbom_id FROM sboms s JOIN assets a ON a.asset_id = s.asset_id WHERE a.tenant_id IN (SELECT value FROM json_each($1))`, 'sbom_id')
+  await collect('dependencies', `SELECT d.dependency_id FROM dependencies d JOIN assets a ON a.asset_id = d.asset_id WHERE a.tenant_id IN (SELECT value FROM json_each($1))`, 'dependency_id')
+  await collect('events', `SELECT e.event_id FROM events e JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id IN (SELECT value FROM json_each($1))`, 'event_id')
+  await collect('advisories', `SELECT v.advisory_id FROM advisories v JOIN events e ON e.event_id = v.event_id JOIN assets a ON a.asset_id = e.asset_id WHERE a.tenant_id IN (SELECT value FROM json_each($1))`, 'advisory_id')
+  await collect('ti_events', `SELECT ti_event_id FROM ti_events WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'ti_event_id')
+  await collect('agents', `SELECT agent_id FROM agents WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'agent_id')
+  await collect('topology_nodes', `SELECT node_id FROM topology_nodes WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'node_id')
+  await collect('network_links', `SELECT link_id FROM network_links WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'link_id')
+  await collect('scan_results', `SELECT scan_id FROM scan_results WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'scan_id')
+  await collect('posture_metrics', `SELECT snapshot_id FROM posture_metrics WHERE tenant_id IN (SELECT value FROM json_each($1))`, 'snapshot_id')
 
   // Graph keys are prefixed by table, so a node or edge of a test row can be found by key.
-  const nodeKeys = (await query(`SELECT key FROM kg_nodes WHERE tenant_id = ANY($1::uuid[])`, [tenants])).map(r => r.key)
+  const nodeKeys = (await query(`SELECT key FROM kg_nodes WHERE tenant_id IN (SELECT value FROM json_each($1))`, [tenants])).map(r => r.key)
 
-  // audit_logs.tenant_id has no cascade, so its rows go first.
-  await query(`DELETE FROM audit_logs WHERE tenant_id = ANY($1::uuid[]) OR user_id = ANY($2::uuid[])`, [tenants, userIds])
-  await query(`DELETE FROM tenants WHERE slug LIKE 'kgtest-%'`)              // cascades to assets, events, advisories, kg_nodes, kg_edges ...
+  // audit_logs.tenant_id has no cascade, so its rows go first. Graph rows go before the tenants, by key subquery.
+  await query(`DELETE FROM audit_logs WHERE tenant_id IN (SELECT value FROM json_each($1)) OR user_id IN (SELECT value FROM json_each($2))`, [tenants, userIds])
+  await query(`DELETE FROM kg_edges WHERE tenant_id IN (SELECT value FROM json_each($1)) OR from_key IN (SELECT key FROM kg_nodes WHERE tenant_id IN (SELECT value FROM json_each($1))) OR to_key IN (SELECT key FROM kg_nodes WHERE tenant_id IN (SELECT value FROM json_each($1)))`, [tenants])
+  await query(`DELETE FROM kg_nodes WHERE tenant_id IN (SELECT value FROM json_each($1))`, [tenants])
+  await query(`DELETE FROM tenants WHERE slug LIKE 'kgtest-%'`)              // cascades to assets, events, advisories ...
   await query(`DELETE FROM users WHERE username LIKE 'KGTEST-%' OR email LIKE '%@kgtest.invalid'`)
-  if (nodeKeys.length) {
-    await query(`DELETE FROM kg_edges WHERE from_key = ANY($1::text[]) OR to_key = ANY($1::text[])`, [nodeKeys])
-    await query(`DELETE FROM kg_nodes WHERE key = ANY($1::text[])`, [nodeKeys])
+  for (let i = 0; i < nodeKeys.length; i += 150) {
+    const part = nodeKeys.slice(i, i + 150)
+    await query(`DELETE FROM kg_edges WHERE from_key IN (SELECT value FROM json_each($1)) OR to_key IN (SELECT value FROM json_each($1))`, [part])
+    await query(`DELETE FROM kg_nodes WHERE key IN (SELECT value FROM json_each($1))`, [part])
   }
   // The delete cascades fired the capture triggers, so these rows are listed again with no tenant.
   for (const [name, ids] of pks) {
-    if (ids.length) await query(`DELETE FROM kg_outbox WHERE table_name = $1 AND row_pk = ANY($2::text[])`, [name, ids.map(String)])
+    if (ids.length) await query(`DELETE FROM kg_outbox WHERE table_name = $1 AND row_pk IN (SELECT value FROM json_each($2))`, [name, ids.map(String)])
   }
-  await query(`DELETE FROM kg_outbox WHERE tenant_id = ANY($1::uuid[])`, [tenants])
+  await query(`DELETE FROM kg_outbox WHERE tenant_id IN (SELECT value FROM json_each($1))`, [tenants])
   await verify(pks, tenants, userIds, nodeKeys)
   clearState()
   console.log('Local temp credentials removed.')
@@ -111,17 +121,17 @@ async function verify(pks, tenants = [], userIds = [], nodeKeys = []) {
   await count('advisories', `SELECT count(*) AS n FROM advisories WHERE summary LIKE 'KGTEST-%'`)
   await count('agents', `SELECT count(*) AS n FROM agents WHERE name LIKE 'KGTEST-%'`)
   await count('ti_events', `SELECT count(*) AS n FROM ti_events WHERE title LIKE 'KGTEST-%'`)
-  await count('kg_nodes_tenant', `SELECT count(*) AS n FROM kg_nodes WHERE tenant_id = ANY($1::uuid[])`, [tenants])
+  await count('kg_nodes_tenant', `SELECT count(*) AS n FROM kg_nodes WHERE tenant_id IN (SELECT value FROM json_each($1))`, [tenants])
   await count('kg_nodes_title', `SELECT count(*) AS n FROM kg_nodes WHERE tenant_id IS NOT NULL AND (title LIKE '%KGTEST-%' OR body LIKE '%KGTEST-%')`)
-  await count('kg_edges_keys', `SELECT count(*) AS n FROM kg_edges WHERE from_key = ANY($1::text[]) OR to_key = ANY($1::text[])`, [nodeKeys])
-  await count('kg_edges_tenant', `SELECT count(*) AS n FROM kg_edges WHERE tenant_id = ANY($1::uuid[])`, [tenants])
-  await count('kg_outbox_tenant', `SELECT count(*) AS n FROM kg_outbox WHERE tenant_id = ANY($1::uuid[])`, [tenants])
+  counts.kg_edges_keys = await countByKeys(`SELECT count(*) AS n FROM kg_edges WHERE from_key IN (SELECT value FROM json_each($1)) OR to_key IN (SELECT value FROM json_each($1))`, nodeKeys)
+  await count('kg_edges_tenant', `SELECT count(*) AS n FROM kg_edges WHERE tenant_id IN (SELECT value FROM json_each($1))`, [tenants])
+  await count('kg_outbox_tenant', `SELECT count(*) AS n FROM kg_outbox WHERE tenant_id IN (SELECT value FROM json_each($1))`, [tenants])
   if (pks) {
     let left = 0
-    for (const [name, ids] of pks) if (ids.length) left += Number((await query(`SELECT count(*) AS n FROM kg_outbox WHERE table_name = $1 AND row_pk = ANY($2::text[])`, [name, ids.map(String)]))[0].n)
+    for (const [name, ids] of pks) if (ids.length) left += Number((await query(`SELECT count(*) AS n FROM kg_outbox WHERE table_name = $1 AND row_pk IN (SELECT value FROM json_each($2))`, [name, ids.map(String)]))[0].n)
     counts.kg_outbox_rows = left
   }
-  await count('audit_logs', `SELECT count(*) AS n FROM audit_logs WHERE tenant_id = ANY($1::uuid[]) OR user_id = ANY($2::uuid[])`, [tenants, userIds])
+  await count('audit_logs', `SELECT count(*) AS n FROM audit_logs WHERE tenant_id IN (SELECT value FROM json_each($1)) OR user_id IN (SELECT value FROM json_each($2))`, [tenants, userIds])
   console.log('Verification (every count must be 0):', JSON.stringify(counts))
   if (Object.values(counts).some(n => n !== 0)) { console.error('Rows remain.'); process.exit(1) }
   console.log('Verified: no test data remains on staging.')
@@ -134,7 +144,7 @@ function asset(tenantId, name, ip, mac, type, extra = {}) {
 }
 
 async function seed() {
-  const already = (await query(`SELECT count(*)::int AS n FROM tenants WHERE slug LIKE 'kgtest-%'`))[0].n
+  const already = (await query(`SELECT count(*) AS n FROM tenants WHERE slug LIKE 'kgtest-%'`))[0].n
   if (already > 0) { console.error('Test tenants already exist. Run --remove first.'); process.exit(1) }
   const { aiEvidenceKey } = await workerLib('src/lib/hostEvidence.ts')
 
@@ -343,8 +353,8 @@ async function addMfa() {
     if (u.totpSecret) continue
     const secret = authenticator.generateSecret()
     const rows = await query(
-      `UPDATE users SET mfa_enabled = true, totp_secret = $1, mfa_pending_secret = NULL, totp_last_step = NULL
-       WHERE user_id = $2::uuid AND username = $3 AND username LIKE 'KGTEST-%' RETURNING user_id`,
+      `UPDATE users SET mfa_enabled = 1, totp_secret = $1, mfa_pending_secret = NULL, totp_last_step = NULL
+       WHERE user_id = $2 AND username = $3 AND username LIKE 'KGTEST-%' RETURNING user_id`,
       [secret, u.userId, u.username])
     if (!rows.length) { console.error(`Test user ${u.username} not found. Re-seed.`); process.exit(1) }
     u.totpSecret = secret

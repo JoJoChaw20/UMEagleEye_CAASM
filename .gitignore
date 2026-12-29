@@ -76,3 +76,6 @@ frontend/.env.staging
 
 # Design review captures (screenshots, PDFs and JSON built from real tenant data)
 .impeccable/review/
+
+# KG chatbot test logs (scripts/kg/lib.mjs logRecord)
+/log.txt

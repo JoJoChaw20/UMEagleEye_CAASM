@@ -1,17 +1,20 @@
 // Shared helpers for the knowledge-graph QA and stress scripts (seed-test, qa, stress).
 //
 // Target guard: every script calls guardTarget() first. It refuses to start unless the API is the
-// staging Worker, workers/.env.staging says DB_TARGET=staging, and the database host differs from
-// production's. Nothing here can be pointed anywhere else: there is no flag or variable for it.
+// staging Worker and the database is the staging D1 (umeagleeye-staging, never umeagleeye-prod).
+// Nothing here can be pointed anywhere else: there is no flag or variable for it.
+// Queries run through `wrangler d1 execute umeagleeye-staging --remote` (scripts/d1/wrangler.d1.toml);
+// parameters are rendered as SQL literals, since wrangler takes no bound parameters.
 // Credentials stay in an OS temp file (see STATE_DIR) and never reach log.txt.
-import { neon } from '@neondatabase/serverless'
 import { authenticator } from 'otplib'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { build } from 'esbuild'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { pbkdf2Sync, randomBytes } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
-import { ROOT, describe, die, loadEnvFile, productionHost } from '../db/lib.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { ROOT, die } from '../db/lib.mjs'
 
 export const STAGING_API = 'https://umeagleeye-api-staging.syntaxch404.workers.dev'
 export const STAGING_API_HOST = new URL(STAGING_API).host
@@ -35,30 +38,107 @@ function refuse(msg) {
   process.exit(2)
 }
 
+const STAGING_D1 = 'umeagleeye-staging'
+const STAGING_D1_ID = '62a0a8c9-a87c-4d0c-8050-409d30208cb7'
+const PROD_D1 = 'umeagleeye-prod'
+const PROD_D1_ID = '92069b52-767a-4a5a-834f-ab189880f8a3'
+const WORKERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const D1_CONFIG = path.join(WORKERS_DIR, 'scripts/d1/wrangler.d1.toml')
+/** Above this many characters a statement goes through --file (Windows caps a command line near 32 K). */
+const COMMAND_CHARS = 7000
+
+/** One SQL literal. Arrays and objects become JSON text (read them with json_each / json_extract). */
+export function sqlLiteral(v) {
+  if (v === null || v === undefined) return 'NULL'
+  if (typeof v === 'boolean') return v ? '1' : '0'
+  if (typeof v === 'number') { if (!Number.isFinite(v)) throw new Error('non-finite number parameter'); return String(v) }
+  if (typeof v === 'bigint') return String(v)
+  if (v instanceof Date) return `'${v.toISOString()}'`
+  const s = typeof v === 'string' ? v : JSON.stringify(v)
+  if (s.includes('\u0000')) throw new Error('NUL in a parameter')
+  return `'${s.replace(/'/g, "''")}'`
+}
+
+/** Replaces ?N, $N and bare ? placeholders outside quoted text with literals of `params`. */
+export function renderSql(text, params = []) {
+  let out = '', i = 0, next = 0, used = false
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const end = text.indexOf(ch, i + 1)
+      const stop = end < 0 ? text.length : end + 1
+      out += text.slice(i, stop); i = stop; continue
+    }
+    if (ch === '-' && text[i + 1] === '-') { const nl = text.indexOf('\n', i); const stop = nl < 0 ? text.length : nl; out += text.slice(i, stop); i = stop; continue }
+    if (ch === '?' || (ch === '$' && /\d/.test(text[i + 1] ?? ''))) {
+      const m = /^\d+/.exec(text.slice(i + 1))
+      const idx = m ? Number(m[0]) - 1 : next++
+      if (ch === '$' && !m) { out += ch; i++; continue }
+      if (idx < 0 || idx >= params.length) throw new Error(`SQL placeholder ${ch}${m?.[0] ?? ''} has no parameter`)
+      out += sqlLiteral(params[idx]); used = true; i += 1 + (m ? m[0].length : 0); continue
+    }
+    out += ch; i++
+  }
+  if (params.length && !used) throw new Error('parameters given but the SQL has no placeholder')
+  return out
+}
+
+let d1Lib = null
+async function loadD1Lib() {
+  if (d1Lib) return d1Lib
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kg-d1lib-'))
+  try {
+    const out = path.join(dir, 'lib.mjs')
+    const src = (p) => JSON.stringify(path.join(WORKERS_DIR, 'src/db/d1copy', p).replace(/\\/g, '/'))
+    await build({ stdin: { contents: `export { runWranglerWith } from ${src('runner.ts')}\nexport { parseD1Json } from ${src('wrangler.ts')}`, resolveDir: WORKERS_DIR, loader: 'ts' },
+      bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'error' })
+    d1Lib = await import(pathToFileURL(out).href)
+    return d1Lib
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+/** Runs one statement on the staging D1 and returns its rows (writes return [] or their RETURNING rows). */
+async function d1Query(text, params = []) {
+  const { runWranglerWith, parseD1Json } = await loadD1Lib()
+  const rendered = renderSql(text, params)
+  let tmp = null
+  const args = ['d1', 'execute', STAGING_D1, '--remote', '--json']
+  if (rendered.length <= COMMAND_CHARS) args.push('--command', rendered)
+  else {
+    tmp = mkdtempSync(path.join(os.tmpdir(), 'kg-d1sql-'))
+    const f = path.join(tmp, 'q.sql')
+    writeFileSync(f, `${rendered.trim().replace(/;?\s*$/, '')};\n`)
+    args.push('--file', f)
+  }
+  try {
+    const r = runWranglerWith(spawnSync, WORKERS_DIR, D1_CONFIG, args)
+    if (!r.ok) throw new Error(`D1 query failed: ${scrub(r.out.split(/\r?\n/).filter(Boolean).slice(-4).join(' | ')).slice(0, 400)}`)
+    if (tmp) return []
+    const rows = parseD1Json(r.raw)
+    if (!rows) throw new Error('D1 query returned no result')
+    return rows
+  } finally { if (tmp) rmSync(tmp, { recursive: true, force: true }) }
+}
+
 export function guardTarget() {
   for (const a of process.argv.slice(2)) if (OVERRIDE_ARGS.test(a)) refuse(`target override argument "${a.split('=')[0]}" is not allowed.`)
   for (const v of OVERRIDE_ENV) if (process.env[v]) refuse(`environment variable ${v} is set; a target override is not allowed.`)
-  // A developer shell often has DATABASE_URL set (from the root .env, which is production). The scripts
-  // read the database only from .env.staging; it is cleared so nothing can pick it up by accident.
   if (process.env.DATABASE_URL) delete process.env.DATABASE_URL
   if (process.env.DB_TARGET) delete process.env.DB_TARGET
   if (new URL(STAGING_API).host !== 'umeagleeye-api-staging.syntaxch404.workers.dev') refuse('the API constant is not the staging Worker.')
-  const vars = loadEnvFile('staging')       // dies unless DB_TARGET=staging
-  if (vars.DB_TARGET !== 'staging') refuse('DB_TARGET is not staging.')
-  const dbHost = new URL(vars.DATABASE_URL).hostname
-  const prod = productionHost()
-  if (!prod) refuse('.env.production not found, so the database cannot be checked against production.')
-  if (dbHost === prod) refuse('workers/.env.staging points at the PRODUCTION database host.')
-  const sql = neon(vars.DATABASE_URL)
-  const query = (text, params = []) => sql(text, params)
-  return { sql, query, db: describe(vars.DATABASE_URL), dbHost }
+  if (STAGING_D1 === PROD_D1 || STAGING_D1_ID === PROD_D1_ID) refuse('the database constant is production.')
+  // The tools config must map umeagleeye-staging to the staging id, never to production's.
+  const cfg = readFileSync(D1_CONFIG, 'utf8')
+  const block = cfg.split('[[d1_databases]]').find(b => new RegExp(`database_name\\s*=\\s*"${STAGING_D1}"`).test(b)) ?? ''
+  if (!block.includes(`"${STAGING_D1_ID}"`) || block.includes(PROD_D1_ID)) refuse(`${D1_CONFIG} does not map ${STAGING_D1} to the staging database id.`)
+  return { sql: d1Query, query: d1Query, db: `D1 ${STAGING_D1}`, dbHost: STAGING_D1 }
 }
 
-/** The staging branch carries a marker table; a final check before any write. */
+/** The staging database carries a marker table; a final check before any write. */
 export async function assertStagingBranch(query) {
-  const [{ marker }] = await query(`select to_regclass('public.staging_marker') as marker`)
-  if (!marker) refuse('no staging_marker table on this database.')
-  const [{ value }] = await query(`select value from public.staging_marker limit 1`)
+  const [{ n }] = await query(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'staging_marker'`)
+  if (!n) refuse('no staging_marker table on this database.')
+  const [{ value }] = await query(`SELECT value FROM staging_marker LIMIT 1`)
   if (value !== 'staging') refuse(`staging_marker holds "${value}", expected "staging".`)
 }
 

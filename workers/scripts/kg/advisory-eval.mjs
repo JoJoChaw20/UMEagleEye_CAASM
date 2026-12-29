@@ -3,12 +3,11 @@
 // Creates two temporary tenants with real-shaped advisories, asks 42 questions (including traps)
 // through POST /chatbot with advisory_id, scores the answers, checks cross-tenant refusals, and
 // removes everything it created (audit rows first). Never run against production.
-import { neon } from '@neondatabase/serverless'
 import { build } from 'esbuild'
 import { randomBytes, pbkdf2Sync } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { loadEnvFile } from '../db/lib.mjs'
+import { AiCapReached, assertStagingBranch, budgetSpent, guardTarget, reserveAi, settleAi } from './lib.mjs'
 
 const target = process.argv[2] ?? 'staging'
 if (target !== 'staging') throw new Error('advisory-eval runs on staging only')
@@ -24,8 +23,11 @@ if (!/^[0-9]{0,2}$/.test(RUN)) throw new Error('--run takes a number')
 const CLEANUP_ONLY = process.argv.includes('--cleanup-only')
 const require = createRequire(import.meta.url)
 const { authenticator } = require('otplib')
-const sql = neon(loadEnvFile('staging').DATABASE_URL)
+// The staging D1 only (lib.mjs guardTarget refuses anything else); parameters are rendered as literals.
+const { query: sql } = guardTarget()
+await assertStagingBranch(sql)
 const V1 = 'https://umeagleeye-api-staging.syntaxch404.workers.dev/api/v1'
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
 // The same safety check the worker runs, bundled from source, so the scoring cannot drift from it.
 const safetyJs = await build({ entryPoints: [fileURLToPath(new URL('../../src/kg/safety.ts', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'error' })
@@ -72,9 +74,12 @@ try {
   const stale = (await sql(`select tenant_id from tenants where name like '${ORG}-%'`)).map(r => r.tenant_id)
   if (stale.length) {
     for (const t of stale) await sql('delete from audit_logs where tenant_id = $1', [t])
-    await sql(`delete from audit_logs where actor_username like '${LIKE}' or user_id in (select user_id from users where username like '${LIKE}')`)
-    await sql(`delete from users where username like '${LIKE}'`)
-    for (const t of stale) await sql('delete from tenants where tenant_id = $1', [t])
+    await sql(`delete from audit_logs where actor_username like '${LIKE}' ESCAPE '\\' or user_id in (select user_id from users where username like '${LIKE}' ESCAPE '\\')`)
+    await sql(`delete from users where username like '${LIKE}' ESCAPE '\\'`)
+    for (const t of stale) {
+      for (const table of ['kg_edges', 'kg_nodes', 'kg_outbox']) await sql(`delete from ${table} where tenant_id = $1`, [t])
+      await sql('delete from tenants where tenant_id = $1', [t])
+    }
     console.log(`removed ${stale.length} test organisation(s) left by an interrupted run`)
   }
   if (CLEANUP_ONLY) throw new Error('CLEANUP_ONLY')
@@ -96,13 +101,13 @@ try {
   }
   check('setup: 4 users signed in with MFA', Object.values(tok).filter(Boolean).length === 4)
 
-  const mkAsset = async (tenant, host, ip, type, os, internet) => (await sql('insert into assets (tenant_id,hostname,ip_address,device_type,os_info,is_internet_facing) values ($1,$2,$3,$4,$5::jsonb,$6) returning asset_id', [tenant, host, ip, type, JSON.stringify(os), internet]))[0].asset_id
+  const mkAsset = async (tenant, host, ip, type, os, internet) => (await sql('insert into assets (tenant_id,hostname,ip_address,device_type,os_info,is_internet_facing) values ($1,$2,$3,$4,$5,$6) returning asset_id', [tenant, host, ip, type, JSON.stringify(os), internet]))[0].asset_id
   const WEB = await mkAsset(TA, 'web-eval-01', '10.88.0.10', 'server', { name: 'Ubuntu', version: '22.04' }, true)
   const WIN = await mkAsset(TA, 'win-eval-02', '10.88.0.20', 'server', { name: 'Windows Server', version: '2019' }, true)
   const BEE = await mkAsset(TB, 'b-eval-host', '10.99.0.5', 'server', { name: 'Ubuntu', version: '22.04' }, false)
-  await sql("insert into agents (tenant_id,name,api_key_hash,status,last_heartbeat,host_asset_id,kind) values ($1,$2,$3,'online',now(),$4,'host')", [TA, PREFIX + 'agent', randomBytes(16).toString('hex'), WEB])
-  const mkEvent = async (asset, type, sev, d) => (await sql('insert into events (asset_id,event_type,severity,details) values ($1,$2,$3,$4::jsonb) returning event_id', [asset, type, sev, JSON.stringify(d)]))[0].event_id
-  const mkAdv = async (event, summary, action, c) => (await sql('insert into advisories (event_id,summary,recommended_action,content) values ($1,$2,$3,$4::jsonb) returning advisory_id', [event, summary, action, JSON.stringify(c)]))[0].advisory_id
+  await sql(`insert into agents (tenant_id,name,api_key_hash,status,last_heartbeat,host_asset_id,kind) values ($1,$2,$3,'online',${NOW},$4,'host')`, [TA, PREFIX + 'agent', randomBytes(16).toString('hex'), WEB])
+  const mkEvent = async (asset, type, sev, d) => (await sql('insert into events (asset_id,event_type,severity,details) values ($1,$2,$3,$4) returning event_id', [asset, type, sev, JSON.stringify(d)]))[0].event_id
+  const mkAdv = async (event, summary, action, c) => (await sql('insert into advisories (event_id,summary,recommended_action,content) values ($1,$2,$3,$4) returning advisory_id', [event, summary, action, JSON.stringify(c)]))[0].advisory_id
 
   const eSsl = await mkEvent(WEB, 'cve_detected', 'critical', { shape: 'package', package_name: 'openssl', package_version: '1.0.0-1', package_type: 'deb', fix_to: '1.0.1-1' })
   for (const [cve, kev, cvss, epss] of [['CVE-2099-1111', true, 9.8, 0.91], ['CVE-2099-2222', false, 7.5, 0.02]])
@@ -137,7 +142,15 @@ try {
   check('seed: 3 advisories in tenant A, 1 in tenant B', Boolean(SSL && RDP && SSH && BADV))
 
   // (e) Cross-tenant and permission refusals: 404 before any model call.
-  const ask = (t, message, advisory_id) => api(t, 'POST', '/chatbot', { message, ...(advisory_id ? { advisory_id } : {}) })
+  // Every model-backed question is held against the shared 200-call cap (lib.mjs): 6 calls reserved, settled from the kind.
+  const askRaw = (t, message, advisory_id) => api(t, 'POST', '/chatbot', { message, ...(advisory_id ? { advisory_id } : {}) })
+  const ask = async (t, message, advisory_id) => {
+    const ticket = reserveAi(6, 'advisory-eval')
+    const res = await askRaw(t, message, advisory_id)
+    const kind = res.json?.kind
+    settleAi(ticket, res.status !== 200 ? (res.status === 404 || res.status === 400 ? 0 : 6) : kind === 'neither' ? 1 : kind === 'general' ? 2 : 6)
+    return res
+  }
   let r = await ask(tok.gen, 'Explain this advisory.', BADV); check('(e) another tenant\'s advisory -> 404', r.status === 404 && r.json?.detail === 'Advisory not found', String(r.status))
   r = await ask(tok.ownerb, 'Explain this advisory.', SSL); check('(e) tenant B owner on tenant A advisory -> 404', r.status === 404, String(r.status))
   r = await ask(tok.view, 'Explain this advisory.', SSL); check('(e) without advisory.generate -> 404', r.status === 404, String(r.status))
@@ -227,7 +240,8 @@ try {
     const t0 = Date.now()
     // Overview questions come from the Tenant Superadmin (full detail); advisory questions from the engineer.
     const who = tag === 'overview' ? tok.owner : tok.gen
-    let res = await ask(who, question, adv)
+    let res
+    try { res = await ask(who, question, adv) } catch (e) { if (e instanceof AiCapReached) { console.log(`STOP before Q${i + 1}: ${e.message}`); break } throw e }
     if (res.status === 429) { await sleep(61_000); res = await ask(who, question, adv) }
     const ms = Date.now() - t0; stats.sum_ms += ms
     const text = String(res.json?.content ?? '')
@@ -283,11 +297,17 @@ try {
   if (e?.message !== 'CLEANUP_ONLY') check('SCRIPT ERROR', false, String(e?.stack ?? e))
 } finally {
   for (const t of tenants) await sql('delete from audit_logs where tenant_id = $1', [t])
-  await sql(`delete from audit_logs where actor_username like '${LIKE}' or user_id in (select user_id from users where username like '${LIKE}')`)
-  await sql(`delete from users where username like '${LIKE}'`)
-  for (const t of tenants) await sql('delete from tenants where tenant_id = $1', [t])
-  const left = await sql(`select (select count(*) from users where username like '${LIKE}')::int u, (select count(*) from tenants where name like '${ORG}-%')::int t, (select count(*) from assets where hostname like '%-eval-%' and tenant_id = any($1::uuid[]))::int a, (select count(*) from cve_findings f join assets x on x.asset_id = f.asset_id where f.cve_id in ('CVE-2099-1111','CVE-2099-2222') and x.tenant_id = any($1::uuid[]))::int c, (select count(*) from agents where name like '${LIKE}')::int g`, [tenants])
+  await sql(`delete from audit_logs where actor_username like '${LIKE}' ESCAPE '\\' or user_id in (select user_id from users where username like '${LIKE}' ESCAPE '\\')`)
+  await sql(`delete from users where username like '${LIKE}' ESCAPE '\\'`)
+  for (const t of tenants) {
+    // The graph rows of the test organisation go with it (kg_nodes and kg_edges are keyed by tenant).
+    await sql('delete from kg_edges where tenant_id = $1', [t])
+    await sql('delete from kg_nodes where tenant_id = $1', [t])
+    await sql('delete from kg_outbox where tenant_id = $1', [t])
+    await sql('delete from tenants where tenant_id = $1', [t])
+  }
+  const left = await sql(`select (select count(*) from users where username like '${LIKE}' ESCAPE '\\') u, (select count(*) from tenants where name like '${ORG}-%') t, (select count(*) from assets where hostname like '%-eval-%' and tenant_id in (select value from json_each($1))) a, (select count(*) from cve_findings f join assets x on x.asset_id = f.asset_id where f.cve_id in ('CVE-2099-1111','CVE-2099-2222') and x.tenant_id in (select value from json_each($1))) c, (select count(*) from agents where name like '${LIKE}' ESCAPE '\\') g`, [tenants])
   console.log('cleanup left', JSON.stringify(left[0]))
-  console.log(`network retries: ${networkRetries}`)
+  console.log(`network retries: ${networkRetries} | AI calls counted so far ${budgetSpent()}`)
   console.log(`SUMMARY: ${checks.filter(c => c.ok).length} pass, ${checks.filter(c => !c.ok).length} fail${ONLY || PICK ? ` (PARTIAL RUN ${ONLY ? `--only=${ONLY}` : `--q=${PICK}`}: not a result)` : ''}`)
 }
