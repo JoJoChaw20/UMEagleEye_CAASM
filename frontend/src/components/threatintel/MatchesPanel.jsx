@@ -12,6 +12,7 @@ import { ClearFilters, ChipDivider, EmptyState, FilterBar, FilterChip, ListPager
 import { SearchBox, useSettled } from './tiParts'
 import { useTiPanel } from './tiPanelContext'
 import { IndicatorBody } from './IndicatorPanel'
+import { advisoryLineText } from '../../utils/advisoryLine'
 
 const PAGE = 20
 const SEVERITIES = ['critical', 'high', 'medium', 'low']
@@ -120,6 +121,7 @@ export default function MatchesPanel({ showToast }) {
 // which would answer "not in threat intelligence" for the "<advisory>:<product>" key.
 function AdvisoryMatch({ d }) {
   const title = (d.ti_event_titles ?? [])[0] ?? `MyCERT ${advisoryId(d)}`
+  const line = advisoryLineText(d.advisory_line)
   const url = typeof d.advisory_url === 'string' && d.advisory_url.startsWith('https://www.mycert.org.my/') ? d.advisory_url : null
   const copies = Array.isArray(d.installed) && d.installed.length ? d.installed
     : [{ name: d.installed_name, version: d.installed_version, fixed_version: d.fixed_version, last_affected_version: d.last_affected_version }]
@@ -130,7 +132,9 @@ function AdvisoryMatch({ d }) {
         <p className="font-semibold text-dark-100">
           {url ? <a href={url} target="_blank" rel="noreferrer" className="hover:underline">{title} <ExternalLink className="inline h-3.5 w-3.5 align-[-2px]" /></a> : title}
         </p>
-        {d.advisory_line && <p className="text-xs text-dark-300">Affected, in the advisory&apos;s words: <span className="text-dark-100">“{d.advisory_line}”</span></p>}
+        {line.text && (line.row
+          ? <p className="text-xs text-dark-300">Affected, from the advisory&apos;s table: <span className="text-dark-100">{line.text}</span></p>
+          : <p className="text-xs text-dark-300">Affected, in the advisory&apos;s words: <span className="text-dark-100">“{line.text}”</span></p>)}
         <ul className="space-y-1 text-xs text-dark-200">
           {copies.map((c, i) => (
             <li key={`${c.name}-${c.version}-${i}`}>

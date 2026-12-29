@@ -6,6 +6,7 @@
 import { Eye, BookOpen, Scale, Radar } from 'lucide-react'
 import { RISKY_PORTS, riskReasons, affectedVersions, versionList, isPackageAlert, r12Copies } from './alertMeta'
 import { tr } from '../../i18n/lang'
+import { advisoryLineText } from '../../utils/advisoryLine'
 
 const host = (e) => e.asset?.hostname || e.asset?.ip_address || tr('this asset', 'aset ini')
 const SBOM_NOTE = () => tr('(packages listed by the EagleEye agent on that computer)', '(pakej yang disenaraikan oleh ejen EagleEye pada komputer itu)')
@@ -146,9 +147,12 @@ function chain(e) {
       const sources = (d.sources ?? []).join(', ') || tr('a threat feed', 'suapan ancaman')
       if (d.rule === 'R12') {
         const copies = r12Copies(d)
+        // a table row reads as a sentence in English ("18: before 18.7, fixed in 18.7"); Malay keeps the advisory's own line
+        const line = advisoryLineText(d.advisory_line)
         return {
           evidence: tr(`${copies.en} installed on ${where} (agent inventory)`, `${copies.ms} dipasang pada ${where} (inventori ejen)`),
-          knowledge: [tr(`${(d.ti_event_titles ?? [])[0] ?? 'A MyCERT advisory'}: "${d.advisory_line}"`, `${(d.ti_event_titles ?? [])[0] ?? 'Satu nasihat MyCERT'}: "${d.advisory_line}"`)],
+          knowledge: [tr(line.row ? `${(d.ti_event_titles ?? [])[0] ?? 'A MyCERT advisory'}, affected: ${line.text}` : `${(d.ti_event_titles ?? [])[0] ?? 'A MyCERT advisory'}: "${line.text}"`,
+            `${(d.ti_event_titles ?? [])[0] ?? 'Satu nasihat MyCERT'}: "${d.advisory_line}"`)],
           rule: tr("R12 · A program an advisory names is installed below the advisory's fixed version (vendor-installed programs only; Linux distribution packages are checked by their CVEs)",
             'R12 · Program yang dinamakan oleh nasihat dipasang di bawah versi yang dibetulkan (program yang dipasang daripada vendor sahaja; pakej pengedaran Linux disemak melalui CVE)'),
         }
