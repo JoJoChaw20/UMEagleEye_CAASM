@@ -24,6 +24,7 @@ import { SLA_LISTS, slaAlertList, slaPerformance, type SlaList } from '../servic
 import type { Env } from '../types'
 import { intelTenant } from './intelRunner'
 import { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName } from './sectionNames'
+import { rolesView } from './rolesSection'
 
 /** Re-exported so existing importers keep working; the values live in the leaf module sectionNames.ts. */
 export { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName }
@@ -40,6 +41,8 @@ export const SECTION_COSTS: Record<SectionName, number> = {
   mycert: 1,
   licences: 4,
   alert_facts: 2,
+  // code constants only (kg/rolesSection.ts)
+  roles: 0,
 }
 /** A section's cost; an unknown name gets the default (the tool call fails its schema check before anything runs). */
 export function sectionCost(section: string): number {
@@ -51,7 +54,7 @@ export type SectionLoaders = Record<SectionName, SectionLoader>
 
 const PERMISSION = {
   alert_rules: 'alert.view', report_history: 'report.view', threat_feed: 'cti.view', public_addresses: 'network.view',
-  sla_performance: 'alert.view', mycert: 'cti.view', licences: 'sbom.view', alert_facts: 'alert.view',
+  sla_performance: 'alert.view', mycert: 'cti.view', licences: 'sbom.view', alert_facts: 'alert.view', roles: 'chatbot.use',
 } as const
 
 /** The SLA targets in force: the defaults with the tenant's own values over them (unknown keys ignored). Resolution
@@ -201,6 +204,9 @@ function defaultLoaders(env: Env): SectionLoaders {
       })
       return { totals: { packages: Number(totals?.packages ?? 0), devices: Number(totals?.devices ?? 0) }, classes, items, ...(lists.length >= LICENCE_LISTS ? { truncated: true } : {}) }
     },
+    async roles(_tenantId, value) {
+      return rolesView(value)
+    },
     // One alert of this company: its status and only the triage, malware and threat-intel match facts of its details.
     // With no id: the package alerts the AI triage judged in the last 30 days, per verdict, closed or only marked.
     async alert_facts(tenantId, value) {
@@ -292,7 +298,8 @@ export function sectionsRunner(env: Env, user: ToolUser, pickedTenant: string | 
     const tenantId = intelTenant(user, pickedTenant)
     if (platform && !tenantId && NEEDS_COMPANY.has(section)) return { error: 'Pick an organisation to see this.' }
     // a Platform Superadmin with a company picked gets that company's view, value included; with none, no value
-    const value = platform && !tenantId ? undefined : args.value?.trim().slice(0, 300) || undefined
+    // (roles is the catalogue, not company data, so its value always applies)
+    const value = platform && !tenantId && section !== 'roles' ? undefined : args.value?.trim().slice(0, 300) || undefined
     try {
       const r = await (loaders ?? defaultLoaders(env))[section](tenantId, value)
       if (platform && section === 'public_addresses' && r && typeof r === 'object' && 'items' in r) {

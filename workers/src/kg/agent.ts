@@ -35,7 +35,7 @@ import type { AdvisoryContext } from './advisoryContext'
 import { KNOWLEDGE, scoredKnowledge, searchKnowledge } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
-import { PRODUCT_SOURCE, searchProductHelp } from './productHelp'
+import { PRODUCT_SOURCE, scoredProductHelp, searchProductHelp } from './productHelp'
 import { FRAMEWORKS_SUBREQUESTS, SECTION_SUBREQUESTS, frameworksChatView, sectionCost } from './sections'
 import { FRAMEWORK_IDS, SECTION_NAMES, type FrameworkId, type SectionName } from './sectionNames'
 import { LIVE_INTEGRATION_SUBREQUESTS, type LookupArgs } from './integrationLookup'
@@ -620,10 +620,10 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: 'get_section', title: 'Reading a dashboard section',
-    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets. "mycert": MyCERT advisories: the newest, how many affect our devices, which name an exploited CVE; value an advisory id (MA-1506), a CVE id or words to find one. "licences": open-source licences in our SBOMs: packages and devices with copyleft (GPL, AGPL, LGPL, MPL) or unknown licences; value a package name or licence id. "alert_facts": one alert by its id (value): status, the AI triage verdict and reason and whether it closed the alert, the malware flag, the threat-intel match kind and rule; with no value, how many package alerts the AI triage closed or marked in the last 30 days. "threat_feed" also says when each feed last loaded.',
+    description: 'One section of the dashboard, live. section "alert_rules": the SLA targets: resolution (time to fix, per severity) for "how fast must we fix", and response per priority P1-P4 (hours until a person first acts) for "how fast must we respond". "report_history": the weekly trend and past reports. "integrations": each integration status and last sync. "threat_feed": the threat feed\'s total indicators, for "how many indicators / IOCs", with the counts by type and by source (such as ThreatFox); pass value (an IP, domain or file hash) for "is this IP/domain/hash in our threat feed". "public_addresses": our public IPs and the blocklists they appear on. "sla_performance": how we performed against the SLA: MTTA and MTTR per priority P1-P4, % met, and the alerts that breached the resolution SLA (value "breached"), got no response in time ("no_response") or are at risk ("at_risk"); value "90d" for the last 90 days instead of 30. alert_rules gives only the targets. "mycert": MyCERT advisories: the newest, how many affect our devices, which name an exploited CVE; value an advisory id (MA-1506), a CVE id or words to find one. "licences": open-source licences in our SBOMs: packages and devices with copyleft (GPL, AGPL, LGPL, MPL) or unknown licences; value a package name or licence id. "alert_facts": one alert by its id (value): status, the AI triage verdict and reason and whether it closed the alert, the malware flag, the threat-intel match kind and rule; with no value, how many package alerts the AI triage closed or marked in the last 30 days. "threat_feed" also says when each feed last loaded. "roles": what each role (Platform Superadmin, Tenant Superadmin, tenant user) and preset (Viewer, Analyst, Operator) may do, which action a task needs and what it also grants, and the actions no preset holds; value a preset, a group or an action name. It never says which person holds a role.',
     parameters: { type: 'object', additionalProperties: false, required: ['section'], properties: {
       section: { type: 'string', enum: [...SECTION_NAMES], description: 'Which section to read.' },
-      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d. mycert: an advisory id, CVE id or words. licences: a package name or licence id. alert_facts: an alert id.'),
+      value: stringProp('threat_feed: an IP, domain or hash to look up. sla_performance: breached, no_response, at_risk or 90d. mycert: an advisory id, CVE id or words. licences: a package name or licence id. alert_facts: an alert id. roles: a preset (viewer), a group (alerts) or an action name.'),
     } },
     args: z.object({ section: z.enum(SECTION_NAMES), value: z.string().trim().min(1).max(300).optional() }).strict(),
     cost: SECTION_SUBREQUESTS,
@@ -1286,6 +1286,10 @@ export function asksAboutIncident(question: string): boolean {
 }
 // A knowledge-base match this strong names the topic (a tag, title or several words); weaker ones are noise.
 const KNOWLEDGE_MIN_SCORE = 6
+/** A product-help entry is put in front of a system question only on a strong match (tags and title words, not one shared word). */
+const HELP_PRELOAD_MIN_SCORE = 6
+/** Wording that asks how UMEagleEye behaves, not what this company's data holds ("Which assets have no owner?" has none). */
+const PRODUCT_CUE = /\b(?:how\s+(?:does|do|is|are|often|long|can|should)\b|what\s+(?:does|do|happens|is\s+the\s+difference)\b|what\s+(?:is|are)\s+(?:an?\s+)?(?:the\s+)?[^?]{0,40}\b(?:for|mean|meaning)\b|\bmean(?:s|ing)?\b|why\s+(?:does|do|is|are|did)\b|which\s+(?:permission|action|role|preset)|who\s+can\b|can\s+(?:an?|the)\s+(?:viewer|analyst|operator|tenant|platform|superadmin)|where\s+(?:do|can|is|are)\b|explain\b)/i
 
 /**
  * For a company-data question that asks for security knowledge ("How should I secure SNMP on my switches?",
@@ -1298,17 +1302,21 @@ const KNOWLEDGE_MIN_SCORE = 6
  */
 function systemKnowledgeMessage(s: RunState, question: string): ChatMessage[] {
   const incident = asksAboutIncident(question)
-  if (!incident && (s.overview || !KNOWLEDGE_CUE.test(question))) return []
-  const hits = scoredKnowledge(question, [], 4).filter(h => h.score >= KNOWLEDGE_MIN_SCORE).map(h => h.entry)
-  if (hits.length === 0) return []
-  const out = resultText({ results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })) })
+  const kbWanted = incident || (!s.overview && KNOWLEDGE_CUE.test(question))
+  const hits = kbWanted ? scoredKnowledge(question, [], 4).filter(h => h.score >= KNOWLEDGE_MIN_SCORE).map(h => h.entry) : []
+  // How UMEagleEye itself works: the model on this path searched the graph three times, never called search_knowledge
+  // and said "I don't know" to "how does discovery find devices" (staging live eval, 29 Dec 2026). Only with product wording.
+  const help = s.overview || !PRODUCT_CUE.test(question) ? [] : scoredProductHelp(question, 2).filter(h => h.score >= HELP_PRELOAD_MIN_SCORE).map(h => h.entry)
+  if (hits.length === 0 && help.length === 0) return []
+  const product = help.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge'), title: e.title, guidance: e.guidance, where: e.where, source: PRODUCT_SOURCE }))
+  const out = resultText({ results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })), ...(product.length ? { product } : {}) })
   s.evidence.push(out)
   const more = s.overview
     ? 'Use them for the "## Expert guidance" section the overview rule asks for, each paragraph citing the [K#] it follows.'
     : 'Call search_knowledge for more.'
   return [{
     role: 'system',
-    content: `Security guidance from the knowledge base for this question. Answer the general security part from it and cite each entry used as [K#]; an answer may rest on these entries alone. Facts about this company still come only from tool results, cited [S#]. ${more}\n${wrapUntrusted(out)}`,
+    content: `Guidance from the knowledge base for this question. Answer the general security part from "results" and how UMEagleEye itself works from "product" (this product's own behaviour, never a standard), citing each entry used as [K#]; an answer may rest on these entries alone. Facts about this company still come only from tool results, cited [S#]. ${more}\n${wrapUntrusted(out)}`,
   }]
 }
 

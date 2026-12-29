@@ -30,8 +30,8 @@ const INDEX = PRODUCT_HELP.map(e => ({
   body: new Set(words(e.guidance)),
 }))
 
-/** The best product-help entries for a query, scored as the knowledge base is (tag 3, title word 2, body word 1). */
-export function searchProductHelp(query: string, limit = 2): HelpEntry[] {
+/** The best product-help entries for a query with their scores, scored as the knowledge base is (tag 3, title word 2, body word 1). */
+export function scoredProductHelp(query: string, limit = 2): { entry: HelpEntry; score: number }[] {
   const q = words(query.slice(0, 300))
   return INDEX
     .map((x, i) => {
@@ -42,7 +42,12 @@ export function searchProductHelp(query: string, limit = 2): HelpEntry[] {
     .filter(r => r.score >= HELP_MIN_SCORE)
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .slice(0, Math.max(1, Math.min(4, Math.floor(limit))))
-    .map(r => r.x.entry)
+    .map(r => ({ entry: r.x.entry, score: r.score }))
+}
+
+/** The best product-help entries for a query. */
+export function searchProductHelp(query: string, limit = 2): HelpEntry[] {
+  return scoredProductHelp(query, limit).map(r => r.entry)
 }
 
 /** Why an entry breaks the product-help rules, or null. */

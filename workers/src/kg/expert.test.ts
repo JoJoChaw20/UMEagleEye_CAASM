@@ -131,7 +131,16 @@ test('expert: a fix answer gets matching knowledge-base entries up front, so it 
 test('expert: a system question gets no knowledge preload', async () => {
   const s = setup('system', [text("I don't know.")])
   await runGraphAgent(s.ctx, 'what is open on web-01?', [], s.emit)
-  assert.ok(!s.seen[0]!.messages.some(m => String(m.content).startsWith('Security guidance from the knowledge base')))
+  assert.ok(!s.seen[0]!.messages.some(m => /^(?:Security guidance|Guidance) from the knowledge base/.test(String(m.content))))
+})
+
+test('expert: a question about how UMEagleEye works gets the matching product help up front (live eval, 29 Dec)', async () => {
+  const s = setup('system', [text("I don't know.")])
+  await runGraphAgent(s.ctx, 'How does discovery find devices on our network? Computer agent or network agent?', [], s.emit)
+  const pre = s.seen[0]!.messages.find(m => m.role === 'system' && String(m.content).startsWith('Guidance from the knowledge base'))
+  assert.ok(pre, 'product help given up front')
+  assert.match(String(pre!.content), /"product":\[/)
+  assert.match(String(pre!.content), /UMEagleEye \(how this product works\)/)
 })
 
 test('expert: a step still uncited after the retry is left out with a note; the cited steps are released (eval v7, 21 Nov)', async () => {
