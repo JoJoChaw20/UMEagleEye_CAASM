@@ -1,7 +1,8 @@
 // "Why this alert": what was observed on the asset (evidence), what it was compared
 // with (knowledge) and the rule that turned the two into an alert. Built from the alert's
 // details only, so it works for every alert the server stores. In English or Bahasa Melayu
-// (tr, the user's language; terms: docs/i18n/glossary-ms.md). Rule codes (R1…R12) stay as they are.
+// (tr, the user's language; terms: docs/i18n/glossary-ms.md). Rule codes (R1…R13) stay as they are;
+// R12 is MyCERT's named programs (details.rule, stored), R13 retired-but-active (shown here only).
 import { Eye, BookOpen, Scale, Radar } from 'lucide-react'
 import { RISKY_PORTS, riskReasons, affectedVersions, versionList, isPackageAlert, r12Copies } from './alertMeta'
 import { tr } from '../../i18n/lang'
@@ -85,8 +86,8 @@ function chain(e) {
             tr(`Its status in the Inventory is ${d.status_label ?? d.status}${marked ? `, set on ${marked}` : ''}${d.asset_tag ? ` (asset tag ${d.asset_tag})` : ''}${d.owner ? `, owner ${d.owner}` : ''}`,
               `Statusnya dalam Inventori ialah ${d.status_label ?? d.status}${marked ? `, ditetapkan pada ${marked}` : ''}${d.asset_tag ? ` (tag aset ${d.asset_tag})` : ''}${d.owner ? `, pemilik ${d.owner}` : ''}`),
           ],
-          rule: tr('R12 · A device marked retired, disposed of, lost or stolen, seen on the network in the last 7 days (marked in the Inventory: seen after the marking)',
-            'R12 · Peranti yang ditandakan dilupuskan, dibuang, hilang atau dicuri, dilihat dalam rangkaian dalam 7 hari yang lalu (ditandakan dalam Inventori: dilihat selepas ditandakan)'),
+          rule: tr('R13 · A device marked retired, disposed of, lost or stolen, seen on the network in the last 7 days (marked in the Inventory: seen after the marking)',
+            'R13 · Peranti yang ditandakan dilupuskan, dibuang, hilang atau dicuri, dilihat dalam rangkaian dalam 7 hari yang lalu (ditandakan dalam Inventori: dilihat selepas ditandakan)'),
         }
       }
       return {
@@ -98,8 +99,8 @@ function chain(e) {
           tr('The register record and the device were matched by hardware ID, serial number or MAC address, never by name alone',
             'Rekod daftar dan peranti dipadankan melalui ID perkakasan, nombor siri atau alamat MAC, tidak sekali-kali melalui nama sahaja'),
         ],
-        rule: tr('R12 · A device a connected asset register lists as retired, disposed of, lost or stolen, seen on the network in the last 7 days',
-          'R12 · Peranti yang disenaraikan oleh daftar aset yang disambungkan sebagai dilupuskan, hilang atau dicuri, dilihat dalam rangkaian dalam 7 hari yang lalu'),
+        rule: tr('R13 · A device a connected asset register lists as retired, disposed of, lost or stolen, seen on the network in the last 7 days',
+          'R13 · Peranti yang disenaraikan oleh daftar aset yang disambungkan sebagai dilupuskan, hilang atau dicuri, dilihat dalam rangkaian dalam 7 hari yang lalu'),
       }
     }
     case 'security_baseline': {

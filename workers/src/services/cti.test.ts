@@ -1,11 +1,45 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ACTIVE_FEEDS, CTI_STEPS, FEED_UNITS, batchUpsert, feedRefresh, nextCtiStep, otxPulseAttack, threatFoxAttack } from './cti'
+import { ACTIVE_FEEDS, CTI_STEPS, FEED_UNITS, batchUpsert, feedRefresh, fetchFeed, nextCtiStep, otxPulseAttack, planIngestRecord, threatFoxAttack } from './cti'
 import { RETIRED_SOURCES } from './threatIntel'
 import { purgeStaleCti } from './retention'
 import { kevTechniques } from '../lib/kevAttack'
 import { testDb } from '../db/testing/sqliteDb'
 import { ctiIndicators } from '../db/schema.d1'
+
+test('fetchFeed: a 5xx, a 429 or a network error is tried once more; a 4xx is final; the error names the feed', async () => {
+  const stub = (answers: (number | Error)[]) => {
+    const calls: number[] = []
+    const get = (async () => {
+      const a = answers[calls.length]!
+      calls.push(1)
+      if (a instanceof Error) throw a
+      return new Response('{}', { status: a })
+    }) as unknown as typeof fetch
+    return { get, calls }
+  }
+  let s = stub([503, 200])
+  assert.equal((await fetchFeed('u', {}, 'CISA KEV', 0, s.get)).status, 200)
+  assert.equal(s.calls.length, 2)
+  s = stub([new Error('connection reset'), 200])
+  assert.equal((await fetchFeed('u', {}, 'CISA KEV', 0, s.get)).status, 200)
+  s = stub([429, 502])
+  await assert.rejects(fetchFeed('u', {}, 'CISA KEV', 0, s.get), /CISA KEV answered HTTP 502/)
+  s = stub([404, 200])
+  await assert.rejects(fetchFeed('u', {}, 'CISA KEV', 0, s.get), /CISA KEV answered HTTP 404/)
+  assert.equal(s.calls.length, 1, 'a 4xx is not retried')
+  s = stub([new Error('timed out'), new Error('timed out')])
+  await assert.rejects(fetchFeed('u', {}, 'CISA KEV', 0, s.get), /CISA KEV could not be reached: timed out/)
+})
+
+test('planIngestRecord: a failed feed keeps its last good time and why it failed; loading again clears the reason', () => {
+  const t1 = new Date('2026-12-27T22:01:00Z'), t2 = new Date('2026-12-28T22:01:00Z'), t3 = new Date('2026-12-29T22:01:00Z')
+  const ok = planIngestRecord(null, { 'CISA KEV': { ok: true, count: 1872 } }, t1)
+  const failed = planIngestRecord(ok, { 'CISA KEV': { ok: false, count: 0, error: 'CISA KEV answered HTTP 503' } }, t2)
+  assert.deepEqual(failed.feeds['CISA KEV'], { ok: false, count: 0, last_ok_at: t1.toISOString(), error: 'CISA KEV answered HTTP 503' })
+  const again = planIngestRecord(failed, { 'CISA KEV': { ok: true, count: 1873 } }, t3)
+  assert.deepEqual(again.feeds['CISA KEV'], { ok: true, count: 1873, last_ok_at: t3.toISOString() })
+})
 
 test('feeds: on schedule in production and by hand too; by hand only on staging (no crons there)', () => {
   assert.deepEqual(feedRefresh('production'), { scheduled: true, manual: true })

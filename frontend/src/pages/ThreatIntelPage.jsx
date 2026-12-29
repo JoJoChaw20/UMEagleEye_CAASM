@@ -56,7 +56,7 @@ function FeedHealth({ stats, ingesting, onIngest }) {
         const [one, many] = f.unit ?? ['indicator', 'indicators']
         return (
           <span key={f.source} className="inline-flex items-center gap-1.5 text-dark-300"
-            title={failed ? 'The last run could not load this source' : f.last_ok_at ? `Loaded ${new Date(f.last_ok_at).toLocaleString()}` : 'Not loaded since source health was recorded'}>
+            title={failed ? `The last run could not load this source${f.error ? `: ${f.error}` : ''}. It is tried again at the next update.` : f.last_ok_at ? `Loaded ${new Date(f.last_ok_at).toLocaleString()}` : 'Not loaded since source health was recorded'}>
             {failed || stale
               ? <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
               : <CheckCircle2 className={`w-3.5 h-3.5 ${f.last_ok_at ? 'text-accent-green' : 'text-dark-500'}`} />}

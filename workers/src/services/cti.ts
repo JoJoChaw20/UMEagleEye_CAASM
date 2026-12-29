@@ -363,9 +363,26 @@ const KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_
 
 interface KevEntry { cveID?: string; dateAdded?: string }
 
+/** GET a feed, tried twice: a network error, a 5xx or a 429 is retried once after `waitMs` (CISA's KEV failed one
+ *  night, 29 Dec 2026, and loaded the next; one bad answer should not cost the day). Any other answer is final. */
+export async function fetchFeed(url: string, init: RequestInit, name: string, waitMs = 5000, get: typeof fetch = fetch): Promise<Response> {
+  let last = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, waitMs))
+    try {
+      const res = await get(url, init)
+      if (res.ok) return res
+      last = `${name} answered HTTP ${res.status}`
+      if (res.status !== 429 && res.status < 500) break
+    } catch (err) {
+      last = `${name} could not be reached: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+  throw new Error(last)
+}
+
 export async function ingestKev(db: DB): Promise<number> {
-  const res = await fetch(KEV_URL, { headers: { 'User-Agent': 'UMEagleEye-CTI/1.0' } })
-  if (!res.ok) throw new Error(`CISA KEV answered HTTP ${res.status}`)
+  const res = await fetchFeed(KEV_URL, { headers: { 'User-Agent': 'UMEagleEye-CTI/1.0' } }, 'CISA KEV')
   const data = await res.json() as { catalogVersion?: string; vulnerabilities?: KevEntry[] }
   const now = new Date()
   const seen = new Set<string>()
@@ -593,13 +610,14 @@ export async function runIngestStep(db: DB, kv: KVNamespace, ctx: IngestContext,
     return 'epss'
   }
   const feed = FEED_OF[step as keyof typeof FEED_OF]
-  let result: { ok: boolean; count: number }
+  let result: FeedResult
   try {
     result = { ok: true, count: await feed.run(db, ctx) }
     console.log(`[CTI] ${feed.source}: ${result.count} indicator(s)`)
   } catch (err) {
-    result = { ok: false, count: 0 }
-    console.error(`[CTI] ${feed.source} failed:`, describeError(err))
+    // the reason is kept for the feed-health line too: Workers Logs are gone by the time anyone looks
+    result = { ok: false, count: 0, error: describeError(err).slice(0, 200) }
+    console.error(`[CTI] ${feed.source} failed:`, result.error)
   }
   await recordFeedResult(kv, feed.source, result)
   return nextCtiStep(step)
@@ -610,11 +628,13 @@ export const LAST_INGEST_KEY = 'cti_last_ingest'
 
 export interface LastIngest {
   at: string
-  feeds: Record<string, { ok: boolean; count: number; last_ok_at: string | null }>
+  /** error: why the last run failed (absent once it loads again) */
+  feeds: Record<string, { ok: boolean; count: number; last_ok_at: string | null; error?: string }>
 }
+export interface FeedResult { ok: boolean; count: number; error?: string }
 
 /** Remember one feed's result for the feed-health line (the other feeds' entries stay). */
-export async function recordFeedResult(kv: KVNamespace, source: string, result: { ok: boolean; count: number }, now = new Date()): Promise<void> {
+export async function recordFeedResult(kv: KVNamespace, source: string, result: FeedResult, now = new Date()): Promise<void> {
   const previous = await kv.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null)
   await kv.put(LAST_INGEST_KEY, JSON.stringify(planIngestRecord(previous, { [source]: result }, now)))
 }
@@ -624,12 +644,13 @@ export async function recordFeedResult(kv: KVNamespace, source: string, result: 
  * keeps the time it last loaded, so the page can say "failed, last loaded 3 days ago".
  */
 export function planIngestRecord(
-  previous: LastIngest | null, results: Record<string, { ok: boolean; count: number }>, now: Date,
+  previous: LastIngest | null, results: Record<string, FeedResult>, now: Date,
 ): LastIngest {
   const at = now.toISOString()
   const feeds: LastIngest['feeds'] = { ...(previous?.feeds ?? {}) }
   for (const [source, f] of Object.entries(results)) {
-    feeds[source] = { ok: f.ok, count: f.count, last_ok_at: f.ok ? at : previous?.feeds?.[source]?.last_ok_at ?? null }
+    feeds[source] = { ok: f.ok, count: f.count, last_ok_at: f.ok ? at : previous?.feeds?.[source]?.last_ok_at ?? null,
+      ...(!f.ok && f.error ? { error: f.error } : {}) }
   }
   return { at, feeds }
 }

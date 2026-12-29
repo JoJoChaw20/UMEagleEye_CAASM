@@ -282,6 +282,8 @@ app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
         unit:       FEED_UNITS[source] ?? ['indicator', 'indicators'],
         ok:         lastIngest?.feeds?.[source]?.ok ?? null,
         last_ok_at: lastIngest?.feeds?.[source]?.last_ok_at ?? null,
+        // why its last run failed (null when it loaded)
+        error:      lastIngest?.feeds?.[source]?.ok === false ? lastIngest.feeds[source]!.error ?? null : null,
       })),
       last_ingest_at: lastIngest?.at ?? null,
       next_ingest_at: feedRefresh(c.env.APP_ENV).scheduled ? nextIngestAt(new Date()).toISOString() : null,

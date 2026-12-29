@@ -22,10 +22,16 @@ export const KIND = {
   sighting:          { label: 'Seen by an agent', hint: "The device's agent saw it look up or connect to a listed domain or IP, or run a listed program (possible compromise)" },
   ioc:               { label: 'On a device address or name', hint: "A device's public IP or host name is listed by a feed or event" },
   public_address:    { label: 'Our public address', hint: 'An address the organisation reaches the internet from is listed' },
-  watchlist:         { label: 'Watched software', hint: 'Software an event watches is installed on the device' },
+  watchlist:         { label: 'Watched software', hint: 'Software an event watches, or a program a MyCERT advisory names, is installed on the device' },
   malicious_package: { label: 'Malicious package', hint: 'A package on the device was published as malware' },
 }
-const kindOf = (e) => KIND[e.details?.match_kind] ?? KIND.ioc
+// Rule R12 (workers/src/lib/advisoryProducts.ts): a watchlist kind whose key is "<advisory>:<product>"
+// ("MA-1443.052026:firefox"), not an indicator, so it is shown as the advisory and never looked up.
+const ADVISORY_KIND = { label: 'Named in an advisory', hint: "A MyCERT advisory names this program, and the installed version is below the advisory's fixed version" }
+const isAdvisoryMatch = (e) => e.details?.rule === 'R12'
+const advisoryId = (d) => String(d.indicator_value ?? '').replace(/\.\d{6}:.*$/, '')
+const kindOf = (e) => (isAdvisoryMatch(e) ? ADVISORY_KIND : KIND[e.details?.match_kind] ?? KIND.ioc)
+const indicatorOf = (e) => (isAdvisoryMatch(e) ? `MyCERT ${advisoryId(e.details)}` : e.details?.indicator_value)
 const deviceOf = (e) => e.asset_hostname || e.asset_ip || 'Unknown device'
 
 export default function MatchesPanel({ showToast }) {
@@ -55,7 +61,7 @@ export default function MatchesPanel({ showToast }) {
   const bySev = summary?.by_severity ?? {}
   const byKind = summary?.by_kind ?? {}
   const allCount = SEVERITIES.reduce((n, s) => n + (bySev[s] ?? 0), 0)
-  const open = (e) => panel.open({ kind: 'match', alert: e, label: `${deviceOf(e)} ↔ ${e.details?.indicator_value ?? ''}` })
+  const open = (e) => panel.open({ kind: 'match', alert: e, label: `${deviceOf(e)} ↔ ${indicatorOf(e) ?? ''}` })
 
   return (
     <div className="space-y-3">
@@ -90,7 +96,7 @@ export default function MatchesPanel({ showToast }) {
                       onKeyDown={(ev) => { if (ev.key === 'Enter') open(e) }}>
                       <td><SevBadge sev={e.severity} /></td>
                       <td className="text-sm text-dark-100">{deviceOf(e)}{e.asset_hostname && e.asset_ip && <div className="font-mono text-[11px] text-dark-500">{e.asset_ip}</div>}</td>
-                      <td className="max-w-[16rem] break-all font-mono text-xs text-accent-cyan">{e.details?.indicator_value}</td>
+                      <td className="max-w-[16rem] break-all font-mono text-xs text-accent-cyan">{indicatorOf(e)}</td>
                       <td className="text-xs text-dark-300" title={kindOf(e).hint}>{kindOf(e).label}
                         {e.details?.observed && <div className="max-w-[16rem] truncate font-mono text-[11px] text-dark-500">{e.details.observed}</div>}</td>
                       <td className="text-xs text-dark-300">{(e.details?.sources ?? []).join(', ') || '—'}</td>
@@ -109,13 +115,42 @@ export default function MatchesPanel({ showToast }) {
   )
 }
 
+// An R12 match: the MyCERT advisory, its own affected line and each installed copy against its fix
+// (details from workers/src/lib/advisoryProducts.ts r12Details). Shown instead of the indicator lookup,
+// which would answer "not in threat intelligence" for the "<advisory>:<product>" key.
+function AdvisoryMatch({ d }) {
+  const title = (d.ti_event_titles ?? [])[0] ?? `MyCERT ${advisoryId(d)}`
+  const url = typeof d.advisory_url === 'string' && d.advisory_url.startsWith('https://www.mycert.org.my/') ? d.advisory_url : null
+  const copies = Array.isArray(d.installed) && d.installed.length ? d.installed
+    : [{ name: d.installed_name, version: d.installed_version, fixed_version: d.fixed_version, last_affected_version: d.last_affected_version }]
+  return (
+    <section>
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-dark-400">The advisory</h3>
+      <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+        <p className="font-semibold text-dark-100">
+          {url ? <a href={url} target="_blank" rel="noreferrer" className="hover:underline">{title} <ExternalLink className="inline h-3.5 w-3.5 align-[-2px]" /></a> : title}
+        </p>
+        {d.advisory_line && <p className="text-xs text-dark-300">Affected, in the advisory&apos;s words: <span className="text-dark-100">“{d.advisory_line}”</span></p>}
+        <ul className="space-y-1 text-xs text-dark-200">
+          {copies.map((c, i) => (
+            <li key={`${c.name}-${c.version}-${i}`}>
+              <span className="font-mono">{c.name} {c.version}</span> installed · {c.fixed_version ? <>fixed in <span className="font-mono">{c.fixed_version}</span></> : <>affected up to <span className="font-mono">{c.last_affected_version}</span></>}
+            </li>
+          ))}
+        </ul>
+        <p className="text-xs text-dark-300">{d.exploited ? 'MyCERT says the flaw is being exploited: update now.' : 'An out-of-date program to update, not a sign of compromise.'}</p>
+      </div>
+    </section>
+  )
+}
+
 // A match's view in the Threat Intelligence panel: how it matched, who lists it, what the indicator is.
 export function MatchView({ view, setHead }) {
   const e = view.alert
   const d = e.details ?? {}
   useEffect(() => {
     setHead({
-      title: <>{deviceOf(e)} <span className="text-dark-500">↔</span> <span className="break-all font-mono">{d.indicator_value}</span></>,
+      title: <>{deviceOf(e)} <span className="text-dark-500">↔</span> <span className="break-all font-mono">{indicatorOf(e)}</span></>,
       subtitle: `Threat-intel match · ${kindOf(e).label}`,
       footer: (
         <div className="flex flex-wrap gap-2">
@@ -124,7 +159,7 @@ export function MatchView({ view, setHead }) {
         </div>
       ),
     })
-  }, [e, d.indicator_value, setHead])
+  }, [e, setHead])
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2"><SevBadge sev={e.severity} /><span className="text-xs text-dark-400">{e.status === 'in_progress' ? 'In progress' : 'Open'}</span></div>
@@ -135,7 +170,7 @@ export function MatchView({ view, setHead }) {
         <dt className="text-dark-400">Device</dt><dd className="text-dark-100">{deviceOf(e)}{e.asset_ip && e.asset_hostname ? <span className="ml-1.5 font-mono text-xs text-dark-500">{e.asset_ip}</span> : null}</dd>
         <dt className="text-dark-400">Since</dt><dd className="text-dark-100">{timeAgo(e.first_seen)}</dd>
       </dl>
-      {d.indicator_value && (
+      {isAdvisoryMatch(e) ? <AdvisoryMatch d={d} /> : d.indicator_value && (
         <section>
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-dark-400">What the indicator is</h3>
           <IndicatorBody value={d.indicator_value} />
