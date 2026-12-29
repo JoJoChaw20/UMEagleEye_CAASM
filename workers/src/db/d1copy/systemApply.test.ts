@@ -59,15 +59,19 @@ test('applySystemGraph protects keys under protected prefixes and deletes the te
   rmSync(base, { recursive: true, force: true }); t.close()
 })
 
-test('applySystemGraph refuses any database but umeagleeye-staging, and uses --remote for a remote target', async () => {
+test('applySystemGraph refuses any database but umeagleeye-staging or umeagleeye-prod, and uses --remote for a remote target', async () => {
   const t = testDb()
   const f = fake(t)
   const base = mkdtempSync(path.join(tmpdir(), 'apply-test-'))
   const deps = (d1Name: string): ApplyDeps => ({ run: f.run, tmpBase: base, log: () => {}, d1Name, where: { kind: 'remote' } })
   const o = { nodes: [node('system:file:a')], edgesFrom: new Map<string, KgEdge[]>(), keep: new Set(['system:file:a']), protectedPrefixes: [] }
-  await assert.rejects(applySystemGraph(o, deps('umeagleeye-prod')), /staging/)
+  for (const bad of ['umeagleeye-other', 'umeagleeye-staging ', 'UMEAGLEEYE-PROD', '']) {
+    await assert.rejects(applySystemGraph(o, deps(bad)), /REFUSED/, bad)
+  }
   assert.equal(f.calls.length, 0)
   await applySystemGraph(o, deps('umeagleeye-staging'))
+  await applySystemGraph(o, deps('umeagleeye-prod'))
+  assert.ok(f.calls.some(c => c.includes('umeagleeye-prod')))
   assert.ok(f.calls.every(c => c.includes('--remote') && !c.includes('--local')))
   rmSync(base, { recursive: true, force: true }); t.close()
 })

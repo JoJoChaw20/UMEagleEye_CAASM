@@ -5,13 +5,13 @@
 //   node scripts/kg/build-system-graph.mjs staging --dry-run                      # everything except the database
 //   node scripts/kg/build-system-graph.mjs staging --local --persist-to <dir>     # write a LOCAL D1 (wrangler --local)
 //   node scripts/kg/build-system-graph.mjs staging --remote-write                 # write D1 umeagleeye-staging (remote)
+//   node scripts/kg/build-system-graph.mjs production --remote-write              # write D1 umeagleeye-prod (remote)
 //
 // The write goes to D1 through wrangler (`d1 execute --file`, statements rendered with literals; no Neon, no network
-// client of its own). Only "staging" is accepted: there is no production path.
+// client of its own). Targets: "staging" (umeagleeye-staging) and "production" (umeagleeye-prod).
 //
-// REMOTE WRITES ARE OFF BY DEFAULT. Until the staging switch to D1, a remote write would be overwritten by the Day 0 catch-up
-// copy, so `staging` with neither --dry-run, --local nor --remote-write builds, reports and exits 0 WITHOUT writing
-// (npm run deploy:staging therefore deploys and then only builds). Pass --remote-write after the switch, with the owner's OK.
+// Without --dry-run, --local or --remote-write it builds, reports and exits 0 WITHOUT writing. Both deploy scripts pass
+// --remote-write, so every deploy refreshes this layer for the code it deployed.
 //
 // Nodes are stored without embeddings; the vector queue and the Worker's backfill follow (kg_vector_outbox, backfillEmbeddings).
 // A rerun replaces this layer: nodes whose key starts with "system:" and are no longer built are deleted, nothing else is.
@@ -36,7 +36,7 @@ function fail(msg) {
   process.exit(1)
 }
 
-// ── arguments: staging only ──────────────────────────────────────
+// ── arguments: staging or production ─────────────────────────────
 const lib = await loadLib()
 const args = lib.parseSystemArgs(process.argv.slice(2)) // src/db/d1copy/systemArgs.ts, unit-tested
 if (!args.ok) fail(args.error)
@@ -45,6 +45,7 @@ const local = args.mode === 'local'
 const remoteWrite = args.mode === 'remote'
 const persistDir = args.persistDir
 const show = args.show // dry run only: print nodes whose key contains this text
+const d1Name = lib.SYSTEM_D1[args.target]
 
 // ── bundle the pure rules (and the store, for the real write) ────
 async function loadLib() {
@@ -53,7 +54,7 @@ async function loadLib() {
     const out = path.join(dir, 'lib.mjs')
     const src = p => JSON.stringify(path.resolve(WORKERS, 'src/kg', p).replace(/\\/g, '/'))
     await build({
-      stdin: { contents: `export * from ${src('systemGraph.ts')}\nexport { parseSystemArgs } from ${src('../db/d1copy/systemArgs.ts')}\nexport { applySystemGraph } from ${src('../db/d1copy/systemApply.ts')}\nexport { runWranglerWith } from ${src('../db/d1copy/runner.ts')}`, resolveDir: WORKERS, loader: 'ts' },
+      stdin: { contents: `export * from ${src('systemGraph.ts')}\nexport { parseSystemArgs, SYSTEM_D1 } from ${src('../db/d1copy/systemArgs.ts')}\nexport { applySystemGraph } from ${src('../db/d1copy/systemApply.ts')}\nexport { runWranglerWith } from ${src('../db/d1copy/runner.ts')}`, resolveDir: WORKERS, loader: 'ts' },
       bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'error',
       banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
     })
@@ -653,7 +654,7 @@ async function main() {
   const byVis = {}
   for (const n of finalNodes) byVis[n.visibility] = (byVis[n.visibility] ?? 0) + 1
   const envStored = finalNodes.filter(n => isEnvFile(n.sourceRef ?? '') || isEnvFile(n.key.split(/[: ]/).pop() ?? '') || isEnvFile(String(n.props.path ?? ''))).length
-  console.log(`\nSystem graph (${dryRun ? 'dry run, database not touched' : local ? 'write to a local D1' : remoteWrite ? 'remote write to D1 staging' : 'build only, remote write off'})`)
+  console.log(`\nSystem graph (${dryRun ? 'dry run, database not touched' : local ? 'write to a local D1' : remoteWrite ? `remote write to D1 ${d1Name}` : 'build only, remote write off'})`)
   console.log(`Tracked files            : ${tracked.length}`)
   console.log(`  .env*/key files skipped: ${skippedEnv + skippedOther} (not named, not stored)`)
   console.log(`  name only              : ${files.filter(f => f.mode === 'name_only').length}`)
@@ -683,9 +684,9 @@ ${n.body}`)
     return
   }
 
-  // ── write (staging D1 only, through wrangler) ──
+  // ── write (the target's D1, through wrangler) ──
   if (!local && !remoteWrite) {
-    console.log('\nNo write: remote writes are off until the staging switch to D1. Pass --remote-write (owner\'s OK) or --local --persist-to <dir>.')
+    console.log('\nNo write. Pass --remote-write or --local --persist-to <dir>.')
     return
   }
   if (finalNodes.length < MIN_NODES_TO_PRUNE) fail(`only ${finalNodes.length} nodes were built (expected at least ${MIN_NODES_TO_PRUNE}). Nothing was written.`)
@@ -702,10 +703,10 @@ ${n.body}`)
     const r = lib.runWranglerWith(spawnSync, WORKERS, wranglerConfig, args)
     return r
   }
-  console.log(`\nWriting to D1 umeagleeye-staging (${local ? 'local' : 'REMOTE'})`)
+  console.log(`\nWriting to D1 ${d1Name} (${local ? 'local' : 'REMOTE'})`)
   const where = local ? { kind: 'local', dir: path.resolve(persistDir) } : { kind: 'remote' }
   const res = await lib.applySystemGraph({ nodes: finalNodes, edgesFrom, keep, protectedPrefixes },
-    { run, tmpBase: tmpdir(), log: l => console.log(l), d1Name: 'umeagleeye-staging', where })
+    { run, tmpBase: tmpdir(), log: l => console.log(l), d1Name, where })
   console.log(`Stored ${res.nodes} nodes and ${res.edges} edges; removed ${res.stale} stale node(s).`)
 }
 

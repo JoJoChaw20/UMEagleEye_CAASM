@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "node scripts/deploy-guard.mjs production && wrangler deploy",
+    "deploy": "node scripts/deploy-guard.mjs production && wrangler deploy && node scripts/kg/build-system-graph.mjs production --remote-write",
     "db:generate": "node scripts/db/db.mjs generate",
     "mycert-reparse": "esbuild scripts/mycert-reparse.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/mycert-reparse.mjs --log-level=warning && node node_modules/.cache/mycert-reparse.mjs",
     "ai-triage": "esbuild scripts/ai-triage.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/ai-triage.mjs --log-level=warning && node node_modules/.cache/ai-triage.mjs",
@@ -19,7 +19,7 @@
     "db:staging:mark": "node scripts/db/staging.mjs mark",
     "db:staging:sanitize": "node scripts/db/staging.mjs sanitize",
     "db:staging:sanitize:apply": "node scripts/db/staging.mjs sanitize --apply",
-    "deploy:staging": "node scripts/deploy-guard.mjs && wrangler deploy --env staging && node scripts/kg/build-system-graph.mjs staging",
+    "deploy:staging": "node scripts/deploy-guard.mjs && wrangler deploy --env staging && node scripts/kg/build-system-graph.mjs staging --remote-write",
     "test": "node scripts/test/run.mjs",
     "eval:free-llm": "esbuild scripts/kg/free-llm-eval.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/free-llm-eval.mjs --log-level=warning && node node_modules/.cache/free-llm-eval.mjs",
     "eval:identification": "esbuild scripts/evaluate-identification.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/eval-identification.mjs --log-level=warning && node node_modules/.cache/eval-identification.mjs",

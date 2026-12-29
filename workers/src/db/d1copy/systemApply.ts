@@ -1,12 +1,13 @@
 // Applies the built system graph to D1 through wrangler: reads the stored `system:` keys, renders the writes
 // (systemWrite.ts) into .sql files under the OS temp directory, runs `wrangler d1 execute --file`, deletes the folder.
-// Only the staging database is accepted. Nothing from D1 reaches a command line; keys are never logged.
+// Only the staging and production app databases are accepted. Nothing from D1 reaches a command line; keys are never logged.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { KgEdge, KgNode } from '../../kg/extract'
 import { staleKeys } from '../../kg/systemGraph'
 import { parseD1Json } from './wrangler'
 import { systemWriteStatements } from './systemWrite'
+import { SYSTEM_D1 } from './systemArgs'
 
 export interface ApplyDeps {
   run(args: string[]): { ok: boolean; out: string; raw: string }
@@ -23,13 +24,13 @@ export interface ApplyInput {
   protectedPrefixes: string[]
 }
 
-const STAGING_D1 = 'umeagleeye-staging'
+const ALLOWED_D1 = new Set(Object.values(SYSTEM_D1))
 const KEY_PAGE = 5000
 /** Local wrangler 3.x/4.x rejected a --file whose statements together passed ~100 KB ("statement too long") although each was under it; one statement of up to 90 KB per file, small ones packed. */
 const FILE_BYTES = 90_000
 
 export async function applySystemGraph(i: ApplyInput, d: ApplyDeps): Promise<{ nodes: number; edges: number; stale: number }> {
-  if (d.d1Name !== STAGING_D1) throw new Error(`REFUSED: the system graph is written to ${STAGING_D1} only`)
+  if (!ALLOWED_D1.has(d.d1Name)) throw new Error(`REFUSED: the system graph is written to ${[...ALLOWED_D1].join(' or ')} only`)
   const place = d.where.kind === 'remote' ? ['--remote'] : ['--local', '--persist-to', d.where.dir]
   const exec = (tail: string[], what: string): string => {
     const r = d.run(['d1', 'execute', d.d1Name, ...place, ...tail])

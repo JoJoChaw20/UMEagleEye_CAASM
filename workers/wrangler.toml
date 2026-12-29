@@ -186,8 +186,8 @@ CHAT_DEFAULT_MODEL = "paid:anthropic/claude-sonnet-5.5"
 CHAT_PAID_MODELS = "anthropic/claude-sonnet-5.5,deepseek/deepseek-v4-pro-0813,anthropic/claude-haiku-5.5,openai/gpt-6-luna,deepseek/deepseek-v4.1-flash"
 # Free models with only a few answers a day, or weak answers in the 4 Dec test, are not offered.
 # The paid OpenRouter key is the lecturer's: only the model the lecturer approved (Sonnet 5.5, 9 Dec) is offered;
-# DeepSeek (replaced) and the other paid models are hidden.
-CHAT_HIDDEN_MODELS = "or:google/gemma-4-31b-it:free,or:nvidia/nemotron-3.5-super-vl:free,wa:gpt-oss-120b,wa:llama-3.3-70b,groq:llama-3.3-70b,paid:deepseek-chat,paid:deepseek/deepseek-v4-pro-0813,paid:anthropic/claude-haiku-5.5,paid:openai/gpt-6-luna,paid:deepseek/deepseek-v4.1-flash"
+# DeepSeek (replaced) and the other paid models are hidden. Groq unhidden 29 Dec 2026, as production.
+CHAT_HIDDEN_MODELS = "or:google/gemma-4-31b-it:free,or:nvidia/nemotron-3.5-super-vl:free,wa:gpt-oss-120b,wa:llama-3.3-70b,paid:deepseek-chat,paid:deepseek/deepseek-v4-pro-0813,paid:anthropic/claude-haiku-5.5,paid:openai/gpt-6-luna,paid:deepseek/deepseek-v4.1-flash"
 # A user who picks a free model stays on free models (no fallback to Sonnet on the lecturer's key), 9 Dec.
 CHAT_FREE_STAYS_FREE = "1"
 
