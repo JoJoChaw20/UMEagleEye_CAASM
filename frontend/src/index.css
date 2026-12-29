@@ -54,6 +54,11 @@
   --sev-high:     255 138 61;
   --sev-medium:   255 194 61;
   --sev-low:      47  213 143;
+  /* Severity as small TEXT (a CVSS number): the fills above already read on dark surfaces */
+  --sev-critical-text: 255 77  94;
+  --sev-high-text:     255 138 61;
+  --sev-medium-text:   255 194 61;
+  --sev-low-text:      47  213 143;
 
   --series-1: 26  140 255;
   --series-2: 43  200 255;
@@ -115,6 +120,12 @@ html.light {
   --sev-high:     230 110 20;
   --sev-medium:   202 138 4;
   --sev-low:      16  160 100;
+  /* Severity as small TEXT on white: the fills above are too pale for 12 px numbers (CVSS 8.6 in orange
+     was 3.2:1 on the Alerts table, 29 Dec). These meet WCAG AA (4.5:1) on white. */
+  --sev-critical-text: 185 28  28;
+  --sev-high-text:     194 65  12;
+  --sev-medium-text:   161 98  7;
+  --sev-low-text:      4   120 87;
 
   --series-1: 11  111 240;
   --series-2: 6   150 200;

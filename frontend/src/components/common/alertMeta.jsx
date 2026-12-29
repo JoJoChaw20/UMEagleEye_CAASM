@@ -17,7 +17,10 @@ export const sevColor = (sev, alpha) => {
   return alpha == null ? `rgb(var(--${v}))` : `rgb(var(--${v}) / ${alpha})`
 }
 /** CVSS base score → severity colour (9+ critical, 7+ high, 4+ medium, else low). */
-export const cvssColor = (score) => sevColor(score >= 9 ? 'critical' : score >= 7 ? 'high' : score >= 4 ? 'medium' : 'low')
+/** A CVSS number's colour. Always small text, so the text variant of the severity colour (index.css
+ *  --sev-*-text: darker on white, the same as the fill on dark surfaces). */
+export const cvssColor = (score) =>
+  `rgb(var(--sev-${score >= 9 ? 'critical' : score >= 7 ? 'high' : score >= 4 ? 'medium' : 'low'}-text))`
 
 // Labels and descriptions in English and Bahasa Melayu (i18n/lang.js, the user's language; terms:
 // docs/i18n/glossary-ms.md). Read like plain objects.
