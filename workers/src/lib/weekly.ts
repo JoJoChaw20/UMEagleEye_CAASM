@@ -29,6 +29,13 @@ export function addWeeks(weekStart: string, n: number): string {
 }
 
 /** ISO 8601 week name of a Monday: 2026-W47. */
+/** "2026-12-21_to_2026-12-27": the Monday-to-Sunday a weekly report covers, for its file name (the Reports
+ *  page shows "21–27 Dec 2026"; ISO week numbers like 2026-W52 read as odd, 29 Dec). */
+export function weekRange(weekStart: string): string {
+  const d = new Date(`${weekStart}T00:00:00Z`)
+  return `${weekStart}_to_${new Date(d.getTime() + 6 * DAY).toISOString().slice(0, 10)}`
+}
+
 export function isoWeek(weekStart: string): string {
   const d = new Date(`${weekStart}T00:00:00Z`)
   const thursday = new Date(d.getTime() + 3 * DAY)              // the ISO year is the Thursday's

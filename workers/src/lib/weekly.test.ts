@@ -2,7 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { addWeeks, compareWeeks, finishedWeeks, isoWeek, weekBounds, weekStartOf, type WeekMetrics } from './weekly'
+import { addWeeks, compareWeeks, finishedWeeks, isoWeek, weekBounds, weekRange, weekStartOf, type WeekMetrics } from './weekly'
+
+test('weekRange: the Monday to Sunday a weekly report covers, across a year end too', () => {
+  assert.equal(weekRange('2026-12-21'), '2026-12-21_to_2026-12-27')
+  assert.equal(weekRange('2026-12-28'), '2026-12-28_to_2027-01-03')
+})
 
 test('a week starts on Monday 00:00 Malaysia time (Sunday 16:00 UTC)', () => {
   assert.equal(weekStartOf(new Date('2026-11-22T15:59:59Z')), '2026-11-16')   // Sunday 23:59 MYT

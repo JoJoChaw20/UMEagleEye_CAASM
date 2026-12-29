@@ -4,6 +4,7 @@ import { buildPdf } from '../utils/reportPdf'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
+import { reportTitle } from '../utils/reportTitle'
 
 const REPORT_TYPES = [
   { value: 'executive', label: 'Executive Briefing' },
@@ -154,7 +155,13 @@ export default function ReportsPage() {
                 <tr key={r.filename}>
                   <td className="flex items-center gap-2">
                     <FileText className="w-4 h-4 text-accent-red flex-shrink-0" />
-                    <span className="font-medium text-dark-50 text-sm">{r.filename}</span>
+                    {/* A readable title (the dates a weekly report covers, not its ISO week), the file name under it */}
+                    <span className="min-w-0">
+                      <span className="block font-medium text-dark-50 text-sm">{reportTitle(r.filename)}</span>
+                      {reportTitle(r.filename) !== r.filename && (
+                        <span className="block font-mono text-[11px] text-dark-400 truncate" title={r.filename}>{r.filename}</span>
+                      )}
+                    </span>
                   </td>
                   <td className="text-dark-300 text-sm capitalize">{r.report_type?.replace('_',' ')??'—'}</td>
                   <td className="text-dark-400 text-xs">{r.created_at ? new Date(r.created_at).toLocaleString() : '—'}</td>

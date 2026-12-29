@@ -12,7 +12,6 @@ import { sealSecret } from '../lib/secretBox'
 import { handleCron } from './triggers'
 import { handleQueue } from '../queues/consumer'
 import { NIGHTLY_STEPS } from './nightly'
-import { isoWeek } from '../lib/weekly'
 import { tenants } from '../db/schema.d1'
 import { eq } from 'drizzle-orm'
 
@@ -280,7 +279,7 @@ test('the weekly reports are queued for the week that ended at the cron time (Mo
     for (const id of w.tenantIds) {
       const m = sent.filter((x) => x.tenantId === id)
       assert.equal(m.length, 1)
-      const name = `weekly_${isoWeek('2026-12-14')}_${id.slice(0, 8)}.pdf`
+      const name = `weekly_2026-12-14_to_2026-12-20_${id.slice(0, 8)}.pdf`   // the dates it covers (not 2026-W51)
       assert.deepEqual([m[0]!.type, m[0]!.reportType, m[0]!.filename, m[0]!.r2Key, m[0]!.requestedBy, m[0]!.language],
         ['report', 'weekly', name, name, 'schedule', id === w.tenantIds[0] ? 'ms' : 'en'])
     }

@@ -24,7 +24,7 @@ import { syncRetiredAlerts } from '../services/sourceChecks'
 import { refreshTenantBaselines } from '../services/securityBaseline'
 import { recordWeeks } from '../services/weekly'
 import { refreshRelationships } from '../services/relationshipRefresh'
-import { isoWeek } from '../lib/weekly'
+import { weekRange } from '../lib/weekly'
 import { isMonthlyReportDay, monthlyReportName } from '../lib/monthlyReport'
 import { recordJob } from '../kg/perf'
 
@@ -209,7 +209,7 @@ const STEPS: Step[] = [
       const lang = new Map((await db.select({ id: tenants.tenantId, lang: tenants.reportLanguage }).from(tenants)).map((t) => [t.id, t.lang]))
       const r = await recordWeeks(db, scheduledAt)
       for (const w of r.live) {
-        const name = `weekly_${isoWeek(w.weekStart)}_${w.tenantId.slice(0, 8)}.pdf`
+        const name = `weekly_${weekRange(w.weekStart)}_${w.tenantId.slice(0, 8)}.pdf`
         await env.ADVISORY_QUEUE.send({ type: 'report', reportType: 'weekly', filename: name, r2Key: name,
           requestedBy: 'schedule', tenantId: w.tenantId, language: lang.get(w.tenantId) ?? 'en' })
       }
