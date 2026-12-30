@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { REPORT_TEXT, reportDate, reportDateTime } from '../../../frontend/src/utils/reportText.js'
+import { REPORT_TEXT, firstMention, reportDate, reportDateTime } from '../../../frontend/src/utils/reportText.js'
 import { storyText } from './storyText'
 import { dueLabel } from './reportActions'
 
@@ -24,10 +24,25 @@ test('the report PDF text: Malay has every English key, with the same kind of va
   for (const p of en) assert.ok(ms.has(p), `missing in Malay: ${p}`)
 })
 
-/** Every value of a text table as text (functions called with sample numbers), keys left out. */
+// Sample arguments for the report's sentence functions: numbers, or the objects some of them take (a decision, the
+// report period, the open-work state, a feed).
+const SAMPLE_STATE = { by_tier: { 1: 1, 2: 2, 3: 3, 4: 1 }, by_tier_unassigned: { 1: 1, 2: 0, 3: 2, 4: 1 }, critical_threats: 3, most_urgent: 2,
+  fixes_past_sla: 12, fixes_past_sla_unassigned: 5, reviews_past_sla: 1, open_total: 7 }
+const SAMPLE_PERIOD = { type: 'weekly', start: '2026-12-20T16:00:00.000Z', end: '2026-12-27T16:00:00.000Z', isoWeek: '2026-W52', month: '2026-11', days: 7 }
+const ARG_SETS: unknown[][] = [[1, 2, 3], [2, 5, 9], [{ n: 2, weeks: 3 }], [SAMPLE_PERIOD, '2026-12-31T01:00:00.000Z'], [SAMPLE_STATE], [{ source: 'MyCERT', ok: true, last_ok_at: '2026-12-30T22:00:00.000Z' }], [{ evidenced: 14, total: 93, partial_only: 6 }]]
+const BROKEN = /undefined|NaN|\[object/
+function call(fn: (...a: unknown[]) => unknown): string[] {
+  const out: string[] = []
+  for (const args of ARG_SETS) { try { out.push(String(fn(...args))) } catch { /* not this function's arguments */ } }
+  // at least one set of sample arguments gives a whole sentence (the others may not be this function's arguments)
+  assert.ok(out.some((s) => !BROKEN.test(s)), `no sample arguments fit ${fn.toString().slice(0, 80)}: ${out[0]}`)
+  return out.filter((s) => !BROKEN.test(s))
+}
+
+/** Every value of a text table as text (functions called with sample arguments), keys left out. */
 function values(v: unknown): string[] {
   if (typeof v === 'string') return [v]
-  if (typeof v === 'function') return [String((v as (...a: unknown[]) => unknown)(1, 2, 3))]
+  if (typeof v === 'function') return call(v as (...a: unknown[]) => unknown)
   if (Array.isArray(v)) return v.flatMap(values)
   if (v && typeof v === 'object') return Object.values(v).flatMap(values)
   return []
@@ -59,4 +74,52 @@ test('due dates and report dates in Malay use Malay month names and Malaysia tim
   assert.equal(dueLabel('2026-11-28T00:00:00Z', 'overdue', now), 'SLA breached 3 days ago')
   assert.equal(reportDate('2026-08-31T20:00:00Z', 'ms'), '1 Sep 2026')            // already 1 September in Malaysia
   assert.equal(reportDateTime('2026-12-01T01:05:00Z', 'ms'), '1 Dis 2026, 09:05')
+})
+
+test('no dot or bar joins words in any report text, in either language', () => {
+  for (const lang of ['en', 'ms'] as const) {
+    for (const s of values(REPORT_TEXT[lang])) {
+      assert.ok(!s.includes('·'), `${lang}: a dot joins words in: ${s}`)
+      assert.ok(!s.includes(' | '), `${lang}: a bar joins words in: ${s}`)
+    }
+  }
+})
+
+test('first mention explains a term once per report, in both languages', () => {
+  for (const lang of ['en', 'ms'] as const) {
+    const term = firstMention(REPORT_TEXT[lang])
+    const first = term('kev'), again = term('kev')
+    assert.equal(again, 'KEV')
+    assert.match(first, /^KEV \(.+\)$/)
+    // another report starts again
+    assert.equal(firstMention(REPORT_TEXT[lang])('kev'), first)
+    // mid-sentence, a plain word is lower case; a name or an acronym is not
+    const t2 = firstMention(REPORT_TEXT[lang])
+    assert.equal(t2('sla', true).startsWith('SLA'), true)
+  }
+  const en = firstMention(REPORT_TEXT.en)
+  assert.equal(en('criticalThreats'), 'Critical threats (possible break-ins and flaws attackers are using)')
+  assert.equal(en('criticalThreats', true), 'critical threats')
+  assert.equal(en('fixesPastSla', true), 'fixes past SLA (security fixes past their deadline)')
+  // every term the design names, in both languages
+  const KEYS = ['p1', 'p2', 'p3', 'p4', 'criticalThreats', 'mostUrgent', 'sla', 'fixesPastSla', 'reviewsPastSla', 'slaAttainment', 'mttr', 'posture',
+    'exposure', 'onTime', 'coverage', 'kev', 'mycert', 'threatIntel', 'internetFacing', 'sbom', 'vulnerablePackage', 'agent', 'baseline',
+    'advisory', 'rmit', 'pdpa', 'iso', 'epss', 'cvss']
+  for (const lang of ['en', 'ms'] as const) for (const k of KEYS) assert.ok(Array.isArray((REPORT_TEXT[lang] as any).term[k]), `${lang}: term ${k}`)
+})
+
+test('the report sentences read as the design shows them', () => {
+  const en = REPORT_TEXT.en as any, ms = REPORT_TEXT.ms as any
+  assert.equal(en.sentence(SAMPLE_STATE), 'We have 3 critical threats: 1 possible break-in and 2 flaws attackers are using, 2 of them most urgent. 12 security fixes are past their deadline, 5 with no one assigned.')
+  assert.equal(en.sentence({ ...SAMPLE_STATE, by_tier: { 1: 0, 2: 0, 3: 0, 4: 0 }, critical_threats: 0, most_urgent: 0, fixes_past_sla: 0, fixes_past_sla_unassigned: 0 }),
+    'No critical threats are open. No security fix is past its deadline.')
+  assert.equal(en.periodText.weekly(SAMPLE_PERIOD, '2026-12-31T01:00:00.000Z'), 'Week of 21 to 27 December 2026 (week 52), with open work as of 31 Dec 2026')
+  assert.equal(en.periodText.monthly({ ...SAMPLE_PERIOD, type: 'monthly', start: '2026-10-31T16:00:00.000Z', end: '2026-11-30T16:00:00.000Z' }, '2026-12-31T01:00:00.000Z'),
+    'November 2026, with open work as of 31 Dec 2026')
+  assert.equal(ms.periodText.monthly({ ...SAMPLE_PERIOD, type: 'monthly', start: '2026-10-31T16:00:00.000Z', end: '2026-11-30T16:00:00.000Z' }, '2026-12-31T01:00:00.000Z'),
+    'November 2026, dengan kerja terbuka setakat 31 Dis 2026')
+  assert.equal(en.header.weekly('Lab network'), 'Weekly security summary for Lab network')
+  assert.equal(en.header.monthly(null), 'Monthly security report for all organisations')
+  assert.equal(en.decision.late_fixes({ n: 82, weeks: 6 }), 'Support the team on 82 late fixes: at the current pace the backlog clears in about 6 weeks.')
+  assert.ok(en.typeHelp.executive && ms.typeHelp.monthly)
 })

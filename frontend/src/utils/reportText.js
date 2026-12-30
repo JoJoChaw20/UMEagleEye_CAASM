@@ -1,4 +1,4 @@
-// The words of the report PDF (reportPdf.js) in English and Bahasa Melayu. Plain JS: the Worker builds the PDF
+// The words of the report PDFs (reportPdf.js and the three layouts) in English and Bahasa Melayu. Plain JS: the Worker builds the PDF
 // too. English is worded exactly as the report always was; the Malay follows docs/i18n/glossary-ms.md (CVE, CVSS,
 // EPSS, SBOM, KEV, MyCERT and product names kept as they are; Malay has no plural "s"). The Frameworks rows'
 // own figures come from the server in English; in a Malay report their titles are translated here and a note
@@ -265,6 +265,467 @@ export const REPORT_TEXT = {
     confidential: 'UMEagleEye CAASM - Sulit - Universiti Malaya',
     page: (p, n) => `Halaman ${p} daripada ${n}`,
   },
+}
+
+// ── The three reports (docs/plans/2026-12-31-reports-split-design.md §8, §9) ───────────────────────────────────
+// Sentences or points, never words joined by a dot or a bar. The system's own terms stay (P1 to P4, SLA, KEV, SBOM,
+// posture score, threat intel, MyCERT, internet-facing) and are explained the first time each report uses them
+// (firstMention below). People appear by username only.
+
+const MONTHS_EN_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const MONTHS_MS_FULL = ['Januari', 'Februari', 'Mac', 'April', 'Mei', 'Jun', 'Julai', 'Ogos', 'September', 'Oktober', 'November', 'Disember']
+const myt = (d) => new Date(new Date(d).getTime() + 8 * 3600000)      // Malaysia wall clock, read as UTC
+/** "21 to 27 December 2026", "28 December 2026 to 3 January 2027": the days [start, end) cover, in Malaysia time. */
+function dayRange(start, end, months, to) {
+  const a = myt(start), b = myt(new Date(end).getTime() - 1)
+  const d = (x) => x.getUTCDate(), m = (x) => months[x.getUTCMonth()], y = (x) => x.getUTCFullYear()
+  if (y(a) !== y(b)) return `${d(a)} ${m(a)} ${y(a)} ${to} ${d(b)} ${m(b)} ${y(b)}`
+  if (a.getUTCMonth() !== b.getUTCMonth()) return `${d(a)} ${m(a)} ${to} ${d(b)} ${m(b)} ${y(b)}`
+  return `${d(a)} ${to} ${d(b)} ${m(b)} ${y(b)}`
+}
+const monthOf = (start, months) => { const a = myt(start); return `${months[a.getUTCMonth()]} ${a.getUTCFullYear()}` }
+const weekNo = (p) => Number(String(p.isoWeek ?? '').split('-W')[1] ?? 0)
+const signed = (n) => `${n > 0 ? '+' : ''}${n}`
+
+const EN_R = {
+  typeHelp: {
+    executive: 'For the director: the situation, the top 3 risks and the decisions needed, in 1 to 2 pages. Covers the last 30 days.',
+    weekly: 'For the team lead: the work to do and who holds it, for the last finished week (Monday to Sunday, Malaysia time).',
+    monthly: 'For management and auditors: the scorecard, trends and compliance for the last finished calendar month.',
+  },
+  allOrgs: 'all organisations',
+  header: {
+    executive: (org) => `Executive security briefing for ${org ?? 'all organisations'}`,
+    weekly: (org) => `Weekly security summary for ${org ?? 'all organisations'}`,
+    monthly: (org) => `Monthly security report for ${org ?? 'all organisations'}`,
+  },
+  periodText: {
+    executive: (p) => `Situation as of ${reportDate(p.end, 'en')}, compared with 30 days earlier`,
+    weekly: (p, at) => `Week of ${dayRange(p.start, p.end, MONTHS_EN_FULL, 'to')} (week ${weekNo(p)}), with open work as of ${reportDate(at, 'en')}`,
+    monthly: (p, at) => `${monthOf(p.start, MONTHS_EN_FULL)}, with open work as of ${reportDate(at, 'en')}`,
+  },
+  situation: { critical: 'Situation: critical', elevated: 'Situation: needs attention', stable: 'Situation: stable' },
+  sentence: (st) => {
+    const p1 = st.by_tier[1], p2 = st.by_tier[2], ct = st.critical_threats
+    const threats = ct > 0
+      ? `We have ${pl(ct, 'critical threat')}: ${pl(p1, 'possible break-in')} and ${pl(p2, 'flaw')} attackers are using${st.most_urgent > 0 ? `, ${st.most_urgent} of them most urgent` : ''}.`
+      : 'No critical threats are open.'
+    const late = st.fixes_past_sla > 0
+      ? `${st.fixes_past_sla} security ${st.fixes_past_sla === 1 ? 'fix is' : 'fixes are'} past their deadline${st.fixes_past_sla_unassigned > 0 ? `, ${st.fixes_past_sla_unassigned} with no one assigned` : ''}.`
+      : 'No security fix is past its deadline.'
+    return `${threats} ${late}`
+  },
+  term: {
+    p1: ['P1', 'possible break-in'], p2: ['P2', 'flaw attackers are using now'], p3: ['P3', 'security fix to apply'], p4: ['P4', 'change to review'],
+    criticalThreats: ['Critical threats', 'possible break-ins and flaws attackers are using'],
+    mostUrgent: ['Most urgent', 'break-ins, or attacked flaws on devices reachable from the internet'],
+    sla: ['SLA', 'fix deadline'],
+    fixesPastSla: ['Fixes past SLA', 'security fixes past their deadline'],
+    reviewsPastSla: ['Reviews past SLA', 'changes to review past their deadline'],
+    slaAttainment: ['SLA attainment', 'fixes done by their deadline, of those that fell due'],
+    mttr: ['MTTR', 'typical time to fix'],
+    posture: ['Posture score', 'security score out of 100'],
+    exposure: ['Exposure', 'how exposed we are'], onTime: ['On time', 'how well we keep deadlines'], coverage: ['Coverage', 'how much we can see'],
+    kev: ['KEV', 'flaws known to be used by attackers, from the US CISA list'],
+    mycert: ['MyCERT', "Malaysia's national cyber response team"],
+    threatIntel: ['Threat intel', 'warning signs seen on our devices, to check, not proof of attack'],
+    internetFacing: ['Internet-facing', 'reachable from the internet'],
+    sbom: ['SBOM', 'the software list of a computer'],
+    vulnerablePackage: ['Vulnerable package', 'software with a known flaw'],
+    agent: ['Agent', 'UMEagleEye software on a device that reports to us'],
+    baseline: ['Security baseline', 'security settings check'],
+    advisory: ['Advisory', 'AI fix guide'],
+    rmit: ['RMiT', 'Risk Management in Technology, Bank Negara Malaysia'],
+    pdpa: ['PDPA', 'Personal Data Protection Act 2010'],
+    iso: ['ISO 27001', 'the ISO 27001 security standard'],
+    epss: ['EPSS', 'chance of attack'], cvss: ['CVSS', 'severity rating'],
+  },
+  decision: {
+    assign_threats: (d) => `Assign someone to the ${pl(d.n, 'critical threat')} that no one is handling.`,
+    urgent_change: (d) => `Approve an urgent change window to fix ${pl(d.n, 'attacked flaw')} on devices reachable from the internet.`,
+    late_fixes: (d) => `Support the team on ${pl(d.n, 'late fix', 'late fixes')}: ${d.weeks ? `at the current pace the backlog clears in about ${pl(d.weeks, 'week')}.` : 'nothing was fixed in the last 30 days, so the backlog is not shrinking.'}`,
+    agent_rollout: (d) => `Require the UMEagleEye agent on ${pl(d.n, 'computer')} whose software we cannot check.`,
+    review_devices: (d) => `Ask the team to review ${pl(d.n, 'new device')} found on the network.`,
+    compliance: (d) => `Review the ${pl(d.n, 'compliance point')} that need attention (section 4).`,
+  },
+  noDecision: 'No decision is needed from you now.',
+  guide: (v) => `Guide: ${v}`,
+  guideNote: 'Guide targets are fixed values, the same for every organisation. They are a yardstick, not your agreed targets.',
+  now: 'now',
+  unassigned: 'no one yet',
+  noneOpen: 'None open.',
+  outOf100: (n) => `${n} out of 100`,
+  pctOf: (n) => `${n}%`,
+  hours: (h) => (h >= 48 ? `${Math.round((h / 24) * 10) / 10} days` : `${Math.round(h * 10) / 10} hours`),
+  daysLate: (n) => `${pl(n, 'day')} late`,
+  change: { up: (n, unit = '') => `up ${n}${unit}`, down: (n, unit = '') => `down ${n}${unit}`, same: 'no change', none: 'no earlier figure' },
+  vsPrev: { executive: 'in 30 days', weekly: 'on the week before', monthly: 'on last month' },
+  tile: {
+    posture: 'Higher is better. 80 or more is good.',
+    criticalThreats: (mu) => (mu > 0 ? `${mu} of them most urgent.` : 'None of them most urgent.'),
+    fixesPastSla: (u) => (u > 0 ? `${u} with no one assigned.` : 'Every one has someone assigned.'),
+    onTime: 'Fixes done by their deadline, of those fixed.',
+    p1: 'Check these first: someone may be inside.',
+    p2: 'Attackers are using these flaws now.',
+    newProblems: 'New problems found this week.',
+    fixed: 'Problems fixed this week.',
+  },
+  label: {
+    fixesOnTime: 'Fixes done on time', newProblems: 'New problems', fixedProblems: 'Problems fixed', fixedByDeadline: 'Fixed by their deadline',
+  },
+  section: {
+    topRisks: ['Top 3 risks', 'The three things most likely to hurt us, worst first.'],
+    decisions: ['Decisions needed from you', 'Only those that apply now.'],
+    better: ['Is it getting better?', 'The security score over the last 30 days, and the three parts it is made of.'],
+    compliance: ['Compliance at a glance', 'Points that need attention, as on the Compliance page.'],
+    actNow: ['Act now', 'Every open P1 and P2, worst first, as listed on the Alerts page.'],
+    lateByOwner: ['Late fixes by person', 'Who holds the late fixes. The "no one yet" row needs an owner first.'],
+    longest: ['The longest-late fixes', 'The 10 fixes furthest past their deadline, with who handles each.'],
+    dueSoon: ['Due in the next 7 days', 'Fixes that become late this week if no one acts.'],
+    changes: ['What changed this week', 'What the week brought, against what it closed.'],
+    weekVsWeek: ['This week against last week', 'Each measure for the week, the week before, and the change.'],
+    sbom: ['Software with known flaws', 'As on the SBOM page.'],
+    intel: ['Warning signs', 'As on the Threat intel page.'],
+    reviews: ['Changes to review past their deadline', 'Reviews (P4) by kind, kept apart from the fixes.'],
+    scorecard: ['Scorecard', 'Each figure for the month, its guide target, and the change on last month.'],
+    trends: ['Trends', 'How the month went, day by day and week by week.'],
+    deadlines: ['Deadlines by priority', 'How well each priority met its fix deadline this month, as on the SLA performance page.'],
+    risk: ['Where the risk sits', 'The 10 devices with the most serious open problems.'],
+    devices: ['Devices and how much we can see', 'What the figures above can and cannot see.'],
+    vulns: ['Software with known flaws', 'Vulnerable packages found and fixed this month.'],
+    intelMonth: ['Warning signs', 'MyCERT warnings and threat intel on our devices this month.'],
+    frameworks: ['Compliance', 'Every point of the three frameworks, as on the Compliance page.'],
+    longest10: ['The 10 longest-late fixes', 'By name, with who handles each and how many days late.'],
+    appendix: ['How the figures are made', 'The rules behind the numbers, and the technical names.'],
+  },
+  risk: {
+    what: 'What could happen', where: 'Where', deadline: 'Deadline', handledBy: 'Handled by', action: 'What to do',
+    impact: {
+      1: 'An attacker may already be inside this device.',
+      2: 'Attackers are using this flaw now, and this device can be hit.',
+      3: 'A known flaw that should be fixed before attackers use it.',
+      4: 'A change on the network that needs a look.',
+    },
+  },
+  better: {
+    parts: {
+      exposure: 'Open problems weighed by how serious they are, for every 100 devices.',
+      onTime: 'The share of problems kept within their fix deadline.',
+      coverage: 'The share of devices we can check and have seen lately.',
+    },
+    noCoverage: 'Not measured yet.',
+    backlog: (days, opened, fixed) => {
+      const net = opened - fixed
+      return `In ${days} days, ${opened} new ${opened === 1 ? 'problem was' : 'problems were'} found and ${fixed} ${fixed === 1 ? 'was' : 'were'} fixed, ${net > 0 ? `so the backlog grew by ${net}` : net < 0 ? `so the backlog shrank by ${-net}` : 'so the backlog stayed the same'}.`
+    },
+    scoreLine: (now, then) => (then == null ? `The score is ${now} out of 100.` : `The score went from ${then} to ${now} out of 100 (${signed(now - then)}).`),
+  },
+  compliance: {
+    names: { rmit: 'Bank Negara RMiT', pdpa: 'Personal Data Protection Act (PDPA)', iso: 'ISO 27001 security standard' },
+    line: (name, n) => (n > 0 ? `${name}: ${pl(n, 'point needs', 'points need')} attention.` : `${name}: nothing needs attention.`),
+    closing: 'The Weekly and Monthly reports hold the details. The Dashboard shows the live figures.',
+  },
+  week: {
+    dueCount: (n) => (n > 0 ? `${pl(n, 'fix falls', 'fixes fall')} due in the next 7 days.` : 'No fix falls due in the next 7 days.'),
+    noneLate: 'No fix is past its deadline.',
+    newDevices: (n) => `New devices found: ${n}.`,
+    newPorts: (n) => `New open ports: ${n}.`,
+    identity: (n) => `Device identity changes (name or network card): ${n}.`,
+    newExploited: (n) => `New flaws attackers are using: ${n}.`,
+    newIntel: (n) => `New warning signs on our devices: ${n}.`,
+    mycert: (n) => `MyCERT warnings that concern us: ${n}.`,
+    backlog: (opened, closed) => {
+      const net = opened - closed
+      return `The backlog: ${opened} new, ${closed} closed, ${net > 0 ? `so it grew by ${net}` : net < 0 ? `so it shrank by ${-net}` : 'so it stayed the same'}.`
+    },
+    noWeekTable: 'A report for every organisation has no week table: weeks are recorded for each organisation.',
+    measures: {
+      open_end: 'Open problems', tier12: 'Critical threats (P1 and P2)', overdue_fix_end: 'Fixes past SLA (P1 to P3)', overdue_review_end: 'Reviews past SLA (P4)',
+      new: 'New problems', resolved: 'Problems fixed', on_time_pct: 'Fixed by their deadline (%)', median_resolve_hours: 'MTTR (hours)',
+      kev_open_end: 'Open flaws attackers are using', mycert_touching: 'MyCERT warnings that concern us', assets_total: 'Devices',
+      posture_score: 'Posture score', baseline_pct: 'Security baseline (%)', baseline_at_target: 'Computers at the baseline target',
+    },
+    sbomExploited: (n) => `Software flaws attackers are using: ${n}.`,
+    sbomOverdue: (n) => `Software fixes past their deadline: ${n}.`,
+    sbomVulnerable: (n) => `Vulnerable packages open: ${n}.`,
+    topUpgrades: (n) => `The top ${n} upgrades, by computers affected`,
+    checked: (a, b) => `Computers whose software we can check: ${a} of ${b}.`,
+    intelOpen: (n) => `Warning signs open: ${n}.`,
+    intelOverdue: (n) => `Past their deadline: ${n}.`,
+    intelUnassigned: (n) => `Handled by no one: ${n}.`,
+    feedsHead: 'Warning sources',
+    feed: (f) => (f.ok == null ? `${f.source}: not loaded yet.` : `${f.source}: ${f.ok ? 'working' : 'not working'}${f.last_ok_at ? `, last good update ${reportDate(f.last_ok_at, 'en')}` : ''}.`),
+    noReviews: 'No change to review is past its deadline.',
+  },
+  month: {
+    score: {
+      posture: 'Posture score at month end', critical_threats: 'Critical threats now', fixes_past_sla: 'Fixes past SLA now',
+      sla_attainment: 'SLA attainment', on_time: 'Fixed on time', median_fix: 'MTTR',
+    },
+    trendsPosture: 'Posture score by day',
+    trendsWeeks: 'New problems against problems fixed, by week',
+    trendsTiers: 'Open problems by priority at the end of each week',
+    noWeeks: 'A report for every organisation has no weekly trend: weeks are recorded for each organisation.',
+    exploitedHead: 'Flaws attackers are using, by kind',
+    devicesLine: (n, added) => `Devices in use: ${n} (${added} added this month).`,
+    confirmedLine: (a, b) => `Confirmed as ours by two or more sources: ${a} of ${b}.`,
+    typedLine: (a, b) => `With a device type: ${a} of ${b}.`,
+    seenLine: (a, b) => `Seen in the last 7 days: ${a} of ${b}.`,
+    agentsLine: (a, b) => `UMEagleEye agents online: ${a} of ${b}.`,
+    checkedLine: (a, b) => `Computers whose software we can check: ${a} of ${b}.`,
+    noOwnerLine: (n) => `Devices with no owner recorded: ${n}.`,
+    notSeenLine: (n) => `Not seen for 30 days: ${n}.`,
+    baselineLine: (p) => (p == null ? 'Security baseline: not measured yet.' : `Security baseline, checks passed: ${p}%.`),
+    vulnNew: (n) => `New this month: ${n}.`, vulnFixed: (n) => `Fixed this month: ${n}.`, vulnExploited: (n) => `Flaws attackers are using: ${n}.`,
+    vulnOpen: (n) => `Open now: ${n}.`,
+    mycertLine: (pub, ours) => `MyCERT warnings published this month: ${pub}, of which ${ours} concern our devices.`,
+    intelLine: (n, c) => `Warning signs on our devices: ${n} new, ${c} closed.`,
+    handlers: (n, u) => (n === 0 ? 'no one yet' : `${pl(n, 'handler')}${u > 0 ? `, ${u} with no one` : ''}`),
+    appendix: [
+      'The posture score is 100 less what it loses for exposure (open problems weighed by how serious they are, per 100 devices), for late fixes, and for what we cannot see. 80 or more is good.',
+      'A fix deadline (SLA) starts when a problem is first seen, or again when it reopens. P1 has the shortest deadline and P4 the longest; the deadlines in force are on the SLA policy page.',
+      'SLA attainment counts the problems whose deadline fell in the month: those fixed by it, against all of them, still-open late ones included.',
+      'Technical names: a CVE id names one known flaw; CVSS (severity rating) scores how bad a flaw is, 0 to 10; EPSS (chance of attack) is the chance it is used in the next 30 days.',
+    ],
+  },
+  col: {
+    no: 'No.', what: 'What to do', device: 'Device', deadline: 'Deadline', handledBy: 'Handled by', lateFixes: 'Late fixes',
+    oldest: 'Oldest', daysLate: 'Days late', thisWeek: 'This week', lastWeek: 'Last week', software: 'Software', upgradeTo: 'Upgrade to',
+    computers: 'Computers', priority: 'Priority', fellDue: 'Fell due', met: 'Met', shareMet: 'Share met', lateNow: 'Late now',
+    d0_30: 'Up to 30 days', d31_90: '31 to 90 days', d90p: 'Over 90 days', criticalThreats: 'Critical threats', fixes: 'Fixes',
+    internet: 'Internet', handlers: 'Handlers', kind: 'Kind', count: 'Count', thisMonth: 'This month', lastMonth: 'Last month', guide: 'Guide',
+  },
+}
+
+const MS_R = {
+  typeHelp: {
+    executive: 'Untuk pengarah: situasi, 3 risiko utama dan keputusan yang diperlukan, dalam 1 hingga 2 halaman. Meliputi 30 hari yang lalu.',
+    weekly: 'Untuk ketua pasukan: kerja yang perlu dibuat dan siapa yang memegangnya, bagi minggu terakhir yang selesai (Isnin hingga Ahad, waktu Malaysia).',
+    monthly: 'Untuk pengurusan dan juruaudit: kad skor, trend dan pematuhan bagi bulan kalendar terakhir yang selesai.',
+  },
+  allOrgs: 'semua organisasi',
+  header: {
+    executive: (org) => `Taklimat keselamatan eksekutif bagi ${org ?? 'semua organisasi'}`,
+    weekly: (org) => `Ringkasan keselamatan mingguan bagi ${org ?? 'semua organisasi'}`,
+    monthly: (org) => `Laporan keselamatan bulanan bagi ${org ?? 'semua organisasi'}`,
+  },
+  periodText: {
+    executive: (p) => `Situasi setakat ${reportDate(p.end, 'ms')}, berbanding 30 hari sebelumnya`,
+    weekly: (p, at) => `Minggu ${dayRange(p.start, p.end, MONTHS_MS_FULL, 'hingga')} (minggu ke-${weekNo(p)}), dengan kerja terbuka setakat ${reportDate(at, 'ms')}`,
+    monthly: (p, at) => `${monthOf(p.start, MONTHS_MS_FULL)}, dengan kerja terbuka setakat ${reportDate(at, 'ms')}`,
+  },
+  situation: { critical: 'Situasi: kritikal', elevated: 'Situasi: perlu perhatian', stable: 'Situasi: stabil' },
+  sentence: (st) => {
+    const p1 = st.by_tier[1], p2 = st.by_tier[2], ct = st.critical_threats
+    const threats = ct > 0
+      ? `Kita mempunyai ${ct} ancaman kritikal: ${p1} kemungkinan pencerobohan dan ${p2} kelemahan yang sedang digunakan penyerang${st.most_urgent > 0 ? `, ${st.most_urgent} daripadanya paling mendesak` : ''}.`
+      : 'Tiada ancaman kritikal yang terbuka.'
+    const late = st.fixes_past_sla > 0
+      ? `${st.fixes_past_sla} pembetulan keselamatan telah melepasi tarikh akhir${st.fixes_past_sla_unassigned > 0 ? `, ${st.fixes_past_sla_unassigned} tanpa sesiapa yang ditugaskan` : ''}.`
+      : 'Tiada pembetulan keselamatan yang melepasi tarikh akhir.'
+    return `${threats} ${late}`
+  },
+  term: {
+    p1: ['P1', 'kemungkinan pencerobohan'], p2: ['P2', 'kelemahan yang sedang digunakan penyerang'], p3: ['P3', 'pembetulan keselamatan yang perlu dipasang'], p4: ['P4', 'perubahan untuk disemak'],
+    criticalThreats: ['Ancaman kritikal', 'kemungkinan pencerobohan dan kelemahan yang digunakan penyerang'],
+    mostUrgent: ['Paling mendesak', 'pencerobohan, atau kelemahan yang diserang pada peranti yang boleh dicapai dari Internet'],
+    sla: ['SLA', 'tarikh akhir pembetulan'],
+    fixesPastSla: ['Pembetulan melepasi SLA', 'pembetulan keselamatan yang melepasi tarikh akhir'],
+    reviewsPastSla: ['Semakan melepasi SLA', 'perubahan untuk disemak yang melepasi tarikh akhir'],
+    slaAttainment: ['Pencapaian SLA', 'pembetulan yang siap menjelang tarikh akhir, daripada yang tiba tarikh akhirnya'],
+    mttr: ['MTTR', 'masa biasa untuk membetulkan'],
+    posture: ['Skor postur', 'skor keselamatan daripada 100'],
+    exposure: ['Pendedahan', 'sejauh mana kita terdedah'], onTime: ['Tepat masa', 'sejauh mana tarikh akhir dipatuhi'], coverage: ['Liputan', 'sejauh mana kita dapat melihat'],
+    kev: ['KEV', 'kelemahan yang diketahui digunakan penyerang, daripada senarai CISA Amerika Syarikat'],
+    mycert: ['MyCERT', 'pasukan tindak balas siber kebangsaan Malaysia'],
+    threatIntel: ['Perisikan ancaman', 'tanda amaran pada peranti kita, untuk disemak, bukan bukti serangan'],
+    internetFacing: ['Terdedah kepada Internet', 'boleh dicapai dari Internet'],
+    sbom: ['SBOM', 'senarai perisian sesebuah komputer'],
+    vulnerablePackage: ['Pakej terdedah', 'perisian dengan kelemahan yang diketahui'],
+    agent: ['Ejen', 'perisian UMEagleEye pada peranti yang melapor kepada kita'],
+    baseline: ['Garis dasar keselamatan', 'semakan tetapan keselamatan'],
+    advisory: ['Nasihat keselamatan', 'panduan pembetulan AI'],
+    rmit: ['RMiT', 'Risk Management in Technology, Bank Negara Malaysia'],
+    pdpa: ['PDPA', 'Akta Perlindungan Data Peribadi 2010'],
+    iso: ['ISO 27001', 'piawaian keselamatan ISO 27001'],
+    epss: ['EPSS', 'peluang diserang'], cvss: ['CVSS', 'penarafan keterukan'],
+  },
+  decision: {
+    assign_threats: (d) => `Tugaskan seseorang kepada ${d.n} ancaman kritikal yang belum diuruskan oleh sesiapa.`,
+    urgent_change: (d) => `Luluskan tetingkap perubahan segera untuk membetulkan ${d.n} kelemahan yang diserang pada peranti yang boleh dicapai dari Internet.`,
+    late_fixes: (d) => `Sokong pasukan bagi ${d.n} pembetulan yang lewat: ${d.weeks ? `pada kadar semasa tunggakan selesai dalam kira-kira ${d.weeks} minggu.` : 'tiada yang dibetulkan dalam 30 hari yang lalu, jadi tunggakan tidak berkurang.'}`,
+    agent_rollout: (d) => `Wajibkan ejen UMEagleEye pada ${d.n} komputer yang perisiannya tidak dapat kita semak.`,
+    review_devices: (d) => `Minta pasukan menyemak ${d.n} peranti baharu yang ditemui dalam rangkaian.`,
+    compliance: (d) => `Semak ${d.n} perkara pematuhan yang perlu perhatian (bahagian 4).`,
+  },
+  noDecision: 'Tiada keputusan diperlukan daripada anda sekarang.',
+  guide: (v) => `Panduan: ${v}`,
+  guideNote: 'Sasaran panduan ialah nilai tetap, sama bagi setiap organisasi. Ia ukuran perbandingan, bukan sasaran yang dipersetujui organisasi anda.',
+  now: 'sekarang',
+  unassigned: 'belum ada sesiapa',
+  noneOpen: 'Tiada yang terbuka.',
+  outOf100: (n) => `${n} daripada 100`,
+  pctOf: (n) => `${n}%`,
+  hours: (h) => (h >= 48 ? `${Math.round((h / 24) * 10) / 10} hari` : `${Math.round(h * 10) / 10} jam`),
+  daysLate: (n) => `lewat ${n} hari`,
+  change: { up: (n, unit = '') => `naik ${n}${unit}`, down: (n, unit = '') => `turun ${n}${unit}`, same: 'tiada perubahan', none: 'tiada angka terdahulu' },
+  vsPrev: { executive: 'dalam 30 hari', weekly: 'berbanding minggu sebelumnya', monthly: 'berbanding bulan lalu' },
+  tile: {
+    posture: 'Lebih tinggi lebih baik. 80 ke atas adalah baik.',
+    criticalThreats: (mu) => (mu > 0 ? `${mu} daripadanya paling mendesak.` : 'Tiada yang paling mendesak.'),
+    fixesPastSla: (u) => (u > 0 ? `${u} tanpa sesiapa yang ditugaskan.` : 'Setiap satu mempunyai orang yang ditugaskan.'),
+    onTime: 'Pembetulan yang siap menjelang tarikh akhir, daripada yang dibetulkan.',
+    p1: 'Semak ini dahulu: mungkin ada orang di dalam.',
+    p2: 'Penyerang sedang menggunakan kelemahan ini.',
+    newProblems: 'Masalah baharu yang ditemui minggu ini.',
+    fixed: 'Masalah yang dibetulkan minggu ini.',
+  },
+  label: {
+    fixesOnTime: 'Pembetulan tepat masa', newProblems: 'Masalah baharu', fixedProblems: 'Masalah dibetulkan', fixedByDeadline: 'Dibetulkan menjelang tarikh akhir',
+  },
+  section: {
+    topRisks: ['3 risiko utama', 'Tiga perkara yang paling mungkin memudaratkan kita, yang paling teruk dahulu.'],
+    decisions: ['Keputusan yang diperlukan daripada anda', 'Hanya yang berkaitan sekarang.'],
+    better: ['Adakah keadaan bertambah baik?', 'Skor keselamatan dalam 30 hari yang lalu, dan tiga bahagian yang membentuknya.'],
+    compliance: ['Pematuhan sepintas lalu', 'Perkara yang perlu perhatian, seperti di halaman Compliance.'],
+    actNow: ['Bertindak sekarang', 'Setiap P1 dan P2 yang terbuka, yang paling teruk dahulu, seperti di halaman Alerts.'],
+    lateByOwner: ['Pembetulan lewat mengikut orang', 'Siapa yang memegang pembetulan lewat. Baris "belum ada sesiapa" perlu pemilik dahulu.'],
+    longest: ['Pembetulan paling lewat', '10 pembetulan yang paling jauh melepasi tarikh akhir, dengan pengendali masing-masing.'],
+    dueSoon: ['Tamat dalam 7 hari akan datang', 'Pembetulan yang akan lewat minggu ini jika tiada tindakan.'],
+    changes: ['Apa yang berubah minggu ini', 'Apa yang dibawa minggu ini, berbanding apa yang ditutup.'],
+    weekVsWeek: ['Minggu ini berbanding minggu lalu', 'Setiap ukuran bagi minggu ini, minggu sebelumnya, dan perubahannya.'],
+    sbom: ['Perisian dengan kelemahan yang diketahui', 'Seperti di halaman SBOM.'],
+    intel: ['Tanda amaran', 'Seperti di halaman Threat intel.'],
+    reviews: ['Perubahan untuk disemak yang melepasi tarikh akhir', 'Semakan (P4) mengikut jenis, diasingkan daripada pembetulan.'],
+    scorecard: ['Kad skor', 'Setiap angka bagi bulan ini, sasaran panduannya, dan perubahan berbanding bulan lalu.'],
+    trends: ['Trend', 'Perjalanan bulan ini, hari demi hari dan minggu demi minggu.'],
+    deadlines: ['Tarikh akhir mengikut keutamaan', 'Sejauh mana setiap keutamaan mencapai tarikh akhir pembetulan bulan ini, seperti di halaman SLA performance.'],
+    risk: ['Di mana risiko berada', '10 peranti dengan masalah terbuka paling serius.'],
+    devices: ['Peranti dan sejauh mana kita dapat melihat', 'Apa yang dapat dan tidak dapat dilihat oleh angka di atas.'],
+    vulns: ['Perisian dengan kelemahan yang diketahui', 'Pakej terdedah yang ditemui dan dibetulkan bulan ini.'],
+    intelMonth: ['Tanda amaran', 'Amaran MyCERT dan perisikan ancaman pada peranti kita bulan ini.'],
+    frameworks: ['Pematuhan', 'Setiap perkara bagi tiga rangka kerja, seperti di halaman Compliance.'],
+    longest10: ['10 pembetulan paling lewat', 'Mengikut nama, dengan pengendali masing-masing dan bilangan hari lewat.'],
+    appendix: ['Cara angka dihasilkan', 'Peraturan di sebalik angka, dan nama teknikal.'],
+  },
+  risk: {
+    what: 'Apa yang boleh berlaku', where: 'Di mana', deadline: 'Tarikh akhir', handledBy: 'Dikendalikan oleh', action: 'Apa yang perlu dibuat',
+    impact: {
+      1: 'Penyerang mungkin sudah berada di dalam peranti ini.',
+      2: 'Penyerang sedang menggunakan kelemahan ini, dan peranti ini boleh diserang.',
+      3: 'Kelemahan yang diketahui dan perlu dibetulkan sebelum penyerang menggunakannya.',
+      4: 'Perubahan dalam rangkaian yang perlu disemak.',
+    },
+  },
+  better: {
+    parts: {
+      exposure: 'Masalah terbuka ditimbang mengikut tahap keseriusan, bagi setiap 100 peranti.',
+      onTime: 'Bahagian masalah yang kekal dalam tarikh akhir pembetulan.',
+      coverage: 'Bahagian peranti yang dapat kita semak dan dilihat baru-baru ini.',
+    },
+    noCoverage: 'Belum diukur.',
+    backlog: (days, opened, fixed) => {
+      const net = opened - fixed
+      return `Dalam ${days} hari, ${opened} masalah baharu ditemui dan ${fixed} dibetulkan, ${net > 0 ? `jadi tunggakan bertambah sebanyak ${net}` : net < 0 ? `jadi tunggakan berkurang sebanyak ${-net}` : 'jadi tunggakan tidak berubah'}.`
+    },
+    scoreLine: (now, then) => (then == null ? `Skor ialah ${now} daripada 100.` : `Skor berubah daripada ${then} kepada ${now} daripada 100 (${signed(now - then)}).`),
+  },
+  compliance: {
+    names: { rmit: 'Bank Negara RMiT', pdpa: 'Akta Perlindungan Data Peribadi (PDPA)', iso: 'Piawaian keselamatan ISO 27001' },
+    line: (name, n) => (n > 0 ? `${name}: ${n} perkara perlu perhatian.` : `${name}: tiada yang perlu perhatian.`),
+    closing: 'Laporan Mingguan dan Bulanan mengandungi butirannya. Papan pemuka menunjukkan angka semasa.',
+  },
+  week: {
+    dueCount: (n) => (n > 0 ? `${n} pembetulan tamat dalam 7 hari akan datang.` : 'Tiada pembetulan yang tamat dalam 7 hari akan datang.'),
+    noneLate: 'Tiada pembetulan yang melepasi tarikh akhir.',
+    newDevices: (n) => `Peranti baharu ditemui: ${n}.`,
+    newPorts: (n) => `Port terbuka baharu: ${n}.`,
+    identity: (n) => `Perubahan identiti peranti (nama atau kad rangkaian): ${n}.`,
+    newExploited: (n) => `Kelemahan baharu yang digunakan penyerang: ${n}.`,
+    newIntel: (n) => `Tanda amaran baharu pada peranti kita: ${n}.`,
+    mycert: (n) => `Amaran MyCERT yang berkaitan dengan kita: ${n}.`,
+    backlog: (opened, closed) => {
+      const net = opened - closed
+      return `Tunggakan: ${opened} baharu, ${closed} ditutup, ${net > 0 ? `jadi ia bertambah sebanyak ${net}` : net < 0 ? `jadi ia berkurang sebanyak ${-net}` : 'jadi ia tidak berubah'}.`
+    },
+    noWeekTable: 'Laporan bagi semua organisasi tiada jadual mingguan: minggu direkodkan bagi setiap organisasi.',
+    measures: {
+      open_end: 'Masalah terbuka', tier12: 'Ancaman kritikal (P1 dan P2)', overdue_fix_end: 'Pembetulan melepasi SLA (P1 hingga P3)', overdue_review_end: 'Semakan melepasi SLA (P4)',
+      new: 'Masalah baharu', resolved: 'Masalah dibetulkan', on_time_pct: 'Dibetulkan menjelang tarikh akhir (%)', median_resolve_hours: 'MTTR (jam)',
+      kev_open_end: 'Kelemahan terbuka yang digunakan penyerang', mycert_touching: 'Amaran MyCERT yang berkaitan dengan kita', assets_total: 'Peranti',
+      posture_score: 'Skor postur', baseline_pct: 'Garis dasar keselamatan (%)', baseline_at_target: 'Komputer yang mencapai sasaran garis dasar',
+    },
+    sbomExploited: (n) => `Kelemahan perisian yang digunakan penyerang: ${n}.`,
+    sbomOverdue: (n) => `Pembetulan perisian yang melepasi tarikh akhir: ${n}.`,
+    sbomVulnerable: (n) => `Pakej terdedah yang terbuka: ${n}.`,
+    topUpgrades: (n) => `${n} naik taraf utama, mengikut bilangan komputer terjejas`,
+    checked: (a, b) => `Komputer yang perisiannya dapat kita semak: ${a} daripada ${b}.`,
+    intelOpen: (n) => `Tanda amaran terbuka: ${n}.`,
+    intelOverdue: (n) => `Melepasi tarikh akhir: ${n}.`,
+    intelUnassigned: (n) => `Tidak dikendalikan oleh sesiapa: ${n}.`,
+    feedsHead: 'Sumber amaran',
+    feed: (f) => (f.ok == null ? `${f.source}: belum dimuatkan.` : `${f.source}: ${f.ok ? 'berfungsi' : 'tidak berfungsi'}${f.last_ok_at ? `, kemas kini baik terakhir ${reportDate(f.last_ok_at, 'ms')}` : ''}.`),
+    noReviews: 'Tiada perubahan untuk disemak yang melepasi tarikh akhir.',
+  },
+  month: {
+    score: {
+      posture: 'Skor postur pada akhir bulan', critical_threats: 'Ancaman kritikal sekarang', fixes_past_sla: 'Pembetulan melepasi SLA sekarang',
+      sla_attainment: 'Pencapaian SLA', on_time: 'Dibetulkan tepat masa', median_fix: 'MTTR',
+    },
+    trendsPosture: 'Skor postur mengikut hari',
+    trendsWeeks: 'Masalah baharu berbanding masalah dibetulkan, mengikut minggu',
+    trendsTiers: 'Masalah terbuka mengikut keutamaan pada akhir setiap minggu',
+    noWeeks: 'Laporan bagi semua organisasi tiada trend mingguan: minggu direkodkan bagi setiap organisasi.',
+    exploitedHead: 'Kelemahan yang digunakan penyerang, mengikut jenis',
+    devicesLine: (n, added) => `Peranti yang digunakan: ${n} (${added} ditambah bulan ini).`,
+    confirmedLine: (a, b) => `Disahkan milik kita oleh dua sumber atau lebih: ${a} daripada ${b}.`,
+    typedLine: (a, b) => `Dengan jenis peranti: ${a} daripada ${b}.`,
+    seenLine: (a, b) => `Dilihat dalam 7 hari yang lalu: ${a} daripada ${b}.`,
+    agentsLine: (a, b) => `Ejen UMEagleEye dalam talian: ${a} daripada ${b}.`,
+    checkedLine: (a, b) => `Komputer yang perisiannya dapat kita semak: ${a} daripada ${b}.`,
+    noOwnerLine: (n) => `Peranti tanpa pemilik yang direkodkan: ${n}.`,
+    notSeenLine: (n) => `Tidak dilihat selama 30 hari: ${n}.`,
+    baselineLine: (p) => (p == null ? 'Garis dasar keselamatan: belum diukur.' : `Garis dasar keselamatan, semakan lulus: ${p}%.`),
+    vulnNew: (n) => `Baharu bulan ini: ${n}.`, vulnFixed: (n) => `Dibetulkan bulan ini: ${n}.`, vulnExploited: (n) => `Kelemahan yang digunakan penyerang: ${n}.`,
+    vulnOpen: (n) => `Terbuka sekarang: ${n}.`,
+    mycertLine: (pub, ours) => `Amaran MyCERT yang diterbitkan bulan ini: ${pub}, dan ${ours} daripadanya berkaitan dengan peranti kita.`,
+    intelLine: (n, c) => `Tanda amaran pada peranti kita: ${n} baharu, ${c} ditutup.`,
+    handlers: (n, u) => (n === 0 ? 'belum ada sesiapa' : `${n} pengendali${u > 0 ? `, ${u} tanpa sesiapa` : ''}`),
+    appendix: [
+      'Skor postur ialah 100 tolak apa yang hilang kerana pendedahan (masalah terbuka ditimbang mengikut keseriusan, bagi setiap 100 peranti), pembetulan yang lewat, dan apa yang tidak dapat kita lihat. 80 ke atas adalah baik.',
+      'Tarikh akhir pembetulan (SLA) bermula apabila masalah mula-mula dilihat, atau semula apabila ia dibuka semula. P1 mempunyai tarikh akhir paling singkat dan P4 paling panjang; tarikh akhir yang berkuat kuasa terdapat di halaman SLA policy.',
+      'Pencapaian SLA mengira masalah yang tarikh akhirnya jatuh dalam bulan ini: yang dibetulkan menjelang tarikh itu, berbanding kesemuanya, termasuk yang masih terbuka dan lewat.',
+      'Nama teknikal: ID CVE menamakan satu kelemahan yang diketahui; CVSS (penarafan keterukan) menilai tahap keterukan kelemahan, 0 hingga 10; EPSS (peluang diserang) ialah peluang ia digunakan dalam 30 hari akan datang.',
+    ],
+  },
+  col: {
+    no: 'Bil.', what: 'Apa yang perlu dibuat', device: 'Peranti', deadline: 'Tarikh akhir', handledBy: 'Dikendalikan oleh', lateFixes: 'Pembetulan lewat',
+    oldest: 'Paling lama', daysLate: 'Hari lewat', thisWeek: 'Minggu ini', lastWeek: 'Minggu lalu', software: 'Perisian', upgradeTo: 'Naik taraf kepada',
+    computers: 'Komputer', priority: 'Keutamaan', fellDue: 'Tiba tarikh akhir', met: 'Dicapai', shareMet: 'Bahagian dicapai', lateNow: 'Lewat sekarang',
+    d0_30: 'Hingga 30 hari', d31_90: '31 hingga 90 hari', d90p: 'Lebih 90 hari', criticalThreats: 'Ancaman kritikal', fixes: 'Pembetulan',
+    internet: 'Internet', handlers: 'Pengendali', kind: 'Jenis', count: 'Bilangan', thisMonth: 'Bulan ini', lastMonth: 'Bulan lalu', guide: 'Panduan',
+  },
+}
+
+for (const [lang, extra] of [['en', EN_R], ['ms', MS_R]]) {
+  const { col, ...rest } = extra
+  Object.assign(REPORT_TEXT[lang], rest)
+  Object.assign(REPORT_TEXT[lang].col, col)
+}
+
+// Names and acronyms keep their capital mid-sentence; a plain word does not.
+const KEEP_CASE = /^(MyCERT|[A-Z]{2}|[A-Z]\d)/
+/** A report's term(key, lower): the term with its plain explanation the first time the report uses it, the term alone
+ *  after. One per report: call firstMention again for the next report. */
+export function firstMention(t) {
+  const seen = new Set()
+  return (key, lower = false) => {
+    const [base, why] = t.term[key]
+    const word = lower && !KEEP_CASE.test(base) ? base[0].toLowerCase() + base.slice(1) : base
+    if (seen.has(key)) return word
+    seen.add(key)
+    return `${word} (${why})`
+  }
 }
 
 const MONTHS_MS = ['Jan', 'Feb', 'Mac', 'Apr', 'Mei', 'Jun', 'Jul', 'Ogo', 'Sep', 'Okt', 'Nov', 'Dis']
