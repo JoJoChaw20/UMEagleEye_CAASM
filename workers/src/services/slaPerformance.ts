@@ -108,15 +108,24 @@ async function medianAll(db: DB, scope: SQL | undefined, where: SQL, hours: SQL<
   return percentileAt(Number(rows[0]!.n), 0.5, (i) => at.get(i)!)
 }
 
+/** The SLA performance page: the last 30 or 90 days. */
 export async function slaPerformance(db: DB, tenantId: string | undefined, days: SlaPeriod): Promise<SlaPerformance> {
+  return { days, ...(await slaPerformanceBetween(db, tenantId, new Date(Date.now() - days * 86_400_000).toISOString())) }
+}
+
+/** The same figures for any window [start, end): the reports' closed week or month (services/reportPeriodFacts.ts).
+ *  No end: up to now, as the page. The open counts are as of now whatever the window. */
+export async function slaPerformanceBetween(db: DB, tenantId: string | undefined, start: string, end?: string): Promise<Omit<SlaPerformance, 'days'>> {
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
-  const since = new Date(Date.now() - days * 86_400_000)
+  const since = new Date(start)
   const sinceIso = since.toISOString()
+  const before = end ? sql`${events.resolvedAt} < ${end}` : undefined
+  const clockBefore = end ? sql`${clockStartExpr} < ${end}` : undefined
 
   // resolved by a fix in the period (not a decision), with the clock before the resolution
-  const resolvedInPeriod = and(eq(events.status, 'resolved'), gte(events.resolvedAt, since), sql`${events.resolvedAt} >= ${clockStartExpr}`)!
+  const resolvedInPeriod = and(eq(events.status, 'resolved'), gte(events.resolvedAt, since), before, sql`${events.resolvedAt} >= ${clockStartExpr}`)!
   // a person responded in the period's clocks
-  const respondedInPeriod = and(sql`${clockStartExpr} >= ${sinceIso}`, acknowledgedExpr)!
+  const respondedInPeriod = and(sql`${clockStartExpr} >= ${sinceIso}`, clockBefore, acknowledgedExpr)!
   const resolveHours = hoursBetween(clockStartExpr, sql`${events.resolvedAt}`)
   const ackHours = hoursBetween(clockStartExpr, sql`${events.acknowledgedAt}`)
 
@@ -146,7 +155,7 @@ export async function slaPerformance(db: DB, tenantId: string | undefined, days:
         late: sql<number>`count(*) filter (where NOT ${acknowledgedExpr} AND ${events.status} IN ('open', 'in_progress') AND ${NOW_ISO} > ${ackDueAtExpr})`,
       })
       .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-      .where(and(scope, sql`${clockStartExpr} >= ${sinceIso}`)).groupBy(sql`1`),
+      .where(and(scope, sql`${clockStartExpr} >= ${sinceIso}`, clockBefore)).groupBy(sql`1`),
     // resolution SLA per week, the last 12 weeks, week 0 = the 7 days ending now
     db.select({
         week: sql<number>`CAST((julianday('now') - julianday(${events.resolvedAt})) / 7 AS INTEGER)`,
@@ -194,7 +203,7 @@ export async function slaPerformance(db: DB, tenantId: string | undefined, days:
     return { week_end: new Date(now - w * 7 * 86_400_000).toISOString().slice(0, 10), resolved, within, pct: pct(within, resolved) }
   })
 
-  return { days, totals, by_priority, weekly }
+  return { totals, by_priority, weekly }
 }
 
 /** One page of a list (SLA_LISTS) with its total: resolution SLA breached, no response in time, or resolution

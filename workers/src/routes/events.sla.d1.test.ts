@@ -140,6 +140,26 @@ test('SLA performance: per priority counts, compliance, MTTR / MTTA, lists, tena
   } finally { errors.restore(); w.t.close() }
 })
 
+test('SLA performance for any window: the last 30 days equal the page\'s 30; a closed window counts only its own fixes', async () => {
+  const w = await world()
+  try {
+    await ev(w, 10 * DAY, { status: 'resolved', resolvedAt: ago(5 * DAY), acknowledgedAt: ago(10 * DAY - 2 * HOUR) })
+    await ev(w, 50 * DAY, { status: 'resolved', resolvedAt: ago(40 * DAY), acknowledgedAt: ago(49 * DAY) })
+    await ev(w, 3 * DAY)
+    const { slaPerformance, slaPerformanceBetween } = await import('../services/slaPerformance')
+    const page = await slaPerformance(w.t.db, w.tenantId, 30)
+    const { days, ...same } = page
+    assert.equal(days, 30)
+    const between = await slaPerformanceBetween(w.t.db, w.tenantId, ago(30 * DAY).toISOString())
+    assert.deepEqual(between.by_priority, same.by_priority)
+    assert.deepEqual(between.totals, same.totals)
+    // 60 to 20 days ago: only the fix made 40 days ago
+    const closed = await slaPerformanceBetween(w.t.db, w.tenantId, ago(60 * DAY).toISOString(), ago(20 * DAY).toISOString())
+    assert.equal(closed.by_priority.find((r) => r.priority === 'P3')!.resolved, 1)
+    assert.equal(closed.totals.resolved, 1)
+  } finally { w.t.close() }
+})
+
 test('SLA lists are paged: every breached alert reachable, oldest due first, pages do not overlap', async () => {
   const w = await world()
   const errors = catchErrors()
