@@ -81,9 +81,57 @@ test('identifyHostsLater runs after the response and logs, not throws, when the 
     await job
     assert.equal(fail.mock.callCount(), 1)
     assert.equal(err.mock.callCount(), 0)
-    assert.deepEqual((await t.db.select().from(assets).where(eq(assets.assetId, a)))[0]!.osInfo, {}, 'nothing stored')
+    const os = (await t.db.select().from(assets).where(eq(assets.assetId, a)))[0]!.osInfo as Record<string, unknown>
+    assert.deepEqual(Object.keys(os).sort(), ['ai_failed_at', 'ai_failed_evidence'], 'no answer stored, only the failure mark')
     identifyHostsLater({ env: testEnv(t), executionCtx: { waitUntil: () => { throw new Error('none') } } }, [{ assetId: a }])   // no key: nothing runs
   } finally { fail.mock.restore(); err.mock.restore(); log.mock.restore(); t.close() }
+})
+
+test('a failed call is not repeated by uploads for 24 h (same evidence); a person, new evidence or the next day asks again', async () => {
+  const t = testDb()
+  const log = mock.method(console, 'log', () => {})
+  try {
+    const tenant = await seedTenant(t.db)
+    const env = testEnv(t, { OPENROUTER_API_KEY: 'k' })
+    const a = await seedAsset(t.db, { tenantId: tenant, ipAddress: '10.5.0.1', hostname: 'cam-1' })
+    const b = await seedAsset(t.db, { tenantId: tenant, ipAddress: '10.5.0.2', hostname: 'cam-2' })
+    let refused = 0
+    const quota = (async () => { refused++; return new Response('{"error":{"message":"usage limits"}}', { status: 400 }) }) as typeof fetch
+    assert.equal(await identifyHosts(env, [{ assetId: a }, { assetId: b }], { fetchFn: quota }), 0)
+    assert.equal(refused, 1)
+    // the next uploads leave both alone
+    assert.equal(await identifyHosts(env, [{ assetId: a }, { assetId: b }], { fetchFn: quota }), 0)
+    assert.equal(refused, 1)
+    // a person's request still asks
+    const calls: { ips: string[] }[] = []
+    assert.equal(await identifyHosts(env, [{ assetId: a }], { asked: true, fetchFn: modelFor(calls) }), 1)
+    assert.equal(calls.length, 1)
+    // new evidence (a new hostname) is asked about by an upload
+    await t.db.update(assets).set({ hostname: 'cam-2-renamed' }).where(eq(assets.assetId, b))
+    assert.equal(await identifyHosts(env, [{ assetId: b }], { fetchFn: modelFor(calls) }), 1)
+    // a mark older than 24 h no longer holds the device back
+    const c = await seedAsset(t.db, { tenantId: tenant, ipAddress: '10.5.0.3' })
+    await identifyHosts(env, [{ assetId: c }], { fetchFn: quota })
+    const [row] = await t.db.select().from(assets).where(eq(assets.assetId, c))
+    const old = new Date(Date.now() - 25 * 3600_000).toISOString()
+    await t.db.update(assets).set({ osInfo: { ...(row!.osInfo as object), ai_failed_at: old } as never }).where(eq(assets.assetId, c))
+    assert.equal(await identifyHosts(env, [{ assetId: c }], { fetchFn: modelFor(calls) }), 1)
+    // a device the model left out is marked too; a timeout marks its whole call
+    const d = await seedAsset(t.db, { tenantId: tenant, ipAddress: '10.5.0.4' })
+    const e = await seedAsset(t.db, { tenantId: tenant, ipAddress: '10.5.0.5' })
+    const onlyD = (async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ hosts: [
+      { ip: '10.5.0.4', description: 'A camera', type: 'iot', suggestion: null, vendor: null, model: null, os: null, reason: 'rtsp' }] }) } }] }),
+      { status: 200 })) as typeof fetch
+    assert.equal(await identifyHosts(env, [{ assetId: d }, { assetId: e }], { fetchFn: onlyD }), 1)
+    const osE = (await t.db.select().from(assets).where(eq(assets.assetId, e)))[0]!.osInfo as Record<string, unknown>
+    assert.equal(typeof osE.ai_failed_evidence, 'string')
+    const f = await seedAsset(t.db, { tenantId: tenant, ipAddress: '10.5.0.6' })
+    const err = mock.method(console, 'error', () => {})
+    const late = (async () => { throw new DOMException('timed out', 'TimeoutError') }) as typeof fetch
+    try { assert.equal(await identifyHosts(env, [{ assetId: f }], { fetchFn: late }), 0) } finally { err.mock.restore() }
+    const osF = (await t.db.select().from(assets).where(eq(assets.assetId, f)))[0]!.osInfo as Record<string, unknown>
+    assert.equal(typeof osF.ai_failed_at, 'string')
+  } finally { log.mock.restore(); t.close() }
 })
 
 test('POST /assets/ai-identify answers with how many it stored', async () => {
