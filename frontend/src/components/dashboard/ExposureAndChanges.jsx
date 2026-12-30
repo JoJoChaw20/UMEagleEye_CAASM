@@ -52,7 +52,8 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
     <section aria-labelledby="exposure-title">
       <SectionHeader id="exposure-title" title="Security exposure & recent changes" className="mb-4"
         description="Current weaknesses, kept apart from changes first observed in the last 24 hours." />
-      <div className={`grid grid-cols-1 items-start gap-4 ${showChanges ? 'xl:grid-cols-2' : ''}`}>
+      {/* two full-width cards, one above the other, each laid out across */}
+      <div className="space-y-4">
         <div className="glass-card overflow-hidden">
           <div className="px-5 pt-5 lg:px-6 lg:pt-6">
             <PanelHeading title="Security exposure" detail="Open findings, with finding and asset counts kept distinct." className="mb-4" />
@@ -63,28 +64,32 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
             <ExposureMetric label="Threat-intel matches" value={overview?.threat_intel_matches} detail={`On ${fmt(overview?.threat_intel_assets)} devices · a sign to check, not proof of compromise`} to="/alerts?type=cti_match&match_kind=sighting,ioc,public_address,malicious_package" tone="critical" tenantId={tenantId} />
             <ExposureMetric label="Vulnerable software packages" value={surface?.patch_backlog_total} detail={`${fmt(overview?.high_priority_fix_groups)} high priority: exploited, or an important fix`} to="/alerts?view=cve" tenantId={tenantId} />
           </div>
-          <div className="px-5 pb-5 lg:px-6 lg:pb-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-4">
-              <p className="text-xs text-dark-400">Current internet-facing inventory: <Link to={dashboardHref('/inventory', { internet_facing: 'true' }, tenantId)} className="font-semibold text-dark-100 hover:text-eagle-400">{fmt(surface?.internet_facing_total)} assets</Link></p>
-              <Link to={dashboardHref('/inventory', { internet_facing: 'true' }, tenantId)} className="inline-flex items-center gap-1 text-xs font-medium text-eagle-400 hover:text-eagle-300">Review exposed assets <ArrowRight className="h-3.5 w-3.5" /></Link>
+          {/* the detail laid out across: internet-facing and risky services, public addresses, MyCERT */}
+          <div className={`grid grid-cols-1 ${showMycert ? 'lg:grid-cols-3' : 'lg:grid-cols-2'} lg:divide-x max-lg:divide-y divide-dark-700/60`}>
+            <div className="px-5 py-4 lg:px-6">
+              <p className="text-xs text-dark-400">Internet-facing inventory: <Link to={dashboardHref('/inventory', { internet_facing: 'true' }, tenantId)} className="font-semibold text-dark-100 hover:text-eagle-400">{fmt(surface?.internet_facing_total)} assets</Link></p>
+              {!!surface?.risky_services?.length && <>
+                <p className="mb-2 mt-3 text-xs font-medium uppercase tracking-wide text-dark-500">Observed risky services</p>
+                <div className="flex flex-wrap gap-2">{surface.risky_services.slice(0, 5).map(service => <Link key={service.port} to={dashboardHref('/inventory', { port: service.port }, tenantId)} className="rounded-md border border-dark-700 bg-dark-900 px-2.5 py-1.5 text-xs text-dark-300 transition-colors hover:border-eagle-500/50 hover:text-eagle-400">
+                  {service.service} · {service.host_count} host{service.host_count === 1 ? '' : 's'}{service.internet_facing > 0 && <span className="ml-1 text-amber-400">· {service.internet_facing} exposed</span>}
+                </Link>)}</div>
+                <p className="mt-2 text-[11px] text-dark-500">From current scan data, apart from the alert counts above.</p>
+              </>}
+              <Link to={dashboardHref('/inventory', { internet_facing: 'true' }, tenantId)} className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-eagle-400 hover:text-eagle-300">Review exposed assets <ArrowRight className="h-3.5 w-3.5" /></Link>
             </div>
-            {!!surface?.risky_services?.length && <div className="mt-4">
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-dark-500">Observed risky services</p>
-              <div className="flex flex-wrap gap-2">{surface.risky_services.slice(0, 5).map(service => <Link key={service.port} to={dashboardHref('/inventory', { port: service.port }, tenantId)} className="rounded-md border border-dark-700 bg-dark-900 px-2.5 py-1.5 text-xs text-dark-300 transition-colors hover:border-eagle-500/50 hover:text-eagle-400">
-                {service.service} · {service.host_count} host{service.host_count === 1 ? '' : 's'}{service.internet_facing > 0 && <span className="ml-1 text-amber-400">· {service.internet_facing} exposed</span>}
-              </Link>)}</div>
-              <p className="mt-2 text-[11px] text-dark-500">Port observations describe current scan data; they are distinct from high-risk alert counts.</p>
-            </div>}
-            {surface?.public_addresses?.total > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-dark-700/60 pt-4 text-xs">
-              <p className="text-dark-400">
-                Public addresses: <span className="font-semibold text-dark-100">{fmt(surface.public_addresses.total)}</span>
-                {' · '}<span className={surface.public_addresses.listed > 0 ? 'font-semibold text-red-400' : ''}>{fmt(surface.public_addresses.listed)} on a blocklist</span>
-                {surface.public_addresses.unconfirmed > 0 && <span> · {fmt(surface.public_addresses.unconfirmed)} to confirm</span>}
-              </p>
-              <Link to={dashboardHref('/network-map', {}, tenantId)} className="inline-flex items-center gap-1 font-medium text-eagle-400 hover:text-eagle-300">Review public addresses <ArrowRight className="h-3.5 w-3.5" /></Link>
-            </div>}
-            {showMycert && <div className="mt-4 border-t border-dark-700/60 pt-4"><MycertCard tenantId={tenantId} embedded /></div>}
-            <p className="mt-4 text-xs text-dark-500">Threat-intel matches are possible compromise indicators and are not confirmation of compromise.</p>
+            <div className="px-5 py-4 text-xs lg:px-6">
+              <p className="mb-2 font-medium uppercase tracking-wide text-dark-500">Public addresses</p>
+              {surface?.public_addresses?.total > 0 ? <>
+                <p className="text-dark-400">
+                  <span className="font-semibold text-dark-100">{fmt(surface.public_addresses.total)}</span> known
+                  {' · '}<span className={surface.public_addresses.listed > 0 ? 'font-semibold text-red-400' : ''}>{fmt(surface.public_addresses.listed)} on a blocklist</span>
+                  {surface.public_addresses.unconfirmed > 0 && <span> · {fmt(surface.public_addresses.unconfirmed)} to confirm</span>}
+                </p>
+                <Link to={dashboardHref('/network-map', {}, tenantId)} className="mt-3 inline-flex items-center gap-1 font-medium text-eagle-400 hover:text-eagle-300">Review public addresses <ArrowRight className="h-3.5 w-3.5" /></Link>
+              </> : <p className="text-dark-500">None seen yet: agents report the addresses they reach the internet from.</p>}
+              <p className="mt-4 text-[11px] text-dark-500">Threat-intel matches are possible compromise indicators, not confirmation of compromise.</p>
+            </div>
+            {showMycert && <div className="px-5 py-4 lg:px-6"><MycertCard tenantId={tenantId} embedded /></div>}
           </div>
         </div>
 
@@ -93,7 +98,7 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
             action={<Link to={dashboardHref('/alerts', { view: 'drift' }, tenantId)} className="inline-flex items-center gap-1 text-xs font-medium text-eagle-400 hover:text-eagle-300">All drift <ArrowUpRight className="h-3.5 w-3.5" /></Link>} />
           {changesLoading ? <div className="space-y-3 animate-pulse py-3">{[0,1,2,3].map(n => <div key={n} className="h-10 rounded bg-dark-700/50" />)}</div>
             : changesError ? <p className="py-8 text-center text-sm text-dark-400">Recent change data unavailable.</p>
-              : changes.length || newDevices > 0 ? <div className="divide-y divide-dark-700/50">
+              : changes.length || newDevices > 0 ? <div className="grid grid-cols-1 gap-x-6 md:grid-cols-2 [&>*]:border-b [&>*]:border-dark-700/50">
                   {newDevices > 0 && <Link to={dashboardHref('/alerts', { type: 'new_device', age: 'lt1d' }, tenantId)} className="group flex items-start gap-3 rounded-md px-2 py-3 transition-colors hover:bg-eagle-500/[0.05]">
                     <span className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full border border-dark-500" />
                     <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-dark-100 group-hover:text-eagle-400">{fmt(newDevices)} new device{newDevices === 1 ? '' : 's'} discovered</span><span className="mt-1 block text-xs text-dark-500">Review them in Discovered: add yours to My Assets</span></span>

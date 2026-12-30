@@ -1,16 +1,35 @@
 import { Link } from 'react-router-dom'
-import { AlertTriangle, CheckCircle2 } from 'lucide-react'
+import { ArrowUpRight } from 'lucide-react'
 import { timeAgo } from '../common/alertMeta'
 import { dashboardHref } from './dashboardUtils'
 
 const number = (value) => Number(value ?? 0).toLocaleString()
 
-// Data health, the first line of the dashboard: can the figures below be trusted? Agents reporting,
-// the last active scan and passive listening (GET /dashboard/summary collection), and a scan that
-// failed after the last one that completed. Red when monitoring is interrupted.
+// One tile of the card: a link when the user may open the page, plain otherwise.
+function Tile({ to, label, value, detail, bad, children }) {
+  const body = (
+    <>
+      <span className="flex items-start justify-between gap-2">
+        <span className="text-xs text-dark-300">{label}</span>
+        {to && <ArrowUpRight className="h-3.5 w-3.5 flex-shrink-0 text-dark-600 transition-colors group-hover:text-eagle-400" />}
+      </span>
+      <span className={`mt-1 block font-display text-xl font-semibold tabular-nums ${bad ? 'text-red-400' : 'text-dark-50'}`}>{value}</span>
+      {children}
+      <span className={`mt-1 block text-[11px] leading-snug ${bad ? 'text-red-300' : 'text-dark-500'}`}>{detail}</span>
+    </>
+  )
+  const cls = 'group block rounded-lg border border-dark-700/60 px-3 py-2.5'
+  return to
+    ? <Link to={to} className={`${cls} transition-colors hover:border-dark-600 hover:bg-dark-900`}>{body}</Link>
+    : <div className={cls}>{body}</div>
+}
+
+// Monitoring, the first card of the dashboard: can the figures below be trusted? Agents reporting, the
+// last active scan and passive listening (GET /dashboard/summary collection), and a scan that failed
+// after the last one that completed. It replaces the old Agents card and failed-scan banner.
 export default function DataHealth({ collection, loading, tenantId, canAgents, canScans }) {
   if (loading || !collection) {
-    return <div className="h-11 animate-pulse rounded-xl border border-dark-700/60 bg-dark-800/60" />
+    return <div className="h-[132px] animate-pulse rounded-xl border border-dark-700/60 bg-dark-800/60" />
   }
   const total = Number(collection.agents_total ?? 0)
   const online = Number(collection.agents_online ?? 0)
@@ -29,32 +48,42 @@ export default function DataHealth({ collection, loading, tenantId, canAgents, c
   const failPassive = failed('passive')
   const agentsDown = total > 0 && offline + late > 0
   const degraded = agentsDown || !!failActive || !!failPassive
-
-  const link = (allowed, to, body, cls) => allowed
-    ? <Link to={dashboardHref(to, {}, tenantId)} className={`${cls} hover:underline`}>{body}</Link>
-    : <span className={cls}>{body}</span>
-  const sep = <span aria-hidden="true" className="text-dark-600">·</span>
+  const agentsTo = canAgents ? dashboardHref('/agents', {}, tenantId) : null
+  const scansTo = canScans ? dashboardHref('/discovery', {}, tenantId) : null
 
   return (
-    <div role="status" aria-label="Data health"
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-4 py-2.5 text-sm ${degraded ? 'border-red-500/30 bg-red-500/[0.07]' : 'border-dark-700/70 bg-dark-800'}`}>
-      {degraded
-        ? <AlertTriangle className="h-4 w-4 flex-shrink-0 text-red-400" />
-        : <CheckCircle2 className="h-4 w-4 flex-shrink-0 text-emerald-400" />}
-      <span className={`font-semibold ${degraded ? 'text-red-400' : 'text-emerald-400'}`}>{degraded ? 'Monitoring interrupted' : 'Monitoring healthy'}</span>
-      {sep}
-      {link(canAgents, '/agents',
-        total === 0 ? 'No agents registered'
-          : <>Agents <b className="tabular-nums">{number(online)}/{number(total)}</b> reporting{agentsDown ? <> · {offline > 0 && <>{number(offline)} offline</>}{offline > 0 && late > 0 && ', '}{late > 0 && <>{number(late)} late</>}</> : null}</>,
-        agentsDown ? 'text-red-300' : 'text-dark-200')}
-      {sep}
-      {failActive
-        ? link(canScans, '/discovery', <>Active scan{failActive.subnet ? ` of ${failActive.subnet}` : ''} failed {timeAgo(failActive.started_at)}: inventory may be stale</>, 'text-red-300')
-        : link(canScans, '/discovery', <>Active scan {active?.completed_at ? timeAgo(active.completed_at) : 'not run yet'}</>, 'text-dark-200')}
-      {sep}
-      {failPassive
-        ? link(canScans, '/discovery', <>Passive listening failed {timeAgo(failPassive.started_at)}</>, 'text-red-300')
-        : link(canScans, '/discovery', <>Passive listening {passive?.completed_at ? timeAgo(passive.completed_at) : 'not run yet'}</>, 'text-dark-300')}
-    </div>
+    <section aria-labelledby="monitoring-title"
+      className={`rounded-xl border bg-dark-800 p-5 shadow-panel ${degraded ? 'border-red-500/30' : 'border-dark-700/80'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="monitoring-title" className="text-base font-semibold text-dark-50">Monitoring</h2></div>
+          <p className="mt-1 pl-[17.5px] text-xs text-dark-400">Whether agents and scans are reporting, so the figures below are current.</p>
+        </div>
+        <span role="status" className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${degraded ? 'border-red-500/30 bg-red-500/10 text-red-400' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'}`}>
+          {degraded ? 'Interrupted' : 'Healthy'}
+        </span>
+      </div>
+      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <Tile to={agentsTo} label="Agents reporting" bad={agentsDown}
+          value={total === 0 ? 'None' : <>{number(online)}<span className="text-base text-dark-500"> / {number(total)}</span></>}
+          detail={total === 0 ? 'No agents registered yet'
+            : agentsDown ? [offline > 0 && `${number(offline)} offline`, late > 0 && `${number(late)} late`].filter(Boolean).join(', ') + ': their devices are not being updated'
+              : 'All agents reporting'}>
+          {total > 0 && <span className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-dark-700/60" aria-hidden="true">
+            <span className="bg-emerald-500" style={{ width: `${(online / total) * 100}%` }} />
+            <span className="bg-amber-400" style={{ width: `${(late / total) * 100}%` }} />
+            <span className="bg-red-500/80" style={{ width: `${(offline / total) * 100}%` }} />
+          </span>}
+        </Tile>
+        <Tile to={scansTo} label="Active scan" bad={!!failActive}
+          value={failActive ? `Failed ${timeAgo(failActive.started_at)}` : active?.completed_at ? timeAgo(active.completed_at) : 'Not run yet'}
+          detail={failActive ? `${failActive.subnet ? `Scan of ${failActive.subnet} failed` : 'The last scan failed'}: the inventory may be out of date`
+            : active ? `Last completed${active.subnet ? ` on ${active.subnet}` : ''}${active.hosts != null ? `, ${number(active.hosts)} hosts` : ''}` : 'Run a discovery scan from an agent'} />
+        <Tile to={scansTo} label="Passive listening" bad={!!failPassive}
+          value={failPassive ? `Failed ${timeAgo(failPassive.started_at)}` : passive?.completed_at ? timeAgo(passive.completed_at) : 'Not run yet'}
+          detail={failPassive ? 'Listening failed: new devices may be missed'
+            : passive ? `Last completed${passive.hosts != null ? `, ${number(passive.hosts)} hosts heard` : ''}` : 'Not started on any agent'} />
+      </div>
+    </section>
   )
 }
