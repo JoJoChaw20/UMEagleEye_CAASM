@@ -9,13 +9,14 @@ import { EVENT_TYPE_LABELS } from '../common/alertMeta'
 
 const number = (value) => value == null ? '—' : Number(value).toLocaleString()
 
-// Device types (GET /dashboard/summary attack_surface.device_mix), in the Inventory's colours
+// Device types (GET /dashboard/summary attack_surface.device_mix): one clearly different hue each (the
+// series palette's first three are all blues), and apart from the blue, amber and magenta of the asset scopes above
 const TYPE_META = {
-  workstation: { label: 'Workstations', color: 'bg-series-1' },
-  server: { label: 'Servers', color: 'bg-series-3' },
-  network: { label: 'Network', color: 'bg-series-2' },
-  iot: { label: 'IoT', color: 'bg-series-5' },
-  mobile: { label: 'Mobile', color: 'bg-series-6' },
+  workstation: { label: 'Workstations', color: 'bg-emerald-500' },
+  server: { label: 'Servers', color: 'bg-violet-500' },
+  network: { label: 'Network', color: 'bg-orange-500' },
+  iot: { label: 'IoT', color: 'bg-cyan-400' },
+  mobile: { label: 'Mobile', color: 'bg-pink-500' },
   unknown: { label: 'No type yet', color: 'bg-dark-500' },
 }
 
