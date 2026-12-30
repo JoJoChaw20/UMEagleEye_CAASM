@@ -327,13 +327,13 @@ export default function AlertsPage() {
               return (
                 <button key={m.key} type="button" onClick={m.open} disabled={!stats}
                   className={`glass-card p-5 text-left transition-colors hover:border-eagle-500/50 ${hot ? m.hot : ''}`}>
-                  <p className="flex items-center gap-2.5 text-sm font-semibold text-dark-100"><span aria-hidden="true" className="trace-node" />{m.label}</p>
-                  <p className={`mt-3 font-display text-[40px] font-semibold leading-none tabular-nums ${hot ? m.tone : 'text-dark-50'}`}>{stats ? fmtNum(m.value ?? 0) : '—'}</p>
+                  <p className="flex items-center gap-2.5 text-lg font-semibold text-dark-50"><span aria-hidden="true" className="trace-node" />{m.label}</p>
+                  <p className={`mt-3 font-display text-[48px] font-semibold leading-none tabular-nums ${hot ? m.tone : 'text-dark-50'}`}>{stats ? fmtNum(m.value ?? 0) : '—'}</p>
                   {/* who owns it: unowned work is the first thing to fix in a queue */}
-                  <p className={`mt-2 text-[13px] font-semibold ${(m.unowned ?? 0) > 0 ? 'text-amber-400' : 'text-dark-300'}`}>
+                  <p className={`mt-2.5 text-base font-semibold ${(m.unowned ?? 0) > 0 ? 'text-amber-400' : 'text-dark-300'}`}>
                     {!stats ? '' : !hot ? 'None open' : (m.unowned ?? 0) > 0 ? `${fmtNum(m.unowned)} unassigned` : 'All have an owner'}
                   </p>
-                  <p className="mt-1 text-xs text-dark-400">{m.target}</p>
+                  <p className="mt-1 text-sm text-dark-300">{m.target}</p>
                 </button>
               )
             })
