@@ -32,43 +32,78 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
       cls: BAND[onTimeBand(onTime.pct)] ?? 'text-dark-100', to: dashboardHref('/alerts/sla/performance', {}, tenantId) },
   ] : []
   return <div className="glass-card p-5 lg:p-6">
-    <PanelHeading title="Resolution SLA" detail="What is due, the work it takes, and how long fixes take here." />
+    <PanelHeading title="Resolution SLA" detail="What is late or due soon, the work it takes, and how long fixes take here." />
     {loading ? <div className="h-20 animate-pulse rounded-lg bg-dark-700/35" /> : !ft ? <p className="py-6 text-center text-sm text-dark-400">SLA data unavailable.</p> : <>
       <div className={`grid grid-cols-2 gap-2 ${fixes ? 'md:grid-cols-3 xl:grid-cols-5' : 'md:grid-cols-4'}`}>
         {tiles.map(t => {
           const body = <>
-            <span className="text-xs text-dark-400">{t.label}</span>
+            <span className="text-xs font-medium text-dark-300">{t.label}</span>
             <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${t.cls}`}>{t.value}</span>
-            <span className="text-[11px] text-dark-500">{t.sub}</span>
+            <span className="text-xs text-dark-400">{t.sub}</span>
           </>
           return t.to
             ? <Link key={t.label} to={t.to} className="rounded-md border border-dark-700/50 px-3 py-2.5 hover:border-dark-600 hover:bg-dark-900">{body}</Link>
             : <div key={t.label} className="rounded-md border border-dark-700/50 px-3 py-2.5">{body}</div>
         })}
       </div>
-      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div>
-          <p className="mb-1.5 text-xs font-medium text-dark-300">Work waiting, by kind</p>
-          {ft.by_effort.length === 0 ? <p className="text-xs text-dark-500">No open alerts.</p> : <ul className="space-y-1 text-xs">
-            {ft.by_effort.map(r => <li key={r.key} className="flex justify-between gap-2">
-              <span className="text-dark-300">{r.label} <span className="text-dark-500">({workText(r.hours_each)} each)</span></span>
-              <span className="tabular-nums text-dark-100">{fmt(r.open)} · {workText(r.hours)}{r.overdue ? <span className="text-red-400"> · {fmt(r.overdue)} past SLA</span> : null}</span>
-            </li>)}
-          </ul>}
+      <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-5">
+        {/* the open work as a table: what kind, how many, how many late, how long it takes */}
+        <div className="xl:col-span-3">
+          <p className="mb-2 text-sm font-semibold text-dark-100">Open work by type</p>
+          {ft.by_effort.length === 0 ? <p className="text-sm text-dark-400">No open alerts.</p> : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-dark-700/60 text-xs text-dark-400">
+                  <th scope="col" className="py-1.5 pr-3 text-left font-medium">Work</th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">Open</th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">Late</th>
+                  <th scope="col" className="py-1.5 pl-3 text-right font-medium">Time needed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...ft.by_effort].sort((a, b) => b.overdue - a.overdue || b.hours - a.hours).map(r => (
+                  <tr key={r.key} className="border-b border-dark-700/40 last:border-b-0">
+                    <th scope="row" className="py-2 pr-3 text-left font-normal">
+                      <span className="block font-medium text-dark-100">{r.label}</span>
+                      <span className="block text-xs text-dark-400">about {workText(r.hours_each)} each</span>
+                    </th>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums text-dark-100">{fmt(r.open)}</td>
+                    <td className={`px-3 py-2 text-right font-semibold tabular-nums ${r.overdue ? 'text-red-400' : 'text-dark-500'}`}>{r.overdue ? fmt(r.overdue) : '—'}</td>
+                    <td className="py-2 pl-3 text-right tabular-nums text-dark-200">{workText(r.hours)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
-        <div>
-          <p className="mb-1.5 text-xs font-medium text-dark-300">MTTR, time to resolve here <span className="font-normal text-dark-500">(median, last 90 days)</span></p>
-          {ft.time_to_resolve.length === 0 ? <p className="text-xs text-dark-500">Nothing resolved in 90 days yet.</p> : <ul className="space-y-1 text-xs">
-            {ft.time_to_resolve.slice(0, 6).map(r => <li key={r.type} className="flex justify-between gap-2">
-              <span className="text-dark-300">{EVENT_TYPE_LABELS[r.type] ?? r.type}</span>
-              <span className={`tabular-nums ${r.reliable ? 'text-dark-100' : 'text-dark-500'}`} title={r.reliable ? undefined : `Fewer than ${ft.min_resolved} resolved: not yet a reliable guide`}>
-                {hoursText(r.median_hours)} <span className="text-dark-500">({fmt(r.resolved)} resolved{r.reliable ? '' : ', too few'})</span>
-              </span>
-            </li>)}
-          </ul>}
+        {/* how long fixes really take here */}
+        <div className="xl:col-span-2">
+          <p className="mb-2 text-sm font-semibold text-dark-100">How long fixes take here <span className="text-xs font-normal text-dark-400">· typical, last 90 days</span></p>
+          {ft.time_to_resolve.length === 0 ? <p className="text-sm text-dark-400">Nothing resolved in 90 days yet.</p> : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-dark-700/60 text-xs text-dark-400">
+                  <th scope="col" className="py-1.5 pr-3 text-left font-medium">Alert type</th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">Typical time</th>
+                  <th scope="col" className="py-1.5 pl-3 text-right font-medium">Fixed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ft.time_to_resolve.slice(0, 6).map(r => (
+                  <tr key={r.type} className="border-b border-dark-700/40 last:border-b-0" title={r.reliable ? undefined : `Fewer than ${ft.min_resolved} fixed: not yet a reliable guide`}>
+                    <th scope="row" className="py-2 pr-3 text-left font-medium text-dark-100">{EVENT_TYPE_LABELS[r.type] ?? r.type}</th>
+                    <td className={`px-3 py-2 text-right font-semibold tabular-nums ${r.reliable ? 'text-dark-100' : 'text-dark-400'}`}>{hoursText(r.median_hours)}</td>
+                    <td className="py-2 pl-3 text-right tabular-nums text-dark-300">
+                      {fmt(r.resolved)}{!r.reliable && <span className="ml-1.5 rounded border border-dark-600 px-1 py-px text-[10px] text-dark-400">few</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
-      <p className="mt-3 text-[11px] text-dark-500">Work is estimated per alert (investigate a compromise 4 h, harden a computer below the security baseline 2 h, upgrade a service or install OS updates 1 h, update a package or fix an exposure 30 min, review a change 15 min). Due dates follow your SLA targets (Alerts › SLA policy).</p>
+      <p className="mt-4 text-xs text-dark-400">Time needed is an estimate per alert. Deadlines follow your SLA policy (Alerts › SLA policy).</p>
     </>}
   </div>
 }

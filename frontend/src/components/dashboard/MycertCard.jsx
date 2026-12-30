@@ -46,7 +46,7 @@ export default function MycertCard({ tenantId, embedded = false }) {
               {s.exploited_affecting > 0 && (
                 <span className="text-xs text-red-400"><Flame className="-mt-0.5 inline h-3.5 w-3.5" /> {s.exploited_affecting} with a CVE exploited in the wild</span>
               )}
-              <span className="text-xs text-dark-500">{s.last_30d} published in the last 30 days{s.newest_at ? `, newest ${day(s.newest_at)}` : ''}</span>
+              <span className="text-xs text-dark-400">{s.last_30d} published in the last 30 days{s.newest_at ? `, newest ${day(s.newest_at)}` : ''}</span>
             </div>
             {top.length === 0 ? (
               <p className="mt-3 text-sm text-dark-400">None of MyCERT's advisories names software or indicators found on your devices.</p>

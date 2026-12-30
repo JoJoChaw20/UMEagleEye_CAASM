@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Minus } from 'lucide-react'
+import { ArrowDownRight, ArrowRight, ArrowUpRight, ChevronDown, Cpu, HelpCircle, Minus, Monitor, Router, Server, Smartphone } from 'lucide-react'
 import PostureGauge, { postureBand } from '../ui/PostureGauge'
 import Sparkline from '../ui/Sparkline'
 import { dashboardHref, historicalScoreChange } from './dashboardUtils'
@@ -12,13 +12,14 @@ const number = (value) => value == null ? '—' : Number(value).toLocaleString()
 // Device types (GET /dashboard/summary attack_surface.device_mix): one clearly different hue each (the
 // series palette's first three are all blues), and apart from the blue, amber and magenta of the asset scopes above
 const TYPE_META = {
-  workstation: { label: 'Workstations', color: 'bg-emerald-500' },
-  server: { label: 'Servers', color: 'bg-violet-500' },
-  network: { label: 'Network', color: 'bg-orange-500' },
-  iot: { label: 'IoT', color: 'bg-cyan-400' },
-  mobile: { label: 'Mobile', color: 'bg-pink-500' },
-  unknown: { label: 'No type yet', color: 'bg-dark-500' },
+  workstation: { label: 'Workstations', hint: 'PCs and laptops', color: 'bg-emerald-500', text: 'text-emerald-400', tint: 'bg-emerald-500/10', icon: Monitor },
+  server: { label: 'Servers', hint: 'Hosting services', color: 'bg-violet-500', text: 'text-violet-400', tint: 'bg-violet-500/10', icon: Server },
+  network: { label: 'Network', hint: 'Routers, switches, access points', color: 'bg-orange-500', text: 'text-orange-400', tint: 'bg-orange-500/10', icon: Router },
+  iot: { label: 'IoT', hint: 'Cameras, printers, smart devices', color: 'bg-cyan-400', text: 'text-cyan-400', tint: 'bg-cyan-400/10', icon: Cpu },
+  mobile: { label: 'Mobile', hint: 'Phones and tablets', color: 'bg-pink-500', text: 'text-pink-400', tint: 'bg-pink-500/10', icon: Smartphone },
+  unknown: { label: 'No type yet', hint: 'Not identified', color: 'bg-dark-500', text: 'text-dark-400', tint: 'bg-dark-500/10', icon: HelpCircle },
 }
+const TYPE_ORDER = ['workstation', 'server', 'network', 'iot', 'mobile', 'unknown']
 
 // History points sorted oldest → newest, and the index of the last point at least
 // 7 days old (the comparison the deltas use), for the sparkline guide.
@@ -52,6 +53,12 @@ function Go({ to, className, title, children }) {
 // ── Needs attention now: the five figures that ask for action today ──
 // The card shows a plain title, the figure and one short line; a click on the card shows the full
 // sentence (what it counts, why it matters), and the arrow opens the list the figure counts.
+// a figure inside a card's short line, in the card's tone
+function Em({ n, tone }) {
+  const cls = Number(n) > 0 ? (tone === 'critical' ? 'text-red-400' : 'text-amber-400') : 'text-dark-100'
+  return <b className={`font-bold tabular-nums ${cls}`}>{number(n)}</b>
+}
+
 function Attention({ title, value, short, full, tone, to, ph }) {
   const [open, setOpen] = useState(false)
   const hot = Number(value ?? 0) > 0
@@ -61,9 +68,13 @@ function Attention({ title, value, short, full, tone, to, ph }) {
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
         className="flex flex-1 flex-col rounded-xl px-4 py-3.5 pr-11 text-left hover:bg-dark-900/40">
         <span className="text-sm font-semibold text-dark-100">{title}</span>
-        <span className={`mt-1.5 font-display text-[28px] font-semibold leading-none tabular-nums ${valueTone}`}>{value == null ? ph : number(value)}</span>
-        <span className={`mt-1.5 text-xs leading-snug text-dark-400 ${open ? '' : 'line-clamp-1'}`}>{short}</span>
-        {open && <span className="mt-2 border-t border-dark-700/60 pt-2 text-xs leading-relaxed text-dark-300">{full}</span>}
+        <span className={`mt-1.5 font-display text-[32px] font-semibold leading-none tabular-nums ${valueTone}`}>{value == null ? ph : number(value)}</span>
+        {/* the situation at first sight: bold and strong, the figure in it highlighted */}
+        <span className="mt-2 text-[13px] font-semibold leading-snug text-dark-200">{short}</span>
+        <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-eagle-400">
+          {open ? 'Hide details' : 'What this means'}<ChevronDown className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+        </span>
+        {open && <span className="mt-2 border-t border-dark-700/60 pt-2 text-[13px] leading-relaxed text-dark-300">{full}</span>}
       </button>
       {to && <Link to={to} aria-label={`Open the list: ${title}`} title="Open the list"
         className="absolute right-2.5 top-2.5 rounded-md p-1.5 text-dark-500 transition-colors hover:bg-eagle-500/10 hover:text-eagle-400">
@@ -85,23 +96,23 @@ function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAs
       <h2 id="attention-title" className="mb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-dark-400">Needs attention now</h2>
       <div className="grid grid-cols-2 items-start gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Attention title="Critical threats" value={o?.urgent_issues} tone="critical" ph={ph}
-          short={o ? `${number(o.urgent_issues_new_7d)} new this week` : 'Unavailable'}
+          short={o ? <><Em n={o.urgent_issues_new_7d} tone="critical" /> new this week</> : 'Unavailable'}
           full="Devices that may already be compromised (threat intelligence matched them, for example to a known malicious address or file) or that have a flaw attackers are actively using (on the CISA KEV list). Handle these first: by default, investigate within 24 hours and fix exploited flaws within 7 days if internet-facing, 14 days otherwise."
           to={canAlerts ? dashboardHref('/alerts', { tier_max: '2' }, tenantId) : null} />
         <Attention title="Exposed to the internet" value={o?.high_risk_exposure_assets} tone="warning" ph={ph}
-          short={facing != null ? `devices, of ${number(facing)} reachable from the internet` : 'Unavailable'}
+          short={facing != null ? <>devices with a serious issue, of <Em n={facing} tone="warning" /> reachable from the internet</> : 'Unavailable'}
           full="Devices reachable from the internet that still have a critical or high security issue open. Anyone online can try to attack them, so they come before internal devices with the same issue. The arrow opens their issues; one device can have several."
           to={canAlerts ? dashboardHref('/alerts', { view: 'exposed' }, tenantId) : null} />
         <Attention title="Overdue security fixes" value={fixes} tone="critical" ph={ph}
-          short={reviews != null ? `plus ${number(reviews)} overdue change reviews` : 'Unavailable'}
+          short={reviews != null ? <>past their deadline, plus <Em n={reviews} tone="warning" /> overdue change reviews</> : 'Unavailable'}
           full={`Security issues not fixed within your agreed deadline (Alerts › SLA policy): possible compromises, exploited flaws, vulnerable software and exposures. Change reviews (new devices, configuration changes) that are overdue are counted apart${reviews != null ? `: ${number(reviews)}` : ''}, in Remediation below.`}
           to={canAlerts ? dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) : null} />
         <Attention title="Unreviewed devices" value={o?.discovered_assets} tone="warning" ph={ph}
-          short={o ? `${number(o.new_assets_7d)} found this week` : 'Unavailable'}
+          short={o ? <>waiting for review, <Em n={o.new_assets_7d} tone="warning" /> found this week</> : 'Unavailable'}
           full="Devices that scans or network listening found but nobody has confirmed yet. Add the ones your organisation owns to My Assets so they are monitored and get an owner; the rest may be guests, personal devices or something that should not be there."
           to={canAssets ? dashboardHref('/inventory', { scope: 'discovered' }, tenantId) : null} />
         <Attention title="Retired devices still online" value={findings?.counts?.retired_active} tone="critical" ph={canAssets ? ph : '—'}
-          short="seen on the network in the last 7 days"
+          short="marked retired but seen on the network in the last 7 days"
           full="Devices marked retired, lost or disposed (here or in a connected register) that were still seen on the network in the last 7 days. Either the record is wrong, or a device that should be gone is in use: check who has it."
           to={canAssets ? findingHref('retired_active', tenantId) : null} />
       </div>
@@ -162,7 +173,7 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
             className={`rounded-lg border border-dark-700/60 px-3 py-2.5 ${s.off || !canAssets ? '' : 'transition-colors hover:border-dark-600 hover:bg-dark-900'}`}>
             <span className="flex items-center gap-2 text-xs text-dark-300"><span className={`h-2 w-2 rounded-sm ${s.color}`} />{s.label}</span>
             <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${s.tone}`}>{s.off ? '—' : s.value == null ? ph : number(s.value)}</span>
-            <span className="block truncate text-[11px] text-dark-500">{s.hint}</span>
+            <span className="block truncate text-xs text-dark-400">{s.hint}</span>
           </Go>
         ))}
       </div>
@@ -175,15 +186,36 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
           <span className="text-xs font-medium text-dark-300">Device types</span>
           {unknownPct >= 25 && <Go to={inv({ device_type: 'unknown' })} className="text-xs text-amber-400 hover:underline">{number(unknown)} devices ({unknownPct}%) have no type yet: identify them</Go>}
         </div>
-        {!mix ? <p className="text-xs text-dark-500">{loading ? 'Loading…' : 'Device types unavailable.'}</p>
-          : known === 0 ? <p className="text-xs text-dark-500">No devices yet: run a discovery scan from an agent, or add assets in the Inventory.</p> : <>
+        {!mix ? <p className="text-xs text-dark-400">{loading ? 'Loading…' : 'Device types unavailable.'}</p>
+          : known === 0 ? <p className="text-xs text-dark-400">No devices yet: run a discovery scan from an agent, or add assets in the Inventory.</p> : <>
             <Bar label="Devices by type" parts={types.map(([t, n]) => ({ key: t, label: TYPE_META[t]?.label ?? t, value: n, color: TYPE_META[t]?.color ?? 'bg-dark-400' }))} />
-            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-              {types.map(([t, n]) => (
-                <Go key={t} to={inv({ device_type: t })} className={`inline-flex items-center gap-1.5 text-xs text-dark-300 ${canAssets ? 'hover:text-eagle-400' : ''}`}>
-                  <span className={`h-2 w-2 rounded-sm ${TYPE_META[t]?.color ?? 'bg-dark-400'}`} />{TYPE_META[t]?.label ?? t} <span className="tabular-nums text-dark-100">{number(n)}</span>
-                </Go>
-              ))}
+            {/* one tile per type, with its icon, count and share; a click opens those devices */}
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 2xl:grid-cols-6">
+              {TYPE_ORDER.map((t) => {
+                const m = TYPE_META[t]
+                const n = Number(mix?.[t] ?? 0)
+                const pct = known ? Math.round((n / known) * 100) : 0
+                const Icon = m.icon
+                return (
+                  <Go key={t} to={n > 0 ? inv({ device_type: t }) : null} title={m.hint}
+                    className={`group flex flex-col rounded-lg border border-dark-700/60 px-3 py-2.5 ${n > 0 && canAssets ? 'transition-colors hover:border-dark-600 hover:bg-dark-900' : ''} ${n > 0 ? '' : 'opacity-50'}`}>
+                    <span className="flex items-center gap-2">
+                      <span className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md ${m.tint}`}><Icon className={`h-4 w-4 ${m.text}`} aria-hidden="true" /></span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-dark-200">{m.label}</span>
+                        <span className="block truncate text-xs text-dark-400">{m.hint}</span>
+                      </span>
+                    </span>
+                    <span className="mt-2 flex items-baseline justify-between gap-2">
+                      <span className="font-display text-xl font-semibold tabular-nums text-dark-50">{number(n)}</span>
+                      <span className="text-xs font-medium tabular-nums text-dark-300">{pct}%</span>
+                    </span>
+                    <span className="mt-1.5 flex h-1 overflow-hidden rounded-full bg-dark-700/60" aria-hidden="true">
+                      <span className={`${m.color} transition-[width] duration-700 ease-out`} style={{ width: `${pct}%` }} />
+                    </span>
+                  </Go>
+                )
+              })}
             </div>
           </>}
       </div>
@@ -207,49 +239,52 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
 }
 
 // ── Why the score is what it is: 100 minus each rule's deduction (GET /posture/current score_drivers) ──
-const DRIVER_TITLE = {
-  critical_alerts: 'Open critical alerts',
-  high_alerts: 'Open high alerts',
-  critical_assets: 'Business-critical devices',
+// One plain sentence per rule: what it is, then what would change it
+function driverText(d) {
+  const n = number(d.count)
+  if (d.key === 'critical_assets') {
+    return {
+      title: `${d.percent ?? 0}% of devices are business-critical`,
+      note: Math.abs(d.impact) > 0 ? `More than ${d.limit_percent}%: ${d.max} points off` : `Under ${d.limit_percent}%: no points off`,
+    }
+  }
+  const sev = d.key === 'critical_alerts' ? 'critical' : 'high-risk'
+  const lost = Math.abs(d.impact ?? 0)
+  return {
+    title: d.count > 0 ? `${n} ${sev} issues open` : `No ${sev} issues open`,
+    note: d.count === 0 ? 'No points off'
+      : lost >= d.max ? `Full ${d.max} points off. Points come back when fewer than ${Math.ceil(d.max / d.per)} are open`
+        : `${d.per} points off for each one`,
+  }
 }
 
 function ScoreDrivers({ score, drivers, tenantId, canAlerts }) {
   if (!drivers?.length) return null
   return (
     <div className="mt-4 border-t border-dark-700/60 pt-3">
-      <p className="mb-2 flex items-baseline justify-between text-xs">
-        <span className="font-medium text-dark-200">Why {score}</span>
-        <span className="text-dark-500">starts at 100, minus</span>
+      <p className="mb-3 flex items-baseline justify-between gap-2">
+        <span className="text-sm font-semibold text-dark-100">Why the score is {score}</span>
+        <span className="text-xs text-dark-400">Starts at 100</span>
       </p>
-      <ul className="space-y-2.5">
+      <ul className="space-y-3">
         {drivers.map((d) => {
           const lost = Math.abs(d.impact ?? 0)
-          const capped = d.per != null && lost >= d.max
           const isAlerts = d.key !== 'critical_assets'
-          const sev = d.key === 'critical_alerts' ? 'critical' : 'high'
-          const to = isAlerts && canAlerts && d.count > 0 ? dashboardHref('/alerts', { severity: sev }, tenantId) : null
-          const value = isAlerts ? number(d.count) : `${d.percent ?? 0}%`
-          const detail = isAlerts
-            ? (d.count > 0
-              ? `${d.per} points each, at most ${d.max}${capped ? `: the score gains back only below ${Math.ceil(d.max / d.per)} open` : ''}`
-              : 'none open: nothing taken off')
-            : `of devices are rated critical (8+). Above ${d.limit_percent}% takes ${d.max} points off`
-          const mostly = (d.top_types ?? []).map((t) => `${EVENT_TYPE_LABELS[t.event_type] ?? t.event_type} ${number(t.count)}`).join(' · ')
+          const to = isAlerts && canAlerts && d.count > 0 ? dashboardHref('/alerts', { severity: d.key === 'critical_alerts' ? 'critical' : 'high' }, tenantId) : null
+          const { title, note } = driverText(d)
+          const mostly = (d.top_types ?? []).slice(0, 2).map((t) => `${EVENT_TYPE_LABELS[t.event_type] ?? t.event_type} (${number(t.count)})`).join(', ')
           return (
             <li key={d.key}>
-              <div className="flex items-baseline justify-between gap-2 text-xs">
-                <Go to={to} className={`min-w-0 truncate text-dark-300 ${to ? 'hover:text-eagle-400' : ''}`} title={to ? 'Open these alerts' : undefined}>
-                  {DRIVER_TITLE[d.key] ?? d.label} <span className="font-semibold tabular-nums text-dark-100">{value}</span>
-                </Go>
-                <span className={`flex-shrink-0 font-semibold tabular-nums ${lost > 0 ? 'text-red-400' : 'text-dark-500'}`}>
-                  {lost > 0 ? `−${lost}` : '0'}{capped && <span className="ml-1 text-[10px] font-normal text-dark-500">max</span>}
-                </span>
+              <div className="flex items-baseline justify-between gap-3">
+                <Go to={to} title={to ? 'Open these alerts' : undefined}
+                  className={`min-w-0 text-sm font-semibold text-dark-100 ${to ? 'hover:text-eagle-400' : ''}`}>{title}</Go>
+                <span className={`flex-shrink-0 font-display text-base font-bold tabular-nums ${lost > 0 ? 'text-red-400' : 'text-dark-400'}`}>{lost > 0 ? `−${lost}` : '0'}</span>
               </div>
-              <span className="mt-1 flex h-1 overflow-hidden rounded-full bg-dark-700/60" aria-hidden="true">
+              <span className="mt-1 flex h-1.5 overflow-hidden rounded-full bg-dark-700/60" aria-hidden="true">
                 {lost > 0 && <span className="bg-red-500/70" style={{ width: `${(lost / d.max) * 100}%` }} />}
               </span>
-              <p className="mt-1 text-[11px] leading-snug text-dark-500">{detail}</p>
-              {mostly && <p className="text-[11px] leading-snug text-dark-500">Mostly: {mostly}</p>}
+              <p className="mt-1 text-xs leading-snug text-dark-300">{note}</p>
+              {mostly && <p className="text-xs leading-snug text-dark-400">Mostly {mostly}</p>}
             </li>
           )
         })}
@@ -279,12 +314,18 @@ function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
       </div>
       {!loading && <ScoreDrivers score={score} drivers={posture?.score_drivers} tenantId={tenantId} canAlerts={canAlerts} />}
       <div className="mt-auto pt-4">
-        <div className="mb-1 flex items-center justify-between text-[11px] text-dark-400">
-          <span>Last 30 days{delta ? ` · ${delta.previous} a week ago` : ''}</span>
-          {weekAgo != null && <span className="inline-flex items-center gap-1.5"><span className="inline-block h-3 border-l border-dashed border-dark-500" />7 days ago</span>}
+        <div className="mb-1.5 flex items-center justify-between text-xs">
+          <span className="font-semibold text-dark-200">Score, last 30 days</span>
+          {delta && <span className="text-dark-400">{delta.previous} a week ago</span>}
         </div>
         {loading ? <div className="h-9 animate-pulse rounded bg-dark-700/40" />
           : <Sparkline values={points.map((p) => p.overall_score)} min={0} max={100} height={36} markIndex={weekAgo} color={band.color} label="Posture score over the last 30 days" />}
+        {/* the time axis: where the line starts, the 7-day mark, today */}
+        {!loading && points.length > 1 && <div className="mt-1 flex items-center justify-between text-[11px] text-dark-400">
+          <span>{new Date(points[0].timestamp).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
+          {weekAgo != null && <span className="inline-flex items-center gap-1.5"><span className="inline-block h-3 border-l border-dashed border-dark-500" />7 days ago</span>}
+          <span>Today</span>
+        </div>}
       </div>
     </div>
   )

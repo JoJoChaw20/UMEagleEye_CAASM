@@ -31,12 +31,12 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
             <span className="tabular-nums font-semibold">{b.at_target}</span> of <span className="tabular-nums">{b.assessed}</span> computers at target
           </Link>
         </div>
-        {b.computers > b.assessed && <p className="mt-1 text-[11px] text-dark-500">{b.computers - b.assessed} more reported too few readable checks to score (agent not running as Administrator / root).</p>}
+        {b.computers > b.assessed && <p className="mt-1 text-xs text-dark-400">{b.computers - b.assessed} more reported too few readable checks to score (agent not running as Administrator / root).</p>}
         <div className="mt-3 grid grid-cols-2 gap-2">
           {Object.entries(b.by_os).map(([os, v]) => <div key={os} className="rounded-md border border-dark-700/50 px-3 py-2">
             <span className="text-xs text-dark-400">{osLabel(os)}</span>
             <span className="block font-display text-xl font-semibold tabular-nums text-dark-100">{v.percent == null ? '—' : `${v.percent}%`}</span>
-            <span className="text-[11px] text-dark-500">{v.at_target} of {v.assessed} at target</span>
+            <span className="text-xs text-dark-400">{v.at_target} of {v.assessed} at target</span>
           </div>)}
         </div>
         </div>

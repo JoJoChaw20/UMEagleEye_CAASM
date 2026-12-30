@@ -63,7 +63,7 @@ export default function PriorityActionCentre({ actions, openCount, loading, avai
                       <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-semibold ${tierStyle[tier.id]}`}>
                         {tier.id === 'T1' && <AlertTriangle className="h-3.5 w-3.5" />}{tier.label}
                       </span>
-                      {tier.id === 'T1' && <span className="mt-1 block text-[11px] text-dark-500">Possible compromise</span>}
+                      {tier.id === 'T1' && <span className="mt-1 block text-xs text-dark-400">Possible compromise</span>}
                       {dueInfo(item) && <span className="mt-1 block"><DueLabel e={item} /></span>}
                     </td>
                     <td className="px-4 py-4">

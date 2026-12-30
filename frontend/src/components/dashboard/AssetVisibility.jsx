@@ -11,7 +11,7 @@ const fmt = value => Number(value ?? 0).toLocaleString()
 
 function GapRow({ label, definition, count, onClick, warning = false }) {
   return <button type="button" onClick={onClick} className="group flex w-full items-center justify-between gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-eagle-500/[0.05]">
-    <span className="min-w-0"><span className="block text-sm font-medium text-dark-200 group-hover:text-eagle-400">{label}</span><span className="mt-1 block text-xs text-dark-500">{definition}</span></span>
+    <span className="min-w-0"><span className="block text-sm font-medium text-dark-200 group-hover:text-eagle-400">{label}</span><span className="mt-1 block text-xs text-dark-400">{definition}</span></span>
     <span className="flex flex-shrink-0 items-center gap-2"><span className={`font-display text-xl font-semibold tabular-nums ${warning && count > 0 ? 'text-amber-400' : 'text-dark-100'}`}>{fmt(count)}</span><ArrowUpRight className="h-4 w-4 text-dark-500 transition-colors group-hover:text-eagle-400" /></span>
   </button>
 }

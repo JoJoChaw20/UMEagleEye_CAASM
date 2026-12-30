@@ -48,8 +48,8 @@ export function MonitoringAcrossTenants({ tenants, loading, error, onSelect }) {
               <span className="truncate text-sm font-medium text-dark-100 group-hover:text-eagle-400">{t.name}</span>
               <ArrowUpRight className="h-3.5 w-3.5 flex-shrink-0 text-dark-600 transition-colors group-hover:text-eagle-400" />
             </span>
-            <span className="mt-0.5 block text-[11px] text-dark-400">Agents {number(t.agents_online)} / {number(t.agents_total)} reporting</span>
-            <span className="mt-1 block text-[11px] leading-snug text-red-300">{monitoringReasons(t.monitoring).join(' · ')}</span>
+            <span className="mt-0.5 block text-xs text-dark-400">Agents {number(t.agents_online)} / {number(t.agents_total)} reporting</span>
+            <span className="mt-1 block text-xs leading-snug text-red-300">{monitoringReasons(t.monitoring).join(' · ')}</span>
           </button>
         ))}
       </div>}
@@ -67,7 +67,7 @@ function Tile({ to, label, value, detail, bad, children }) {
       </span>
       <span className={`mt-1 block font-display text-xl font-semibold tabular-nums ${bad ? 'text-red-400' : 'text-dark-50'}`}>{value}</span>
       {children}
-      <span className={`mt-1 block text-[11px] leading-snug ${bad ? 'text-red-300' : 'text-dark-500'}`}>{detail}</span>
+      <span className={`mt-1 block text-xs leading-snug ${bad ? 'text-red-300' : 'text-dark-400'}`}>{detail}</span>
     </>
   )
   const cls = 'group block rounded-lg border border-dark-700/60 px-3 py-2.5'

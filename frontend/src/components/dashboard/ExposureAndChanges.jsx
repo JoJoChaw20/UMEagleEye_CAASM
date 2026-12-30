@@ -39,7 +39,7 @@ function RecentChange({ event, tenantId }) {
   const badge = event.severity === 'critical' || event.severity === 'high'
   return <Link to={dashboardHref('/alerts', { event: event.event_id }, tenantId)} className="group flex items-start gap-3 rounded-md px-2 py-3 transition-colors hover:bg-eagle-500/[0.05]">
     <span className={`mt-1.5 h-2 w-2 flex-shrink-0 rounded-full ${badge ? 'bg-accent-amber' : 'border border-dark-500'}`} />
-    <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-dark-100 group-hover:text-eagle-400">{changeTitle(event)}</span><span className="mt-1 block truncate text-xs text-dark-500">{asset}{suffix && suffix !== '—' ? ` · ${suffix}` : ''}</span></span>
+    <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-dark-100 group-hover:text-eagle-400">{changeTitle(event)}</span><span className="mt-1 block truncate text-xs text-dark-400">{asset}{suffix && suffix !== '—' ? ` · ${suffix}` : ''}</span></span>
     <span className="flex-shrink-0 text-xs text-dark-500">{timeAgo(event.first_seen)}</span>
   </Link>
 }
@@ -73,7 +73,7 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
                 <div className="flex flex-wrap gap-2">{surface.risky_services.slice(0, 5).map(service => <Link key={service.port} to={dashboardHref('/inventory', { port: service.port }, tenantId)} className="rounded-md border border-dark-700 bg-dark-900 px-2.5 py-1.5 text-xs text-dark-300 transition-colors hover:border-eagle-500/50 hover:text-eagle-400">
                   {service.service} · {service.host_count} host{service.host_count === 1 ? '' : 's'}{service.internet_facing > 0 && <span className="ml-1 text-amber-400">· {service.internet_facing} exposed</span>}
                 </Link>)}</div>
-                <p className="mt-2 text-[11px] text-dark-500">From current scan data, apart from the alert counts above.</p>
+                <p className="mt-2 text-xs text-dark-400">From current scan data, apart from the alert counts above.</p>
               </>}
               <Link to={dashboardHref('/inventory', { internet_facing: 'true' }, tenantId)} className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-eagle-400 hover:text-eagle-300">Review exposed assets <ArrowRight className="h-3.5 w-3.5" /></Link>
             </div>
@@ -87,7 +87,7 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
                 </p>
                 <Link to={dashboardHref('/network-map', {}, tenantId)} className="mt-3 inline-flex items-center gap-1 font-medium text-eagle-400 hover:text-eagle-300">Review public addresses <ArrowRight className="h-3.5 w-3.5" /></Link>
               </> : <p className="text-dark-500">None seen yet: agents report the addresses they reach the internet from.</p>}
-              <p className="mt-4 text-[11px] text-dark-500">Threat-intel matches are possible compromise indicators, not confirmation of compromise.</p>
+              <p className="mt-4 text-xs text-dark-400">Threat-intel matches are possible compromise indicators, not confirmation of compromise.</p>
             </div>
             {showMycert && <div className="px-5 py-4 lg:px-6"><MycertCard tenantId={tenantId} embedded /></div>}
           </div>
@@ -109,7 +109,7 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
                 : <div className="flex flex-col items-center gap-3 py-8 text-center">
                     <span aria-hidden="true" className="flex w-24 items-center"><span className="trace-line" /><span className="trace-node" /></span>
                     <p className="text-sm text-dark-300">No supported security changes in the last 24 hours.</p>
-                    <p className="max-w-sm text-xs text-dark-500">New devices, opened ports, exposure and software changes appear here as scans and agents report them.</p>
+                    <p className="max-w-sm text-xs text-dark-400">New devices, opened ports, exposure and software changes appear here as scans and agents report them.</p>
                   </div>}
         </div>}
       </div>
