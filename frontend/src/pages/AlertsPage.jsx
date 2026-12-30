@@ -14,7 +14,7 @@ import PackageCveList from '../components/common/PackageCveList'
 import {
   SEVERITY_COLORS, cvssColor, EVENT_TYPE_LABELS, TYPE_GROUPS, RETIRED_TYPES, DRIFT_TYPES, alertLabel, renderDetail, playbook,
   StatusBadge, SevBadge, timeAgo, CHART_TOOLTIP_STYLE, RISKY_PORTS, CONCERNS, riskReasons, isCtiHit,
-  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY, isRuleTriage, slaWindow,
+  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY, isRuleTriage, slaWindow, slaPolicyRange,
 } from '../components/common/alertMeta'
 import { tr } from '../i18n/lang'
 import {
@@ -321,7 +321,7 @@ export default function AlertsPage() {
       <section aria-label="Open alerts by priority" className="space-y-2">
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
           {(() => {
-            const pol = stats?.sla_policy
+            const pol = slaPolicyRange(stats)
             const w = (k) => slaWindow(pol?.[k]) ?? '—'
             const tiers = stats?.by_tier ?? {}
             const un = stats?.by_tier_unassigned ?? {}
@@ -359,7 +359,7 @@ export default function AlertsPage() {
       </section>
 
       {/* ── Quick filters (the dashboard explains each category) ── */}
-      <ConcernFilterBar counts={stats?.concerns} loading={!stats} active={view} policy={stats?.sla_policy}
+      <ConcernFilterBar counts={stats?.concerns} loading={!stats} active={view} policy={slaPolicyRange(stats)}
         onPick={(id) => pickTab(view === id ? 'open' : id)} />
 
       {/* ── Saved views ── */}

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  EFFORT_HOURS, SLA_DEFAULTS, cleanSlaPolicy, dueOf, effortKeyOf, priorityOf, rankScore, slaKeyOf, slaPolicy, tierOf, tierOfPriority, type RankInput,
+  EFFORT_HOURS, SLA_DEFAULTS, cleanSlaPolicy, dueOf, effortKeyOf, priorityOf, rankScore, slaKeyOf, slaPolicy, slaPolicyAcross, tierOf, tierOfPriority, type RankInput,
 } from './alertRank'
 
 const alert = (over: Partial<RankInput>): RankInput => ({
@@ -91,4 +91,12 @@ test('due status: on track, due soon in the last quarter, overdue', () => {
   assert.equal(dueOf(start, 100, new Date('2026-11-04T04:00:00Z')).status, 'due_soon')       // 24 h left
   assert.equal(dueOf(start, 100, new Date('2026-11-05T05:00:00Z')).status, 'overdue')
   assert.equal(dueOf(start, 24).dueAt.toISOString(), '2026-11-02T00:00:00.000Z')
+})
+
+test('slaPolicyAcross: the strictest target per key and the loosest; no tenant gives the defaults', () => {
+  const r = slaPolicyAcross([{ critical: 72 }, { critical: 480, high: 240 }, {}])
+  assert.deepEqual([r.sla_policy.critical, r.sla_policy_max.critical], [72, 480])
+  assert.deepEqual([r.sla_policy.high, r.sla_policy_max.high], [240, SLA_DEFAULTS.high])
+  assert.deepEqual([r.sla_policy.kev, r.sla_policy_max.kev], [SLA_DEFAULTS.kev, SLA_DEFAULTS.kev])
+  assert.deepEqual(slaPolicyAcross([]), { sla_policy: SLA_DEFAULTS, sla_policy_max: SLA_DEFAULTS })
 })

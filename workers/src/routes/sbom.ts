@@ -15,7 +15,7 @@ import { sboms, dependencies, assets, scanResults, agents, tenants, events } fro
 import { NOW_ISO } from '../db/d1Sql'
 import { dueAtExpr, tierExpr } from '../lib/priority'
 import { isOpenEvent, unownedCondition } from '../lib/eventStatus'
-import { slaPolicy } from '../lib/alertRank'
+import { slaPolicy, slaPolicyAcross } from '../lib/alertRank'
 import { buildPackageMap, planPackageBaselineCompletion, type AssetBaseline } from '../services/drift'
 import { cveIntelFor, linkCveIndicators, type CveIntel } from '../services/threatIntel'
 import { matchIocs } from '../services/iocMatch'
@@ -310,8 +310,8 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
         SELECT r.scan_id FROM scan_results r
         WHERE r.scan_type = 'sbom' AND r.subnet = a.asset_id
         ORDER BY r.started_at DESC NULLS FIRST, r.scan_id LIMIT 1)
-      ORDER BY lower(COALESCE(a.hostname, a.ip_address)) ASC NULLS LAST, a.asset_id
-      LIMIT 500`, { run: 'json', scope: 'json', component_count: 'int' })
+      -- every computer, no cap: the page's tiles add the rows up, so a cut list would undercount against the Alerts page
+      ORDER BY lower(COALESCE(a.hostname, a.ip_address)) ASC NULLS LAST, a.asset_id`, { run: 'json', scope: 'json', component_count: 'int' })
 
     // per computer, its package alerts by what the work asks: exploited (P2), fixes (P1-P3) past their target (the Alerts
     // page's Fixes past SLA; a P4, judged unlikely to be exploitable here, is a review), owned by no one
@@ -328,10 +328,14 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
             overdueUnassigned: sql<number>`count(*) filter (where ${tierExpr} <= 3 and ${NOW_ISO} > ${dueAtExpr} and ${unownedCondition})`,
           })
           .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-          .where(and(inJson(events.assetId, ids), eq(events.eventType, 'cve_detected'), isOpenEvent()))
+          // by tenant, not by a list of ids: every asset with an open package alert is a listed computer (comp above),
+          // and a long id list would make one oversized parameter
+          .where(and(tenantId ? eq(assets.tenantId, tenantId) : undefined, eq(events.eventType, 'cve_detected'), isOpenEvent()))
           .groupBy(events.assetId)
         : Promise.resolve([]),
-      tenantId ? db.select({ policy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1) : Promise.resolve([] as { policy: unknown }[]),
+      // one organisation's targets; with none chosen (platform superadmin), every organisation's (slaPolicyAcross)
+      tenantId ? db.select({ policy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+        : db.select({ policy: tenants.slaPolicy }).from(tenants),
     ])
     const work = new Map(workRows.map((w) => [w.assetId, w]))
     const now = new Date()
@@ -376,7 +380,8 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
     const [setting] = tenantId
       ? await db.select({ on: tenants.noFixAlerts }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
       : []
-    return c.json({ items, stale_hours: SBOM_STALE_HOURS, sla_policy: slaPolicy(policyRows[0]?.policy),
+    return c.json({ items, stale_hours: SBOM_STALE_HOURS,
+      ...(tenantId ? { sla_policy: slaPolicy(policyRows[0]?.policy) } : slaPolicyAcross(policyRows.map((r) => r.policy))),
       no_fix_alerts: setting ? setting.on : null, can_set_no_fix: user.role === 'tenant_superadmin' && !!tenantId })
   } catch (err) {
     console.error('sboms GET /computers error:', err)

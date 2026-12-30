@@ -425,12 +425,12 @@ test('/computers: one row per computer with its latest SBOM, CVE and package cou
   } finally { w.t.close() }
 })
 
-test('/computers lists at most 500 computers', async () => {
+test('/computers lists every computer, no cap: the tiles add the rows up', async () => {
   const w = await world()
   try {
     bulkComputers(w.t, w.tenantId, 520)
     const res = await json(await w.asUser('GET', '/computers'))
-    assert.equal(res.items.length, 500)
+    assert.equal(res.items.length, 521, "the 520 and the world's own computer")
     assert.deepEqual(res.items.slice(0, 3).map((i: any) => i.hostname), ['host0', 'host1', 'host10'], 'text order, not numeric')
   } finally { w.t.close() }
 })

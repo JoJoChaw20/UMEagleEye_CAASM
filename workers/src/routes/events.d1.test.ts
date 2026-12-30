@@ -208,10 +208,11 @@ test('stats/summary: counts, tiers, trend, aging, risk average, MTTR and concern
     assert.equal(s.age_buckets.length, 5)
     for (const k of ['threat_intel', 'exposed_services', 'identity', 'exploitable', 'new_devices']) assert.equal(typeof s.concerns[k], 'number', k)
     assert.deepEqual(s.concerns, { threat_intel: 1, exposed_services: 0, identity: 0, exploitable: 1, new_devices: 1 })
-    // superadmin without a tenant: all of them, the default policy
+    // superadmin without a tenant: all of them; the targets across organisations, strictest and loosest
     const all = await json(await w.call('GET', '/stats/summary', undefined, w.saHeaders))
     assert.equal(all.by_status.open, 5)
-    assert.equal(all.sla_policy.critical, 360)
+    assert.deepEqual([all.sla_policy.critical, all.sla_policy_max.critical], [10, 360])
+    assert.deepEqual([all.sla_policy.high, all.sla_policy_max.high], [720, 720])
     assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })

@@ -10,7 +10,7 @@ import PackageSearch from '../components/common/PackageSearch'
 import { sbomRunProblems } from '../components/common/SbomRunNote'
 import ComputerPanel from '../components/sbom/ComputerPanel'
 import { Tabs, StatTile, Toast, useToast, Spinner, ago, RowMenu } from '../components/common/PageParts'
-import { slaWindow } from '../components/common/alertMeta'
+import { slaWindow, slaPolicyRange } from '../components/common/alertMeta'
 
 // SBOM: one row per computer. Every computer with an EagleEye agent should have one (the
 // agent builds it daily with Syft and checks it with Grype); computers without one, or
@@ -73,7 +73,7 @@ export default function SBOMPage() {
       const res = await client.get('/sboms/computers', { params: tenantFilter ? { tenant_id: tenantFilter } : {} })
       setComputers(res.data.items || [])
       setStaleHours(res.data.stale_hours ?? 48)
-      setPolicy(res.data.sla_policy ?? null)
+      setPolicy(slaPolicyRange(res.data))
       setNoFix((cur) => ({ ...cur, on: res.data.no_fix_alerts ?? null, canSet: !!res.data.can_set_no_fix }))
     } catch (err) {
       showToast(err?.response?.data?.detail || 'Failed to load computers', 'error')

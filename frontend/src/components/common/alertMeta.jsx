@@ -292,11 +292,26 @@ export const CONCERNS = [
   },
 ]
 
-// A fix-time target in words: hours up to two days, then days (the SLA policy is kept in hours)
+// A fix-time target in words: hours up to two days, then days (the SLA policy is kept in hours). A [strictest, loosest]
+// pair (every organisation at once, slaPolicyRange) reads as a range: "24 hours–3 days".
 export function slaWindow(hours) {
+  if (Array.isArray(hours)) {
+    const [lo, hi] = hours.map(slaWindow)
+    return lo && hi && lo !== hi ? `${lo}–${hi}` : lo ?? hi
+  }
   const h = Number(hours)
   if (!Number.isFinite(h) || h <= 0) return null
   return h < 48 ? `${h} hour${h === 1 ? '' : 's'}` : `${Math.round(h / 24)} days`
+}
+
+// The targets a response states (sla_policy, hours), each a [strictest, loosest] pair where organisations differ
+// (sla_policy_max: the platform superadmin with no organisation chosen); null without a policy.
+export function slaPolicyRange(res) {
+  const pol = res?.sla_policy
+  if (!pol) return null
+  const max = res.sla_policy_max
+  if (!max) return pol
+  return Object.fromEntries(Object.entries(pol).map(([k, v]) => [k, max[k] != null && max[k] !== v ? [v, max[k]] : v]))
 }
 
 /** What a concern asks for and by when: the deadlines come from the organisation's SLA policy (GET /events/stats/summary

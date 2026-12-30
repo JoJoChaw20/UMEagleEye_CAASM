@@ -71,6 +71,16 @@ export function slaPolicy(raw: unknown): Record<SlaKey, number> {
   return { ...SLA_DEFAULTS, ...cleanSlaPolicy(raw) }
 }
 
+/** Every organisation at once (the platform superadmin with no tenant chosen): the strictest target per key as
+ *  sla_policy and the loosest as sla_policy_max, so a page states "within 24 hours–3 days", not one tenant's or the
+ *  default. With no tenant, the defaults. */
+export function slaPolicyAcross(raws: unknown[]): { sla_policy: Record<SlaKey, number>; sla_policy_max: Record<SlaKey, number> } {
+  const all = raws.length ? raws.map(slaPolicy) : [slaPolicy({})]
+  const pick = (f: (...n: number[]) => number) =>
+    Object.fromEntries(SLA_KEYS.map((k) => [k, f(...all.map((p) => p[k]))])) as Record<SlaKey, number>
+  return { sla_policy: pick(Math.min), sla_policy_max: pick(Math.max) }
+}
+
 export interface RankInput {
   type: string
   severity: Severity

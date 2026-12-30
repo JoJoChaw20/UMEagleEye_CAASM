@@ -29,7 +29,7 @@ import {
   rankScoreExpr, slaHoursExpr, tierExpr,
 } from '../lib/priority'
 import { expectedTimeToResolve } from '../services/fixTime'
-import { EFFORT_LABEL, slaPolicy, type EffortKey } from '../lib/alertRank'
+import { EFFORT_LABEL, slaPolicy, slaPolicyAcross, type EffortKey } from '../lib/alertRank'
 import { softwareName, techniqueName, techniquesFor } from '../lib/attack'
 import { kevTechniques } from '../lib/kevAttack'
 import { exposureAttackOf } from '../lib/exposureAttack'
@@ -460,9 +460,10 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent())),
       // the tenant's own fix-time targets (none for the platform view: the defaults)
+      // one organisation's targets; with none chosen (platform superadmin), every organisation's (slaPolicyAcross)
       tenantId
         ? db.select({ policy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
-        : Promise.resolve([] as { policy: unknown }[]),
+        : db.select({ policy: tenants.slaPolicy }).from(tenants),
       // open alerts per tier (lib/alertRank.ts), for the Alerts page's tier filter
       db.select({ tier: sql<number>`${tierExpr}`, count: sql<number>`count(*)`, unowned: sql<number>`count(*) filter (where ${unownedCondition})` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
@@ -519,7 +520,8 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
       sla_breaches_fix: slaBreaches[0]?.fix ?? 0,       // of those, fixes (P1-P3)
       sla_breaches_fix_unassigned: slaBreaches[0]?.fixUnowned ?? 0,
       sla_breaches_review: slaBreaches[0]?.review ?? 0, // and reviews (P4: new devices, changes)
-      sla_policy:       slaPolicy(policyRow[0]?.policy),  // the targets in force, hours
+      // the targets in force, hours; across organisations the strictest, with the loosest as sla_policy_max
+      ...(tenantId ? { sla_policy: slaPolicy(policyRow[0]?.policy) } : slaPolicyAcross(policyRow.map((r) => r.policy))),
       resolution_rate:  total30 > 0 ? Math.round((closed30 / total30) * 100) : 100,
       daily_trend,
       aging,
