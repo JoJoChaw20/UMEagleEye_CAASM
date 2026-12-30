@@ -11,7 +11,8 @@ import { getDb, type DB } from '../db/client'
 import { NOW_ISO, ciLike, csLike, descPg, inJson, jsonList, rows as sqlRows, type Decode } from '../db/d1Sql'
 import { dueAtExpr } from '../lib/priority'
 import { unownedCondition } from '../lib/eventStatus'
-import { ACTIVE_FEEDS, CTI_INGEST_LOCK, FEED_UNITS, LAST_INGEST_KEY, feedRefresh, type LastIngest } from '../services/cti'
+import { feedStates } from '../services/reportDomains'
+import { CTI_INGEST_LOCK, FEED_UNITS, LAST_INGEST_KEY, feedRefresh, type LastIngest } from '../services/cti'
 import { maybeHarvestMycert } from '../services/mycert'
 import { MYCERT_ORIGIN, MYCERT_SOURCE } from '../lib/mycert'
 import { listMycertAdvisories, mycertSummary } from '../services/mycertAdvisories'
@@ -278,7 +279,7 @@ app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
       // recorded run). next_ingest_at is the nightly run: null on staging, which has no crons.
       // can_ingest lets the Platform Superadmin load them now, on either server (feedRefresh).
       // The feeds the nightly chain loads, in its order (a retired feed's rows are counted above, not here)
-      feeds: ACTIVE_FEEDS.map((source) => ({
+      feeds: feedStates(lastIngest).map(({ source, ok, last_ok_at }) => ({
         source,
         // MyCERT counts advisories, not their indicators: its count is the last run's (advisories stored);
         // the others count every row they have stored, the Indicators tab's total with "Show reference-only
@@ -287,8 +288,9 @@ app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
         count:      (source === MYCERT_SOURCE ? undefined : bySource.find((r) => r.source === source)?.count) ?? lastIngest?.feeds?.[source]?.count ?? 0,
         // what the count counts: "89 advisories", "1,805 CVEs", "92,331 indicators"
         unit:       FEED_UNITS[source] ?? ['indicator', 'indicators'],
-        ok:         lastIngest?.feeds?.[source]?.ok ?? null,
-        last_ok_at: lastIngest?.feeds?.[source]?.last_ok_at ?? null,
+        // whether its last run worked, and when one last did (services/reportDomains.ts feedStates, shared with the reports)
+        ok,
+        last_ok_at,
         // why its last run failed (null when it loaded)
         error:      lastIngest?.feeds?.[source]?.ok === false ? lastIngest.feeds[source]!.error ?? null : null,
       })),
