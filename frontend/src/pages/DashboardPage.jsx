@@ -19,6 +19,7 @@ export default function DashboardPage() {
   const { can } = useAuth()
   const canAlerts = can('alert.view')
   const canAssets = can('asset.view')
+  const canAgents = can('agent.view')
   const [tenantFilter, setTenantFilter] = useState('')
   const [summary, setSummary] = useState(null)
   const [posture, setPosture] = useState(null)
@@ -111,11 +112,13 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <SecurityOverview summary={summary} posture={posture} history={history} sources={sources} loading={loading} tenantId={tenantFilter} onAssets={() => openInventory({ scope: 'any' })} onAlerts={() => openAlerts({ sort: 'priority' })} onAgents={openAgents} />
-      <PriorityActionCentre actions={priorityActions} loading={loading} available={!errors.summary} tenantId={tenantFilter} />
+      <SecurityOverview summary={summary} posture={posture} history={history} sources={sources} loading={loading} tenantId={tenantFilter} onAssets={canAssets ? () => openInventory({ scope: 'any' }) : null} onAlerts={canAlerts ? () => openAlerts({ sort: 'priority' }) : null} onAgents={canAgents ? openAgents : null} />
+      {/* alert details and links to alerts: only with alert.view, as Recent changes */}
+      {canAlerts && <PriorityActionCentre actions={priorityActions} loading={loading} available={!errors.summary} tenantId={tenantFilter} />}
       {can('cti.view') && <MycertCard tenantId={tenantFilter} />}
       <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface} recentChanges={recentChanges} changesLoading={loading} changesError={errors.changes} showChanges={canAlerts} tenantId={tenantFilter} />
-      <AssetVisibility summary={summary} sources={sources} loading={loading} onInventory={openInventory} onAgents={openAgents} tenantId={tenantFilter} />
+      {/* its findings and listed records need asset.view (GET /assets/findings, /sources/summary) */}
+      {canAssets && <AssetVisibility summary={summary} sources={sources} loading={loading} onInventory={openInventory} onAgents={canAgents ? openAgents : null} tenantId={tenantFilter} />}
       <RemediationAndTrend remediation={summary?.remediation} fixTime={summary?.fix_time} loading={loading} onManage={openAdvisories} tenantId={tenantFilter} />
       <p className="text-right text-[11px] text-dark-500">Windows: new assets 7 days · security changes 24 hours · posture trend 30 days</p>
     </div>

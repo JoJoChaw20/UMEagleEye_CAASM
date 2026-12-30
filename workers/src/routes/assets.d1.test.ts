@@ -36,6 +36,20 @@ async function world() {
 }
 const names = (body: any) => body.items.map((i: any) => i.hostname)
 
+test('GET assets ?gap=no_snmp lists network devices without an SNMP system description, as the dashboard counts them', async () => {
+  const w = await world()
+  try {
+    const d = w.t.db
+    const tenantId = w.tenantId
+    await seedAsset(d, { tenantId, hostname: 'sw-managed', deviceType: 'network', osInfo: { snmp_sysdescr: 'Cisco IOS' } } as never)
+    await seedAsset(d, { tenantId, hostname: 'sw-plain', deviceType: 'network', osInfo: { ports: [22] } } as never)
+    await seedAsset(d, { tenantId, hostname: 'sw-null', deviceType: 'network' } as never)
+    await seedAsset(d, { tenantId, hostname: 'sw-odd', deviceType: 'network', osInfo: { snmp_sysdescr: 5 } } as never)
+    await seedAsset(d, { tenantId, hostname: 'pc', deviceType: 'workstation' } as never)
+    assert.deepEqual(names(await json(await w.get('?gap=no_snmp'))).sort(), ['sw-null', 'sw-odd', 'sw-plain'])
+  } finally { w.t.close() }
+})
+
 test('GET assets list filters, pages and sorts like Neon (NULL last)', async () => {
   const w = await world()
   try {

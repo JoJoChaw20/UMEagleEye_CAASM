@@ -304,6 +304,10 @@ app.get('/', authMiddleware, requireAction('asset.view'), async (c) => {
     } else if (gap === 'no_agent') {
       // Servers and PCs no agent reports for: their posture is unassessed.
       conditions.push(sql`${assets.deviceType} IN ('server', 'workstation') AND ${assets.endpointInventory} IS NULL`)
+    } else if (gap === 'no_snmp') {
+      // Network devices without SNMP management: no SNMP system description (dashboard snmp_managed)
+      conditions.push(sql`${assets.deviceType} = 'network'
+        AND COALESCE(json_type(${assets.osInfo}, '$.snmp_sysdescr'), '') <> 'text'`)
     } else if (gap === 'owner') {
       conditions.push(sql`NULLIF(trim(${assets.owner}), '') IS NULL`)
     } else if (gap === 'posture_issues' || gap === 'settings_issues') {

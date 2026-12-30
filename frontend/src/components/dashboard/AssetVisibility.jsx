@@ -53,8 +53,8 @@ export default function AssetVisibility({ summary, sources: listed, loading, onI
   const others = [
     { label: 'Missing SBOM', definition: 'Servers and workstations without software inventory', count: hygiene?.no_sbom?.count, onClick: () => navigate(dashboardHref('/inventory', { gap: 'no_sbom' }, tenantId)) },
     { label: 'Security settings below standard', definition: 'Computers below the security-baseline target, and phones failing a phone security check', count: coverage?.settings_issues ?? coverage?.posture?.machines_with_failures, onClick: () => navigate(dashboardHref('/inventory', { gap: 'settings_issues' }, tenantId)) },
-    { label: 'Offline or degraded agents', definition: 'Agent heartbeats indicate interrupted monitoring', count: (collection?.agents_offline ?? 0) + (collection?.agents_degraded ?? 0), onClick: onAgents },
-    { label: 'Network devices without SNMP management', definition: 'Known routers and switches without SNMP system data', count: surface?.network_devices_unmanaged, onClick: () => onInventory({ device_type: 'network' }) },
+    { label: 'Offline or degraded agents', definition: 'Agent heartbeats indicate interrupted monitoring', count: (collection?.agents_offline ?? 0) + (collection?.agents_degraded ?? 0), onClick: onAgents ?? undefined },
+    { label: 'Network devices without SNMP management', definition: 'Known routers and switches without SNMP system data', count: surface?.network_devices_unmanaged, onClick: () => onInventory({ gap: 'no_snmp' }) },
   ]
   const confirmed = findings?.confirmed
 

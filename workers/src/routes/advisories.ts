@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, sql } from 'drizzle-orm'
+import { eq, and, ne, isNull, sql } from 'drizzle-orm'
 import { descPg, inJson } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
@@ -51,7 +51,10 @@ app.get('/', authMiddleware, requireAction('advisory.view'), async (c) => {
     if (status) {
       conditions.push(eq(advisories.status, status as 'open' | 'acknowledged' | 'in_progress' | 'resolved'))
     }
-    if (assigned_to) {
+    // none: unassigned work, resolved ones left out (the dashboard's Unassigned count)
+    if (assigned_to === 'none') {
+      conditions.push(isNull(advisories.assignedTo), ne(advisories.status, 'resolved'))
+    } else if (assigned_to) {
       conditions.push(eq(advisories.assignedTo, assigned_to))
     }
 

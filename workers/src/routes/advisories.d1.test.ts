@@ -102,6 +102,10 @@ test('advisories list: status and assignee filters, paging, assignee name, autom
     assert.deepEqual(await ids(''), [a3!.advisoryId, a2!.advisoryId, a1!.advisoryId])
     assert.deepEqual(await ids('?status=in_progress'), [a1!.advisoryId])
     assert.deepEqual(await ids(`?assigned_to=${w.userId}`), [a1!.advisoryId])
+    // none: unassigned and not resolved
+    await d.update(advisories).set({ status: 'resolved' }).where(eq(advisories.advisoryId, a3!.advisoryId))
+    assert.deepEqual(await ids('?assigned_to=none'), [a2!.advisoryId])
+    await d.update(advisories).set({ status: 'open' }).where(eq(advisories.advisoryId, a3!.advisoryId))
     const page2 = await json(await w.call('GET', '?limit=2&page=2'))
     assert.equal(page2.total, 3)
     assert.deepEqual(page2.items.map((i: any) => i.advisoryId), [a1!.advisoryId])

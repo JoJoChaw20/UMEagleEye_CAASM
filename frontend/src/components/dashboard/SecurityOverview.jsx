@@ -32,20 +32,22 @@ function Delta({ value, suffix = 'vs 7 days ago', goodWhenUp = true }) {
   )
 }
 
+// Without onClick (the user may not open that page) the tile is not a link.
 function Tile({ label, value, tone = 'neutral', detail, onClick, foot }) {
   const valueTone = tone === 'critical' ? 'text-red-400' : tone === 'warning' ? 'text-amber-400' : 'text-dark-50'
-  return (
-    <button type="button" onClick={onClick}
-      className="group flex min-w-0 flex-col rounded-xl border border-dark-700/80 bg-dark-800 p-5 text-left shadow-panel transition-[border-color,transform] duration-200 ease-out hover:-translate-y-px hover:border-eagle-500/50">
-      <span className="flex items-center justify-between gap-3">
-        <span className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node transition-colors group-hover:bg-eagle-400" /><span className="text-sm font-medium text-dark-200">{label}</span></span>
-        <ArrowUpRight className="h-4 w-4 text-dark-600 transition-colors group-hover:text-eagle-400" />
-      </span>
-      <span className={`mt-3 font-display text-[32px] font-semibold leading-none tabular-nums ${valueTone}`}>{value}</span>
-      <span className="mt-2 min-h-[2.5em] text-xs leading-relaxed text-dark-400">{detail}</span>
-      <span className="mt-auto pt-3">{foot}</span>
-    </button>
-  )
+  const body = <>
+    <span className="flex items-center justify-between gap-3">
+      <span className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node transition-colors group-hover:bg-eagle-400" /><span className="text-sm font-medium text-dark-200">{label}</span></span>
+      {onClick && <ArrowUpRight className="h-4 w-4 text-dark-600 transition-colors group-hover:text-eagle-400" />}
+    </span>
+    <span className={`mt-3 font-display text-[32px] font-semibold leading-none tabular-nums ${valueTone}`}>{value}</span>
+    <span className="mt-2 min-h-[2.5em] text-xs leading-relaxed text-dark-400">{detail}</span>
+    <span className="mt-auto pt-3">{foot}</span>
+  </>
+  const box = 'group flex min-w-0 flex-col rounded-xl border border-dark-700/80 bg-dark-800 p-5 text-left shadow-panel'
+  return onClick
+    ? <button type="button" onClick={onClick} className={`${box} transition-[border-color,transform] duration-200 ease-out hover:-translate-y-px hover:border-eagle-500/50`}>{body}</button>
+    : <div className={box}>{body}</div>
 }
 
 function Meter({ parts, label }) {
@@ -106,10 +108,10 @@ function AssetsTile({ overview, sources, loading, assetDelta, tenantId, onAssets
   const total = Number(mine ?? 0) + Number(discovered ?? 0)
   return (
     <div className="flex min-w-0 flex-col rounded-xl border border-dark-700/80 bg-dark-800 p-5 shadow-panel">
-      <button type="button" onClick={onAssets} className="group flex flex-col text-left">
+      <button type="button" onClick={onAssets ?? undefined} disabled={!onAssets} className="group flex flex-col text-left disabled:cursor-default">
         <span className="flex items-center justify-between gap-3">
           <span className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node transition-colors group-hover:bg-eagle-400" /><span className="text-sm font-medium text-dark-200">Assets</span></span>
-          <ArrowUpRight className="h-4 w-4 text-dark-600 transition-colors group-hover:text-eagle-400" />
+          {onAssets && <ArrowUpRight className="h-4 w-4 text-dark-600 transition-colors group-hover:text-eagle-400" />}
         </span>
         <span className="mt-3 font-display text-[32px] font-semibold leading-none tabular-nums text-dark-50">{overview ? number(overview.known_assets) : ph}</span>
         <span className="mt-2 flex flex-wrap items-center gap-x-2 text-xs leading-relaxed text-dark-400">
@@ -128,7 +130,7 @@ function AssetsTile({ overview, sources, loading, assetDelta, tenantId, onAssets
             <span className="flex min-w-0 items-center gap-2"><span className={`h-2 w-2 flex-shrink-0 rounded-sm ${r.dot}`} /><span className="min-w-0"><span className="block text-xs font-medium text-dark-200 group-hover:text-eagle-400">{r.label}</span><span className="block truncate text-[11px] text-dark-500">{r.hint}</span></span></span>
             <span className="font-display text-base font-semibold tabular-nums text-dark-100">{r.off ? '—' : r.value == null ? ph : number(r.value)}</span>
           </>
-          return r.off
+          return r.off || !onAssets
             ? <div key={r.key} className="flex items-center justify-between gap-3 px-2 py-1.5">{body}</div>
             : <Link key={r.key} to={dashboardHref('/inventory', { scope: r.key }, tenantId)} className="group flex items-center justify-between gap-3 rounded-md px-2 py-1.5 transition-colors hover:bg-eagle-500/[0.05]">{body}</Link>
         })}

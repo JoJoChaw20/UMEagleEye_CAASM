@@ -44,6 +44,7 @@ const GAP_LABELS = {
   no_sbom:      'Servers & PCs without an SBOM',
   no_agent:     'Servers & PCs without the EagleEye agent',
   owner:        'Assets without an owner',
+  no_snmp:      'Network devices without SNMP management',
   posture_issues: 'Security settings below standard',
   settings_issues: 'Security settings below standard (computers below the baseline target, phones failing a check)',
 }

@@ -27,6 +27,8 @@ export default function AdvisoriesPage() {
   const [detailState, setDetailState] = useState({ id: null, state: 'done' })
   const [statusFilter, setStatusFilter] = useState(() => STATUS_OPTIONS.includes(searchParams.get('status')) ? searchParams.get('status') : 'all')
   const [tenantFilter, setTenantFilter] = useState(() => searchParams.get('tenant_id') ?? '')
+  // the dashboard's Unassigned: not resolved and assigned to no one
+  const unassigned = searchParams.get('assigned_to') === 'none'
   const canUpdateAdvisory = can('advisory.update')
 
   // Auto-open advisory when navigated from a notification
@@ -45,11 +47,12 @@ export default function AdvisoriesPage() {
     const params = { page_size: 100 }
     if (statusFilter !== 'all') params.status = statusFilter
     if (tenantFilter) params.tenant_id = tenantFilter
+    if (unassigned) params.assigned_to = 'none'
     client.get('/advisories', { params })
       .then(res => setAdvisories(res.data.items || []))
       .catch(console.error)
       .finally(() => setLoading(false))
-  }, [statusFilter, tenantFilter])
+  }, [statusFilter, tenantFilter, unassigned])
 
   useEffect(() => { fetchAdvisories() }, [fetchAdvisories])
 
@@ -143,6 +146,12 @@ export default function AdvisoriesPage() {
               <option key={s} value={s}>{s === 'all' ? 'All Statuses' : s.replace('_', ' ')}</option>
             ))}
           </select>
+          {unassigned && (
+            <button type="button" onClick={() => { const next = new URLSearchParams(searchParams); next.delete('assigned_to'); setSearchParams(next, { replace: true }) }}
+              className="rounded-md border border-eagle-500/40 bg-eagle-500/10 px-2.5 py-1 text-xs text-eagle-300 hover:bg-eagle-500/20" title="Show every advisory">
+              Unassigned, not resolved ×
+            </button>
+          )}
         </div>
       </div>
 

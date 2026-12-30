@@ -185,7 +185,8 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
       db.select({
           status: advisories.status,
           count: sql<number>`count(*)`,
-          unassigned: sql<number>`count(*) filter (where ${advisories.assignedTo} is null)`,
+          // unassigned work: resolved advisories need no one (Advisories ?assigned_to=none)
+          unassigned: sql<number>`count(*) filter (where ${advisories.assignedTo} is null and ${advisories.status} <> 'resolved')`,
           slaBreaches: sql<number>`count(*) filter (where ${advisories.status} = 'open' and
             ${advisories.createdAt} < ${new Date(now - 72 * 60 * 60 * 1000).toISOString()})`,
         })

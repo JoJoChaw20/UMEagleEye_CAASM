@@ -41,9 +41,10 @@ const has = (q) => (v) => v && String(v).toLowerCase().includes(q)
 export default function NetworkMapPage() {
   const { can, isPlatformSuperadmin: isSuperadmin } = useAuth()
   const canInfer = can('relationship.manage')
-  const [tenantId, setTenantId] = useState('')
-  const { data, error, loading, load } = useMap(tenantId, !isSuperadmin || !!tenantId)
   const [searchParams, setSearchParams] = useSearchParams()
+  // a dashboard link names its tenant
+  const [tenantId, setTenantId] = useState(() => searchParams.get('tenant_id') ?? '')
+  const { data, error, loading, load } = useMap(tenantId, !isSuperadmin || !!tenantId)
   const openKey = searchParams.get('net')
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState('kind')                  // colour devices by kind, open CVEs or exposure

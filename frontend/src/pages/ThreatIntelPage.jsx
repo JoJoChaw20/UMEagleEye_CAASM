@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Globe, Crosshair, BookOpen, Database, CheckCircle2, AlertTriangle, RefreshCw, ArrowLeft, Shield } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
@@ -219,6 +219,10 @@ function ThreatIntelContent({ view, showToast }) {
   const [ingesting, setIngesting] = useState(false)
   const [tab, setTab] = useState('mycert')
   const [mycertPreset, setMycertPreset] = useState(0)
+  // the dashboard's MyCERT card: those touching our devices, for its tenant
+  const [searchParams] = useSearchParams()
+  const urlAffecting = searchParams.get('affecting') === '1'
+  const urlTenant = searchParams.get('tenant_id') ?? ''
   const [subTab, setSubTab] = useState('list')       // a sub-page: its list, or its ATT&CK view
   useEffect(() => { setSubTab('list') }, [view])
   const [lookupInput, setLookupInput] = useState('')
@@ -335,7 +339,7 @@ function ThreatIntelContent({ view, showToast }) {
       ]} />
 
       {/* the tile opens the list on what it counts: a new key starts it with "Touching our devices" on */}
-      {tab === 'mycert' ? <MycertPanel key={mycertPreset} startAffecting={mycertPreset > 0} showToast={showToast} />
+      {tab === 'mycert' ? <MycertPanel key={mycertPreset} startAffecting={mycertPreset > 0 || urlAffecting} startTenant={urlTenant} showToast={showToast} />
         : tab === 'matrix' ? <AttackMatrixPanel fixedScope="feeds" />
         : tab === 'evidence' ? <EvidencePanel stats={stats} />
         : <IndicatorsTab sources={sources} showToast={showToast} />}

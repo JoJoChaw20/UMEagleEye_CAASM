@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { Shield, Flame, ExternalLink } from 'lucide-react'
 import client from '../../api/client'
 import PanelHeading from '../ui/PanelHeading'
+import { dashboardHref } from './dashboardUtils'
 
 const day = (ts) => (ts ? new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '')
 
@@ -60,7 +61,7 @@ export default function MycertCard({ tenantId }) {
                 ))}
               </ul>
             )}
-            <Link to="/threat-intel" className="mt-3 inline-block text-xs text-eagle-400 hover:text-eagle-300">All MyCERT advisories</Link>
+            <Link to={dashboardHref('/threat-intel', { affecting: '1' }, tenantId)} className="mt-3 inline-block text-xs text-eagle-400 hover:text-eagle-300">All MyCERT advisories touching our devices</Link>
           </>
         )}
     </div>

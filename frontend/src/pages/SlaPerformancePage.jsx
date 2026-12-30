@@ -2,7 +2,7 @@
 // organisation keeps its response and resolution SLA per priority, over 30 or 90 days: compliance, MTTA and MTTR,
 // what is breached or at risk now, and a 12-week trend. The rules behind each figure are on the SLA policy page.
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, Hourglass, UserX } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
@@ -86,7 +86,9 @@ function AlertList({ kind, title, icon: Icon, due, empty, tenantId }) {
 
 export default function SlaPerformancePage() {
   const { isPlatformSuperadmin } = useAuth()
-  const [tenantFilter, setTenantFilter] = useState('')
+  const [searchParams] = useSearchParams()
+  // a dashboard link names its tenant
+  const [tenantFilter, setTenantFilter] = useState(() => searchParams.get('tenant_id') ?? '')
   const [days, setDays] = useState(30)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')

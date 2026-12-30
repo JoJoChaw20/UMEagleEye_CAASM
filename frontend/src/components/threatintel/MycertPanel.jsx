@@ -11,13 +11,14 @@ import { Spinner } from '../common/PageParts'
 import { ClearFilters, EmptyState, FilterBar, FilterChip, ListPager, ListTotal, plural } from '../common/ListParts'
 import { LevelBadge, SearchBox, day, useSettled } from './tiParts'
 import { useTiPanel } from './tiPanelContext'
+import TenantSelector from '../common/TenantSelector'
 
 const PAGE = 20
 const KIND = { advisory: 'Advisory', alert: 'Alert', report: 'Report' }
 // "MA-1506.112026" is shown as MyCERT numbers it in its titles: MA-1506
 const shortId = (id) => id.replace(/\.\d{6}$/, '')
 
-export default function MycertPanel({ showToast, startAffecting = false }) {
+export default function MycertPanel({ showToast, startAffecting = false, startTenant = '' }) {
   const panel = useTiPanel()
   const { can } = useAuth()
   const canOpen = can('ti_event.view')            // the advisory's view is its event (GET /cti/events/:id)
@@ -27,20 +28,23 @@ export default function MycertPanel({ showToast, startAffecting = false }) {
   const [q, setQ] = useState('')
   const search = useSettled(q.trim())
   const [page, setPage] = useState(1)
+  // the platform superadmin's tenant (which devices "touching" means); others see their own
+  const [tenantId, setTenantId] = useState(startTenant)
 
-  useEffect(() => { setPage(1) }, [affecting, exploited, search])
+  useEffect(() => { setPage(1) }, [affecting, exploited, search, tenantId])
   useEffect(() => {
     const params = { page, page_size: PAGE }
     if (affecting) params.affecting = '1'
     if (exploited) params.exploited = '1'
     if (search) params.q = search
+    if (tenantId) params.tenant_id = tenantId
     client.get('/cti/mycert', { params })
       .then((res) => setData(res.data))
       .catch((err) => {
         showToast(err?.response?.data?.detail || 'Failed to load MyCERT advisories', 'error')
         setData({ summary: null, total: 0, items: [] })
       })
-  }, [affecting, exploited, search, page, panel.version, showToast])
+  }, [affecting, exploited, search, tenantId, page, panel.version, showToast])
 
   const s = data?.summary
   const items = data?.items ?? []
@@ -68,6 +72,7 @@ export default function MycertPanel({ showToast, startAffecting = false }) {
       </div>
 
       <FilterBar>
+        <TenantSelector value={tenantId} onChange={setTenantId} />
         <SearchBox value={q} onChange={setQ} placeholder="Number, title or CVE" label="Search MyCERT advisories" />
         <FilterChip pressed={affecting} onClick={() => setAffecting(!affecting)} icon={Server} count={s?.affecting}>Touching our devices</FilterChip>
         <FilterChip pressed={exploited} onClick={() => setExploited(!exploited)} icon={Flame} count={s?.exploited}>Exploited CVEs</FilterChip>
