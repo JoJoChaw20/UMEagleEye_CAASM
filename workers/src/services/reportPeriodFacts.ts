@@ -38,6 +38,9 @@ export interface PeriodFacts {
   resolved: number
   closed_other: number
   resolved_on_time: number
+  /** fixes (P1 to P3) first seen and resolved in the window: the Executive's pace on the late ones */
+  fixes_opened: number
+  fixes_resolved: number
   on_time_pct: number | null
   fell_due: number
   met_by_due: number
@@ -105,11 +108,13 @@ export async function periodFacts(db: DB, tenantId: string | undefined, start: s
     }
   })
   const fixes = [1, 2, 3]
-  const resolvedN = sum('resolved'), onTime = sum('onTime')
+  // "fixed on time" is about fixes (P1 to P3), like the attainment; resolved counts every priority (the backlog's flow)
+  const resolvedN = sum('resolved'), onTime = sum('onTime', fixes)
   const fellDueN = sum('fellDue', fixes), metN = sum('met', fixes)
   return {
     opened: sum('opened'), resolved: resolvedN, closed_other: sum('closedOther'),
-    resolved_on_time: onTime, on_time_pct: pct(onTime, resolvedN),
+    resolved_on_time: onTime, on_time_pct: pct(onTime, sum('resolved', fixes)),
+    fixes_opened: sum('opened', fixes), fixes_resolved: sum('resolved', fixes),
     fell_due: fellDueN, met_by_due: metN, attainment_pct: pct(metN, fellDueN),
     median_fix_hours: sla.totals.mttr_hours,
     by_priority,

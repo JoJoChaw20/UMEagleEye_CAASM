@@ -13,12 +13,16 @@ test('verdict: critical with any P1 or a most-urgent P2; elevated with a P2 or l
 })
 
 test('decisions: only those that apply, in order; late fixes from 10 with the weeks to clear', () => {
-  const d = decisions({ unassignedThreats: 2, mostUrgentInternet: 1, fixesPastSla: 82, fixedPerWeek: 20, notChecked: 14, newDevices: 0, complianceAttention: 3 })
+  const d = decisions({ unassignedThreats: 2, mostUrgentInternet: 1, fixesPastSla: 82, fixedPerWeek: 20, openedPerWeek: 12, notChecked: 14, newDevices: 0, complianceAttention: 3 })
   assert.deepEqual(d.map(x => x.code), ['assign_threats', 'urgent_change', 'late_fixes', 'agent_rollout', 'compliance'])
   assert.deepEqual(d.map(x => x.n), [2, 1, 82, 14, 3])
   assert.equal(d[2]!.weeks, 5)
-  assert.deepEqual(decisions({ unassignedThreats: 0, mostUrgentInternet: 0, fixesPastSla: 9, fixedPerWeek: 0, notChecked: 0, newDevices: 0, complianceAttention: 0 }), [])
-  assert.deepEqual(decisions({ unassignedThreats: 0, mostUrgentInternet: 0, fixesPastSla: 0, fixedPerWeek: 0, notChecked: 0, newDevices: 4, complianceAttention: 0 }).map(x => x.code), ['review_devices'])
+  assert.equal(d[2]!.growing, false)
+  // new fixes arriving faster than they are closed: the weeks alone would promise too much
+  const g = decisions({ unassignedThreats: 0, mostUrgentInternet: 0, fixesPastSla: 82, fixedPerWeek: 20, openedPerWeek: 35, notChecked: 0, newDevices: 0, complianceAttention: 0 })
+  assert.deepEqual([g[0]!.weeks, g[0]!.growing], [5, true])
+  assert.deepEqual(decisions({ unassignedThreats: 0, mostUrgentInternet: 0, fixesPastSla: 9, fixedPerWeek: 0, openedPerWeek: 0, notChecked: 0, newDevices: 0, complianceAttention: 0 }), [])
+  assert.deepEqual(decisions({ unassignedThreats: 0, mostUrgentInternet: 0, fixesPastSla: 0, fixedPerWeek: 0, openedPerWeek: 0, notChecked: 0, newDevices: 4, complianceAttention: 0 }).map(x => x.code), ['review_devices'])
 })
 
 test('age bands: up to 30, 31 to 90, over 90 days late', () => {

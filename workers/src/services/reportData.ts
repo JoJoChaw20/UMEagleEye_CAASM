@@ -93,7 +93,8 @@ async function executivePart(db: DB, tenantId: string | undefined, kv: KVNamespa
     // most urgent = every P1 plus the P2s on an internet-facing device: the urgent change window is for those P2s
     mostUrgentInternet: Math.max(0, state.most_urgent - state.by_tier[1]),
     fixesPastSla: state.fixes_past_sla,
-    fixedPerWeek: facts.resolved / (p.days / 7),
+    fixedPerWeek: facts.fixes_resolved / (p.days / 7),
+    openedPerWeek: facts.fixes_opened / (p.days / 7),
     notChecked: Math.max(0, sbom.coverage.computers - sbom.coverage.checked),
     newDevices: reviews.find((r) => r.kind === 'new_device')?.open ?? 0,
     complianceAttention: compliance.reduce((n, c) => n + c.attention, 0),

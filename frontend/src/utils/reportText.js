@@ -308,7 +308,8 @@ const EN_R = {
   sentence: (st) => {
     const p1 = st.by_tier[1], p2 = st.by_tier[2], ct = st.critical_threats
     const threats = ct > 0
-      ? `We have ${pl(ct, 'critical threat')}: ${pl(p1, 'possible break-in')} and ${pl(p2, 'flaw')} attackers are using${st.most_urgent > 0 ? `, ${st.most_urgent} of them most urgent` : ''}.`
+      // only the kinds that are open: never "0 possible break-ins"
+      ? `We have ${pl(ct, 'critical threat')}: ${[p1 > 0 && pl(p1, 'possible break-in'), p2 > 0 && `${pl(p2, 'flaw')} attackers are using`].filter(Boolean).join(' and ')}${st.most_urgent > 0 ? `, ${st.most_urgent} of them most urgent` : ''}.`
       : 'No critical threats are open.'
     const late = st.fixes_past_sla > 0
       ? `${st.fixes_past_sla} security ${st.fixes_past_sla === 1 ? 'fix is' : 'fixes are'} past their deadline${st.fixes_past_sla_unassigned > 0 ? `, ${st.fixes_past_sla_unassigned} with no one assigned` : ''}.`
@@ -325,7 +326,9 @@ const EN_R = {
     slaAttainment: ['SLA attainment', 'fixes done by their deadline, of those that fell due'],
     mttr: ['MTTR', 'typical time to fix'],
     posture: ['Posture score', 'security score out of 100'],
-    exposure: ['Exposure', 'how exposed we are'], onTime: ['On time', 'how well we keep deadlines'], coverage: ['Coverage', 'how much we can see'],
+    // the posture score's parts, named as on the Dashboard; each a score out of 100, higher is better
+    exposure: ['Open risk', 'out of 100, higher means less risk open'], onTime: ['Fixed on time', 'out of 100, higher means less risk past its deadline'],
+    coverage: ['Estate watched', 'out of 100, higher means we see more of our devices'],
     kev: ['KEV', 'flaws known to be used by attackers, from the US CISA list'],
     mycert: ['MyCERT', "Malaysia's national cyber response team"],
     threatIntel: ['Threat intel', 'warning signs seen on our devices, to check, not proof of attack'],
@@ -343,7 +346,9 @@ const EN_R = {
   decision: {
     assign_threats: (d) => `Assign someone to the ${pl(d.n, 'critical threat')} that no one is handling.`,
     urgent_change: (d) => `Approve an urgent change window to fix ${pl(d.n, 'attacked flaw')} on devices reachable from the internet.`,
-    late_fixes: (d) => `Support the team on ${pl(d.n, 'late fix', 'late fixes')}: ${d.weeks ? `at the current pace the backlog clears in about ${pl(d.weeks, 'week')}.` : 'nothing was fixed in the last 30 days, so the backlog is not shrinking.'}`,
+    late_fixes: (d) => `Support the team on ${pl(d.n, 'late fix', 'late fixes')}: ${!d.weeks ? 'nothing was fixed in the last 30 days, so the backlog is not shrinking.'
+      : d.growing ? `at the current pace the late ones take about ${pl(d.weeks, 'week')}, but new fixes arrive faster than they are closed.`
+        : `at the current pace the late ones clear in about ${pl(d.weeks, 'week')}.`}`,
     agent_rollout: (d) => `Require the UMEagleEye agent on ${pl(d.n, 'computer')} whose software we cannot check.`,
     review_devices: (d) => `Ask the team to review ${pl(d.n, 'new device')} found on the network.`,
     compliance: (d) => `Review the ${pl(d.n, 'compliance point')} that need attention (section 4).`,
@@ -410,9 +415,9 @@ const EN_R = {
   },
   better: {
     parts: {
-      exposure: 'Open problems weighed by how serious they are, for every 100 devices.',
-      onTime: 'The share of problems kept within their fix deadline.',
-      coverage: 'The share of devices we can check and have seen lately.',
+      exposure: '100 means nothing is open. Each open problem lowers it by how serious it is, for every 100 devices.',
+      onTime: '100 means none of the open risk is past its fix deadline.',
+      coverage: '100 means every device can be checked and was seen lately.',
     },
     noCoverage: 'Not measured yet.',
     backlog: (days, opened, fixed) => {
@@ -461,7 +466,7 @@ const EN_R = {
   month: {
     score: {
       posture: 'Posture score at month end', critical_threats: 'Critical threats now', fixes_past_sla: 'Fixes past SLA now',
-      sla_attainment: 'SLA attainment', on_time: 'Fixed on time', median_fix: 'MTTR',
+      sla_attainment: 'SLA attainment', on_time: 'Fixes done on time', median_fix: 'MTTR',
     },
     trendsPosture: 'Posture score by day',
     trendsWeeks: 'New problems against problems fixed, by week',
@@ -483,7 +488,7 @@ const EN_R = {
     intelLine: (n, c) => `Warning signs on our devices: ${n} new, ${c} closed.`,
     handlers: (n, u) => (n === 0 ? 'no one yet' : `${pl(n, 'handler')}${u > 0 ? `, ${u} with no one` : ''}`),
     appendix: [
-      'The posture score is 100 less what it loses for exposure (open problems weighed by how serious they are, per 100 devices), for late fixes, and for what we cannot see. 80 or more is good.',
+      'The posture score is 100 less what it loses for open risk (open problems weighed by how serious they are, per 100 devices), for late fixes, and for what we cannot see. 80 or more is good.',
       'A fix deadline (SLA) starts when a problem is first seen, or again when it reopens. P1 has the shortest deadline and P4 the longest; the deadlines in force are on the SLA policy page.',
       'SLA attainment counts the problems whose deadline fell in the month: those fixed by it, against all of them, still-open late ones included.',
       'Technical names: a CVE id names one known flaw; CVSS (severity rating) scores how bad a flaw is, 0 to 10; EPSS (chance of attack) is the chance it is used in the next 30 days.',
@@ -520,7 +525,7 @@ const MS_R = {
   sentence: (st) => {
     const p1 = st.by_tier[1], p2 = st.by_tier[2], ct = st.critical_threats
     const threats = ct > 0
-      ? `Kita mempunyai ${ct} ancaman kritikal: ${p1} kemungkinan pencerobohan dan ${p2} kelemahan yang sedang digunakan penyerang${st.most_urgent > 0 ? `, ${st.most_urgent} daripadanya paling mendesak` : ''}.`
+      ? `Kita mempunyai ${ct} ancaman kritikal: ${[p1 > 0 && `${p1} kemungkinan pencerobohan`, p2 > 0 && `${p2} kelemahan yang sedang digunakan penyerang`].filter(Boolean).join(' dan ')}${st.most_urgent > 0 ? `, ${st.most_urgent} daripadanya paling mendesak` : ''}.`
       : 'Tiada ancaman kritikal yang terbuka.'
     const late = st.fixes_past_sla > 0
       ? `${st.fixes_past_sla} pembetulan keselamatan telah melepasi tarikh akhir${st.fixes_past_sla_unassigned > 0 ? `, ${st.fixes_past_sla_unassigned} tanpa sesiapa yang ditugaskan` : ''}.`
@@ -537,7 +542,9 @@ const MS_R = {
     slaAttainment: ['Pencapaian SLA', 'pembetulan yang siap menjelang tarikh akhir, daripada yang tiba tarikh akhirnya'],
     mttr: ['MTTR', 'masa biasa untuk membetulkan'],
     posture: ['Skor postur', 'skor keselamatan daripada 100'],
-    exposure: ['Pendedahan', 'sejauh mana kita terdedah'], onTime: ['Tepat masa', 'sejauh mana tarikh akhir dipatuhi'], coverage: ['Liputan', 'sejauh mana kita dapat melihat'],
+    exposure: ['Risiko terbuka', 'daripada 100, lebih tinggi bermakna kurang risiko terbuka'],
+    onTime: ['Dibetulkan tepat masa', 'daripada 100, lebih tinggi bermakna kurang risiko melepasi tarikh akhir'],
+    coverage: ['Aset dipantau', 'daripada 100, lebih tinggi bermakna lebih banyak peranti yang kita lihat'],
     kev: ['KEV', 'kelemahan yang diketahui digunakan penyerang, daripada senarai CISA Amerika Syarikat'],
     mycert: ['MyCERT', 'pasukan tindak balas siber kebangsaan Malaysia'],
     threatIntel: ['Perisikan ancaman', 'tanda amaran pada peranti kita, untuk disemak, bukan bukti serangan'],
@@ -555,7 +562,9 @@ const MS_R = {
   decision: {
     assign_threats: (d) => `Tugaskan seseorang kepada ${d.n} ancaman kritikal yang belum diuruskan oleh sesiapa.`,
     urgent_change: (d) => `Luluskan tetingkap perubahan segera untuk membetulkan ${d.n} kelemahan yang diserang pada peranti yang boleh dicapai dari Internet.`,
-    late_fixes: (d) => `Sokong pasukan bagi ${d.n} pembetulan yang lewat: ${d.weeks ? `pada kadar semasa tunggakan selesai dalam kira-kira ${d.weeks} minggu.` : 'tiada yang dibetulkan dalam 30 hari yang lalu, jadi tunggakan tidak berkurang.'}`,
+    late_fixes: (d) => `Sokong pasukan bagi ${d.n} pembetulan yang lewat: ${!d.weeks ? 'tiada yang dibetulkan dalam 30 hari yang lalu, jadi tunggakan tidak berkurang.'
+      : d.growing ? `pada kadar semasa yang lewat mengambil masa kira-kira ${d.weeks} minggu, tetapi pembetulan baharu tiba lebih cepat daripada yang ditutup.`
+        : `pada kadar semasa yang lewat selesai dalam kira-kira ${d.weeks} minggu.`}`,
     agent_rollout: (d) => `Wajibkan ejen UMEagleEye pada ${d.n} komputer yang perisiannya tidak dapat kita semak.`,
     review_devices: (d) => `Minta pasukan menyemak ${d.n} peranti baharu yang ditemui dalam rangkaian.`,
     compliance: (d) => `Semak ${d.n} perkara pematuhan yang perlu perhatian (bahagian 4).`,
@@ -622,9 +631,9 @@ const MS_R = {
   },
   better: {
     parts: {
-      exposure: 'Masalah terbuka ditimbang mengikut tahap keseriusan, bagi setiap 100 peranti.',
-      onTime: 'Bahagian masalah yang kekal dalam tarikh akhir pembetulan.',
-      coverage: 'Bahagian peranti yang dapat kita semak dan dilihat baru-baru ini.',
+      exposure: '100 bermakna tiada masalah terbuka. Setiap masalah terbuka menurunkannya mengikut tahap keseriusan, bagi setiap 100 peranti.',
+      onTime: '100 bermakna tiada risiko terbuka yang melepasi tarikh akhir pembetulan.',
+      coverage: '100 bermakna setiap peranti dapat disemak dan dilihat baru-baru ini.',
     },
     noCoverage: 'Belum diukur.',
     backlog: (days, opened, fixed) => {
@@ -673,7 +682,7 @@ const MS_R = {
   month: {
     score: {
       posture: 'Skor postur pada akhir bulan', critical_threats: 'Ancaman kritikal sekarang', fixes_past_sla: 'Pembetulan melepasi SLA sekarang',
-      sla_attainment: 'Pencapaian SLA', on_time: 'Dibetulkan tepat masa', median_fix: 'MTTR',
+      sla_attainment: 'Pencapaian SLA', on_time: 'Pembetulan tepat masa', median_fix: 'MTTR',
     },
     trendsPosture: 'Skor postur mengikut hari',
     trendsWeeks: 'Masalah baharu berbanding masalah dibetulkan, mengikut minggu',
@@ -695,7 +704,7 @@ const MS_R = {
     intelLine: (n, c) => `Tanda amaran pada peranti kita: ${n} baharu, ${c} ditutup.`,
     handlers: (n, u) => (n === 0 ? 'belum ada sesiapa' : `${n} pengendali${u > 0 ? `, ${u} tanpa sesiapa` : ''}`),
     appendix: [
-      'Skor postur ialah 100 tolak apa yang hilang kerana pendedahan (masalah terbuka ditimbang mengikut keseriusan, bagi setiap 100 peranti), pembetulan yang lewat, dan apa yang tidak dapat kita lihat. 80 ke atas adalah baik.',
+      'Skor postur ialah 100 tolak apa yang hilang kerana risiko terbuka (masalah terbuka ditimbang mengikut keseriusan, bagi setiap 100 peranti), pembetulan yang lewat, dan apa yang tidak dapat kita lihat. 80 ke atas adalah baik.',
       'Tarikh akhir pembetulan (SLA) bermula apabila masalah mula-mula dilihat, atau semula apabila ia dibuka semula. P1 mempunyai tarikh akhir paling singkat dan P4 paling panjang; tarikh akhir yang berkuat kuasa terdapat di halaman SLA policy.',
       'Pencapaian SLA mengira masalah yang tarikh akhirnya jatuh dalam bulan ini: yang dibetulkan menjelang tarikh itu, berbanding kesemuanya, termasuk yang masih terbuka dan lewat.',
       'Nama teknikal: ID CVE menamakan satu kelemahan yang diketahui; CVSS (penarafan keterukan) menilai tahap keterukan kelemahan, 0 hingga 10; EPSS (peluang diserang) ialah peluang ia digunakan dalam 30 hari akan datang.',

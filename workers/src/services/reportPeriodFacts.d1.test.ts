@@ -73,3 +73,18 @@ test('median time to fix equals the SLA performance window', async () => {
     assert.ok(f.median_fix_hours! > 0)
   } finally { w.t.close() }
 })
+
+// "Fixes done on time" is about fixes (P1 to P3), as the tile says: a change review closed late (P4) is counted as
+// fixed in the window, but neither lowers nor raises the on-time share. On staging, 870 late new-device reviews
+// pulled it to 1%.
+test('the on-time share counts fixes only, not change reviews', async () => {
+  const w = await world()
+  try {
+    await seedEvent(w.t.db, { assetId: (await w.t.db.query.assets.findFirst())!.assetId, eventType: 'new_device', severity: 'low',
+      details: {}, firstSeen: ago(60 * DAY), status: 'resolved', resolvedAt: ago(1 * DAY) } as never)
+    const f = await periodFacts(w.t.db, w.tenantId, w.start, w.end)
+    assert.deepEqual([f.resolved, f.resolved_on_time, f.on_time_pct], [3, 1, 50])
+    // the fixes' own flow, for the Executive's pace: 2 fixes closed in the window, none first seen in it
+    assert.deepEqual([f.fixes_resolved, f.fixes_opened], [2, 0])
+  } finally { w.t.close() }
+})

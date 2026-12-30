@@ -111,6 +111,10 @@ test('first mention explains a term once per report, in both languages', () => {
 test('the report sentences read as the design shows them', () => {
   const en = REPORT_TEXT.en as any, ms = REPORT_TEXT.ms as any
   assert.equal(en.sentence(SAMPLE_STATE), 'We have 3 critical threats: 1 possible break-in and 2 flaws attackers are using, 2 of them most urgent. 12 security fixes are past their deadline, 5 with no one assigned.')
+  // a kind with none open is left out, not written as "0 possible break-ins"
+  assert.equal(en.sentence({ ...SAMPLE_STATE, by_tier: { 1: 0, 2: 2, 3: 0, 4: 0 }, critical_threats: 2, most_urgent: 0 }),
+    'We have 2 critical threats: 2 flaws attackers are using. 12 security fixes are past their deadline, 5 with no one assigned.')
+  assert.ok(!ms.sentence({ ...SAMPLE_STATE, by_tier: { 1: 1, 2: 0, 3: 0, 4: 0 }, critical_threats: 1, most_urgent: 1 }).includes(' 0 '))
   assert.equal(en.sentence({ ...SAMPLE_STATE, by_tier: { 1: 0, 2: 0, 3: 0, 4: 0 }, critical_threats: 0, most_urgent: 0, fixes_past_sla: 0, fixes_past_sla_unassigned: 0 }),
     'No critical threats are open. No security fix is past its deadline.')
   assert.equal(en.periodText.weekly(SAMPLE_PERIOD, '2026-12-31T01:00:00.000Z'), 'Week of 21 to 27 December 2026 (week 52), with open work as of 31 Dec 2026')
@@ -120,6 +124,22 @@ test('the report sentences read as the design shows them', () => {
     'November 2026, dengan kerja terbuka setakat 31 Dis 2026')
   assert.equal(en.header.weekly('Lab network'), 'Weekly security summary for Lab network')
   assert.equal(en.header.monthly(null), 'Monthly security report for all organisations')
-  assert.equal(en.decision.late_fixes({ n: 82, weeks: 6 }), 'Support the team on 82 late fixes: at the current pace the backlog clears in about 6 weeks.')
+  assert.equal(en.decision.late_fixes({ n: 82, weeks: 6, growing: false }), 'Support the team on 82 late fixes: at the current pace the late ones clear in about 6 weeks.')
+  assert.equal(en.decision.late_fixes({ n: 82, weeks: 6, growing: true }),
+    'Support the team on 82 late fixes: at the current pace the late ones take about 6 weeks, but new fixes arrive faster than they are closed.')
+  assert.ok(!ms.decision.late_fixes({ n: 82, weeks: 6, growing: true }).includes('undefined'))
   assert.ok(en.typeHelp.executive && ms.typeHelp.monthly)
+})
+
+// The posture score's three parts carry the Dashboard's names (components/dashboard/SecurityOverview.jsx) and read as
+// scores where higher is better: "Exposure 77" read as badly exposed when 77 is a good part score.
+test('the posture parts are named as on the Dashboard, as scores out of 100', () => {
+  const { en, ms } = REPORT_TEXT as any
+  assert.deepEqual([en.term.exposure[0], en.term.onTime[0], en.term.coverage[0]], ['Open risk', 'Fixed on time', 'Estate watched'])
+  for (const k of ['exposure', 'onTime', 'coverage']) {
+    assert.match(en.term[k][1], /out of 100/)
+    assert.match(ms.term[k][1], /daripada 100/)
+    assert.match(en.better.parts[k], /^100 means/)
+    assert.match(ms.better.parts[k], /^100 bermakna/)
+  }
 })

@@ -14,20 +14,23 @@ export function verdictLevel(f: { p1: number; p2: number; mostUrgent: number; fi
 }
 
 export type DecisionCode = 'assign_threats' | 'urgent_change' | 'late_fixes' | 'agent_rollout' | 'review_devices' | 'compliance'
-export interface Decision { code: DecisionCode; n: number; weeks?: number | null }
+export interface Decision { code: DecisionCode; n: number; weeks?: number | null; growing?: boolean }
 
 /** From this many fixes past SLA the Executive asks management to back the team (design §14: the builder's threshold). */
 export const LATE_FIXES_DECISION_FROM = 10
 
 /** What the Executive briefing asks of management, in this order, only those that apply. */
 export function decisions(f: {
-  unassignedThreats: number; mostUrgentInternet: number; fixesPastSla: number; fixedPerWeek: number
+  /** fixedPerWeek, openedPerWeek: fixes (P1 to P3) closed and first seen per week over the last 30 days */
+  unassignedThreats: number; mostUrgentInternet: number; fixesPastSla: number; fixedPerWeek: number; openedPerWeek: number
   notChecked: number; newDevices: number; complianceAttention: number
 }): Decision[] {
   const out: Decision[] = []
   if (f.unassignedThreats > 0) out.push({ code: 'assign_threats', n: f.unassignedThreats })
   if (f.mostUrgentInternet > 0) out.push({ code: 'urgent_change', n: f.mostUrgentInternet })
-  if (f.fixesPastSla >= LATE_FIXES_DECISION_FROM) out.push({ code: 'late_fixes', n: f.fixesPastSla, weeks: backlogClearWeeks(f.fixesPastSla, f.fixedPerWeek) })
+  if (f.fixesPastSla >= LATE_FIXES_DECISION_FROM) out.push({
+    code: 'late_fixes', n: f.fixesPastSla, weeks: backlogClearWeeks(f.fixesPastSla, f.fixedPerWeek), growing: f.openedPerWeek > f.fixedPerWeek,
+  })
   if (f.notChecked > 0) out.push({ code: 'agent_rollout', n: f.notChecked })
   if (f.newDevices > 0) out.push({ code: 'review_devices', n: f.newDevices })
   if (f.complianceAttention > 0) out.push({ code: 'compliance', n: f.complianceAttention })
