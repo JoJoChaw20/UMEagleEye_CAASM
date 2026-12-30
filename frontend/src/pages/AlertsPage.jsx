@@ -91,6 +91,8 @@ export default function AlertsPage() {
   const [severity,     setSeverity]     = useState(() => searchParams.get('severity') ?? '')
   const [tier,         setTier]         = useState(() => (/^[1-4]$/.test(searchParams.get('tier') ?? '') ? searchParams.get('tier') : ''))
   // tier_max=3 from the Dashboard's fixes past SLA: P1-P3, the P4 reviews left out
+  // match_kind from a link (the Dashboard's threat-intel matches: watchlist hits left out)
+  const [matchKind,    setMatchKind]    = useState(() => searchParams.get('match_kind') ?? '')
   const [tierMax,      setTierMax]      = useState(() => (/^[1-4]$/.test(searchParams.get('tier_max') ?? '') ? searchParams.get('tier_max') : ''))
   // age from a link (the Dashboard's new devices in 24 h: age=lt1d); the server ignores an unknown value
   const [age,          setAge]          = useState(() => searchParams.get('age') ?? '')
@@ -132,6 +134,7 @@ export default function AlertsPage() {
     if (severity) p.severity = severity
     if (tier) p.tier = tier
     if (tierMax) p.tier_max = tierMax
+    if (matchKind) p.match_kind = matchKind
     if (age) p.age = age
     if (assetFilter) p.asset_id = assetFilter.id
     if (pkgFilter) p.package = pkgFilter
@@ -142,7 +145,7 @@ export default function AlertsPage() {
     if (debounced) p.q = debounced
     if (tenantFilter) p.tenant_id = tenantFilter
     return p
-  }, [page, sort, activeView, severity, tier, tierMax, age, assetFilter, pkgFilter, typeFilter, deviceType, onlyExposed, onlyNew, debounced, tenantFilter])
+  }, [page, sort, activeView, severity, tier, tierMax, matchKind, age, assetFilter, pkgFilter, typeFilter, deviceType, onlyExposed, onlyNew, debounced, tenantFilter])
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -249,9 +252,9 @@ export default function AlertsPage() {
     return n
   })
 
-  const filtersActive = severity || tier || tierMax || age || assetFilter || pkgFilter || typeFilter || deviceType || onlyExposed || onlyNew || search
+  const filtersActive = severity || tier || tierMax || matchKind || age || assetFilter || pkgFilter || typeFilter || deviceType || onlyExposed || onlyNew || search
   const clearFilters = () => {
-    setSeverity(''); setTier(''); setTierMax(''); setAge(''); setAssetFilter(null); setPkgFilter(''); setTypeFilter(''); setDeviceType(''); setOnlyExposed(false); setOnlyNew(false); setSearch(''); setPage(1)
+    setSeverity(''); setTier(''); setTierMax(''); setMatchKind(''); setAge(''); setAssetFilter(null); setPkgFilter(''); setTypeFilter(''); setDeviceType(''); setOnlyExposed(false); setOnlyNew(false); setSearch(''); setPage(1)
   }
   const assetLabel = assetFilter && (assetFilter.label || events[0]?.asset_hostname || events[0]?.asset_ip || 'selected asset')
   // From the drawer: narrow the queue to one asset / one package
@@ -416,6 +419,12 @@ export default function AlertsPage() {
           <span className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md border border-eagle-500/40 text-eagle-300 bg-eagle-500/10">
             <Server className="w-3 h-3" />Asset: {assetLabel}
             <button onClick={() => resetPage(setAssetFilter)(null)} aria-label="Remove asset filter"><X className="w-3 h-3" /></button>
+          </span>
+        )}
+        {matchKind && (
+          <span className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md border border-eagle-500/40 text-eagle-300 bg-eagle-500/10">
+            {matchKind.includes('watchlist') ? `Match kind: ${matchKind.replace(/,/g, ', ')}` : 'Watchlist hits left out'}
+            <button onClick={() => resetPage(setMatchKind)('')} aria-label="Remove match kind filter"><X className="w-3 h-3" /></button>
           </span>
         )}
         {tierMax && (

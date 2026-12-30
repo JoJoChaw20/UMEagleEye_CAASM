@@ -58,9 +58,10 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
             <PanelHeading title="Security exposure" detail="Open findings, with finding and asset counts kept distinct." className="mb-4" />
           </div>
           <div className="grid grid-cols-1 border-y border-dark-700/70 sm:grid-cols-3">
-            <ExposureMetric label="Known exploited CVEs" value={overview?.kev_cves} detail={`${fmt(overview?.kev_assets)} affected assets`} to="/alerts?view=exploitable" tone="critical" tenantId={tenantId} />
-            <ExposureMetric label="Threat-intel matches" value={overview?.threat_intel_matches} detail={`${fmt(overview?.threat_intel_assets)} affected assets · possible indicators`} to="/alerts?view=threat_intel" tone="critical" tenantId={tenantId} />
-            <ExposureMetric label="High-priority vulnerable packages" value={overview?.high_priority_fix_groups} detail="One alert per package on a device (its CVEs inside): exploited, or a fix score of 60 or more" to="/alerts?view=cve" tenantId={tenantId} />
+            {/* each figure opens the alerts behind it: exploited flaws are P2; threat-intel matches leave out watchlist hits (as the count) */}
+            <ExposureMetric label="Actively exploited flaws" value={overview?.kev_cves} detail={`CVEs on the CISA KEV list, on ${fmt(overview?.kev_assets)} devices`} to="/alerts?tier=2" tone="critical" tenantId={tenantId} />
+            <ExposureMetric label="Threat-intel matches" value={overview?.threat_intel_matches} detail={`On ${fmt(overview?.threat_intel_assets)} devices · a sign to check, not proof of compromise`} to="/alerts?type=cti_match&match_kind=sighting,ioc,public_address,malicious_package" tone="critical" tenantId={tenantId} />
+            <ExposureMetric label="Vulnerable software packages" value={surface?.patch_backlog_total} detail={`${fmt(overview?.high_priority_fix_groups)} high priority: exploited, or an important fix`} to="/alerts?view=cve" tenantId={tenantId} />
           </div>
           <div className="px-5 pb-5 lg:px-6 lg:pb-6">
             <div className="flex flex-wrap items-center justify-between gap-2 pt-4">

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowDownRight, ArrowRight, ArrowUpRight, Minus } from 'lucide-react'
 import PostureGauge, { postureBand } from '../ui/PostureGauge'
@@ -46,20 +47,27 @@ function Go({ to, className, title, children }) {
   return to ? <Link to={to} className={className} title={title}>{children}</Link> : <div className={className} title={title}>{children}</div>
 }
 
-// ── Needs attention now: the five figures that ask for action today, each opening its list ──
-function Attention({ label, value, detail, tone, to, ph }) {
+// ── Needs attention now: the five figures that ask for action today ──
+// The card shows a plain title, the figure and one short line; a click on the card shows the full
+// sentence (what it counts, why it matters), and the arrow opens the list the figure counts.
+function Attention({ title, value, short, full, tone, to, ph }) {
+  const [open, setOpen] = useState(false)
   const hot = Number(value ?? 0) > 0
   const valueTone = !hot ? 'text-dark-100' : tone === 'critical' ? 'text-red-400' : tone === 'warning' ? 'text-amber-400' : 'text-dark-50'
   return (
-    <Go to={to} title={detail}
-      className={`group flex min-w-0 flex-col rounded-xl border bg-dark-800 px-4 py-3.5 shadow-panel transition-colors ${hot && tone === 'critical' ? 'border-red-500/30' : 'border-dark-700/80'} ${to ? 'hover:border-eagle-500/50' : ''}`}>
-      <span className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-dark-300">{label}</span>
-        {to && <ArrowUpRight className="h-3.5 w-3.5 flex-shrink-0 text-dark-600 transition-colors group-hover:text-eagle-400" />}
-      </span>
-      <span className={`mt-1.5 font-display text-[28px] font-semibold leading-none tabular-nums ${valueTone}`}>{value == null ? ph : number(value)}</span>
-      <span className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-dark-500">{detail}</span>
-    </Go>
+    <div className={`relative flex min-w-0 flex-col rounded-xl border bg-dark-800 shadow-panel transition-colors ${hot && tone === 'critical' ? 'border-red-500/30' : 'border-dark-700/80'}`}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+        className="flex flex-1 flex-col rounded-xl px-4 py-3.5 pr-11 text-left hover:bg-dark-900/40">
+        <span className="text-sm font-semibold text-dark-100">{title}</span>
+        <span className={`mt-1.5 font-display text-[28px] font-semibold leading-none tabular-nums ${valueTone}`}>{value == null ? ph : number(value)}</span>
+        <span className={`mt-1.5 text-xs leading-snug text-dark-400 ${open ? '' : 'line-clamp-1'}`}>{short}</span>
+        {open && <span className="mt-2 border-t border-dark-700/60 pt-2 text-xs leading-relaxed text-dark-300">{full}</span>}
+      </button>
+      {to && <Link to={to} aria-label={`Open the list: ${title}`} title="Open the list"
+        className="absolute right-2.5 top-2.5 rounded-md p-1.5 text-dark-500 transition-colors hover:bg-eagle-500/10 hover:text-eagle-400">
+        <ArrowUpRight className="h-4 w-4" />
+      </Link>}
+    </div>
   )
 }
 
@@ -69,24 +77,30 @@ function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAs
   const ph = loading ? '…' : '—'
   const fixes = ft?.overdue_fixes?.count
   const reviews = ft?.overdue && ft?.overdue_fixes ? ft.overdue.count - ft.overdue_fixes.count : null
+  const facing = summary?.attack_surface?.internet_facing_total
   return (
     <section aria-labelledby="attention-title">
       <h2 id="attention-title" className="mb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-dark-400">Needs attention now</h2>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        <Attention label="Urgent · P1 and P2" value={o?.urgent_issues} tone="critical" ph={ph}
-          detail={o ? `Possible compromise or exploited CVE · ${number(o.urgent_issues_new_7d)} new in 7 days` : 'Priority data unavailable'}
+      <div className="grid grid-cols-2 items-start gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <Attention title="Critical threats" value={o?.urgent_issues} tone="critical" ph={ph}
+          short={o ? `${number(o.urgent_issues_new_7d)} new this week` : 'Unavailable'}
+          full="Devices that may already be compromised (threat intelligence matched them, for example to a known malicious address or file) or that have a flaw attackers are actively using (on the CISA KEV list). Handle these first: by default, investigate within 24 hours and fix exploited flaws within 7 days if internet-facing, 14 days otherwise."
           to={canAlerts ? dashboardHref('/alerts', { tier_max: '2' }, tenantId) : null} />
-        <Attention label="Internet-facing, high risk" value={o?.high_risk_exposure_assets} tone="warning" ph={ph}
-          detail={`Assets with open critical or high findings, of ${number(summary?.attack_surface?.internet_facing_total)} internet-facing`}
+        <Attention title="Exposed to the internet" value={o?.high_risk_exposure_assets} tone="warning" ph={ph}
+          short={facing != null ? `devices, of ${number(facing)} reachable from the internet` : 'Unavailable'}
+          full="Devices reachable from the internet that still have a critical or high security issue open. Anyone online can try to attack them, so they come before internal devices with the same issue. The arrow opens their issues; one device can have several."
           to={canAlerts ? dashboardHref('/alerts', { view: 'exposed' }, tenantId) : null} />
-        <Attention label="Fixes past SLA · P1 to P3" value={fixes} tone="critical" ph={ph}
-          detail={reviews != null ? `${number(reviews)} reviews (P4: changes, new devices) past SLA as well` : 'SLA data unavailable'}
+        <Attention title="Overdue security fixes" value={fixes} tone="critical" ph={ph}
+          short={reviews != null ? `plus ${number(reviews)} overdue change reviews` : 'Unavailable'}
+          full={`Security issues not fixed within your agreed deadline (Alerts › SLA policy): possible compromises, exploited flaws, vulnerable software and exposures. Change reviews (new devices, configuration changes) that are overdue are counted apart${reviews != null ? `: ${number(reviews)}` : ''}, in Remediation below.`}
           to={canAlerts ? dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) : null} />
-        <Attention label="Devices to review" value={o?.discovered_assets} tone="warning" ph={ph}
-          detail={o ? `In Discovered, not yet in My Assets · ${number(o.new_assets_7d)} found in 7 days` : 'Inventory unavailable'}
+        <Attention title="Unreviewed devices" value={o?.discovered_assets} tone="warning" ph={ph}
+          short={o ? `${number(o.new_assets_7d)} found this week` : 'Unavailable'}
+          full="Devices that scans or network listening found but nobody has confirmed yet. Add the ones your organisation owns to My Assets so they are monitored and get an owner; the rest may be guests, personal devices or something that should not be there."
           to={canAssets ? dashboardHref('/inventory', { scope: 'discovered' }, tenantId) : null} />
-        <Attention label="Retired but active" value={findings?.counts?.retired_active} tone="critical" ph={canAssets ? ph : '—'}
-          detail="Marked retired, lost or disposed, yet seen on the network in the last 7 days"
+        <Attention title="Retired devices still online" value={findings?.counts?.retired_active} tone="critical" ph={canAssets ? ph : '—'}
+          short="seen on the network in the last 7 days"
+          full="Devices marked retired, lost or disposed (here or in a connected register) that were still seen on the network in the last 7 days. Either the record is wrong, or a device that should be gone is in use: check who has it."
           to={canAssets ? findingHref('retired_active', tenantId) : null} />
       </div>
     </section>

@@ -17,9 +17,9 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
   const reviews = ft && fixes ? { count: ft.overdue.count - fixes.count, hours: Math.round((ft.overdue.hours - fixes.hours) * 10) / 10 } : null
   const tiles = ft ? [
     ...(fixes ? [
-      { label: 'Fixes past SLA · P1 to P3', value: fmt(fixes.count), sub: `${workText(fixes.hours)} of work`, cls: fixes.count ? 'text-red-400' : 'text-dark-100',
+      { label: 'Overdue security fixes', value: fmt(fixes.count), sub: `${workText(fixes.hours)} of work`, cls: fixes.count ? 'text-red-400' : 'text-dark-100',
         to: dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) },
-      { label: 'Reviews past SLA · P4', value: fmt(reviews.count), sub: `${workText(reviews.hours)} of work: changes, new devices`, cls: reviews.count ? 'text-amber-400' : 'text-dark-100',
+      { label: 'Overdue change reviews', value: fmt(reviews.count), sub: `${workText(reviews.hours)} of work: new devices, configuration changes`, cls: reviews.count ? 'text-amber-400' : 'text-dark-100',
         to: dashboardHref('/alerts', { view: 'overdue', tier: '4' }, tenantId) },
     ] : [
       { label: 'SLA breached', value: fmt(ft.overdue.count), sub: `${workText(ft.overdue.hours)} of work`, cls: ft.overdue.count ? 'text-red-400' : 'text-dark-100',

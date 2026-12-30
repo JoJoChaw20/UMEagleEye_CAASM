@@ -124,7 +124,7 @@ export default function DashboardPage() {
       {/* 4. what to do first: alert details and links to alerts, only with alert.view */}
       {canAlerts && <PriorityActionCentre actions={priorityActions} openCount={summary?.fix_time?.open?.count} loading={loading} available={!errors.summary} tenantId={tenantFilter} />}
       {/* 5. threat and exposure (MyCERT inside), and the changes of the last 24 hours */}
-      <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface} recentChanges={recentChanges} newDevices={newDevices}
+      <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface && { ...summary.attack_surface, patch_backlog_total: summary?.patch_backlog?.total }} recentChanges={recentChanges} newDevices={newDevices}
         changesLoading={loading} changesError={errors.changes} showChanges={canAlerts} showMycert={can('cti.view')} tenantId={tenantFilter} />
       {/* 6. detail: security baseline and every coverage finding (they need asset.view), then follow-through */}
       {canAssets && <AssetVisibility summary={summary} sources={sources} findings={findings} loading={loading} onInventory={openInventory} tenantId={tenantFilter} />}
