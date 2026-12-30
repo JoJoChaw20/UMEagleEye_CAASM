@@ -358,6 +358,7 @@ const EN_R = {
   pctOf: (n) => `${n}%`,
   hours: (h) => (h >= 48 ? `${Math.round((h / 24) * 10) / 10} days` : `${Math.round(h * 10) / 10} hours`),
   daysLate: (n) => `${pl(n, 'day')} late`,
+  pointsUnit: ' points',
   change: { up: (n, unit = '') => `up ${n}${unit}`, down: (n, unit = '') => `down ${n}${unit}`, same: 'no change', none: 'no earlier figure' },
   vsPrev: { executive: 'in 30 days', weekly: 'on the week before', monthly: 'on last month' },
   tile: {
@@ -494,6 +495,7 @@ const EN_R = {
     computers: 'Computers', priority: 'Priority', fellDue: 'Fell due', met: 'Met', shareMet: 'Share met', lateNow: 'Late now',
     d0_30: 'Up to 30 days', d31_90: '31 to 90 days', d90p: 'Over 90 days', criticalThreats: 'Critical threats', fixes: 'Fixes',
     internet: 'Internet', handlers: 'Handlers', kind: 'Kind', count: 'Count', thisMonth: 'This month', lastMonth: 'Last month', guide: 'Guide',
+    weekStart: 'Week of',
   },
 }
 
@@ -568,6 +570,7 @@ const MS_R = {
   pctOf: (n) => `${n}%`,
   hours: (h) => (h >= 48 ? `${Math.round((h / 24) * 10) / 10} hari` : `${Math.round(h * 10) / 10} jam`),
   daysLate: (n) => `lewat ${n} hari`,
+  pointsUnit: ' mata',
   change: { up: (n, unit = '') => `naik ${n}${unit}`, down: (n, unit = '') => `turun ${n}${unit}`, same: 'tiada perubahan', none: 'tiada angka terdahulu' },
   vsPrev: { executive: 'dalam 30 hari', weekly: 'berbanding minggu sebelumnya', monthly: 'berbanding bulan lalu' },
   tile: {
@@ -704,6 +707,7 @@ const MS_R = {
     computers: 'Komputer', priority: 'Keutamaan', fellDue: 'Tiba tarikh akhir', met: 'Dicapai', shareMet: 'Bahagian dicapai', lateNow: 'Lewat sekarang',
     d0_30: 'Hingga 30 hari', d31_90: '31 hingga 90 hari', d90p: 'Lebih 90 hari', criticalThreats: 'Ancaman kritikal', fixes: 'Pembetulan',
     internet: 'Internet', handlers: 'Pengendali', kind: 'Jenis', count: 'Bilangan', thisMonth: 'Bulan ini', lastMonth: 'Bulan lalu', guide: 'Panduan',
+    weekStart: 'Minggu bermula',
   },
 }
 

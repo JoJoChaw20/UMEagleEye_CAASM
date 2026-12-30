@@ -85,6 +85,8 @@ async function executivePart(db: DB, tenantId: string | undefined, kv: KVNamespa
     framework: k,
     attention: fw[k].counts.attention ?? 0,
     titles: fw[k].rows.filter((r) => r.status === 'attention').slice(0, 5).map((r) => r.title),
+    // the rows' ids, so a Malay report can show the translated titles (frontend/src/utils/reportText.js frameworkRow)
+    ids: fw[k].rows.filter((r) => r.status === 'attention').slice(0, 5).map((r) => r.id),
   }))
   const asks: Decision[] = decisions({
     unassignedThreats: state.by_tier_unassigned[1] + state.by_tier_unassigned[2],
