@@ -53,10 +53,10 @@ test('POST /reports/snapshot counts the tenant open critical and high alerts, ho
     assert.equal(b.message, 'Snapshot saved')
     const s = b.snapshot
     // version 2 (services/postureScore.ts): no device seen in 30 days, so exposure 0; nothing late, on time 100;
-    // no device typed or seen, coverage 0: 0.25 x 100 = 25
+    // none typed or seen, all reviewed, coverage 33: 0.25 x 100 + 0.25 x 33 = 33
     assert.equal(s.tenantId, w.tenantId)
     assert.deepEqual([s.totalAssets, s.totalCriticalAssets, s.openCriticalEvents], [150, 40, 8])
-    assert.equal(s.overallScore, 25)
+    assert.equal(s.overallScore, 33)
     assert.equal(typeof s.overallScore, 'number')
     assert.equal(Array.isArray(s.topRisks), true)
     assert.equal(s.topRisks.length, 5)

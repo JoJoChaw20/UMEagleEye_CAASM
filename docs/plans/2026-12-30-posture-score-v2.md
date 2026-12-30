@@ -34,6 +34,7 @@ Version 1: `100 − min(5 × open critical, 40) − min(2 × open high, 20) − 
 | I, internet exposure | 1.5 if the asset is internet-facing, else 1.0 |
 
 Open alerts = status open or in progress, on in-service assets (not retired, lost or disposed). False positives never count.
+A new-device review (alert type `new_device`) is not a weakness: it carries no risk weight and is counted under Coverage instead (devices reviewed). Otherwise an unreviewed inventory backlog would dominate Exposure and On time and repeat the Unreviewed devices figure (amended 30 Dec 2026, before release).
 
 ### Three parts, each 0–100
 
@@ -42,7 +43,8 @@ Open alerts = status open or in progress, on in-service assets (not retired, los
 - **Coverage (weight 25%).** The mean of the shares that apply:
   - agents reporting ÷ agents deployed (left out when no agent is deployed);
   - in-service devices with a known type ÷ in-service devices;
-  - in-service devices seen in the last 7 days ÷ in-service devices.
+  - in-service devices seen in the last 7 days ÷ in-service devices;
+  - in-service devices with no open new-device review ÷ in-service devices (devices reviewed).
 
 ### Overall
 
@@ -51,36 +53,36 @@ With no in-service device there is nothing to measure: Exposure and On time are 
 
 Bands are unchanged: under 50 At risk · 50–79 Needs attention · 80+ Good.
 
-### Act now (shown beside the score, never averaged)
+### Most urgent (shown beside the score, never averaged)
 
-The count of open P1 alerts (possible compromise) plus open P2 alerts (exploited, KEV) on internet-facing assets: the class CISA's risk-based deadlines treat as most urgent.
+The count of open P1 alerts (possible compromise) plus open P2 alerts (exploited, KEV) on internet-facing assets: the class CISA's risk-based deadlines treat as most urgent. It is a subset of the dashboard's Critical threats (every open P1 and P2), so the card states it as "Most urgent: N of the M critical threats" and opens the same list. (Called Act now in the first draft.)
 
 ## What changes where
 
 | Where | Change |
 |---|---|
-| Dashboard › Security posture | The score, its three parts with their values, Act now, the biggest contributors, and a "How this score is calculated" panel with this formula |
+| Dashboard › Security posture | The score, its three parts with their values, Most urgent, the biggest contributors, and a "How this score is calculated" panel with this formula |
 | Posture trend (30 days) | Each day's Exposure and On time are rebuilt from the alerts open at that day's end; Coverage uses today's value (past agent and scan status is not kept) |
 | Organisations table (superadmin) | Each organisation's version 2 score |
 | Nightly snapshot (posture_metrics) | Stores the version 2 score from the first run after release; weekly figures, reports, the chatbot and the MCP tool read it from there |
 | Chatbot overview | Version 2 score |
 
-Scores before the release were version 1: a jump on the release day is the change of method, not a change in security. The trend line marks it.
+Scores before the release were version 1: a jump on the release day is the change of method, not a change in security. The dashboard's 30-day trend is rebuilt with version 2, so it shows no jump; stored snapshots (weekly figures, reports) jump once on the release day.
 
 ## Worked example (illustrative)
 
-2,000 assessed devices, average criticality 6 (C = 1.1); 9 KEV criticals (3 internet-facing), 65 other criticals (EPSS 0.05), 162 highs (EPSS 0.02); 93 alerts overdue; 3 of 10 agents reporting; 8% of devices typed; 85% seen in 7 days.
+2,000 assessed devices, average criticality 6 (C = 1.1); 9 KEV criticals (3 internet-facing), 65 other criticals (EPSS 0.05), 162 highs (EPSS 0.02); 93 alerts overdue; 3 of 10 agents reporting; 8% of devices typed; 85% seen in 7 days; every device reviewed.
 
 - Version 1: 40.
-- Version 2: Exposure 57, On time 61, Coverage 41 → **54**.
-- Fixing the 65 non-KEV criticals: Exposure 70 → **61–63** (version 1 stays 40).
+- Version 2: Exposure 57, On time 61, Coverage 56 (30%, 8%, 85%, 100%) → **58**.
+- Fixing the 65 non-KEV criticals: Exposure 70 → **64** (version 1 stays 40).
 - Fixing only the 9 KEV criticals: Exposure 64; about four times the gain per fix, which steers work to the riskiest items.
 
 ## Limits, stated
 
 - The weights are documented heuristics, not a standard: no standard publishes one formula. They are tuned against history and any change is recorded here.
 - EPSS × severity is not true risk; the factors are bounded on purpose.
-- The score can fall while work is done, when new findings arrive faster than fixes. The trend and the Act now count show why.
+- The score can fall while work is done, when new findings arrive faster than fixes. The trend and the Most urgent count show why.
 - Accepted risk earns no credit: an alert closed as a false positive leaves the count; one left open still counts.
 
 ## Sources

@@ -5,7 +5,8 @@
  *   Exposure  (50%) = 100 × e^(−D / 20), D = 100 × Σr ÷ in-service assets seen in the last 30 days
  *   On time   (25%) = 100 × (1 − Σr past SLA ÷ Σr open)
  *   Coverage  (25%) = mean of: agents reporting ÷ deployed (when any), devices with a known type ÷ in service,
- *                     devices seen in 7 days ÷ in service
+ *                     devices seen in 7 days ÷ in service, devices reviewed (no open new-device alert) ÷ in service
+ * A new-device review is not a weakness: it counts under Coverage (devices reviewed), never as risk.
  * Overall = round(0.5 E + 0.25 T + 0.25 C). Act now (open P1, and P2 on internet-facing assets) is shown beside it,
  * never averaged. Every organisation-level score reads this file: /posture, the nightly snapshot, the Organisations
  * table and the chatbot overview.
@@ -34,11 +35,15 @@ const criticalityFactor = sql`(0.5 + COALESCE(${assets.criticalityScore}, 5) / 1
 const exposureFactor = sql`(CASE WHEN ${assets.isInternetFacing} THEN 1.5 ELSE 1.0 END)`
 export const riskExpr = sql<number>`(${severityFactor} * ${threatFactor} * ${criticalityFactor} * ${exposureFactor})`
 export const overdueExpr = sql`${NOW_ISO} > ${dueAtExpr}`
+/** The alerts the risk counts: every open alert but a new-device review (that is Coverage: devices reviewed) */
+export const scoredAlert = sql`${events.eventType} <> 'new_device'`
+/** In-service devices with no open new-device alert: reviewed (needs assets in the FROM) */
+export const reviewedDevice = sql`NOT EXISTS (SELECT 1 FROM events nd WHERE nd.asset_id = ${assets.assetId} AND nd.event_type = 'new_device' AND nd.status IN ('open', 'in_progress'))`
 export const actNowExpr = sql`(${tierExpr} = 1 OR (${tierExpr} = 2 AND ${assets.isInternetFacing}))`
 
 export interface PostureInputs {
   risk: number; riskOverdue: number; actNow: number
-  inService: number; assessed: number; seen7d: number; typed: number
+  inService: number; assessed: number; seen7d: number; typed: number; reviewed: number
   agentsDeployed: number; agentsOnline: number
 }
 
@@ -56,9 +61,11 @@ export interface PostureParts {
     agents: { online: number; deployed: number } | null
     typed: { count: number; total: number }
     seen_7d: { count: number; total: number }
+    reviewed: { count: number; total: number }
   }
 }
 
+const EMPTY: PostureInputs = { risk: 0, riskOverdue: 0, actNow: 0, inService: 0, assessed: 0, seen7d: 0, typed: 0, reviewed: 0, agentsDeployed: 0, agentsOnline: 0 }
 const round1 = (n: number) => Math.round(n * 10) / 10
 
 /** PURE. The score from its inputs (docs/plans/2026-12-30-posture-score-v2.md). */
@@ -70,6 +77,7 @@ export function combinePosture(i: PostureInputs): PostureParts {
     i.agentsDeployed > 0 ? i.agentsOnline / i.agentsDeployed : null,
     i.inService > 0 ? i.typed / i.inService : null,
     i.inService > 0 ? i.seen7d / i.inService : null,
+    i.inService > 0 ? i.reviewed / i.inService : null,
   ].filter((x): x is number => x != null)
   const coverage = shares.length ? Math.round(100 * shares.reduce((s, x) => s + x, 0) / shares.length) : null
   const score = coverage == null
@@ -87,6 +95,7 @@ export function combinePosture(i: PostureInputs): PostureParts {
       agents: i.agentsDeployed > 0 ? { online: i.agentsOnline, deployed: i.agentsDeployed } : null,
       typed: { count: i.typed, total: i.inService },
       seen_7d: { count: i.seen7d, total: i.inService },
+      reviewed: { count: i.reviewed, total: i.inService },
     },
   }
 }
@@ -108,7 +117,7 @@ export async function postureInputs(db: DB, opts: { tenantId?: string; byTenant?
         actNow: sql<number>`count(*) filter (where ${actNowExpr})`,
       })
       .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-      .where(and(scope, isOpenEvent(), inService()))
+      .where(and(scope, isOpenEvent(), inService(), scoredAlert))
       .groupBy(key),
     db.select({
         key,
@@ -116,6 +125,7 @@ export async function postureInputs(db: DB, opts: { tenantId?: string; byTenant?
         assessed: sql<number>`count(*) filter (where ${seenSince(isoShift('-30 days'))})`,
         seen7d: sql<number>`count(*) filter (where ${seenSince(isoShift('-7 days'))})`,
         typed: sql<number>`count(*) filter (where ${assets.deviceType} <> 'unknown')`,
+        reviewed: sql<number>`count(*) filter (where ${reviewedDevice})`,
       })
       .from(assets).where(and(scope, inService())).groupBy(key),
     db.select({ tenantId: agents.tenantId, kind: agents.kind, lastHeartbeat: agents.lastHeartbeat })
@@ -124,11 +134,11 @@ export async function postureInputs(db: DB, opts: { tenantId?: string; byTenant?
   const out = new Map<string, PostureInputs>()
   const get = (k: string) => {
     let v = out.get(k)
-    if (!v) { v = { risk: 0, riskOverdue: 0, actNow: 0, inService: 0, assessed: 0, seen7d: 0, typed: 0, agentsDeployed: 0, agentsOnline: 0 }; out.set(k, v) }
+    if (!v) { v = { ...EMPTY }; out.set(k, v) }
     return v
   }
   for (const r of alertRows) Object.assign(get(String(r.key ?? '')), { risk: Number(r.risk), riskOverdue: Number(r.riskOverdue), actNow: Number(r.actNow) })
-  for (const r of assetRows) Object.assign(get(String(r.key ?? '')), { inService: Number(r.inService), assessed: Number(r.assessed), seen7d: Number(r.seen7d), typed: Number(r.typed) })
+  for (const r of assetRows) Object.assign(get(String(r.key ?? '')), { inService: Number(r.inService), assessed: Number(r.assessed), seen7d: Number(r.seen7d), typed: Number(r.typed), reviewed: Number(r.reviewed) })
   const now = Date.now()
   for (const a of agentRows) {
     const v = get(opts.byTenant ? String(a.tenantId ?? '') : '')
@@ -138,7 +148,6 @@ export async function postureInputs(db: DB, opts: { tenantId?: string; byTenant?
   return out
 }
 
-const EMPTY: PostureInputs = { risk: 0, riskOverdue: 0, actNow: 0, inService: 0, assessed: 0, seen7d: 0, typed: 0, agentsDeployed: 0, agentsOnline: 0 }
 
 /** One scope's score: a tenant, or every tenant together when tenantId is not given. */
 export async function postureOf(db: DB, tenantId?: string): Promise<PostureParts> {
@@ -157,7 +166,7 @@ export const emptyPosture = () => combinePosture(EMPTY)
 export async function riskByType(db: DB, tenantId?: string, limit = 3): Promise<Array<{ event_type: string; share: number; count: number }>> {
   const rowsOut = await db.select({ type: events.eventType, risk: sql<number>`sum(${riskExpr})`, count: sql<number>`count(*)` })
     .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-    .where(and(tenantId ? eq(assets.tenantId, tenantId) : undefined, isOpenEvent(), inService()))
+    .where(and(tenantId ? eq(assets.tenantId, tenantId) : undefined, isOpenEvent(), inService(), scoredAlert))
     .groupBy(events.eventType)
   const total = rowsOut.reduce((s, r) => s + Number(r.risk), 0)
   return rowsOut.sort((a, b) => Number(b.risk) - Number(a.risk)).slice(0, limit)
@@ -175,7 +184,7 @@ export async function postureHistory(db: DB, tenantId: string | undefined, days:
   const [alertRows, assetRows, today] = await Promise.all([
     db.select({ r: riskExpr, firstSeen: events.firstSeen, resolvedAt: events.resolvedAt, dueAt: dueAtExpr })
       .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
-      .where(and(scope, inService(), sql`${events.status} <> 'false_positive'`,
+      .where(and(scope, inService(), scoredAlert, sql`${events.status} <> 'false_positive'`,
         sql`(${events.resolvedAt} IS NULL OR ${events.resolvedAt} >= ${since.toISOString()})`)),
     db.select({ createdAt: assets.createdAt, seen30: sql<number>`${seenSince(isoShift('-30 days'))}` })
       .from(assets).where(and(scope, inService())),

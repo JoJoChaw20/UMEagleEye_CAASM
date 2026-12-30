@@ -18,7 +18,7 @@ import { isOpenEvent } from '../lib/eventStatus'
 import { dueAtExpr, priorityExpr, tierExpr } from '../lib/priority'
 import { kbLabel } from '../lib/alertSignals'
 import { TIER_LABEL, tierOfPriority } from '../lib/alertRank'
-import { actNowExpr, combinePosture, overdueExpr, riskExpr, seenSince } from '../services/postureScore'
+import { actNowExpr, combinePosture, overdueExpr, reviewedDevice, riskExpr, scoredAlert, seenSince } from '../services/postureScore'
 
 type DB = ReturnType<typeof getDb>
 
@@ -71,6 +71,7 @@ export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now(
       assessed: sql<number>`count(*) filter (where ${seenSince(isoShift('-30 days'))})`,
       seen7d: sql<number>`count(*) filter (where ${seenSince(isoShift('-7 days'))})`,
       typed: sql<number>`count(*) filter (where ${assets.deviceType} <> 'unknown')`,
+      reviewed: sql<number>`count(*) filter (where ${reviewedDevice})`,
     }).from(assets).where(and(assetScope, inService())),   // retired, lost and disposed assets do not count
     db.select({ kind: agents.kind, lastHeartbeat: agents.lastHeartbeat }).from(agents)
       .where(and(scope.tenantId ? eq(agents.tenantId, scope.tenantId) : undefined, isNull(agents.retiredAt))),
@@ -91,9 +92,9 @@ export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now(
       p1: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
       p2: sql<number>`count(*) filter (where ${tierExpr} = 3)`,
       overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
-      risk: sql<number>`COALESCE(sum(${riskExpr}) filter (where ${inService()}), 0)`,
-      riskOverdue: sql<number>`COALESCE(sum(${riskExpr}) filter (where ${inService()} AND ${overdueExpr}), 0)`,
-      actNow: sql<number>`count(*) filter (where ${inService()} AND ${actNowExpr})`,
+      risk: sql<number>`COALESCE(sum(${riskExpr}) filter (where ${inService()} AND ${scoredAlert}), 0)`,
+      riskOverdue: sql<number>`COALESCE(sum(${riskExpr}) filter (where ${inService()} AND ${scoredAlert} AND ${overdueExpr}), 0)`,
+      actNow: sql<number>`count(*) filter (where ${inService()} AND ${scoredAlert} AND ${actNowExpr})`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(assetScope, open)),
     db.select({ status: advisories.status, n: sql<number>`count(*)` }).from(advisories)
       .innerJoin(events, eq(advisories.eventId, events.eventId)).innerJoin(assets, eq(events.assetId, assets.assetId))
@@ -139,7 +140,7 @@ export function buildOverview(rows: OverviewRows, scope: OverviewScope, now = Da
     // version 2, the dashboard's score (services/postureScore.ts)
     posture_score: combinePosture({
       risk: num(rows.alerts?.risk), riskOverdue: num(rows.alerts?.riskOverdue), actNow: num(rows.alerts?.actNow),
-      inService: totalAssets, assessed: num(rows.assets?.assessed), seen7d: num(rows.assets?.seen7d), typed: num(rows.assets?.typed),
+      inService: totalAssets, assessed: num(rows.assets?.assessed), seen7d: num(rows.assets?.seen7d), typed: num(rows.assets?.typed), reviewed: num(rows.assets?.reviewed),
       agentsDeployed: rows.agents.length, agentsOnline: live.online,
     }).score,
     assets: { total: totalAssets, critical: criticalAssets, internet_facing: num(rows.assets?.internet) },

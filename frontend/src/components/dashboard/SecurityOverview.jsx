@@ -279,12 +279,13 @@ function scoreParts(p) {
         cp.agents && `Agents reporting ${number(cp.agents.online)} of ${number(cp.agents.deployed)}`,
         cp.typed && `${pct(cp.typed.count, cp.typed.total)}% of devices have a type`,
         cp.seen_7d && `${pct(cp.seen_7d.count, cp.seen_7d.total)}% seen in the last 7 days`,
+        cp.reviewed && `${pct(cp.reviewed.count, cp.reviewed.total)}% of devices reviewed`,
       ].filter(Boolean),
     },
   ]
 }
 
-function ScoreParts({ posture, tenantId, canAlerts }) {
+function ScoreParts({ posture, urgent, tenantId, canAlerts }) {
   const [how, setHow] = useState(false)
   if (!posture?.parts) return null
   const score = posture.overall_score
@@ -292,14 +293,15 @@ function ScoreParts({ posture, tenantId, canAlerts }) {
   const actNow = posture.act_now ?? 0
   return (
     <div className="mt-4 border-t border-dark-700/60 pt-3">
-      {/* outside the score: what cannot wait for any average */}
-      <Go to={actNow > 0 && canAlerts ? dashboardHref('/alerts', { tier_max: '2' }, tenantId) : null} title={actNow > 0 ? 'Open the urgent alerts' : undefined}
+      {/* outside the score: the most urgent of the Critical threats card's alerts (the same list), never averaged */}
+      <Go to={actNow > 0 && canAlerts ? dashboardHref('/alerts', { tier_max: '2' }, tenantId) : null} title={actNow > 0 ? 'Open the critical threats' : undefined}
         className={`mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${actNow > 0 ? 'border-red-500/30 bg-red-500/10 hover:bg-red-500/15' : 'border-dark-700/80 bg-dark-900/30'}`}>
         <AlertTriangle className={`h-4 w-4 flex-shrink-0 ${actNow > 0 ? 'text-red-400' : 'text-dark-500'}`} />
         <span className="min-w-0">
+          <span className="font-semibold text-dark-100">Most urgent: </span>
           <b className={`font-display tabular-nums ${actNow > 0 ? 'text-red-400' : 'text-dark-100'}`}>{number(actNow)}</b>
-          <span className="font-semibold text-dark-100"> to act on now</span>
-          <span className="block text-xs text-dark-400">Compromised devices, or exploited flaws on internet-facing ones. Not averaged into the score.</span>
+          {urgent != null && <span className="font-semibold text-dark-100"> of the {number(urgent)} critical threats</span>}
+          <span className="block text-xs text-dark-400">Possible compromises, and exploited flaws on internet-facing devices. Shown beside the score, not averaged into it.</span>
         </span>
       </Go>
       <p className="text-sm font-semibold text-dark-100">Why the score is {score}</p>
@@ -342,7 +344,7 @@ function ScoreParts({ posture, tenantId, canAlerts }) {
         <p>Each open alert weighs <b className="text-dark-100">severity × threat × device importance × internet exposure</b>. Threat is highest for a compromise, then a flaw known to be exploited, then by its chance of being exploited (EPSS).</p>
         <p><b className="text-dark-100">Open risk</b> is that weight per 100 devices seen in 30 days, on a curve: no risk is 100, and more devices share the same risk more lightly.</p>
         <p><b className="text-dark-100">Fixed on time</b> is the share of that weight still inside its fix target (the SLA set for this organisation).</p>
-        <p><b className="text-dark-100">Estate watched</b> averages agents reporting, devices with a known type, and devices seen in the last 7 days.</p>
+        <p><b className="text-dark-100">Estate watched</b> averages agents reporting, devices with a known type, devices seen in the last 7 days, and devices reviewed. A new device waiting for its review counts here, not as risk.</p>
         <p>Score = 50% open risk + 25% fixed on time + 25% estate watched. 80 or more is Good, 50 to 79 Needs attention, below 50 At risk. The past days are rebuilt from the alerts open then; the estate part uses today&apos;s value.</p>
       </div>}
     </div>
@@ -350,7 +352,7 @@ function ScoreParts({ posture, tenantId, canAlerts }) {
 }
 
 // ── Posture: the score, its 7-day change, why it is that number, and a 30-day sparkline ──
-function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
+function PostureCompact({ posture, urgent, history, loading, tenantId, canAlerts }) {
   const score = posture?.overall_score
   const delta = historicalScoreChange(history)
   const { points, weekAgo } = useSeries(history)
@@ -368,7 +370,7 @@ function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
         <PostureGauge score={score} loading={loading} />
         <div className="mt-1"><Delta value={delta?.delta ?? null} /></div>
       </div>
-      {!loading && <ScoreParts posture={posture} tenantId={tenantId} canAlerts={canAlerts} />}
+      {!loading && <ScoreParts posture={posture} urgent={urgent} tenantId={tenantId} canAlerts={canAlerts} />}
       <div className="mt-auto pt-4">
         <div className="mb-1.5 flex items-center justify-between text-xs">
           <span className="font-semibold text-dark-200">Score, last 30 days</span>
@@ -397,7 +399,7 @@ export default function SecurityOverview({ summary, posture, history, sources, f
       <section aria-labelledby="estate-title" className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <h2 id="estate-title" className="sr-only">Asset estate and security posture</h2>
         <AssetEstate summary={summary} sources={sources} findings={findings} loading={loading} tenantId={tenantId} canAssets={canAssets} />
-        <PostureCompact posture={posture} history={history} loading={loading} tenantId={tenantId} canAlerts={canAlerts} />
+        <PostureCompact posture={posture} urgent={summary?.overview?.urgent_issues} history={history} loading={loading} tenantId={tenantId} canAlerts={canAlerts} />
       </section>
     </>
   )

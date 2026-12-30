@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { combinePosture, type PostureInputs } from './postureScore'
 
-const base: PostureInputs = { risk: 0, riskOverdue: 0, actNow: 0, inService: 10, assessed: 10, seen7d: 10, typed: 10, agentsDeployed: 2, agentsOnline: 2 }
+const base: PostureInputs = { risk: 0, riskOverdue: 0, actNow: 0, inService: 10, assessed: 10, seen7d: 10, typed: 10, reviewed: 10, agentsDeployed: 2, agentsOnline: 2 }
 
 test('nothing open and full coverage scores 100', () => {
   const p = combinePosture(base)
@@ -17,7 +17,7 @@ test('exposure falls with risk per 100 devices: e^(-D/20)', () => {
   // 0.5 x 37 + 0.25 x 100 + 0.25 x 100 = 68.5 -> 69
   assert.equal(p.score, 69)
   // the same risk over ten times the devices hurts far less: no cap, normalised per device
-  assert.equal(combinePosture({ ...base, risk: 2, inService: 100, assessed: 100, seen7d: 100, typed: 100 }).exposure, 90)
+  assert.equal(combinePosture({ ...base, risk: 2, inService: 100, assessed: 100, seen7d: 100, typed: 100, reviewed: 100 }).exposure, 90)
 })
 
 test('on time is the share of risk inside its target', () => {
@@ -26,15 +26,17 @@ test('on time is the share of risk inside its target', () => {
 })
 
 test('coverage averages the parts that apply; no agent leaves its part out', () => {
-  // agents 1 of 2, typed 5 of 10, seen 10 of 10 -> (0.5 + 0.5 + 1) / 3 = 67
-  assert.equal(combinePosture({ ...base, agentsOnline: 1, typed: 5 }).coverage, 67)
+  // agents 1 of 2, typed 5 of 10, seen 10 of 10, reviewed 10 of 10 -> (0.5 + 0.5 + 1 + 1) / 4 = 75
+  assert.equal(combinePosture({ ...base, agentsOnline: 1, typed: 5 }).coverage, 75)
+  // devices not yet reviewed lower coverage: 4 of 10 reviewed -> (1 + 1 + 1 + 0.4) / 4 = 85
+  assert.equal(combinePosture({ ...base, reviewed: 4 }).coverage, 85)
   const noAgents = combinePosture({ ...base, agentsDeployed: 0, agentsOnline: 0, typed: 5 })
-  assert.equal(noAgents.coverage, 75)
+  assert.equal(noAgents.coverage, 83)   // (0.5 + 1 + 1) / 3
   assert.equal(noAgents.coverage_parts.agents, null)
 })
 
 test('no device in service: 100, coverage left out', () => {
-  const p = combinePosture({ ...base, inService: 0, assessed: 0, seen7d: 0, typed: 0, agentsDeployed: 0, agentsOnline: 0 })
+  const p = combinePosture({ ...base, inService: 0, assessed: 0, seen7d: 0, typed: 0, reviewed: 0, agentsDeployed: 0, agentsOnline: 0 })
   assert.deepEqual([p.score, p.coverage], [100, null])
 })
 
