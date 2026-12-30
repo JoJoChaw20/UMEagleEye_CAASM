@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowDownRight, ArrowRight, ArrowUpRight, ChevronDown, Cpu, HelpCircle, Minus, Monitor, Router, Server, Smartphone } from 'lucide-react'
+import { AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, ChevronDown, Cpu, HelpCircle, Minus, Monitor, Router, Server, Smartphone } from 'lucide-react'
 import PostureGauge, { postureBand } from '../ui/PostureGauge'
 import Sparkline from '../ui/Sparkline'
 import { dashboardHref, historicalScoreChange } from './dashboardUtils'
@@ -86,16 +86,24 @@ function Attention({ title, value, short, full, tone, to, ph }) {
   )
 }
 
-function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAssets }) {
+function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAssets, monitoring }) {
   const o = summary?.overview
   const ft = summary?.fix_time
   const ph = loading ? '…' : '—'
   const fixes = ft?.overdue_fixes?.count
-  const reviews = ft?.overdue && ft?.overdue_fixes ? ft.overdue.count - ft.overdue_fixes.count : null
+  // overdue change reviews other than new devices: those are the Unreviewed devices card, counted once
+  const reviews = ft?.overdue && ft?.overdue_fixes ? ft.overdue.count - ft.overdue_fixes.count - (ft.new_device_reviews?.overdue ?? 0) : null
   const facing = summary?.attack_surface?.internet_facing_total
   return (
     <section aria-labelledby="attention-title">
       <h2 id="attention-title" className="mb-2.5 text-sm font-semibold uppercase tracking-[0.06em] text-dark-300">Needs attention now</h2>
+      {/* the figures come from agents and scans: when monitoring is interrupted, say so where they are read */}
+      {monitoring?.degraded && (
+        <p role="status" className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-3 py-2 text-sm text-amber-300">
+          <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+          <span><b className="font-semibold">Figures may be out of date for some devices.</b> Monitoring is interrupted: {monitoring.reasons.join('; ')}.</span>
+        </p>
+      )}
       <div className="grid auto-rows-fr grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Attention title="Critical threats" value={o?.urgent_issues} tone="critical" ph={ph}
           short={o ? <><Em n={o.urgent_issues_new_7d} tone="critical" /> new this week</> : 'Unavailable'}
@@ -106,12 +114,12 @@ function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAs
           full="Devices reachable from the internet that still have a critical or high security issue open. Anyone online can try to attack them, so they come before internal devices with the same issue. The arrow opens their issues; one device can have several."
           to={canAlerts ? dashboardHref('/alerts', { view: 'exposed' }, tenantId) : null} />
         <Attention title="Overdue security fixes" value={fixes} tone="critical" ph={ph}
-          short={reviews != null ? <>past their deadline, plus <Em n={reviews} tone="warning" /> overdue change reviews</> : 'Unavailable'}
-          full={`Security issues not fixed within your agreed deadline (Alerts › SLA policy): possible compromises, exploited flaws, vulnerable software and exposures. Change reviews (new devices, configuration changes) that are overdue are counted apart${reviews != null ? `: ${number(reviews)}` : ''}, in Remediation below.`}
+          short={reviews != null ? <>past their deadline, plus <Em n={reviews} tone="warning" /> other overdue change reviews</> : 'Unavailable'}
+          full={`Security issues not fixed within your agreed deadline (Alerts › SLA policy): possible compromises, exploited flaws, vulnerable software and exposures. Overdue change reviews (configuration changes, opened ports) are counted apart${reviews != null ? `: ${number(reviews)}` : ''}; new devices waiting for review are in Unreviewed devices, not counted twice.`}
           to={canAlerts ? dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) : null} />
         <Attention title="Unreviewed devices" value={o?.discovered_assets} tone="warning" ph={ph}
           short={o ? <>waiting for review, <Em n={o.new_assets_7d} tone="warning" /> found this week</> : 'Unavailable'}
-          full="Devices that scans or network listening found but nobody has confirmed yet. Add the ones your organisation owns to My Assets so they are monitored and get an owner; the rest may be guests, personal devices or something that should not be there."
+          full="Devices that scans or network listening found but nobody has confirmed yet. Add the ones your organisation owns to My Assets so they are monitored and get an owner; the rest may be guests, personal devices or something that should not be there. Each has a review alert, which closes when the device is added, given an owner or gets an agent; they are counted here only."
           to={canAssets ? dashboardHref('/inventory', { scope: 'discovered' }, tenantId) : null} />
         <Attention title="Retired devices still online" value={findings?.counts?.retired_active} tone="critical" ph={canAssets ? ph : '—'}
           short="marked retired but seen on the network in the last 7 days"
@@ -338,10 +346,12 @@ function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
 }
 
 // The top of the dashboard after Data health: what needs action today, then the estate and the posture.
-export default function SecurityOverview({ summary, posture, history, sources, findings, loading, tenantId, canAlerts, canAssets }) {
+// children: shown between Needs attention and the estate (the Priority action centre: what to do first)
+export default function SecurityOverview({ summary, posture, history, sources, findings, loading, tenantId, canAlerts, canAssets, monitoring, children }) {
   return (
     <>
-      <NeedsAttention summary={summary} findings={findings} loading={loading} tenantId={tenantId} canAlerts={canAlerts} canAssets={canAssets} />
+      <NeedsAttention summary={summary} findings={findings} loading={loading} tenantId={tenantId} canAlerts={canAlerts} canAssets={canAssets} monitoring={monitoring} />
+      {children}
       <section aria-labelledby="estate-title" className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <h2 id="estate-title" className="sr-only">Asset estate and security posture</h2>
         <AssetEstate summary={summary} sources={sources} findings={findings} loading={loading} tenantId={tenantId} canAssets={canAssets} />

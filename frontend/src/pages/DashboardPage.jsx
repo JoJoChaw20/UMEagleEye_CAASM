@@ -5,7 +5,7 @@ import SectionHeader from '../components/ui/SectionHeader'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
-import DataHealth, { MonitoringAcrossTenants } from '../components/dashboard/DataHealth'
+import DataHealth, { MonitoringAcrossTenants, monitoringStatus } from '../components/dashboard/DataHealth'
 import SecurityOverview from '../components/dashboard/SecurityOverview'
 import PriorityActionCentre from '../components/dashboard/PriorityActionCentre'
 import AssetVisibility from '../components/dashboard/AssetVisibility'
@@ -160,11 +160,11 @@ export default function DashboardPage() {
       </> : <>
       {/* 1. can the figures be trusted: agents reporting, last scans, a failed scan */}
       <DataHealth collection={summary?.collection} loading={loading} tenantId={tenantFilter} canAgents={canAgents} canScans={canScans} />
-      {/* 2. needs attention now, 3. asset estate and posture */}
+      {/* 2. needs attention now, 3. what to do first (alert details, only with alert.view), 4. asset estate and posture */}
       <SecurityOverview summary={summary} posture={posture} history={history} sources={sources} findings={findings} loading={loading}
-        tenantId={tenantFilter} canAlerts={canAlerts} canAssets={canAssets} />
-      {/* 4. what to do first: alert details and links to alerts, only with alert.view */}
-      {canAlerts && <PriorityActionCentre actions={priorityActions} openCount={summary?.fix_time?.open?.count} loading={loading} available={!errors.summary} tenantId={tenantFilter} />}
+        tenantId={tenantFilter} canAlerts={canAlerts} canAssets={canAssets} monitoring={monitoringStatus(summary?.collection)}>
+        {canAlerts && <PriorityActionCentre actions={priorityActions} openCount={summary?.fix_time?.open?.count} loading={loading} available={!errors.summary} tenantId={tenantFilter} />}
+      </SecurityOverview>
       {/* 5. threat and exposure (MyCERT inside), and the changes of the last 24 hours */}
       <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface && { ...summary.attack_surface, patch_backlog_total: summary?.patch_backlog?.total }} recentChanges={recentChanges} newDevices={newDevices}
         changesLoading={loading} changesError={errors.changes} showChanges={canAlerts} showMycert={can('cti.view')} tenantId={tenantFilter} />

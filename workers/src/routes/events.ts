@@ -80,6 +80,11 @@ function typeCondition(raw: string | undefined) {
   const real = list.filter((t): t is typeof EVENT_TYPE_VALUES[number] => t !== 'cti_sighting')
   return or(real.length ? inJson(events.eventType, real) : undefined, list.includes('cti_sighting') ? isSighting : undefined)
 }
+/** ?exclude_type=a,b: alert types left out (known types only) */
+function excludeTypeCondition(raw: string | undefined) {
+  const list = csv(raw, EVENT_TYPE_VALUES)
+  return list.length ? sql`${events.eventType} NOT IN (SELECT value FROM json_each(${JSON.stringify(list)}))` : undefined
+}
 // A threat-intel match's kind (details.match_kind; none = 'ioc', the oldest R5 matches): what the
 // Threat Intel Matches page filters on. ?match_kind=sighting,address
 export const MATCH_KINDS = ['sighting', 'ioc', 'watchlist', 'malicious_package', 'public_address'] as const
@@ -175,6 +180,9 @@ export function listConditions(user: User, q: (k: string) => string | undefined)
       /^[1-4]$/.test(q('tier') ?? '') ? sql`${tierExpr} = ${Number(q('tier'))}` : undefined,
       // tier_max=3: P1-P3, fixes without the P4 reviews (the Dashboard's fixes past SLA)
       /^[1-4]$/.test(q('tier_max') ?? '') ? sql`${tierExpr} <= ${Number(q('tier_max'))}` : undefined,
+      // exclude_type=new_device: leave these types out (the Dashboard's change reviews other than new devices,
+      // which it counts once, as Unreviewed devices)
+      excludeTypeCondition(q('exclude_type')),
       q('due') === 'soon' ? and(isOpenEvent(), sql`${dueStatusExpr} = 'due_soon'`) : undefined,
       // due in the next 7 days and not yet overdue: the Dashboard's fix-time count (services/fixTime.ts)
       q('due') === '7d' ? and(isOpenEvent(), sql`${dueAtExpr} between ${NOW_ISO} and ${isoShift('+7 days')}`) : undefined,

@@ -29,6 +29,9 @@ export interface FixTime {
   /** overdue fixes: P1-P3 past their SLA, P4 reviews (changes, new devices) left out (Alerts ?overdue=true&tier_max=3) */
   overdue_fixes: Workload
   due_7d: Workload
+  /** open new-device alerts (P4 reviews, inside the 'review' effort and the overdue counts): the same devices as the
+   *  Dashboard's Unreviewed devices, so it shows them once and the other change reviews apart (Alerts ?exclude_type=new_device) */
+  new_device_reviews: { open: number; hours: number; overdue: number; overdue_hours: number }
   by_effort: Array<{ key: EffortKey; label: string; hours_each: number; open: number; hours: number; overdue: number; due_7d: number }>
   on_time_30d: { resolved: number; on_time: number; pct: number | null }
   time_to_resolve: Array<{ type: string; resolved: number; median_hours: number; reliable: boolean }>
@@ -84,6 +87,9 @@ async function timeToResolve(db: DB, scope: SQL | undefined, type?: string) {
     .sort((a, b) => b.resolved - a.resolved)
 }
 
+// a new-device alert in the review tier (P4): one device waiting for review
+const ndReview = sql`${events.eventType} = 'new_device' and ${tierExpr} = 4`
+
 export async function fixTimeSummary(db: DB, tenantId: string | undefined): Promise<FixTime> {
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const week = isoShift('+7 days')
@@ -98,6 +104,11 @@ export async function fixTimeSummary(db: DB, tenantId: string | undefined): Prom
         overdueFixHours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${NOW_ISO} > ${dueAtExpr} and ${tierExpr} <= 3), 0)`,
         due7: sql<number>`count(*) filter (where ${dueAtExpr} between ${NOW_ISO} and ${week})`,
         due7Hours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${dueAtExpr} between ${NOW_ISO} and ${week}), 0)`,
+        // new-device reviews: the dashboard counts these once, as Unreviewed devices
+        ndOpen: sql<number>`count(*) filter (where ${ndReview})`,
+        ndHours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${ndReview}), 0)`,
+        ndOverdue: sql<number>`count(*) filter (where ${ndReview} and ${NOW_ISO} > ${dueAtExpr})`,
+        ndOverdueHours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${ndReview} and ${NOW_ISO} > ${dueAtExpr}), 0)`,
       })
       .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(scope, isOpenEvent()))
@@ -126,6 +137,10 @@ export async function fixTimeSummary(db: DB, tenantId: string | undefined): Prom
     overdue: { count: sum((w) => w.overdue), hours: sum((w) => w.overdueHours) },
     overdue_fixes: { count: sum((w) => w.overdueFix), hours: sum((w) => w.overdueFixHours) },
     due_7d: { count: sum((w) => w.due7), hours: sum((w) => w.due7Hours) },
+    new_device_reviews: {
+      open: sum((w) => w.ndOpen), hours: sum((w) => w.ndHours),
+      overdue: sum((w) => w.ndOverdue), overdue_hours: sum((w) => w.ndOverdueHours),
+    },
     by_effort,
     on_time_30d: { resolved, on_time: inTime, pct: resolved ? Math.round((inTime / resolved) * 100) : null },
     time_to_resolve: ttr,

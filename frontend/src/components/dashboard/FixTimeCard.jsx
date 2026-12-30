@@ -14,13 +14,23 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
   const onTime = ft?.on_time_30d ?? {}
   // past SLA, split: fixes (P1-P3) and reviews (P4: changes, new devices), so reviews do not hide the fixes
   const fixes = ft?.overdue_fixes ?? null
-  const reviews = ft && fixes ? { count: ft.overdue.count - fixes.count, hours: Math.round((ft.overdue.hours - fixes.hours) * 10) / 10 } : null
+  // overdue reviews other than new devices: new devices waiting for review are the Unreviewed devices, counted once
+  const nd = ft?.new_device_reviews ?? null
+  const reviews = ft && fixes ? {
+    count: ft.overdue.count - fixes.count - (nd?.overdue ?? 0),
+    hours: Math.round((ft.overdue.hours - fixes.hours - (nd?.overdue_hours ?? 0)) * 10) / 10,
+  } : null
+  // the work table: the review row split into new devices and other changes, so each is read once
+  const workRows = !ft ? [] : ft.by_effort.flatMap((r) => r.key !== 'review' || !nd?.open ? [r] : [
+    { ...r, key: 'review_device', label: 'Review a new device', note: 'the Unreviewed devices', open: nd.open, overdue: nd.overdue, hours: nd.hours },
+    { ...r, open: r.open - nd.open, overdue: r.overdue - nd.overdue, hours: Math.round((r.hours - nd.hours) * 10) / 10 },
+  ]).filter((r) => r.open > 0)
   const tiles = ft ? [
     ...(fixes ? [
       { label: 'Overdue security fixes', value: fmt(fixes.count), sub: `${workText(fixes.hours)} of work`, cls: fixes.count ? 'text-red-400' : 'text-dark-100',
         to: dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) },
-      { label: 'Overdue change reviews', value: fmt(reviews.count), sub: `${workText(reviews.hours)} of work: new devices, configuration changes`, cls: reviews.count ? 'text-amber-400' : 'text-dark-100',
-        to: dashboardHref('/alerts', { view: 'overdue', tier: '4' }, tenantId) },
+      { label: 'Overdue change reviews', value: fmt(reviews.count), sub: `${workText(reviews.hours)} of work: configuration changes, opened ports${nd ? '. New devices are under Unreviewed devices' : ''}`, cls: reviews.count ? 'text-amber-400' : 'text-dark-100',
+        to: dashboardHref('/alerts', { view: 'overdue', tier: '4', ...(nd ? { exclude_type: 'new_device' } : {}) }, tenantId) },
     ] : [
       { label: 'SLA breached', value: fmt(ft.overdue.count), sub: `${workText(ft.overdue.hours)} of work`, cls: ft.overdue.count ? 'text-red-400' : 'text-dark-100',
         to: dashboardHref('/alerts', { view: 'overdue' }, tenantId) },
@@ -50,7 +60,7 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
         {/* the open work as a table: what kind, how many, how many late, how long it takes */}
         <div className="xl:col-span-3">
           <p className="mb-2 text-sm font-semibold text-dark-100">Open work by type</p>
-          {ft.by_effort.length === 0 ? <p className="text-sm text-dark-400">No open alerts.</p> : (
+          {workRows.length === 0 ? <p className="text-sm text-dark-400">No open alerts.</p> : (
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-dark-700/60 text-xs text-dark-400">
@@ -61,11 +71,11 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
                 </tr>
               </thead>
               <tbody>
-                {[...ft.by_effort].sort((a, b) => b.overdue - a.overdue || b.hours - a.hours).map(r => (
+                {[...workRows].sort((a, b) => b.overdue - a.overdue || b.hours - a.hours).map(r => (
                   <tr key={r.key} className="border-b border-dark-700/40 last:border-b-0">
                     <th scope="row" className="py-2 pr-3 text-left font-normal">
                       <span className="block font-medium text-dark-100">{r.label}</span>
-                      <span className="block text-xs text-dark-400">about {workText(r.hours_each)} each</span>
+                      <span className="block text-xs text-dark-400">about {workText(r.hours_each)} each{r.note ? `: ${r.note}` : ''}</span>
                     </th>
                     <td className="px-3 py-2 text-right font-semibold tabular-nums text-dark-100">{fmt(r.open)}</td>
                     <td className={`px-3 py-2 text-right font-semibold tabular-nums ${r.overdue ? 'text-red-400' : 'text-dark-500'}`}>{r.overdue ? fmt(r.overdue) : '—'}</td>

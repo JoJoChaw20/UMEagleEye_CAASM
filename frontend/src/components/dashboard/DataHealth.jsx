@@ -10,7 +10,7 @@ export function monitoringReasons(m) {
   if (!m) return []
   return [
     m.agents_offline > 0 && `${number(m.agents_offline)} agent${m.agents_offline === 1 ? '' : 's'} offline`,
-    m.agents_late > 0 && `${number(m.agents_late)} late`,
+    m.agents_late > 0 && `${number(m.agents_late)} agent${m.agents_late === 1 ? '' : 's'} reporting late`,
     m.failed_active && `active scan${m.failed_active.subnet ? ` of ${m.failed_active.subnet}` : ''} failed ${timeAgo(m.failed_active.started_at)}`,
     m.failed_passive && `passive listening failed ${timeAgo(m.failed_passive.started_at)}`,
   ].filter(Boolean)
@@ -59,6 +59,35 @@ export function MonitoringAcrossTenants({ tenants, loading, error, onSelect }) {
   )
 }
 
+// The Monitoring rule, for one organisation (GET /dashboard/summary collection): agents late or offline, and a
+// failed active or passive scan that no later completed scan of its type (an active one of the same subnet) cleared.
+// Also used by Needs attention to say the figures may be out of date.
+export function monitoringStatus(collection) {
+  if (!collection) return null
+  const total = Number(collection.agents_total ?? 0)
+  const online = Number(collection.agents_online ?? 0)
+  const late = Number(collection.agents_degraded ?? 0)
+  const offline = Number(collection.agents_offline ?? 0)
+  const active = collection.last_active_scan
+  const passive = collection.last_passive_scan
+  const last = { active, passive }
+  const cleared = (f) => {
+    const l = last[f.scan_type]
+    return !!l?.completed_at && new Date(l.completed_at) > new Date(f.started_at) && (f.scan_type !== 'active' || l.subnet === f.subnet)
+  }
+  const failed = (type) => (collection.recent_failures ?? []).find((f) => f.scan_type === type && !cleared(f))
+  const failActive = failed('active')
+  const failPassive = failed('passive')
+  const agentsDown = total > 0 && offline + late > 0
+  const degraded = agentsDown || !!failActive || !!failPassive
+  const reasons = monitoringReasons({
+    agents_offline: total > 0 ? offline : 0, agents_late: total > 0 ? late : 0,
+    failed_active: failActive ? { subnet: failActive.subnet, started_at: failActive.started_at } : null,
+    failed_passive: failPassive ? { started_at: failPassive.started_at } : null,
+  })
+  return { total, online, late, offline, active, passive, failActive, failPassive, agentsDown, degraded, reasons }
+}
+
 // One tile of the card: a link when the user may open the page, plain otherwise.
 function Tile({ to, label, value, detail, bad, children }) {
   const body = (
@@ -85,23 +114,7 @@ export default function DataHealth({ collection, loading, tenantId, canAgents, c
   if (loading || !collection) {
     return <div className="h-[132px] animate-pulse rounded-xl border border-dark-700/60 bg-dark-800/60" />
   }
-  const total = Number(collection.agents_total ?? 0)
-  const online = Number(collection.agents_online ?? 0)
-  const late = Number(collection.agents_degraded ?? 0)
-  const offline = Number(collection.agents_offline ?? 0)
-  const active = collection.last_active_scan
-  const passive = collection.last_passive_scan
-  // a failure stands until a scan of its type (an active one of the same subnet) completes after it
-  const last = { active, passive }
-  const cleared = (f) => {
-    const l = last[f.scan_type]
-    return !!l?.completed_at && new Date(l.completed_at) > new Date(f.started_at) && (f.scan_type !== 'active' || l.subnet === f.subnet)
-  }
-  const failed = (type) => (collection.recent_failures ?? []).find((f) => f.scan_type === type && !cleared(f))
-  const failActive = failed('active')
-  const failPassive = failed('passive')
-  const agentsDown = total > 0 && offline + late > 0
-  const degraded = agentsDown || !!failActive || !!failPassive
+  const { total, online, late, offline, active, passive, failActive, failPassive, agentsDown, degraded } = monitoringStatus(collection)
   const agentsTo = canAgents ? dashboardHref('/agents', {}, tenantId) : null
   const scansTo = canScans ? dashboardHref('/discovery', {}, tenantId) : null
 
