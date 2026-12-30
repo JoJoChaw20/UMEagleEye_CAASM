@@ -325,8 +325,10 @@ export default function AlertsPage() {
             ].map(m => {
               const hot = (m.value ?? 0) > 0
               return (
-                <button key={m.key} type="button" onClick={m.open} disabled={!stats}
-                  className={`glass-card p-5 text-left transition-colors hover:border-eagle-500/50 ${hot ? m.hot : ''}`}>
+                // a card with nothing in it opens nothing: an empty list behind a filter reads as "no alerts"
+                <button key={m.key} type="button" onClick={m.open} disabled={!stats || !hot}
+                  title={hot ? 'Open these alerts' : undefined}
+                  className={`glass-card p-5 text-left transition-colors ${hot ? `hover:border-eagle-500/50 ${m.hot}` : 'cursor-default'}`}>
                   <p className="flex items-center gap-2.5 text-lg font-semibold text-dark-50"><span aria-hidden="true" className="trace-node" />{m.label}</p>
                   <p className={`mt-3 font-display text-[48px] font-semibold leading-none tabular-nums ${hot ? m.tone : 'text-dark-50'}`}>{stats ? fmtNum(m.value ?? 0) : '—'}</p>
                   {/* who owns it: unowned work is the first thing to fix in a queue */}
@@ -625,8 +627,14 @@ export default function AlertsPage() {
             <CheckCircle2 className="w-16 h-16 mx-auto mb-4 opacity-20" />
             <p className="text-lg font-medium mb-2">{view === 'closed' ? 'No closed alerts yet' : 'Queue is clear'}</p>
             <p className="text-sm">
-              {filtersActive ? 'No alerts match these filters.' : 'Nothing needs attention in this view. Run scans, SBOMs or a drift audit to detect new issues.'}
+              {filtersActive ? 'No alerts match these filters.' : view !== 'open' ? `Nothing in ${activeView.label}.` : 'Nothing needs attention in this view. Run scans, SBOMs or a drift audit to detect new issues.'}
             </p>
+            {/* a way back to every open alert, so an empty list is never a dead end */}
+            {(filtersActive || view !== 'open') && (
+              <button type="button" onClick={() => { clearFilters(); pickView('open') }} className="btn-secondary mt-4 inline-flex text-sm">
+                Clear filters and show all open alerts
+              </button>
+            )}
           </div>
         )}
       </div>
