@@ -64,18 +64,20 @@ function Attention({ title, value, short, full, tone, to, ph }) {
   const hot = Number(value ?? 0) > 0
   const valueTone = !hot ? 'text-dark-100' : tone === 'critical' ? 'text-red-400' : tone === 'warning' ? 'text-amber-400' : 'text-dark-50'
   return (
-    <div className={`relative flex min-w-0 flex-col rounded-xl border bg-dark-800 shadow-panel transition-colors ${hot && tone === 'critical' ? 'border-red-500/30' : 'border-dark-700/80'}`}>
+    <div className={`relative flex min-w-0 flex-col rounded-xl border bg-dark-800 shadow-panel transition-colors ${open ? 'z-20' : ''} ${hot && tone === 'critical' ? 'border-red-500/30' : 'border-dark-700/80'}`}
+      onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false) }}>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
         className="flex flex-1 flex-col rounded-xl px-4 py-3.5 pr-11 text-left hover:bg-dark-900/40">
         <span className="text-lg font-semibold text-dark-50">{title}</span>
         <span className={`mt-1.5 font-display text-[32px] font-semibold leading-none tabular-nums ${valueTone}`}>{value == null ? ph : number(value)}</span>
         {/* the situation at first sight: bold and strong, the figure in it highlighted */}
         <span className="mt-2 text-[13px] font-semibold leading-snug text-dark-200">{short}</span>
-        <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-eagle-400">
+        <span className="mt-auto inline-flex items-center gap-1 pt-2 text-[11px] font-medium text-eagle-400">
           {open ? 'Hide details' : 'What this means'}<ChevronDown className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`} />
         </span>
-        {open && <span className="mt-2 border-t border-dark-700/60 pt-2 text-[13px] leading-relaxed text-dark-300">{full}</span>}
       </button>
+      {/* the full sentence opens over the cards below, so every card keeps the same size */}
+      {open && <div role="note" className="absolute inset-x-0 top-full mt-1.5 rounded-xl border border-dark-600 bg-dark-800 p-3.5 text-[13px] leading-relaxed text-dark-200 shadow-lg">{full}</div>}
       {to && <Link to={to} aria-label={`Open the list: ${title}`} title="Open the list"
         className="absolute right-2.5 top-2.5 rounded-md p-1.5 text-dark-500 transition-colors hover:bg-eagle-500/10 hover:text-eagle-400">
         <ArrowUpRight className="h-4 w-4" />
@@ -94,7 +96,7 @@ function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAs
   return (
     <section aria-labelledby="attention-title">
       <h2 id="attention-title" className="mb-2.5 text-sm font-semibold uppercase tracking-[0.06em] text-dark-300">Needs attention now</h2>
-      <div className="grid grid-cols-2 items-start gap-3 md:grid-cols-3 xl:grid-cols-5">
+      <div className="grid auto-rows-fr grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Attention title="Critical threats" value={o?.urgent_issues} tone="critical" ph={ph}
           short={o ? <><Em n={o.urgent_issues_new_7d} tone="critical" /> new this week</> : 'Unavailable'}
           full="Devices that may already be compromised (threat intelligence matched them, for example to a known malicious address or file) or that have a flaw attackers are actively using (on the CISA KEV list). Handle these first: by default, investigate within 24 hours and fix exploited flaws within 7 days if internet-facing, 14 days otherwise."
