@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { AI_SYSTEM_PROMPT, aiOsFields, parseAiAnswers, payloadFromAsset, storedEvidenceKey } from './aiIdentify'
 
 test('one evidence key for an upload and the button: unchanged by the AI\'s answers, seen-at times or the gateway flag', () => {
-  const device = { ip: '192.168.0.141', mac: 'b8:c9:b5:bf:81:f9', hostname: 'OPPO-A31', vendor: 'GUANGDONG OPPO', deviceType: 'mobile', owner: null }
+  const device = { ip: '192.168.0.141', mac: 'b8:c9:b5:bf:81:f9', hostname: 'OPPO-A31', vendor: 'GUANGDONG OPPO', deviceType: 'mobile' }
   const facts = { dhcp_device_hint: 'Android', services: [] as unknown[] }
   const before = storedEvidenceKey(payloadFromAsset({ ...device, osInfo: { ...facts, ports_by_ip: { '192.168.0.141': { ports: [], seen_at: '2026-12-02T10:00:00Z' } } } }))
   const after = storedEvidenceKey(payloadFromAsset({ ...device, isGateway: true, osInfo: { ...facts,
@@ -14,7 +14,7 @@ test('one evidence key for an upload and the button: unchanged by the AI\'s answ
 })
 
 test('a stored device is asked about from its facts, without the AI\'s own earlier answers', () => {
-  const p = payloadFromAsset({ ip: '10.0.0.5', mac: '3c:52:82:11:22:33', hostname: 'NPI3B2C5D', vendor: 'HP Inc.', deviceType: 'unknown', owner: null,
+  const p = payloadFromAsset({ ip: '10.0.0.5', mac: '3c:52:82:11:22:33', hostname: 'NPI3B2C5D', vendor: 'HP Inc.', deviceType: 'unknown',
     osInfo: { snmp_sysdescr: 'HP ETHERNET', ai_description: 'old guess', ai_identification: { type: 'server' }, ports: ['9100/tcp'],
       services: [{ port: 9100, protocol: 'tcp', service: 'jetdirect' }] } })
   assert.deepEqual(p.os, { snmp_sysdescr: 'HP ETHERNET' })

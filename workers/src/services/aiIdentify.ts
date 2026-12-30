@@ -48,7 +48,7 @@ export async function identifyHosts(env: Env, jobs: AiJob[], opts: IdentifyOptio
   const db = getDb(env)
   const gateway = new Set(jobs.filter((j) => j.isGateway).map((j) => j.assetId))
   const rows = await db.select({ assetId: assets.assetId, ip: assets.ipAddress, mac: assets.macAddress, hostname: assets.hostname,
-    vendor: assets.hardwareVendor, osInfo: assets.osInfo, deviceType: assets.deviceType, owner: assets.owner })
+    vendor: assets.hardwareVendor, osInfo: assets.osInfo, deviceType: assets.deviceType })
     .from(assets).where(inJson(assets.assetId, [...new Set(jobs.map((j) => j.assetId))]))
   const todo: Prepared[] = []
   const now = Date.now()
@@ -56,7 +56,7 @@ export async function identifyHosts(env: Env, jobs: AiJob[], opts: IdentifyOptio
     if (!r.ip) continue                         // nothing to go on, and answers are matched by address
     const os = (r.osInfo ?? null) as Record<string, unknown> | null
     const payload = payloadFromAsset({ ip: r.ip, mac: r.mac, hostname: r.hostname, vendor: r.vendor, osInfo: os,
-      deviceType: r.deviceType, owner: r.owner, isGateway: gateway.has(r.assetId) })
+      deviceType: r.deviceType, isGateway: gateway.has(r.assetId) })
     const evidenceKey = storedEvidenceKey(payload)
     if (!asked && os?.['ai_evidence'] === evidenceKey && os?.['ai_identification']) continue
     if (!asked && os?.['ai_failed_evidence'] === evidenceKey

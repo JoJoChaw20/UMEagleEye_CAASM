@@ -134,6 +134,25 @@ test('a failed call is not repeated by uploads for 24 h (same evidence); a perso
   } finally { log.mock.restore(); t.close() }
 })
 
+test('the owner of a device (a person, under PDPA) is never sent to the model provider', async () => {
+  const t = testDb()
+  const log = mock.method(console, 'log', () => {})
+  try {
+    const tenant = await seedTenant(t.db)
+    const a = await seedAsset(t.db, { tenantId: tenant, ipAddress: '10.4.0.1', hostname: 'finance-laptop', owner: 'Siti Aminah' })
+    const bodies: string[] = []
+    const model = (async (_url: unknown, init?: RequestInit) => {
+      bodies.push(String(init!.body))
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ hosts: [] }) } }] }), { status: 200 })
+    }) as typeof fetch
+    await identifyHosts(testEnv(t, { OPENROUTER_API_KEY: 'k' }), [{ assetId: a }], { asked: true, fetchFn: model })
+    assert.equal(bodies.length, 1)
+    assert.ok(bodies[0]!.includes('finance-laptop'), 'the device evidence is sent')
+    assert.ok(!bodies[0]!.includes('Siti Aminah'), 'its owner is not')
+    assert.ok(!bodies[0]!.includes('owner'), 'nor an owner field')
+  } finally { log.mock.restore(); t.close() }
+})
+
 test('POST /assets/ai-identify answers with how many it stored', async () => {
   const t = testDb()
   const errors = catchErrors()

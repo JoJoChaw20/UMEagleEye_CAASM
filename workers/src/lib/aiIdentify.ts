@@ -27,7 +27,8 @@ export interface AiHostPayload {
   ports: unknown[] | null
   existing_device_type: string | null
   existing_hostname: string | null
-  existing_owner: string | null
+  // No owner: it is usually a person's name (personal data under PDPA) and says nothing about what a device is,
+  // so it is not sent to the model provider (30 Dec 2026; the privacy target lists what leaves the platform).
 }
 
 /** One host as the AI identified it, checked. */
@@ -117,7 +118,7 @@ export function parseAiAnswers(content: string, askedIps: Iterable<string>): AiA
  *  its stored facts, the AI's earlier answers left out, its scanned services as ports. */
 export function payloadFromAsset(a: {
   ip: string; mac: string | null; hostname: string | null; vendor: string | null; osInfo: Record<string, unknown> | null
-  deviceType: string | null; owner: string | null; isGateway?: boolean
+  deviceType: string | null; isGateway?: boolean
 }): AiHostPayload {
   const os = Object.fromEntries(Object.entries(a.osInfo ?? {}).filter(([k]) =>
     !k.startsWith('ai_') && !['ports', 'products', 'versions', 'services', 'ports_by_ip'].includes(k)))
@@ -126,7 +127,7 @@ export function payloadFromAsset(a: {
     ip: a.ip, mac: a.mac, hostname: a.hostname, mac_vendor: a.vendor, is_gateway: !!a.isGateway, os,
     ports: services.length ? services : null,
     existing_device_type: a.deviceType && a.deviceType !== 'unknown' ? a.deviceType : null,
-    existing_hostname: a.hostname, existing_owner: a.owner,
+    existing_hostname: a.hostname,
   }
 }
 
