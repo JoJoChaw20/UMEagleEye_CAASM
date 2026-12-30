@@ -324,20 +324,20 @@ function ThreatIntelContent({ view, showToast }) {
 
       {/* Four tiles, each counting one thing and saying what */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Matches on our devices" icon={Crosshair} tone={m?.open > 0 ? 'danger' : 'good'}
+        <StatTile large label="Matches on our devices" icon={Crosshair} tone={m?.open > 0 ? 'danger' : 'good'}
           value={m ? <>{m.open.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">on {plural(m.assets, 'device')}</span></> : '—'}
           sub={m ? (m.open > 0 ? `${m.high} critical or high · ${m.overdue ?? 0} past SLA · ${(m.unassigned ?? 0) > 0 ? `${m.unassigned} unassigned` : 'all have an owner'}` : 'nothing matched') : ' '}
           onClick={canMatches ? () => navigate('/threat-intel/matches') : undefined} />
-        <StatTile label="MyCERT advisories touching our devices" icon={Shield} tone={mycert?.affecting > 0 ? 'warning' : 'muted'}
+        <StatTile large label="MyCERT advisories touching our devices" icon={Shield} tone={mycert?.affecting > 0 ? 'warning' : 'muted'}
           value={mycert ? <>{mycert.affecting.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">of {mycert.total.toLocaleString()}</span></> : '—'}
           sub={mycert ? `${mycert.exploited_affecting} with a CVE exploited in the wild` : ' '}
           onClick={() => { setTab('mycert'); setMycertPreset((n) => n + 1); panel.close() }} />
-        <StatTile label="Our threat-intel events" icon={BookOpen}
+        <StatTile large label="Our threat-intel events" icon={BookOpen}
           value={ev ? ev.ours.toLocaleString() : '—'}
           sub={ev ? `${ev.ours_published} published · ${ev.shared} shared with us` : ' '}
           onClick={canEvents ? () => navigate('/threat-intel/events') : undefined} />
         {/* what is actually matched, not everything stored (workers/src/services/threatIntel.ts indicatorUseSql) */}
-        <StatTile label="Indicators in use" icon={Database}
+        <StatTile large label="Indicators in use" icon={Database}
           value={stats?.usage ? (stats.usage.agents + stats.usage.assets).toLocaleString() : '—'}
           sub={stats?.usage ? `${stats.usage.agents.toLocaleString()} checked by agents · ${stats.usage.assets.toLocaleString()} against devices` : ' '}
           onClick={() => setTab('indicators')} />

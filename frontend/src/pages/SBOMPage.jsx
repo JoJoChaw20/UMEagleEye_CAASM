@@ -206,19 +206,19 @@ export default function SBOMPage() {
 
       {/* the work first, in the Alerts page's units (one alert per vulnerable package), then whether the lists can be trusted */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatTile label="Exploited packages" icon={AlertTriangle}
+        <StatTile large label="Exploited packages" icon={AlertTriangle}
           value={computers ? summary.exploited.toLocaleString() : '—'} tone={summary.exploited > 0 ? 'danger' : 'good'}
           sub={computers ? (summary.exploited > 0 ? `Fix within ${w('kev_exposed')} if internet-facing, ${w('kev')} otherwise · ${unassignedText(summary.exploitedUnassigned)}` : 'No known-exploited CVE in an open package') : ' '}
           onClick={summary.exploited > 0 ? () => navigate(alertsHref({ view: 'cve', tier: '2' })) : undefined} />
-        <StatTile label="Vulnerable packages" icon={Bug}
+        <StatTile large label="Vulnerable packages" icon={Bug}
           value={computers ? summary.vulnerablePackages.toLocaleString() : '—'} tone={summary.critical > 0 ? 'danger' : summary.vulnerablePackages > 0 ? 'warning' : 'good'}
           sub={computers ? `${summary.critical} critical · ${summary.cves.toLocaleString()} CVEs in them · one upgrade each` : ' '}
           onClick={summary.vulnerablePackages > 0 ? () => navigate(alertsHref({ view: 'cve' })) : undefined} />
-        <StatTile label="Package fixes past SLA" icon={Clock3}
+        <StatTile large label="Package fixes past SLA" icon={Clock3}
           value={computers ? summary.overdue.toLocaleString() : '—'} tone={summary.overdue > 0 ? 'danger' : 'good'}
           sub={computers ? (summary.overdue > 0 ? `Past their target (critical ${w('critical')}, high ${w('high')}) · ${unassignedText(summary.overdueUnassigned)}` : 'Every package fix inside its target') : ' '}
           onClick={summary.overdue > 0 ? () => navigate(alertsHref({ view: 'overdue-fix', type: 'cve_detected' })) : undefined} />
-        <StatTile label="SBOM coverage" icon={Monitor}
+        <StatTile large label="SBOM coverage" icon={Monitor}
           value={computers ? `${summary.covered} of ${summary.agents}` : '—'}
           tone={computers && (summary.missing > 0 || summary.stale > 0) ? 'warning' : 'default'}
           sub={computers ? `${summary.missing > 0 ? `${summary.missing} without an SBOM · ` : ''}${summary.stale > 0 ? `${summary.stale} older than ${Math.round(staleHours / 24)} days · ` : ''}${summary.packages.toLocaleString()} packages listed` : ' '}
