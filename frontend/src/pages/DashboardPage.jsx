@@ -129,7 +129,7 @@ export default function DashboardPage() {
           <ArrowLeft className="h-4 w-4" />Back to all organisations
         </button>
       )}
-      <SectionHeader as="h1" title={overview ? 'All organisations' : tenantName ? `Security overview · ${tenantName}` : 'Security overview'}
+      <SectionHeader as="h1" title={overview ? 'All organisations' : tenantName ? `Security overview of ${tenantName}` : 'Security overview'}
         description={overview ? 'Monitoring and security posture of every organisation. Choose one to open its dashboard.'
           : 'What needs action now, what to do first, and the state behind it.'}
         actions={<>
