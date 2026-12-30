@@ -70,8 +70,6 @@ crons = [
 # OTX_API_KEY        — AlienVault OTX
 # THREATFOX_API_KEY  — ThreatFox
 # NVD_API_KEY        — NIST NVD (optional; not used by any job at present)
-# TELEGRAM_BOT_TOKEN — Telegram bot
-# TELEGRAM_CHAT_ID   — Default notification chat
 # INTEGRATION_KEY    — 32 random bytes, base64: encrypts integrations' API tokens (lib/secretBox.ts)
 # OIDC_SIGNING_KEY   — private RSA JWK with a kid: signs what Azure integrations trust (lib/oidcIssuer.ts)
 
