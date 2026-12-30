@@ -127,3 +127,53 @@ test('GET /reports/data returns the report data of the tenant; a user with no or
     assert.equal(all.report_type, 'weekly')
   } finally { w.t.close() }
 })
+
+// ── the superadmin's organisation choice (docs/plans/2026-12-31-reports-split-design.md §11, §13.4) ──
+const upload = async (w: Awaited<ReturnType<typeof world>>, headers: Record<string, string>, fields: Record<string, string>) => {
+  const form = new FormData()
+  form.append('pdf', new File([new Uint8Array([37, 80, 68, 70])], 'r.pdf', { type: 'application/pdf' }))
+  for (const [k, v] of Object.entries(fields)) form.append(k, v)
+  return app.fetch!(new Request('http://localhost/api/v1/reports/upload', { method: 'POST', headers, body: form }) as never, w.env,
+    { waitUntil() {}, passThroughOnException() {} } as never) as Promise<Response>
+}
+
+test('a superadmin who picks an organisation gets that organisation\'s report data', async () => {
+  const w = await world()
+  try {
+    const a = await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'srv' })
+    await seedEvent(w.t.db, { assetId: a, eventType: 'exposure', severity: 'critical' } as never)
+    const o = await seedAsset(w.t.db, { tenantId: w.other, hostname: 'o' })
+    await seedEvent(w.t.db, { assetId: o, eventType: 'exposure', severity: 'critical' } as never)
+    await seedEvent(w.t.db, { assetId: o, eventType: 'exposure', severity: 'high' } as never)
+    const mine = await json(await w.call('GET', `/data?type=executive&tenant_id=${w.tenantId}`, { headers: w.saHeaders }))
+    assert.equal(mine.state.open_total, 1)
+    assert.ok(mine.organisation)
+    const all = await json(await w.call('GET', '/data?type=executive&tenant_id=', { headers: w.saHeaders }))
+    assert.equal(all.state.open_total, 3)
+    assert.equal(all.organisation, null)
+    // an organisation admin cannot read another organisation's
+    const own = await json(await w.call('GET', `/data?type=executive&tenant_id=${w.other}`))
+    assert.equal(own.state.open_total, 1)
+    assert.equal((await w.call('GET', '/data?type=daily')).status, 400)
+  } finally { w.t.close() }
+})
+
+test('a superadmin cannot store a report (read-only), sees every organisation\'s and the all-organisations ones; others see their own', async () => {
+  const w = await world()
+  try {
+    // the superadmin is read-only inside organisations: it downloads what it builds, it stores nothing
+    assert.equal((await upload(w, w.saHeaders, { report_type: 'monthly', tenant_id: w.tenantId })).status, 403)
+    // an organisation admin's tenant_id is ignored: always their own
+    const mine = await upload(w, w.headers, { report_type: 'weekly', tenant_id: w.other })
+    assert.equal(mine.status, 201)
+    assert.ok((await json(mine)).r2_key.startsWith(`reports/${w.tenantId}/`))
+    // an all-organisations report (stored under global before the superadmin became read-only)
+    await (w.env as any).KV_CACHE.put('report:report_monthly_1.pdf', JSON.stringify({
+      filename: 'report_monthly_1.pdf', report_type: 'monthly', created_at: '2026-12-01T00:00:00.000Z', r2_key: 'reports/global/report_monthly_1.pdf', tenant_id: null, status: 'completed' }))
+    assert.deepEqual((await json(await w.call('GET', '/list'))).reports.map((r: any) => r.tenant_id), [w.tenantId])
+    assert.equal((await json(await w.call('GET', '/list', { headers: w.otherHeaders }))).total, 0)
+    assert.deepEqual((await json(await w.call('GET', '/list', { headers: w.saHeaders }))).reports.map((r: any) => r.tenant_id), [w.tenantId, null])
+    // a type that is not a report is refused
+    assert.equal((await upload(w, w.headers, { report_type: 'daily' })).status, 400)
+  } finally { w.t.close() }
+})

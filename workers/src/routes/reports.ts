@@ -22,7 +22,8 @@ app.get('/data', authMiddleware, requireAction('report.view'), async (c) => {
     const user = c.get('user')
     if (user.role !== 'superadmin' && !user.tenantId) return c.json({ detail: 'Your account is not part of an organisation' }, 403)
     const db   = getDb(c.env)
-    const tenantId = user.role !== 'superadmin' ? (user.tenantId ?? undefined) : undefined
+    // the superadmin's organisation picker chooses whose report it is (empty: every organisation); others always their own
+    const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') || undefined) : (user.tenantId ?? undefined)
     const type = c.req.query('type') ?? 'executive'
     if (!isReportType(type)) return c.json({ detail: 'Unknown report type' }, 400)
     return c.json(await buildReportData(db, tenantId, type, c.env.KV_CACHE, langOf(c.req.query('lang'))))
@@ -91,9 +92,14 @@ app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) 
     if (!file || file.size === 0) {
       return c.json({ detail: 'No PDF file provided' }, 400)
     }
+    if (!isReportType(reportType)) return c.json({ detail: 'Unknown report type' }, 400)
+
+    // Stored under the uploader's organisation. The platform superadmin is read-only inside organisations (lib/actions.ts
+    // decide), so it never reaches here: it builds and downloads a report without storing it (design §13.4, ruling 31 Dec).
+    const tenantId: string | null = user.tenantId ?? null
 
     const filename = `report_${reportType}_${Date.now()}.pdf`
-    const r2Key = `reports/${user.tenantId ?? 'global'}/${filename}`
+    const r2Key = `reports/${tenantId ?? 'global'}/${filename}`
 
     const buffer = await file.arrayBuffer()
     await c.env.REPORTS_BUCKET.put(r2Key, buffer, {
@@ -105,7 +111,7 @@ app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) 
       report_type: reportType,
       created_at: new Date().toISOString(),
       r2_key: r2Key,
-      tenant_id: user.tenantId ?? null,
+      tenant_id: tenantId,
       requested_by: user.userId,
       status: 'completed',
     }
@@ -154,13 +160,9 @@ app.get('/list', authMiddleware, requireAction('report.view'), async (c) => {
         // Only show PDF reports
         if (!meta.filename?.endsWith('.pdf')) continue
 
-        // Skip reports not associated with any tenant
-        if (!meta.tenant_id) continue
-
-        // Filter by tenant unless superadmin
-        if (user.role !== 'superadmin' && user.tenantId) {
-          if (meta.tenant_id !== user.tenantId) continue
-        }
+        // Every organisation's reports (tenant_id null, stored under global) are the superadmin's alone; anyone else sees
+        // their own organisation's only
+        if (user.role !== 'superadmin' && (!meta.tenant_id || meta.tenant_id !== user.tenantId)) continue
 
         reportMetas.push(meta)
       } catch {
