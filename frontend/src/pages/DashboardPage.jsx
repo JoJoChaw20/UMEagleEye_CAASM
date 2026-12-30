@@ -76,8 +76,8 @@ export default function DashboardPage() {
       canAlerts ? client.get('/events', { params: { page: 1, page_size: 30, since, sort: 'time', event_type: CHANGE_TYPES_CSV, ...tenant } }) : none,
       // what connected tools list (Listed only): Asset estate and Coverage findings
       canAssets ? client.get('/sources/summary', { params: tenant }) : none,
-      // new devices first seen in 24 h: one count, not a row each
-      canAlerts ? client.get('/events', { params: { page: 1, page_size: 1, since, event_type: 'new_device', ...tenant } }) : none,
+      // new devices first seen in 24 h and still open: one count, not a row each (the list it opens shows open alerts)
+      canAlerts ? client.get('/events', { params: { page: 1, page_size: 1, since, status: 'open', event_type: 'new_device', ...tenant } }) : none,
       // coverage findings (the Inventory's definitions): Needs attention, Asset estate, Coverage findings
       canAssets ? client.get('/assets/findings', { params: tenant }) : none,
     ])

@@ -22,7 +22,7 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
   } : null
   // the work table: the review row split into new devices and other changes, so each is read once
   const workRows = !ft ? [] : ft.by_effort.flatMap((r) => r.key !== 'review' || !nd?.open ? [r] : [
-    { ...r, key: 'review_device', label: 'Review a new device', note: 'the Unreviewed devices', open: nd.open, overdue: nd.overdue, hours: nd.hours },
+    { ...r, key: 'review_device', label: 'Review a new device', note: 'the review alerts still open', open: nd.open, overdue: nd.overdue, hours: nd.hours },
     { ...r, open: r.open - nd.open, overdue: r.overdue - nd.overdue, hours: Math.round((r.hours - nd.hours) * 10) / 10 },
   ]).filter((r) => r.open > 0)
   const tiles = ft ? [

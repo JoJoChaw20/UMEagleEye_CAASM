@@ -249,6 +249,11 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
           WHERE g.retired_at IS NULL AND g.kind = 'host' AND ${inTenant}
         UNION
         SELECT s.asset_id FROM sboms s JOIN assets a ON a.asset_id = s.asset_id WHERE ${inTenant}
+        UNION
+        -- a computer with an open package alert but no SBOM or agent now (its SBOM deleted, its agent retired): listed, so
+        -- the page counts every open package alert the Alerts page shows
+        SELECT e.asset_id FROM events e JOIN assets a ON a.asset_id = e.asset_id
+          WHERE e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress') AND ${inTenant}
       ),
       -- CVEs: the present findings of open package alerts
       cve AS (

@@ -61,12 +61,12 @@ test('GET /posture/current: score version 2 from its three parts, with the open 
     const b = await json(res)
     // risk: c1 1.0x1.4 + c2 1.0x1.3 + 2 high on a1 0.5x1.4 + high on a3 0.5x1.0 + medium on a3 0.2x1.0 = 4.8
     // over 2 devices seen in 30 days: 240 per 100 -> exposure 0; on time 1 - 1.4/4.8 -> 71;
-    // coverage: no agent, 1 of 3 typed, 1 of 3 seen in 7 days, 3 of 3 reviewed -> 56; 0.5x0 + 0.25x71 + 0.25x56 = 32
+    // coverage: no agent, 1 of 3 typed, 1 of 3 seen in 7 days, none confirmed in My Assets -> 22; 0.5x0 + 0.25x71 + 0.25x22 = 23
     assert.equal(b.score_version, 2)
-    assert.deepEqual(b.parts, { exposure: 0, on_time: 71, coverage: 56 })
-    assert.equal(b.overall_score, 32)
+    assert.deepEqual(b.parts, { exposure: 0, on_time: 71, coverage: 22 })
+    assert.equal(b.overall_score, 23)
     assert.deepEqual([b.risk_per_100_devices, b.assessed_assets, b.act_now], [240, 2, 0])
-    assert.deepEqual(b.coverage_parts, { agents: null, typed: { count: 1, total: 3 }, seen_7d: { count: 1, total: 3 }, reviewed: { count: 3, total: 3 } })
+    assert.deepEqual(b.coverage_parts, { agents: null, typed: { count: 1, total: 3 }, seen_7d: { count: 1, total: 3 }, reviewed: { count: 0, total: 3 } })
     assert.deepEqual(b.weights, { exposure: 0.5, on_time: 0.25, coverage: 0.25 })
     assert.deepEqual(b.top_types, [{ event_type: 'exposure', share: 100, count: 6 }])
     assert.deepEqual([b.total_assets, b.total_critical_assets, b.open_critical_events, b.open_high_events], [3, 2, 2, 3])
@@ -101,7 +101,7 @@ test('posture v2 weights: exploited, internet-facing and important devices weigh
     assert.deepEqual(b.top_types.map((t: any) => t.event_type), ['cve_detected', 'cti_match'])
     assert.equal(b.top_types[0].share, 71)   // 12.25 of 17.25
     assert.ok(!b.top_types.some((t: any) => t.event_type === 'new_device'))
-    assert.deepEqual(b.coverage_parts.reviewed, { count: 3, total: 4 }, 'a2 waits for its review')
+    assert.deepEqual(b.coverage_parts.reviewed, { count: 0, total: 4 }, 'reviewed means confirmed into My Assets, not a closed alert')
   } finally { w.t.close() }
 })
 
@@ -174,8 +174,8 @@ test('the scheduled posture job writes one posture_metrics row with an ISO times
     const r = rows[0]!
     assert.equal(r.tenantId, w.tenantId)
     // the snapshot stores the dashboard's score (version 2): no device seen, so exposure 0; nothing late;
-    // coverage: none typed or seen, all 3 reviewed -> 33; 0.25 x 100 + 0.25 x 33 = 33
-    assert.deepEqual([r.overallScore, r.totalAssets, r.totalCriticalAssets, r.openCriticalEvents], [33, 3, 2, 2])
+    // coverage: none typed, seen or confirmed in My Assets -> 0; 0.25 x 100 = 25
+    assert.deepEqual([r.overallScore, r.totalAssets, r.totalCriticalAssets, r.openCriticalEvents], [25, 3, 2, 2])
     const raw = w.t.raw.prepare('SELECT timestamp, top_risks FROM posture_metrics').get() as { timestamp: string; top_risks: string }
     assert.match(raw.timestamp, ISO)
     assert.ok(Math.abs(Date.parse(raw.timestamp) - Date.now()) < 5000)

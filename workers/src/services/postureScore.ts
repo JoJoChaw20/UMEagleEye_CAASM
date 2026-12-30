@@ -5,7 +5,7 @@
  *   Exposure  (50%) = 100 × e^(−D / 20), D = 100 × Σr ÷ in-service assets seen in the last 30 days
  *   On time   (25%) = 100 × (1 − Σr past SLA ÷ Σr open)
  *   Coverage  (25%) = mean of: agents reporting ÷ deployed (when any), devices with a known type ÷ in service,
- *                     devices seen in 7 days ÷ in service, devices reviewed (no open new-device alert) ÷ in service
+ *                     devices seen in 7 days ÷ in service, devices reviewed (confirmed into My Assets) ÷ in service
  * A new-device review is not a weakness: it counts under Coverage (devices reviewed), never as risk.
  * Overall = round(0.5 E + 0.25 T + 0.25 C). Act now (open P1, and P2 on internet-facing assets) is shown beside it,
  * never averaged. Every organisation-level score reads this file: /posture, the nightly snapshot, the Organisations
@@ -37,8 +37,9 @@ export const riskExpr = sql<number>`(${severityFactor} * ${threatFactor} * ${cri
 export const overdueExpr = sql`${NOW_ISO} > ${dueAtExpr}`
 /** The alerts the risk counts: every open alert but a new-device review (that is Coverage: devices reviewed) */
 export const scoredAlert = sql`${events.eventType} <> 'new_device'`
-/** In-service devices with no open new-device alert: reviewed (needs assets in the FROM) */
-export const reviewedDevice = sql`NOT EXISTS (SELECT 1 FROM events nd WHERE nd.asset_id = ${assets.assetId} AND nd.event_type = 'new_device' AND nd.status IN ('open', 'in_progress'))`
+/** Reviewed: a person confirmed the device into My Assets; the rest are the Dashboard's Unreviewed devices. Not "no open
+ *  new-device alert": that alert also closes by itself after 14 days unseen, with no one having looked (needs assets in the FROM) */
+export const reviewedDevice = sql`(${assets.inMyAssets} = 1)`
 export const actNowExpr = sql`(${tierExpr} = 1 OR (${tierExpr} = 2 AND ${assets.isInternetFacing}))`
 
 export interface PostureInputs {
@@ -73,12 +74,13 @@ export function combinePosture(i: PostureInputs): PostureParts {
   const d = 100 * i.risk / Math.max(i.assessed, 1)
   const exposure = Math.round(100 * Math.exp(-d / EXPOSURE_SCALE))
   const onTime = i.risk > 0 ? Math.round(100 * (1 - i.riskOverdue / i.risk)) : 100
-  const shares = [
+  // no in-service device: nothing to measure, Coverage is left out (the doc's rule), agents or not
+  const shares = i.inService > 0 ? [
     i.agentsDeployed > 0 ? i.agentsOnline / i.agentsDeployed : null,
-    i.inService > 0 ? i.typed / i.inService : null,
-    i.inService > 0 ? i.seen7d / i.inService : null,
-    i.inService > 0 ? i.reviewed / i.inService : null,
-  ].filter((x): x is number => x != null)
+    i.typed / i.inService,
+    i.seen7d / i.inService,
+    i.reviewed / i.inService,
+  ].filter((x): x is number => x != null) : []
   const coverage = shares.length ? Math.round(100 * shares.reduce((s, x) => s + x, 0) / shares.length) : null
   const score = coverage == null
     ? Math.round((WEIGHTS.exposure * exposure + WEIGHTS.on_time * onTime) / (WEIGHTS.exposure + WEIGHTS.on_time))

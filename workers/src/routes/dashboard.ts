@@ -175,6 +175,9 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
             where ${assets.isInternetFacing} = true and ${events.severity} in ('critical','high'))`,
           // exploited: SBOM packages and vulnerable services (scan banners) alike
           kevAssets: sql<number>`count(distinct ${assets.assetId}) filter (where ${KEV_ALERT})`,
+          // exploited now: the P2 alerts (KEV, malware, exploited Windows updates, exploited R12), as the Alerts P2 card and list
+          exploited: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
+          exploitedAssets: sql<number>`count(distinct ${assets.assetId}) filter (where ${tierExpr} = 2)`,
           threatIntelMatches: sql<number>`count(*) filter (where ${DIRECT_INTEL})`,
           threatIntelAssets: sql<number>`count(distinct ${assets.assetId}) filter (where ${DIRECT_INTEL})`,
           // vulnerable packages (one SBOM alert each) that rank high: exploited, or a fix scoring 60+
@@ -418,6 +421,8 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
         high_risk_exposure_assets: priorityMetrics[0]?.highRiskExposureAssets ?? 0,
         kev_cves: kevRows[0]?.n ?? 0,
         kev_assets: priorityMetrics[0]?.kevAssets ?? 0,
+        exploited_alerts: priorityMetrics[0]?.exploited ?? 0,
+        exploited_assets: priorityMetrics[0]?.exploitedAssets ?? 0,
         threat_intel_matches: priorityMetrics[0]?.threatIntelMatches ?? 0,
         threat_intel_assets: priorityMetrics[0]?.threatIntelAssets ?? 0,
         high_priority_fix_groups: priorityMetrics[0]?.highPriorityFixGroups ?? 0,

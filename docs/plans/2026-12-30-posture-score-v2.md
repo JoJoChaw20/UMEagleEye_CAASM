@@ -44,7 +44,7 @@ A new-device review (alert type `new_device`) is not a weakness: it carries no r
   - agents reporting ÷ agents deployed (left out when no agent is deployed);
   - in-service devices with a known type ÷ in-service devices;
   - in-service devices seen in the last 7 days ÷ in-service devices;
-  - in-service devices with no open new-device review ÷ in-service devices (devices reviewed).
+  - in-service devices confirmed into My Assets ÷ in-service devices (devices reviewed; the rest are the Dashboard's Unreviewed devices). Not "no open new-device alert": that alert also closes by itself after 14 days unseen, with no one having looked (amended 31 Dec 2026).
 
 ### Overall
 

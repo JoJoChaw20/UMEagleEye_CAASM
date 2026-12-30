@@ -138,10 +138,13 @@ export default function AlertsPage() {
   const queryParams = useMemo(() => {
     const p = { page, page_size: PAGE_SIZE, sort: activeView.sort ?? sort, ...activeView.params }
     if (severity) p.severity = severity
-    if (tier) p.tier = tier
-    if (tierMax) p.tier_max = tierMax
+    // a view's own tier / tier_max / type wins over a filter carried from a link or another tab (P4 inside "Fixes past
+    // SLA" would list nothing while its badge counts N)
+    const vp = activeView.params
+    if (tier && !vp.tier && !(vp.tier_max && Number(tier) > Number(vp.tier_max))) p.tier = tier
+    if (tierMax && !vp.tier && !vp.tier_max) p.tier_max = tierMax
     if (excludeType) p.exclude_type = excludeType
-    if (matchKind) p.match_kind = matchKind
+    if (matchKind && !vp.event_type && !vp.concern) p.match_kind = matchKind
     if (age) p.age = age
     if (assetFilter) p.asset_id = assetFilter.id
     if (pkgFilter) p.package = pkgFilter
@@ -192,8 +195,15 @@ export default function AlertsPage() {
     if (pkgFilter) next.package = pkgFilter
     if (tenantFilter) next.tenant_id = tenantFilter
     if (tier) next.tier = tier
+    // the filters a Dashboard or SBOM link sets: a refresh or a copied link shows the same list
+    if (tierMax) next.tier_max = tierMax
+    if (severity) next.severity = severity
+    if (excludeType) next.exclude_type = excludeType
+    if (matchKind) next.match_kind = matchKind
+    if (age) next.age = age
+    if (typeFilter) next.type = typeFilter
     setSearchParams(next, { replace: true })
-  }, [view, debounced, detailId, assetFilter, pkgFilter, tenantFilter, tier, setSearchParams])
+  }, [view, debounced, detailId, assetFilter, pkgFilter, tenantFilter, tier, tierMax, severity, excludeType, matchKind, age, typeFilter, setSearchParams])
 
   const resetPage = (fn) => (v) => { fn(v); setPage(1) }
 
@@ -248,6 +258,8 @@ export default function AlertsPage() {
 
   const trendData = stats?.daily_trend || []
   const pickView = (id) => { setView(id); setPage(1) }
+  // a tab or quick filter: the priority and match-kind filters a link or a card set do not carry into it
+  const pickTab = (id) => { setTier(''); setTierMax(''); setMatchKind(''); pickView(id) }
   const pickCell = (sev, bucket) => { setView('open'); setSeverity(sev); setAge(bucket); setPage(1) }
 
   const totalPages = Math.ceil(total / PAGE_SIZE)
@@ -315,13 +327,13 @@ export default function AlertsPage() {
             const un = stats?.by_tier_unassigned ?? {}
             return [
               { key: '1', label: 'P1 · Compromise', value: tiers[1], unowned: un[1], tone: 'text-red-400', hot: 'border-red-500/40',
-                target: `Investigate within ${w('compromise')}`, open: () => { setTierMax(''); setTier('1'); pickView('open') } },
+                target: `Investigate within ${w('compromise')}`, open: () => { clearFilters(); setTier('1'); pickView('open') } },
               { key: '2', label: 'P2 · Exploited', value: tiers[2], unowned: un[2], tone: 'text-red-400', hot: 'border-red-500/40',
-                target: `Fix within ${w('kev_exposed')} if internet-facing, ${w('kev')} otherwise`, open: () => { setTierMax(''); setTier('2'); pickView('open') } },
+                target: `Fix within ${w('kev_exposed')} if internet-facing, ${w('kev')} otherwise`, open: () => { clearFilters(); setTier('2'); pickView('open') } },
               { key: '3', label: 'P3 · Fix', value: tiers[3], unowned: un[3], tone: 'text-orange-400', hot: 'border-dark-700',
-                target: `Critical within ${w('critical')}, high within ${w('high')}`, open: () => { setTierMax(''); setTier('3'); pickView('open') } },
+                target: `Critical within ${w('critical')}, high within ${w('high')}`, open: () => { clearFilters(); setTier('3'); pickView('open') } },
               { key: 'late', label: 'Fixes past SLA', value: stats?.sla_breaches_fix, unowned: stats?.sla_breaches_fix_unassigned, tone: 'text-red-400', hot: 'border-red-500/40',
-                target: stats ? `P1–P3 past their target · ${fmtNum(stats.sla_breaches_review ?? 0)} reviews past SLA apart` : '', open: () => { setTierMax(''); setTier(''); pickView('overdue-fix') } },
+                target: stats ? `P1–P3 past their target · ${fmtNum(stats.sla_breaches_review ?? 0)} reviews past SLA apart` : '', open: () => { clearFilters(); pickView('overdue-fix') } },
             ].map(m => {
               const hot = (m.value ?? 0) > 0
               return (
@@ -348,12 +360,12 @@ export default function AlertsPage() {
 
       {/* ── Quick filters (the dashboard explains each category) ── */}
       <ConcernFilterBar counts={stats?.concerns} loading={!stats} active={view} policy={stats?.sla_policy}
-        onPick={(id) => pickView(view === id ? 'open' : id)} />
+        onPick={(id) => pickTab(view === id ? 'open' : id)} />
 
       {/* ── Saved views ── */}
       <div className="flex gap-1 overflow-x-auto border-b border-dark-700 -mb-2">
         {VIEWS.filter(v => !v.concern && !v.hidden && (canUpdateAlert || v.id !== 'mine')).map(v => (
-          <button key={v.id} onClick={() => { setView(v.id); setPage(1) }}
+          <button key={v.id} onClick={() => pickTab(v.id)}
             className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 transition-colors ${view === v.id
               ? 'border-eagle-500 text-eagle-400 font-medium'
               : 'border-transparent text-dark-400 hover:text-dark-200'}`}>

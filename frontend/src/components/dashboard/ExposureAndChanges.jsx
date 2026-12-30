@@ -61,9 +61,9 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, n
             <PanelHeading title="Security exposure" detail="Weaknesses open now, and what can be reached from the internet." className="mb-4" />
           </div>
           <div className="grid grid-cols-1 border-y border-dark-700/70 sm:grid-cols-3">
-            {/* each figure opens the alerts behind it: exploited flaws are P2; threat-intel matches leave out watchlist hits (as the count) */}
-            <ExposureMetric label="Actively exploited flaws" value={overview?.kev_cves} to="/alerts?tier=2" tone="critical" tenantId={tenantId}
-              points={[`On ${fmt(overview?.kev_assets)} devices`, 'Attackers are using them now (CISA list)']} />
+            {/* each figure opens the alerts behind it: exploited flaws are the P2 alerts (the same count as the list); threat-intel matches leave out watchlist hits (as the count) */}
+            <ExposureMetric label="Actively exploited flaws" value={overview?.exploited_alerts} to="/alerts?tier=2" tone="critical" tenantId={tenantId}
+              points={[`On ${fmt(overview?.exploited_assets)} devices`, 'Attackers are using them now (CISA list, malware, exploited updates)']} />
             <ExposureMetric label="Threat-intel matches" value={overview?.threat_intel_matches} to="/alerts?type=cti_match&match_kind=sighting,ioc,public_address,malicious_package" tone="critical" tenantId={tenantId}
               points={[`On ${fmt(overview?.threat_intel_assets)} devices`, 'A sign to check, not proof of an attack']} />
             <ExposureMetric label="Vulnerable software packages" value={surface?.patch_backlog_total} to="/alerts?view=cve" tenantId={tenantId}

@@ -38,6 +38,9 @@ test('coverage averages the parts that apply; no agent leaves its part out', () 
 test('no device in service: 100, coverage left out', () => {
   const p = combinePosture({ ...base, inService: 0, assessed: 0, seen7d: 0, typed: 0, reviewed: 0, agentsDeployed: 0, agentsOnline: 0 })
   assert.deepEqual([p.score, p.coverage], [100, null])
+  // agents deployed (even offline) with no device in service still measure nothing
+  const agentsOnly = combinePosture({ ...base, inService: 0, assessed: 0, seen7d: 0, typed: 0, reviewed: 0, agentsDeployed: 2, agentsOnline: 0 })
+  assert.deepEqual([agentsOnly.score, agentsOnly.coverage], [100, null])
 })
 
 test('devices never seen still count against: risk over at least one device', () => {

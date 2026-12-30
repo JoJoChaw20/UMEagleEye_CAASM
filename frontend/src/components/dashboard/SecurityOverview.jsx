@@ -119,7 +119,7 @@ function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAs
           to={canAlerts ? dashboardHref('/alerts', { view: 'overdue-fix' }, tenantId) : null} />
         <Attention title="Unreviewed devices" value={o?.discovered_assets} tone="warning" ph={ph}
           short={o ? <>waiting for review, <Em n={o.new_assets_7d} tone="warning" /> found this week</> : 'Unavailable'}
-          full="Devices that scans or network listening found but nobody has confirmed yet. Add the ones your organisation owns to My Assets so they are monitored and get an owner; the rest may be guests, personal devices or something that should not be there. Each has a review alert, which closes when the device is added, given an owner or gets an agent; they are counted here only."
+          full="Devices that scans or network listening found but nobody has confirmed yet. Add the ones your organisation owns to My Assets so they are monitored and get an owner; the rest may be guests, personal devices or something that should not be there. Each starts with a review alert, which closes when the device is added, given an owner or gets an agent, or by itself after 14 days unseen; the device stays here until someone confirms it, and it is counted here only."
           to={canAssets ? dashboardHref('/inventory', { scope: 'discovered' }, tenantId) : null} />
         <Attention title="Retired devices still online" value={findings?.counts?.retired_active} tone="critical" ph={canAssets ? ph : '—'}
           short="marked retired but seen on the network in the last 7 days"
@@ -279,7 +279,7 @@ function scoreParts(p) {
         cp.agents && `Agents reporting ${number(cp.agents.online)} of ${number(cp.agents.deployed)}`,
         cp.typed && `${pct(cp.typed.count, cp.typed.total)}% of devices have a type`,
         cp.seen_7d && `${pct(cp.seen_7d.count, cp.seen_7d.total)}% seen in the last 7 days`,
-        cp.reviewed && `${pct(cp.reviewed.count, cp.reviewed.total)}% of devices reviewed`,
+        cp.reviewed && `${pct(cp.reviewed.count, cp.reviewed.total)}% of devices confirmed in My Assets`,
       ].filter(Boolean),
     },
   ]
@@ -344,7 +344,7 @@ function ScoreParts({ posture, urgent, tenantId, canAlerts }) {
         <p>Each open alert weighs <b className="text-dark-100">severity × threat × device importance × internet exposure</b>. Threat is highest for a compromise, then a flaw known to be exploited, then by its chance of being exploited (EPSS).</p>
         <p><b className="text-dark-100">Open risk</b> is that weight per 100 devices seen in 30 days, on a curve: no risk is 100, and more devices share the same risk more lightly.</p>
         <p><b className="text-dark-100">Fixed on time</b> is the share of that weight still inside its fix target (the SLA set for this organisation).</p>
-        <p><b className="text-dark-100">Estate watched</b> averages agents reporting, devices with a known type, devices seen in the last 7 days, and devices reviewed. A new device waiting for its review counts here, not as risk.</p>
+        <p><b className="text-dark-100">Estate watched</b> averages agents reporting, devices with a known type, devices seen in the last 7 days, and devices confirmed in My Assets. A device nobody has confirmed counts here, not as risk.</p>
         <p>Score = 50% open risk + 25% fixed on time + 25% estate watched. 80 or more is Good, 50 to 79 Needs attention, below 50 At risk. The past days are rebuilt from the alerts open then; the estate part uses today&apos;s value.</p>
       </div>}
     </div>

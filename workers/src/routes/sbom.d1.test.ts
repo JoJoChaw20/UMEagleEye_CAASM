@@ -380,8 +380,14 @@ test('/computers: one row per computer with its latest SBOM, CVE and package cou
 
     const res = await json(await w.asUser('GET', '/computers'))
     assert.equal(res.stale_hours > 0, true)
-    // ordering: lower(coalesce(hostname, ip)): 10.1.1.1, alpha, pc-01, retired, zeta ... (phone and retired-agent computers appear only with an SBOM)
+    // ordering: lower(coalesce(hostname, ip)): 10.1.1.1, alpha, pc-01, retired, zeta ... (phone and retired-agent computers appear only with
+    // an SBOM or an open package alert)
     assert.deepEqual(res.items.map((i: any) => i.hostname), [null, 'alpha', 'pc-01', 'Zeta'])
+    // a computer whose SBOM is gone but whose package alert is open is listed, so the page counts what the Alerts page shows
+    await seedEvent(w.t.db, { assetId: retired, severity: 'high', details: { shape: 'package' } })
+    const again = await json(await w.asUser('GET', '/computers'))
+    const r = again.items.find((i: any) => i.hostname === 'retired')
+    assert.deepEqual([r?.sbom, r?.packages.open, r?.state], [null, 1, 'none'])
     const pc = res.items.find((i: any) => i.hostname === 'pc-01')
     assert.equal(pc.asset_id, w.assetId)
     assert.equal(pc.agent.name, 'pc-01', 'the agent that spoke last')
@@ -414,7 +420,7 @@ test('/computers: one row per computer with its latest SBOM, CVE and package cou
     // a superadmin: every tenant, or one
     const sid = await seedUser(w.t.db, { tenantId: null, role: 'superadmin', username: 'root' })
     const sh = await authHeaders(w.env, { userId: sid, role: 'superadmin', tenantId: null, username: 'root' })
-    assert.equal((await json(await callApi(w.env, 'GET', '/api/v1/sboms/computers', { headers: sh }))).items.length, 4)
+    assert.equal((await json(await callApi(w.env, 'GET', '/api/v1/sboms/computers', { headers: sh }))).items.length, 5)
     assert.equal((await json(await callApi(w.env, 'GET', `/api/v1/sboms/computers?tenant_id=${otherTenant}`, { headers: sh }))).items.length, 0)
   } finally { w.t.close() }
 })
