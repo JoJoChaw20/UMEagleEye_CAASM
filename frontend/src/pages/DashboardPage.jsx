@@ -5,7 +5,7 @@ import SectionHeader from '../components/ui/SectionHeader'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
-import DataHealth from '../components/dashboard/DataHealth'
+import DataHealth, { MonitoringAcrossTenants } from '../components/dashboard/DataHealth'
 import SecurityOverview from '../components/dashboard/SecurityOverview'
 import PriorityActionCentre from '../components/dashboard/PriorityActionCentre'
 import AssetVisibility from '../components/dashboard/AssetVisibility'
@@ -124,10 +124,13 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* 0. All Tenants: each organisation on its own row before the added-up figures */}
-      {isPlatformAdmin && !tenantFilter && <TenantComparison data={tenantRows} loading={loading} error={errors.tenants} onSelect={setTenantFilter} />}
-      {/* 1. can the figures be trusted: agents reporting, last scans, a failed scan */}
-      <DataHealth collection={summary?.collection} loading={loading} tenantId={tenantFilter} canAgents={canAgents} canScans={canScans} />
+      {/* 1. can the figures be trusted: agents reporting, last scans, a failed scan. In All Tenants these
+          belong to one organisation each, so the card names the organisations interrupted instead of adding
+          them up; then each organisation on its own row before the added-up figures */}
+      {isPlatformAdmin && !tenantFilter ? <>
+        <MonitoringAcrossTenants tenants={tenantRows} loading={loading} error={errors.tenants} onSelect={setTenantFilter} />
+        <TenantComparison data={tenantRows} loading={loading} error={errors.tenants} onSelect={setTenantFilter} />
+      </> : <DataHealth collection={summary?.collection} loading={loading} tenantId={tenantFilter} canAgents={canAgents} canScans={canScans} />}
       {/* 2. needs attention now, 3. asset estate and posture */}
       <SecurityOverview summary={summary} posture={posture} history={history} sources={sources} findings={findings} loading={loading}
         tenantId={tenantFilter} canAlerts={canAlerts} canAssets={canAssets} />

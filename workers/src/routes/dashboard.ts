@@ -449,7 +449,7 @@ app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) =
     const now = Date.now()
     const sevCount = (sev: string) => sql<number>`count(*) filter (where ${events.severity} = ${sev})`
 
-    const [tenantRows, assetRows, eventRows, agentRows] = await Promise.all([
+    const [tenantRows, assetRows, eventRows, agentRows, scanRowsAll] = await Promise.all([
       db.select({ tenantId: tenants.tenantId, name: tenants.name, isActive: tenants.isActive }).from(tenants),
       db.select({
           tenantId: assets.tenantId,
@@ -471,24 +471,49 @@ app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) =
         .where(isOpenEvent()).groupBy(assets.tenantId),
       db.select({ tenantId: agents.tenantId, kind: agents.kind, lastHeartbeat: agents.lastHeartbeat })
         .from(agents).where(isNull(agents.retiredAt)),
+      // each tenant's 20 latest scans: the ones its own dashboard reads (GET /summary collection)
+      rows<{ tenant_id: string; scan_type: string; subnet: string | null; status: string; failure_reason: string | null; started_at: string; completed_at: string | null }>(db, sql`
+        SELECT tenant_id, scan_type, subnet, status, failure_reason, started_at, completed_at FROM (
+          SELECT tenant_id, scan_type, subnet, status, failure_reason, started_at, completed_at,
+                 row_number() OVER (PARTITION BY tenant_id ORDER BY started_at DESC) AS rn
+          FROM scan_results WHERE tenant_id IS NOT NULL)
+        WHERE rn <= 20`),
     ])
 
     const assetBy = new Map(assetRows.map((r) => [r.tenantId, r]))
     const eventBy = new Map(eventRows.map((r) => [r.tenantId, r]))
-    const agentBy = new Map<string, { total: number; online: number }>()
+    const agentBy = new Map<string, { total: number; online: number; late: number; offline: number }>()
     for (const a of agentRows) {
       if (!a.tenantId) continue
-      const cur = agentBy.get(a.tenantId) ?? { total: 0, online: 0 }
+      const cur = agentBy.get(a.tenantId) ?? { total: 0, online: 0, late: 0, offline: 0 }
       cur.total++
-      if (agentLiveness(a.lastHeartbeat, a.kind, now) === 'online') cur.online++
+      const live = agentLiveness(a.lastHeartbeat, a.kind, now)
+      if (live === 'online') cur.online++
+      else if (live === 'degraded') cur.late++
+      else cur.offline++
       agentBy.set(a.tenantId, cur)
+    }
+    const scansBy = new Map<string, typeof scanRowsAll>()
+    for (const s of scanRowsAll) scansBy.set(s.tenant_id, [...(scansBy.get(s.tenant_id) ?? []), s])
+    // The dashboard's Monitoring rule (DataHealth.jsx): a failed active or passive scan stands until the
+    // latest completed scan of its type (an active one of the same subnet) finished after it started.
+    const failedScan = (scans: typeof scanRowsAll, type: 'active' | 'passive') => {
+      const sorted = [...scans].sort((x, y) => Date.parse(y.started_at) - Date.parse(x.started_at))
+      const last = sorted.find((s) => s.scan_type === type && s.status === 'completed')
+      // the 3 latest failures of any type, as GET /summary collection.recent_failures
+      const f = sorted.filter((s) => s.status === 'failed').slice(0, 3).find((s) => s.scan_type === type
+        && !(last?.completed_at && Date.parse(last.completed_at) > Date.parse(s.started_at) && (type !== 'active' || last.subnet === s.subnet)))
+      return f ? { subnet: f.subnet, reason: f.failure_reason, started_at: f.started_at } : null
     }
 
     const items = tenantRows.map((t) => {
       const a = assetBy.get(t.tenantId)
       const e = eventBy.get(t.tenantId)
-      const ag = agentBy.get(t.tenantId) ?? { total: 0, online: 0 }
+      const ag = agentBy.get(t.tenantId) ?? { total: 0, online: 0, late: 0, offline: 0 }
       const total = a?.total ?? 0
+      const scans = scansBy.get(t.tenantId) ?? []
+      const failedActive = failedScan(scans, 'active')
+      const failedPassive = failedScan(scans, 'passive')
       return {
         tenant_id: t.tenantId,
         name: t.name,
@@ -505,6 +530,15 @@ app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) =
         untyped_devices: a?.untyped ?? 0,
         agents_total: ag.total,
         agents_online: ag.online,
+        // whether the figures are current (the Monitoring card's rule); monitored: any agent or scan at all
+        monitoring: {
+          monitored: ag.total > 0 || scans.length > 0,
+          interrupted: ag.late + ag.offline > 0 || !!failedActive || !!failedPassive,
+          agents_late: ag.late,
+          agents_offline: ag.offline,
+          failed_active: failedActive,
+          failed_passive: failedPassive,
+        },
       }
     })
       // the most in need first: worst posture, then the most critical threats

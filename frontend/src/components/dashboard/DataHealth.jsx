@@ -5,6 +5,58 @@ import { dashboardHref } from './dashboardUtils'
 
 const number = (value) => Number(value ?? 0).toLocaleString()
 
+// Why an organisation's monitoring is interrupted (GET /dashboard/tenants items[].monitoring), in short phrases
+export function monitoringReasons(m) {
+  if (!m) return []
+  return [
+    m.agents_offline > 0 && `${number(m.agents_offline)} agent${m.agents_offline === 1 ? '' : 's'} offline`,
+    m.agents_late > 0 && `${number(m.agents_late)} late`,
+    m.failed_active && `active scan${m.failed_active.subnet ? ` of ${m.failed_active.subnet}` : ''} failed ${timeAgo(m.failed_active.started_at)}`,
+    m.failed_passive && `passive listening failed ${timeAgo(m.failed_passive.started_at)}`,
+  ].filter(Boolean)
+}
+
+// The Monitoring card in the platform superadmin's All Tenants view: agents and scans belong to one
+// organisation each, so they are not added together; the card names the organisations whose monitoring
+// is interrupted, and why. A click opens that organisation's dashboard.
+export function MonitoringAcrossTenants({ tenants, loading, error, onSelect }) {
+  if (loading) return <div className="h-[132px] animate-pulse rounded-xl border border-dark-700/60 bg-dark-800/60" />
+  const items = tenants?.items ?? []
+  const monitored = items.filter((t) => t.monitoring?.monitored)
+  const down = monitored.filter((t) => t.monitoring.interrupted)
+  const unmonitored = items.length - monitored.length
+  return (
+    <section aria-labelledby="monitoring-title"
+      className={`rounded-xl border bg-dark-800 p-5 shadow-panel ${down.length ? 'border-red-500/30' : 'border-dark-700/80'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="monitoring-title" className="text-base font-semibold text-dark-50">Monitoring</h2></div>
+          <p className="mt-1 pl-[17.5px] text-xs text-dark-400">
+            {error || !tenants ? 'Monitoring by organisation is unavailable.'
+              : <>Interrupted in <b className="tabular-nums text-dark-100">{down.length}</b> of {monitored.length} monitored organisations{unmonitored > 0 ? ` · ${unmonitored} with no agent or scan yet` : ''}. Choose one to see its agents and scans.</>}
+          </p>
+        </div>
+        {!error && tenants && <span role="status" className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${down.length ? 'border-red-500/30 bg-red-500/10 text-red-400' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'}`}>
+          {down.length ? `${down.length} interrupted` : 'All healthy'}
+        </span>}
+      </div>
+      {down.length > 0 && <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {down.map((t) => (
+          <button key={t.tenant_id} type="button" onClick={() => onSelect(t.tenant_id)}
+            className="group rounded-lg border border-dark-700/60 px-3 py-2.5 text-left transition-colors hover:border-dark-600 hover:bg-dark-900">
+            <span className="flex items-start justify-between gap-2">
+              <span className="truncate text-sm font-medium text-dark-100 group-hover:text-eagle-400">{t.name}</span>
+              <ArrowUpRight className="h-3.5 w-3.5 flex-shrink-0 text-dark-600 transition-colors group-hover:text-eagle-400" />
+            </span>
+            <span className="mt-0.5 block text-[11px] text-dark-400">Agents {number(t.agents_online)} / {number(t.agents_total)} reporting</span>
+            <span className="mt-1 block text-[11px] leading-snug text-red-300">{monitoringReasons(t.monitoring).join(' · ')}</span>
+          </button>
+        ))}
+      </div>}
+    </section>
+  )
+}
+
 // One tile of the card: a link when the user may open the page, plain otherwise.
 function Tile({ to, label, value, detail, bad, children }) {
   const body = (

@@ -148,7 +148,7 @@ test('GET /dashboard/tenants: one row per tenant, each equal to that tenant\'s o
       [83, 3, 1, 2, 5, 1, 1, 1, 1])
     assert.deepEqual([other.posture_score, other.assets, other.my_assets, other.agents_total], [85, 1, 0, 0])
     for (const row of items) {
-      for (const [k, v] of Object.entries(row)) if (!['tenant_id', 'name', 'is_active'].includes(k)) assert.equal(typeof v, 'number', k)
+      for (const [k, v] of Object.entries(row)) if (!['tenant_id', 'name', 'is_active', 'monitoring'].includes(k)) assert.equal(typeof v, 'number', k)
       // the same figures as the tenant's own dashboard and posture card
       const q = `?tenant_id=${row.tenant_id}`
       const s = await json(await w.get(w.saHeaders, q))
@@ -161,7 +161,14 @@ test('GET /dashboard/tenants: one row per tenant, each equal to that tenant\'s o
       assert.equal(row.untyped_devices, s.attack_surface.device_mix.unknown)
       assert.equal(row.open_alerts, s.fix_time.open.count)
       assert.deepEqual([row.agents_total, row.agents_online], [s.collection.agents_total, s.collection.agents_online])
+      assert.deepEqual([row.monitoring.agents_late, row.monitoring.agents_offline], [s.collection.agents_degraded, s.collection.agents_offline])
     }
+    // the seed's tenant: agent online; its passive scan failed with none completed after it, so monitoring is interrupted
+    assert.deepEqual(mine.monitoring, { monitored: true, interrupted: true, agents_late: 0, agents_offline: 0, failed_active: null,
+      failed_passive: { subnet: null, reason: 'boom', started_at: mine.monitoring.failed_passive?.started_at } })
+    assert.match(mine.monitoring.failed_passive.started_at, /^\d{4}-\d{2}-\d{2}T/)
+    // the other tenant has no agent and no scan: not monitored, so not counted as interrupted
+    assert.deepEqual([other.monitoring.monitored, other.monitoring.interrupted], [false, false])
   } finally { w.t.close() }
 })
 

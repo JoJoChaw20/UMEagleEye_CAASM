@@ -1,5 +1,6 @@
 import { ArrowRight } from 'lucide-react'
 import { postureBand } from '../ui/PostureGauge'
+import { monitoringReasons } from './DataHealth'
 
 const number = (value) => value == null ? '—' : Number(value).toLocaleString()
 
@@ -24,7 +25,7 @@ export default function TenantComparison({ data, loading, error, onSelect }) {
         {loading ? <div className="mx-5 mb-5 h-24 animate-pulse rounded-lg bg-dark-700/40" />
           : error ? <p className="px-5 pb-5 text-xs text-amber-400">The organisation comparison could not be loaded.</p>
             : items.length === 0 ? <p className="px-5 pb-5 text-xs text-dark-500">No organisations yet.</p> : (
-              <table className="w-full min-w-[860px] text-sm">
+              <table className="w-full min-w-[1080px] text-sm">
                 <thead>
                   <tr className="border-y border-dark-700/60 text-[11px] uppercase tracking-[0.06em] text-dark-400">
                     <th scope="col" className="px-5 py-2 text-left font-medium">Organisation</th>
@@ -34,6 +35,7 @@ export default function TenantComparison({ data, loading, error, onSelect }) {
                     <th scope="col" className="px-3 py-2 text-right font-medium">Unreviewed devices</th>
                     <th scope="col" className="px-3 py-2 text-right font-medium">My Assets</th>
                     <th scope="col" className="px-3 py-2 text-right font-medium">Agents reporting</th>
+                    <th scope="col" className="px-3 py-2 text-left font-medium">Monitoring</th>
                     <th scope="col" className="px-3 py-2 text-right font-medium">Open alerts</th>
                     <th scope="col" className="w-10 px-3 py-2"><span className="sr-only">Open</span></th>
                   </tr>
@@ -60,6 +62,12 @@ export default function TenantComparison({ data, loading, error, onSelect }) {
                         <td className={`${cell} text-dark-200`}>{number(t.my_assets)}<span className="text-[11px] text-dark-500"> of {number(t.assets)}</span></td>
                         <td className={`${cell} ${t.agents_total === 0 ? 'text-dark-500' : agentsDown ? 'text-amber-400' : 'text-emerald-400'}`}>
                           {t.agents_total === 0 ? 'none' : `${number(t.agents_online)} of ${number(t.agents_total)}`}
+                        </td>
+                        <td className="max-w-[260px] px-3 py-2.5 text-xs">
+                          {!t.monitoring?.monitored ? <span className="text-dark-500">Not monitored yet</span>
+                            : t.monitoring.interrupted
+                              ? <span className="text-red-300" title={monitoringReasons(t.monitoring).join(' · ')}><b className="font-semibold text-red-400">Interrupted</b>: {monitoringReasons(t.monitoring).join(' · ')}</span>
+                              : <span className="text-emerald-400">Healthy</span>}
                         </td>
                         <td className={`${cell} text-dark-300`}>{number(t.open_alerts)}</td>
                         <td className="px-3 py-2.5 text-dark-500"><ArrowRight className="h-4 w-4" aria-hidden="true" /></td>
