@@ -5,6 +5,7 @@ import PostureGauge, { postureBand } from '../ui/PostureGauge'
 import Sparkline from '../ui/Sparkline'
 import { dashboardHref, historicalScoreChange } from './dashboardUtils'
 import { FINDING_META, findingHref } from '../assets/findingsMeta'
+import { EVENT_TYPE_LABELS } from '../common/alertMeta'
 
 const number = (value) => value == null ? '—' : Number(value).toLocaleString()
 
@@ -204,8 +205,60 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
   )
 }
 
-// ── Posture: the score, its 7-day change, a 30-day sparkline and the open critical and high ──
-function PostureCompact({ posture, history, loading }) {
+// ── Why the score is what it is: 100 minus each rule's deduction (GET /posture/current score_drivers) ──
+const DRIVER_TITLE = {
+  critical_alerts: 'Open critical alerts',
+  high_alerts: 'Open high alerts',
+  critical_assets: 'Business-critical devices',
+}
+
+function ScoreDrivers({ score, drivers, tenantId, canAlerts }) {
+  if (!drivers?.length) return null
+  return (
+    <div className="mt-4 border-t border-dark-700/60 pt-3">
+      <p className="mb-2 flex items-baseline justify-between text-xs">
+        <span className="font-medium text-dark-200">Why {score}</span>
+        <span className="text-dark-500">starts at 100, minus</span>
+      </p>
+      <ul className="space-y-2.5">
+        {drivers.map((d) => {
+          const lost = Math.abs(d.impact ?? 0)
+          const capped = d.per != null && lost >= d.max
+          const isAlerts = d.key !== 'critical_assets'
+          const sev = d.key === 'critical_alerts' ? 'critical' : 'high'
+          const to = isAlerts && canAlerts && d.count > 0 ? dashboardHref('/alerts', { severity: sev }, tenantId) : null
+          const value = isAlerts ? number(d.count) : `${d.percent ?? 0}%`
+          const detail = isAlerts
+            ? (d.count > 0
+              ? `${d.per} points each, at most ${d.max}${capped ? `: the score gains back only below ${Math.ceil(d.max / d.per)} open` : ''}`
+              : 'none open: nothing taken off')
+            : `of devices are rated critical (8+). Above ${d.limit_percent}% takes ${d.max} points off`
+          const mostly = (d.top_types ?? []).map((t) => `${EVENT_TYPE_LABELS[t.event_type] ?? t.event_type} ${number(t.count)}`).join(' · ')
+          return (
+            <li key={d.key}>
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <Go to={to} className={`min-w-0 truncate text-dark-300 ${to ? 'hover:text-eagle-400' : ''}`} title={to ? 'Open these alerts' : undefined}>
+                  {DRIVER_TITLE[d.key] ?? d.label} <span className="font-semibold tabular-nums text-dark-100">{value}</span>
+                </Go>
+                <span className={`flex-shrink-0 font-semibold tabular-nums ${lost > 0 ? 'text-red-400' : 'text-dark-500'}`}>
+                  {lost > 0 ? `−${lost}` : '0'}{capped && <span className="ml-1 text-[10px] font-normal text-dark-500">max</span>}
+                </span>
+              </div>
+              <span className="mt-1 flex h-1 overflow-hidden rounded-full bg-dark-700/60" aria-hidden="true">
+                {lost > 0 && <span className="bg-red-500/70" style={{ width: `${(lost / d.max) * 100}%` }} />}
+              </span>
+              <p className="mt-1 text-[11px] leading-snug text-dark-500">{detail}</p>
+              {mostly && <p className="text-[11px] leading-snug text-dark-500">Mostly: {mostly}</p>}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+// ── Posture: the score, its 7-day change, why it is that number, and a 30-day sparkline ──
+function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
   const score = posture?.overall_score
   const delta = historicalScoreChange(history)
   const { points, weekAgo } = useSeries(history)
@@ -223,6 +276,7 @@ function PostureCompact({ posture, history, loading }) {
         <PostureGauge score={score} loading={loading} />
         <div className="mt-1"><Delta value={delta?.delta ?? null} /></div>
       </div>
+      {!loading && <ScoreDrivers score={score} drivers={posture?.score_drivers} tenantId={tenantId} canAlerts={canAlerts} />}
       <div className="mt-auto pt-4">
         <div className="mb-1 flex items-center justify-between text-[11px] text-dark-400">
           <span>Last 30 days{delta ? ` · ${delta.previous} a week ago` : ''}</span>
@@ -230,11 +284,6 @@ function PostureCompact({ posture, history, loading }) {
         </div>
         {loading ? <div className="h-9 animate-pulse rounded bg-dark-700/40" />
           : <Sparkline values={points.map((p) => p.overall_score)} min={0} max={100} height={36} markIndex={weekAgo} color={band.color} label="Posture score over the last 30 days" />}
-        <p className="mt-3 text-xs text-dark-400">
-          Open critical <span className="font-semibold tabular-nums text-dark-100">{number(posture?.open_critical_events)}</span>
-          <span aria-hidden="true" className="mx-1.5 text-dark-600">·</span>
-          high <span className="font-semibold tabular-nums text-dark-100">{number(posture?.open_high_events)}</span>
-        </p>
       </div>
     </div>
   )
@@ -248,7 +297,7 @@ export default function SecurityOverview({ summary, posture, history, sources, f
       <section aria-labelledby="estate-title" className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <h2 id="estate-title" className="sr-only">Asset estate and security posture</h2>
         <AssetEstate summary={summary} sources={sources} findings={findings} loading={loading} tenantId={tenantId} canAssets={canAssets} />
-        <PostureCompact posture={posture} history={history} loading={loading} />
+        <PostureCompact posture={posture} history={history} loading={loading} tenantId={tenantId} canAlerts={canAlerts} />
       </section>
     </>
   )

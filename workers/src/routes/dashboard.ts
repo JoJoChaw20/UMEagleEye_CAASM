@@ -12,8 +12,8 @@ import { NOW_ISO, inJson, isoShift, rows, descPg } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
-import { assets, agents, scanResults, sboms, events, advisories, users, cveFindings } from '../db/schema.d1'
-import { isOpenEvent } from '../lib/eventStatus'
+import { assets, agents, scanResults, sboms, events, advisories, users, cveFindings, tenants } from '../db/schema.d1'
+import { isOpenEvent, postureScore } from '../lib/eventStatus'
 import { dueAtExpr, dueStatusExpr, priorityExpr, rankScoreExpr, tierExpr } from '../lib/priority'
 import { DIRECT_INTEL, KEV_ALERT } from '../lib/alertSignals'
 import { RISKY_PORTS, compareVersions } from '../lib/exposure'
@@ -432,6 +432,88 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
   } catch (err) {
     console.error('dashboard GET /summary error:', err)
     return c.json({ detail: 'Failed to build dashboard summary' }, 500)
+  }
+})
+
+// ── GET /tenants ─────────────────────────────────────────────────
+// The platform superadmin's "All Tenants" view: one row per organisation, so figures are compared side
+// by side rather than added together. Each figure follows the same rule as that tenant's own dashboard:
+// posture (/posture/current), critical threats (tier 1-2), overdue security fixes (tier 1-3 past SLA,
+// services/fixTime.ts), unreviewed devices (in service, not in My Assets), agents reporting.
+// Four grouped queries, whatever the number of tenants.
+app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) => {
+  try {
+    const user = c.get('user')
+    if (user.role !== 'superadmin') return c.json({ detail: 'Only the platform superadmin compares tenants' }, 403)
+    const db = getDb(c.env)
+    const now = Date.now()
+    const sevCount = (sev: string) => sql<number>`count(*) filter (where ${events.severity} = ${sev})`
+
+    const [tenantRows, assetRows, eventRows, agentRows] = await Promise.all([
+      db.select({ tenantId: tenants.tenantId, name: tenants.name, isActive: tenants.isActive }).from(tenants),
+      db.select({
+          tenantId: assets.tenantId,
+          total: sql<number>`count(*)`,
+          mine: sql<number>`count(*) filter (where ${assets.inMyAssets})`,
+          critical: sql<number>`count(*) filter (where COALESCE(${assets.criticalityScore}, 0) >= 8)`,
+          untyped: sql<number>`count(*) filter (where ${assets.deviceType} = 'unknown')`,
+        })
+        .from(assets).where(inService()).groupBy(assets.tenantId),
+      db.select({
+          tenantId: assets.tenantId,
+          open: sql<number>`count(*)`,
+          critical: sevCount('critical'),
+          high: sevCount('high'),
+          urgent: sql<number>`count(*) filter (where ${tierExpr} <= 2)`,
+          overdueFixes: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr} and ${tierExpr} <= 3)`,
+        })
+        .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+        .where(isOpenEvent()).groupBy(assets.tenantId),
+      db.select({ tenantId: agents.tenantId, kind: agents.kind, lastHeartbeat: agents.lastHeartbeat })
+        .from(agents).where(isNull(agents.retiredAt)),
+    ])
+
+    const assetBy = new Map(assetRows.map((r) => [r.tenantId, r]))
+    const eventBy = new Map(eventRows.map((r) => [r.tenantId, r]))
+    const agentBy = new Map<string, { total: number; online: number }>()
+    for (const a of agentRows) {
+      if (!a.tenantId) continue
+      const cur = agentBy.get(a.tenantId) ?? { total: 0, online: 0 }
+      cur.total++
+      if (agentLiveness(a.lastHeartbeat, a.kind, now) === 'online') cur.online++
+      agentBy.set(a.tenantId, cur)
+    }
+
+    const items = tenantRows.map((t) => {
+      const a = assetBy.get(t.tenantId)
+      const e = eventBy.get(t.tenantId)
+      const ag = agentBy.get(t.tenantId) ?? { total: 0, online: 0 }
+      const total = a?.total ?? 0
+      return {
+        tenant_id: t.tenantId,
+        name: t.name,
+        is_active: t.isActive,
+        posture_score: postureScore(e?.critical ?? 0, e?.high ?? 0, total, a?.critical ?? 0),
+        open_alerts: e?.open ?? 0,
+        open_critical: e?.critical ?? 0,
+        open_high: e?.high ?? 0,
+        critical_threats: e?.urgent ?? 0,
+        overdue_fixes: e?.overdueFixes ?? 0,
+        assets: total,
+        my_assets: a?.mine ?? 0,
+        unreviewed_devices: total - (a?.mine ?? 0),
+        untyped_devices: a?.untyped ?? 0,
+        agents_total: ag.total,
+        agents_online: ag.online,
+      }
+    })
+      // the most in need first: worst posture, then the most critical threats
+      .sort((x, y) => x.posture_score - y.posture_score || y.critical_threats - x.critical_threats || x.name.localeCompare(y.name))
+
+    return c.json({ generated_at: new Date(now).toISOString(), items })
+  } catch (err) {
+    console.error('dashboard GET /tenants error:', err)
+    return c.json({ detail: 'Failed to compare tenants' }, 500)
   }
 })
 

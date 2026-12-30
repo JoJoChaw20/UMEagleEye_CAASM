@@ -60,9 +60,12 @@ test('GET /posture/current counts open critical and high alerts of the tenant, a
     assert.deepEqual([b.total_assets, b.total_critical_assets, b.open_critical_events, b.open_high_events], [3, 2, 2, 3])
     for (const k of ['overall_score', 'total_assets', 'total_critical_assets', 'open_critical_events', 'open_high_events']) assert.equal(typeof b[k], 'number', k)
     assert.deepEqual(b.score_drivers, [
-      { label: '2 open critical alerts', impact: -10 }, { label: '3 open high alerts', impact: -6 },
-      { label: '67% of assets are of critical importance (limit 20%)', impact: -10 },
+      { key: 'critical_alerts', label: '2 open critical alerts', count: 2, per: 5, max: 40, impact: -10, top_types: [{ event_type: 'exposure', count: 2 }] },
+      { key: 'high_alerts', label: '3 open high alerts', count: 3, per: 2, max: 20, impact: -6, top_types: [{ event_type: 'exposure', count: 3 }] },
+      { key: 'critical_assets', label: '67% of assets are of critical importance (limit 20%)', count: 2, percent: 67, limit_percent: 20, max: 10, impact: -10 },
     ])
+    // the drivers explain the score exactly
+    assert.equal(100 + b.score_drivers.reduce((s: number, d: any) => s + d.impact, 0), b.overall_score)
     assert.deepEqual(b.top_risks.map((r: any) => r.event_id), [c2, c1], 'newest first')
     assert.deepEqual(Object.keys(b.top_risks[0]).sort(), ['asset_id', 'event_id', 'event_type', 'severity'])
     // the superadmin picks a tenant, or sees all
@@ -72,7 +75,8 @@ test('GET /posture/current counts open critical and high alerts of the tenant, a
     const empty = await seedTenant(w.t.db)
     const emptyUser = await seedUser(w.t.db, { tenantId: empty, role: 'tenant_superadmin', username: 'e' })
     const e = await json(await w.call('GET', '/current', await authHeaders(w.env, { userId: emptyUser, role: 'tenant_superadmin', tenantId: empty, username: 'e' })))
-    assert.deepEqual([e.overall_score, e.total_assets, e.top_risks, e.score_drivers], [100, 0, [], []])
+    assert.deepEqual([e.overall_score, e.total_assets, e.top_risks], [100, 0, []])
+    assert.deepEqual(e.score_drivers.map((d: any) => [d.key, d.impact]), [['critical_alerts', 0], ['high_alerts', 0], ['critical_assets', 0]])
   } finally { w.t.close() }
 })
 

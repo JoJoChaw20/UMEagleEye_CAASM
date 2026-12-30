@@ -11,6 +11,7 @@ import PriorityActionCentre from '../components/dashboard/PriorityActionCentre'
 import AssetVisibility from '../components/dashboard/AssetVisibility'
 import ExposureAndChanges from '../components/dashboard/ExposureAndChanges'
 import RemediationAndTrend from '../components/dashboard/RemediationAndTrend'
+import TenantComparison from '../components/dashboard/TenantComparison'
 import { buildPriorityActions, dashboardHref } from '../components/dashboard/dashboardUtils'
 
 // The other changes worth a look (dashboardUtils classifyRecentChanges); new devices are counted apart
@@ -21,7 +22,8 @@ const CHANGE_TYPES_CSV = 'port_opened,exposure,version_downgrade,config_change'
 export default function DashboardPage() {
   const navigate = useNavigate()
   // Recent changes are alerts (GET /events: alert.view), which the dashboard does not need
-  const { can } = useAuth()
+  const { can, user } = useAuth()
+  const isPlatformAdmin = user?.role === 'superadmin'
   const canAlerts = can('alert.view')
   const canAssets = can('asset.view')
   const canAgents = can('agent.view')
@@ -34,6 +36,7 @@ export default function DashboardPage() {
   const [newDevices, setNewDevices] = useState(null)
   const [sources, setSources] = useState(null)
   const [findings, setFindings] = useState(null)
+  const [tenantRows, setTenantRows] = useState(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [errors, setErrors] = useState({})
@@ -42,8 +45,10 @@ export default function DashboardPage() {
     if (background) setRefreshing(true)
     else {
       setLoading(true)
-      setSummary(null); setPosture(null); setHistory([]); setRecentChanges([]); setNewDevices(null); setSources(null); setFindings(null)
+      setSummary(null); setPosture(null); setHistory([]); setRecentChanges([]); setNewDevices(null); setSources(null); setFindings(null); setTenantRows(null)
     }
+    // All Tenants (platform superadmin, no tenant chosen): each organisation on its own row
+    const compareTenants = isPlatformAdmin && !tenantFilter
     const tenant = tenantFilter ? { tenant_id: tenantFilter } : {}
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
     const none = Promise.resolve({ data: null })
@@ -58,6 +63,7 @@ export default function DashboardPage() {
       canAlerts ? client.get('/events', { params: { page: 1, page_size: 1, since, event_type: 'new_device', ...tenant } }) : none,
       // coverage findings (the Inventory's definitions): Needs attention, Asset estate, Coverage findings
       canAssets ? client.get('/assets/findings', { params: tenant }) : none,
+      compareTenants ? client.get('/dashboard/tenants') : none,
     ])
     const values = results.map(result => result.status === 'fulfilled' ? result.value.data : null)
     const nextErrors = {
@@ -65,6 +71,7 @@ export default function DashboardPage() {
       posture: results[1].status === 'rejected',
       history: results[2].status === 'rejected',
       changes: results[3].status === 'rejected',
+      tenants: results[7].status === 'rejected',
     }
     setSummary(values[0])
     setPosture(values[1])
@@ -73,10 +80,11 @@ export default function DashboardPage() {
     setSources(values[4])
     setNewDevices(values[5]?.total ?? null)
     setFindings(values[6])
+    setTenantRows(values[7])
     setErrors(nextErrors)
     setLoading(false)
     setRefreshing(false)
-  }, [tenantFilter, canAlerts, canAssets])
+  }, [tenantFilter, canAlerts, canAssets, isPlatformAdmin])
 
   useEffect(() => { loadDashboard() }, [loadDashboard])
 
@@ -116,6 +124,8 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {/* 0. All Tenants: each organisation on its own row before the added-up figures */}
+      {isPlatformAdmin && !tenantFilter && <TenantComparison data={tenantRows} loading={loading} error={errors.tenants} onSelect={setTenantFilter} />}
       {/* 1. can the figures be trusted: agents reporting, last scans, a failed scan */}
       <DataHealth collection={summary?.collection} loading={loading} tenantId={tenantFilter} canAgents={canAgents} canScans={canScans} />
       {/* 2. needs attention now, 3. asset estate and posture */}

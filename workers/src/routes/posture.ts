@@ -41,17 +41,19 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
     let criticalCount = 0
     let highCount = 0
     let topRisks: Array<{ event_id: string; severity: string; event_type: string; asset_id: string }> = []
+    let sevRows: Array<{ severity: string; eventType: string; count: number }> = []
 
     if (total_assets > 0) {
       const scoped = and(tenantCondition, isOpenEvent())
 
-      const [sevRows, topRiskRows] = await Promise.all([
+      const [sevTypeRows, topRiskRows] = await Promise.all([
+        // by severity and alert type: the counts the score uses, and what they are made of
         db
-          .select({ severity: events.severity, count: sql<number>`count(*)` })
+          .select({ severity: events.severity, eventType: events.eventType, count: sql<number>`count(*)` })
           .from(events)
           .innerJoin(assets, eq(events.assetId, assets.assetId))
           .where(and(scoped, inJson(events.severity, ['critical', 'high'])))
-          .groupBy(events.severity),
+          .groupBy(events.severity, events.eventType),
         db
           .select({
             eventId: events.eventId,
@@ -66,8 +68,9 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
           .limit(5),
       ])
 
-      criticalCount = sevRows.find(r => r.severity === 'critical')?.count ?? 0
-      highCount = sevRows.find(r => r.severity === 'high')?.count ?? 0
+      sevRows = sevTypeRows
+      criticalCount = sevRows.filter(r => r.severity === 'critical').reduce((s, r) => s + r.count, 0)
+      highCount = sevRows.filter(r => r.severity === 'high').reduce((s, r) => s + r.count, 0)
       topRisks = topRiskRows.map((r) => ({
         event_id: r.eventId,
         severity: r.severity,
@@ -78,12 +81,22 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
 
     const score = postureScore(criticalCount, highCount, total_assets, total_critical_assets)
 
-    // What is pulling the score down, so an analyst can explain the number
+    // What makes up the score (lib/eventStatus.ts postureScore: 100 minus these), so an analyst can explain
+    // the number: every rule, also one that takes nothing off, with its count, points per item, cap and the
+    // alert types behind the count. 100 + the impacts = the score (before the 0-100 clamp, which they never pass).
+    const typesOf = (sev: string) => sevRows.filter(r => r.severity === sev)
+      .sort((a, b) => b.count - a.count).slice(0, 3)
+      .map(r => ({ event_type: r.eventType, count: r.count }))
+    const criticalPercent = Math.round(highCriticalityPercent * 100)
     const score_drivers = [
-      { label: `${criticalCount} open critical alert${criticalCount === 1 ? '' : 's'}`, impact: -Math.min(criticalCount * 5, 40) },
-      { label: `${highCount} open high alert${highCount === 1 ? '' : 's'}`, impact: -Math.min(highCount * 2, 20) },
-      { label: `${Math.round(highCriticalityPercent * 100)}% of assets are of critical importance (limit 20%)`, impact: highCriticalityPercent > 0.2 ? -10 : 0 },
-    ].filter(d => d.impact < 0)
+      { key: 'critical_alerts', label: `${criticalCount} open critical alert${criticalCount === 1 ? '' : 's'}`,
+        count: criticalCount, per: 5, max: 40, impact: -Math.min(criticalCount * 5, 40), top_types: typesOf('critical') },
+      { key: 'high_alerts', label: `${highCount} open high alert${highCount === 1 ? '' : 's'}`,
+        count: highCount, per: 2, max: 20, impact: -Math.min(highCount * 2, 20), top_types: typesOf('high') },
+      { key: 'critical_assets', label: `${criticalPercent}% of assets are of critical importance (limit 20%)`,
+        count: total_critical_assets, percent: criticalPercent, limit_percent: 20, max: 10,
+        impact: highCriticalityPercent > 0.2 ? -10 : 0 },
+    ]
 
     return c.json({
       overall_score: score,

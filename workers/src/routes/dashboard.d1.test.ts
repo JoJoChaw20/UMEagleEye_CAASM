@@ -132,6 +132,39 @@ test('dashboard summary numbers equal hand-counted seed data, as numbers', async
   } finally { w.t.close() }
 })
 
+test('GET /dashboard/tenants: one row per tenant, each equal to that tenant\'s own dashboard; superadmin only', async () => {
+  const w = await world()
+  try {
+    await seedDashboard(w)
+    const call = (h: Record<string, string>) => callApi(w.env, 'GET', '/api/v1/dashboard/tenants', { headers: h })
+    assert.equal((await call(w.headers)).status, 403, 'a tenant user does not compare tenants')
+    const res = await call(w.saHeaders)
+    assert.equal(res.status, 200)
+    const { items } = await json(res)
+    assert.deepEqual(items.map((i: any) => i.tenant_id), [w.tenantId, w.other], 'worst posture first (83, then 85)')
+    const [mine, other] = items
+    // hand-counted: 3 in service (1 in My Assets, 1 critical asset), 5 open alerts (1 critical, 1 high), 1 agent online
+    assert.deepEqual([mine.posture_score, mine.assets, mine.my_assets, mine.unreviewed_devices, mine.open_alerts, mine.open_critical, mine.open_high, mine.agents_total, mine.agents_online],
+      [83, 3, 1, 2, 5, 1, 1, 1, 1])
+    assert.deepEqual([other.posture_score, other.assets, other.my_assets, other.agents_total], [85, 1, 0, 0])
+    for (const row of items) {
+      for (const [k, v] of Object.entries(row)) if (!['tenant_id', 'name', 'is_active'].includes(k)) assert.equal(typeof v, 'number', k)
+      // the same figures as the tenant's own dashboard and posture card
+      const q = `?tenant_id=${row.tenant_id}`
+      const s = await json(await w.get(w.saHeaders, q))
+      const p = await json(await callApi(w.env, 'GET', `/api/v1/posture/current${q}`, { headers: w.saHeaders }))
+      assert.equal(row.posture_score, p.overall_score)
+      assert.equal(row.critical_threats, s.overview.urgent_issues)
+      assert.equal(row.overdue_fixes, s.fix_time.overdue_fixes.count)
+      assert.equal(row.unreviewed_devices, s.overview.discovered_assets)
+      assert.equal(row.my_assets, s.overview.my_assets)
+      assert.equal(row.untyped_devices, s.attack_surface.device_mix.unknown)
+      assert.equal(row.open_alerts, s.fix_time.open.count)
+      assert.deepEqual([row.agents_total, row.agents_online], [s.collection.agents_total, s.collection.agents_online])
+    }
+  } finally { w.t.close() }
+})
+
 test('dashboard summary of an empty tenant has zeros, empty lists and no null counts', async () => {
   const w = await world()
   try {
