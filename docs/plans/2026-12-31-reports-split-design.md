@@ -29,6 +29,7 @@ Goals
 - Each report keeps the current storyline order: verdict, what to act on, where the risk sits, what changed, progress,
   coverage, compliance.
 - English and Bahasa Melayu, as today (`reportText.js`, `lib/storyText.ts`).
+- Plain words, in sentences or bullet points, with no dot separators (§8); no key point dropped.
 
 Non-goals
 - No new data collection, no new feeds, no email delivery, no change to the schedules (Weekly every Monday, Monthly on
@@ -38,7 +39,8 @@ Non-goals
 Anti-goals (a failure even if it works)
 - A report figure that differs from the page it names.
 - Personal data beyond a username (PDPA): no email addresses, no device owner names sent anywhere new.
-- An Executive briefing over 2 pages, or with CVE ids, EPSS or CVSS in it (those stay in the Weekly and Monthly).
+- An Executive briefing over 2 pages, or with jargon in it (CVE ids, EPSS, CVSS, SLA, KEV: §8).
+- Words joined by dots ("·") instead of sentences or points.
 - Breaking the scheduled reports or the Frameworks page, which reads the last automatic Monthly report.
 
 ## 3. Constraints (from the code today)
@@ -92,7 +94,7 @@ Dead data removed from the payload: `event_by_type` (includes closed alerts), th
 ## 7. Ideas taken from industry reports (only where they fit our structure)
 
 1. **Situation, change, ask** (vulnerability-management narrative template): the Executive's three blocks.
-2. **Scorecard tiles**: value, guide target (§12), arrow against the last period, one line of commentary (monthly SOC templates).
+2. **Scorecard tiles**: value, guide target (§13), arrow against the last period, one line of commentary (monthly SOC templates).
 3. **SLA attainment counts what fell due**: of the alerts whose deadline fell in the period, the share fixed by it;
    still-open late ones stay in the denominator, so a growing backlog cannot flatter it. Monthly only, beside today's
    "resolved on time" (which stays, labelled as what it is).
@@ -100,92 +102,205 @@ Dead data removed from the payload: `event_by_type` (includes closed alerts), th
 5. **Named breach list**: every fix past SLA by name, with owner and days late (Weekly: by owner; Monthly: the top 10).
 6. **Coverage with freshness**: devices covered *and* seen in the last 7 days (posture coverage parts), not coverage alone.
 
-## 8. The three layouts
+## 8. Writing rules (all three reports)
 
-Tiles show a value, its label and, where a previous period exists, an arrow with the change (green better, red worse).
+Every report is read by people who do not work in security every day. The words change; no key point is dropped.
 
-### 8.1 Executive briefing (1 to 2 pages)
+1. **Sentences or bullet points, never fragments joined by dots.** No "·" or "|" between words in titles, tiles, headers or
+   notes. Write "Weekly security summary for 22 to 28 December 2026", not "Weekly security summary · week 52".
+2. **Plain words first; the technical name, if kept, once in brackets.** The Executive briefing uses plain words only. The
+   Weekly and Monthly may keep a technical name in brackets the first time, so a team lead can find it in the system.
+3. **Every figure says what it means.** A tile has its number, a plain label, and one short line on why it matters.
+4. **Every table has a one-line lead-in** saying what the list is and what to do with it.
+5. **Numbers in words a reader can act on**: "3 days late", "due in 2 days", "41 days late", not timestamps or scores out
+   of context.
+
+Plain-word glossary (used in the PDF text, English and Bahasa Melayu):
+
+| Technical term | Plain words in the reports |
+|---|---|
+| P1 Compromise | Priority 1: possible break-in |
+| P2 Exploited | Priority 2: flaw attackers are using now |
+| P3 Fix | Priority 3: security fix to apply |
+| P4 Review | Priority 4: change to review |
+| Critical threats (P1 + P2) | Critical threats (possible break-ins and flaws attackers are using) |
+| Most urgent | Most urgent (break-ins, or attacked flaws reachable from the internet) |
+| SLA, past SLA | Fix deadline, past its deadline |
+| SLA attainment | Fixes done by their deadline (of those that fell due) |
+| MTTR, median time to resolve | Typical time to fix |
+| Posture score | Security score (out of 100) |
+| Exposure / On time / Coverage | How exposed we are / How well we keep deadlines / How much we can see |
+| CISA KEV | List of flaws known to be used by attackers (US CISA) |
+| MyCERT advisory | MyCERT warning (Malaysia's national response team) |
+| Threat-intel match | Warning sign seen on our device (to check, not proof of attack) |
+| Internet-facing | Reachable from the internet |
+| Asset | Device |
+| SBOM, SBOM coverage | Software list, computers whose software we can check |
+| Vulnerable package | Software with a known flaw |
+| Agent | UMEagleEye agent (software on the device that reports to us) |
+| Security baseline | Security settings check |
+| EPSS, CVSS, CVE id | Weekly and Monthly appendix only, explained once ("chance of attack", "severity rating") |
+| Advisory | AI fix guide |
+| RMiT / PDPA / ISO 27001 | Full name once: Bank Negara RMiT, Personal Data Protection Act, ISO 27001 security standard |
+
+## 9. The three layouts
+
+Tiles show a number, a plain label, one line on why it matters, and, where a previous period exists, an arrow with the
+change (green better, red worse).
+
+### 9.1 Executive briefing (1 to 2 pages, plain words only)
 
 ```
-┌ UMEagleEye CAASM · Executive security briefing · <organisation> · as of 31 Dec 2026 ┐
-│ SITUATION: CRITICAL                                                                │
-│ 2 critical threats: 1 possible compromise and 1 exploited flaw on an internet-     │
-│ facing server. 82 security fixes are past their deadline.                         │
-└────────────────────────────────────────────────────────────────────────────────────┘
-[Posture 49/100 ▲3] [Critical threats 2 · most urgent 1] [Fixes past SLA 82 · 77 unassigned] [Fixed on time 64% ▼5]
+Header band
+  Executive security briefing for <organisation>
+  Situation as of 31 December 2026, compared with 30 days earlier
 
-1. Top risks (3, business words)
-   # | Risk (what could happen)            | Where (asset, function) | Due        | Owner
-   1 | Attacker may already be inside       | FIN-SRV-01 (finance)    | 3 days late| unassigned
-   ...
-2. Decisions needed from you (only the ones that apply)
-   ● Assign an owner to 2 critical threats nobody owns
-   ● Approve an emergency change window: 1 exploited flaw on an internet-facing device
-   ● Back the team on 82 late fixes: at this rate the backlog clears in N weeks
-   ● Mandate the agent on 14 devices we cannot check for vulnerable software
+Situation box
+  Situation: critical
+  We have 2 critical threats: 1 possible break-in and 1 flaw attackers are using, on a server reachable from the internet.
+  82 security fixes are past their deadline.
+
+Four tiles
+  Security score: 49 out of 100, up 3 in 30 days.
+  Critical threats: 2, of which 1 is most urgent.
+  Fixes past their deadline: 82, of which 77 have no one assigned.
+  Fixes done on time: 64%, down 5 points in 30 days.
+
+1. Top 3 risks
+   Lead-in: the three things most likely to hurt us, worst first.
+   Each risk as points:
+     - What could happen: an attacker may already be inside.
+     - Where: FIN-SRV-01.
+     - Deadline: 3 days late.
+     - Handled by: no one yet.
+
+2. Decisions needed from you (only those that apply)
+   - Assign someone to the 2 critical threats that no one is handling.
+   - Approve an urgent change window to fix 1 attacked flaw on a device reachable from the internet.
+   - Support the team on 82 late fixes: at the current pace the backlog clears in about N weeks.
+   - Require the UMEagleEye agent on 14 devices whose software we cannot check.
+
 3. Is it getting better? (page 2)
-   Posture line, last 30 days · Exposure 40 · On time 51 · Coverage 56 (one bar each, one line why)
-   Opened 120 vs fixed 98 in 30 days (backlog grew by 22)
+   - Security score over the last 30 days, as a line.
+   - How exposed we are: 40. How well we keep deadlines: 51. How much we can see: 56. One bar and one sentence each.
+   - In 30 days, 120 new problems were found and 98 were fixed, so the backlog grew by 22.
+
 4. Compliance at a glance
-   RMiT: 3 need attention · PDPA: 1 · ISO 27001: 2 (titles of those needing attention, up to 5)
-   Footnote: details in the Weekly and Monthly reports; live figures on the Dashboard.
+   - Bank Negara RMiT: 3 points need attention.
+   - Personal Data Protection Act: 1 point needs attention.
+   - ISO 27001 security standard: 2 points need attention.
+   - The titles of those points, up to 5.
+   Closing line: the Weekly and Monthly reports hold the details; the Dashboard shows the live figures.
 ```
 
-Verdict levels (aligned with the Dashboard): Critical when any P1 is open or a P2 sits on an internet-facing device
-(Most urgent > 0); Elevated when any P2 is open or fixes are past SLA; Stable otherwise.
+Situation levels (aligned with the Dashboard): critical when a possible break-in is open, or an attacked flaw sits on a
+device reachable from the internet (Most urgent above 0); elevated when an attacked flaw is open or fixes are past their
+deadline; stable otherwise.
 
-### 8.2 Weekly summary (3 to 4 pages)
+### 9.2 Weekly summary (3 to 4 pages)
 
 ```
-Header: Weekly security summary · week 52 (22 to 28 Dec 2026) · as of <generated>
-Verdict box (as the Executive's, one sentence)
-[Open P1 ▲] [Open P2] [Fixes past SLA ▲] [New alerts] [Resolved] [Resolved on time %]   (vs the week before)
+Header band
+  Weekly security summary for <organisation>
+  Week of 22 to 28 December 2026 (week 52), with open work as of <generated>
 
-1. Act now: every open P1 and P2 (up to 15), as the Alerts P1 / P2 lists
-   # | Action | Asset | Why (KEV, threat intel, internet-facing...) | Due | Owner
-2. Fixes past SLA by owner                        3. Due in the next 7 days (count + top 10)
-   Owner      | Late | P1 | P2 | P3 | Oldest
-   unassigned | 77   | 0  | 1  | 76 | 41 days
-   alice      | 5    | ...
-   then the 10 longest overdue by name (owner, days late)
+Situation box (one sentence, as the Executive's)
+
+Six tiles (the week, against the week before)
+  Possible break-ins open (Priority 1)        Flaws attackers are using, open (Priority 2)
+  Fixes past their deadline                    New problems found this week
+  Problems fixed this week                     Fixes done by their deadline (%)
+
+1. Act now
+   Lead-in: every open Priority 1 and 2 problem, worst first, as listed on the Alerts page.
+   Table: number, what to do, device, why it matters (attackers are using it, warning sign seen, reachable from the
+   internet), deadline, handled by (username or "no one yet").
+
+2. Late fixes by person
+   Lead-in: who holds the late fixes; the "no one yet" row needs an owner first.
+   Table: handled by, late fixes, of which Priority 1, 2 and 3, the oldest one's days late.
+   Then the 10 longest-late fixes by name, with who handles each and how many days late.
+
+3. Due in the next 7 days
+   Lead-in: fixes that become late this week if no one acts. Count, then the 10 nearest.
+
 4. What changed this week
-   [New devices] [Ports opened] [Identity changes] [New exploited] [Threat-intel matches] [MyCERT touching us]
-   Backlog: opened 40, closed 31 (grew by 9)
-5. Week vs week (today's table, unchanged: open, P1-P2, SLA breached, new, resolved, on time, MTTR, KEV, MyCERT,
-   devices, posture, baseline)
-6. Vulnerable software (as the SBOM page): exploited packages, package fixes past SLA, top 5 packages to upgrade
-   (package, fix-to version, computers), SBOM coverage
-7. Threat intel (as the Threat intel page): matches open / past SLA / unassigned; feed health (last good run per feed)
-Appendix: reviews past SLA (P4) by kind (new devices, changes), kept apart from fixes
+   - New devices found: N. New open ports: N. Device identity changes: N.
+   - New flaws attackers are using: N. New warning signs on our devices: N. MyCERT warnings that concern us: N.
+   - The backlog: 40 new problems, 31 fixed, so it grew by 9.
+
+5. This week against last week
+   Table: measure, this week, last week, change. Rows: open problems, critical threats, fixes past their deadline,
+   changes to review past their deadline, new problems, problems fixed, fixes done by their deadline (%), typical time
+   to fix, open flaws attackers are using, MyCERT warnings that concern us, devices, security score, security settings
+   check (%).
+
+6. Software with known flaws (as the SBOM page)
+   - Software flaws attackers are using: N. Software fixes past their deadline: N.
+   - Top 5 upgrades: software, version to upgrade to, computers affected.
+   - Computers whose software we can check: N of M.
+
+7. Warning signs (as the Threat intel page)
+   - Warning signs open: N. Past their deadline: N. Handled by no one: N.
+   - Warning sources working: MyCERT, CISA list, ThreatFox, each with its last good update.
+
+Appendix: changes to review (Priority 4) past their deadline, by kind (new devices, other changes), kept apart from fixes.
 ```
 
-### 8.3 Monthly report (4 to 6 pages)
+### 9.3 Monthly report (4 to 6 pages)
 
 ```
-Header: Monthly security report · November 2026 · as of <generated>
-Verdict box
-Scorecard: value · guide target · vs last month · one line
-   Posture score (month end)        49 / guide 80    ▲3
-   Critical threats (month end)      2 / guide 0     ▼1
-   Fixes past SLA (month end)       82 / guide 0     ▲9
-   SLA attainment (fell due)       71% / guide 95%   ▼4
-   Resolved on time                64% / –           ▼5
-   Median time to fix             3.2 d / –          ▲0.4
+Header band
+  Monthly security report for <organisation>
+  November 2026, with open work as of <generated>
 
-1. Trends: posture score by day; opened vs resolved by week; open by priority at each week end
-2. SLA performance by priority (as the SLA performance page, for the month)
-   Priority | Fell due | Met | Attainment | Median time to fix | Late now by age band (0-30 / 31-90 / >90)
-3. Where the risk sits: top 10 assets (critical threats, fixes, internet-facing, alert handlers); exploited (P2) by kind
-4. Assets and coverage (with freshness): devices in service (added / removed), in My Assets, typed, seen in 7 days,
-   agents online, SBOM coverage, no owner, not seen 30 days, security baseline %
-5. Vulnerability management: package alerts opened / closed, exploited packages, top 10 packages by computers affected
-6. Threat intel: MyCERT advisories published / touching us, matches opened / closed
-7. Compliance: RMiT, PDPA, ISO 27001, every row (today's tables, unchanged)
-8. Top 10 fixes past SLA by name (owner, days late)
-Appendix: how the figures are made (posture formula, SLA targets in force), the old appendix A to C as needed
+Situation box (one sentence)
+
+Scorecard (each row: this month, guide target, against last month, one sentence)
+  - Security score at month end: 49 out of 100. Guide: 80. Up 3.
+  - Critical threats at month end: 2. Guide: 0. Down 1.
+  - Fixes past their deadline at month end: 82. Guide: 0. Up 9.
+  - Fixes done by their deadline, of those that fell due: 71%. Guide: 95%. Down 4 points.
+  - Problems fixed on time: 64%. Down 5 points.
+  - Typical time to fix: 3.2 days. Up 0.4 days.
+
+1. Trends
+   - Security score by day.
+   - New problems against problems fixed, by week.
+   - Open problems by priority at the end of each week.
+
+2. Deadlines by priority (as the SLA performance page, for the month)
+   Lead-in: how well each priority met its fix deadline this month.
+   Table: priority, fell due, met, share met, typical time to fix, late now (up to 30 days, 31 to 90, over 90 days).
+
+3. Where the risk sits
+   - The 10 devices with the most serious open problems: critical threats, fixes, reachable from the internet, how many
+     people handle them.
+   - Flaws attackers are using, by kind (software, Windows updates, services, MyCERT warnings).
+
+4. Devices and how much we can see
+   - Devices in use: N (N added, N removed). Confirmed as ours: N. With a device type: N. Seen in the last 7 days: N.
+   - UMEagleEye agents online: N of M. Computers whose software we can check: N of M.
+   - Devices with no owner recorded: N. Not seen for 30 days: N. Security settings check: N%.
+
+5. Software with known flaws
+   - New this month: N. Fixed this month: N. Flaws attackers are using: N.
+   - Top 10 software to upgrade, by computers affected.
+
+6. Warning signs
+   - MyCERT warnings published this month: N, of which N concern our devices.
+   - Warning signs on our devices: N new, N closed.
+
+7. Compliance (every point, as the Frameworks page)
+   Bank Negara RMiT, Personal Data Protection Act, ISO 27001 security standard.
+
+8. The 10 longest-late fixes, by name, with who handles each and how many days late.
+
+Appendix: how the figures are made (the security score formula, the fix deadlines in force), and the technical names
+behind the plain words (CVE id, CVSS severity rating, EPSS chance of attack).
 ```
 
-## 9. Data per report (the payload)
+## 10. Data per report (the payload)
 
 `/reports/data?type=executive|weekly|monthly&lang=&tenant_id=` returns a common part and only its type's part:
 
@@ -205,14 +320,14 @@ Where a page already has the figure, the report calls the same service (extracti
 summaries). The week figures come from the recorded weeks (`services/weekly.ts`); the month figures from the same
 SQL with month bounds (`computeWeeks` generalised to any start and end).
 
-## 10. Reports page
+## 11. Reports page
 
 - Type picker (Executive briefing, Weekly summary, Monthly report) with one line under it saying who it is for and what
   period it covers; the picked type generates only its report.
 - Superadmin: the organisation picker also chooses whose report is generated (empty: all organisations).
 - The list shows the type and the period covered (today's readable titles stay).
 
-## 11. Validation (staging first)
+## 12. Validation (staging first)
 
 - Unit tests: the verdict levels, decisions, age bands, SLA attainment (denominator includes still-open late alerts),
   period bounds in Malaysia time (week, month, month across a year end).
@@ -223,7 +338,7 @@ SQL with month bounds (`computeWeeks` generalised to any start and end).
   `final-check.mjs`), and a generated PDF of each type looked at page by page.
 - Full suite, then staging deploy, then the user's review; prod only after approval.
 
-## 12. Decisions after the builder check (31 Dec 2026)
+## 13. Decisions after the builder check (31 Dec 2026)
 
 Calls made (the designer's, with the reason; the user may overrule):
 
@@ -258,7 +373,7 @@ Decided by the user (31 Dec 2026):
    or "unassigned". Device owner names (`assets.owner`) leave all three reports, including the hotspots table, which
    shows the alert owners' count instead (for example "2 handlers" or "unassigned"). No email address anywhere.
 
-## 13. Left to the builder
+## 14. Left to the builder
 
 - Exact wording of sentences and decisions (EN and BM), within the rules above.
 - How the small charts are drawn with jsPDF primitives (lines and bars), and page breaks.
