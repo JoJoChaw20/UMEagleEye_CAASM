@@ -31,10 +31,10 @@ async function seedDashboard(w: Awaited<ReturnType<typeof world>>) {
   const A1 = await seedAsset(t.db, { tenantId, hostname: 'web-01', ipAddress: '10.0.0.5', deviceType: 'server', criticalityScore: 9, isInternetFacing: true, owner: 'bob', hardwareVendor: 'Dell',
     source: 'scan_active', osInfo: { name: 'Ubuntu 22', ports: [21, 445] }, lastScanned: ago(DAY), createdAt: ago(30 * DAY) } as never)
   const A2 = await seedAsset(t.db, { tenantId, hostname: 'pc-02', ipAddress: '10.0.0.6', deviceType: 'workstation', criticalityScore: 5, hardwareVendor: 'HP',
-    source: 'agent', osInfo: { name: 'Ubuntu 22' }, lastScanned: ago(10 * DAY), createdAt: ago(30 * DAY) } as never)
+    source: 'agent', inMyAssets: true, osInfo: { name: 'Ubuntu 22' }, lastScanned: ago(10 * DAY), createdAt: ago(30 * DAY) } as never)
   const A3 = await seedAsset(t.db, { tenantId, hostname: 'sw-01', ipAddress: '10.0.0.1', deviceType: 'network', criticalityScore: 3, hardwareVendor: 'Cisco',
     source: 'scan_passive', osInfo: { snmp_sysdescr: 'Cisco IOS', snmp_interfaces: [1, 2, 3] }, lastScanned: ago(HOUR), createdAt: ago(2 * DAY) } as never)
-  await seedAsset(t.db, { tenantId, hostname: 'gone', deviceType: 'server', lifecycle: 'retired', createdAt: ago(30 * DAY) } as never)
+  await seedAsset(t.db, { tenantId, hostname: 'gone', deviceType: 'server', lifecycle: 'retired', inMyAssets: true, createdAt: ago(30 * DAY) } as never)
   const B1 = await seedAsset(t.db, { tenantId: other, hostname: 'other', deviceType: 'server', criticalityScore: 9, isInternetFacing: true })
   await t.db.insert(agents).values({ tenantId, name: 'agent-1', apiKeyHash: 'x', hostAssetId: A1, kind: 'host', lastHeartbeat: new Date() } as never)
   await t.db.insert(sboms).values({ assetId: A1 } as never)
@@ -72,7 +72,7 @@ test('dashboard summary numbers equal hand-counted seed data, as numbers', async
     assert.equal(res.status, 200)
     const b = await json(res)
     assert.deepEqual(b.overview, {
-      known_assets: 3, new_assets_7d: 1, assets_without_owner: 2,
+      known_assets: 3, my_assets: 1, discovered_assets: 2, new_assets_7d: 1, assets_without_owner: 2,
       urgent_issues: 1, urgent_issues_new_7d: 1, high_risk_exposure_assets: 1,
       kev_cves: 1, kev_assets: 1, threat_intel_matches: 0, threat_intel_assets: 0, high_priority_fix_groups: 1,
     })
@@ -136,7 +136,7 @@ test('dashboard summary of an empty tenant has zeros, empty lists and no null co
   const w = await world()
   try {
     const b = await json(await w.get())
-    assert.deepEqual(Object.values(b.overview), Array(11).fill(0))
+    assert.deepEqual(Object.values(b.overview), Array(13).fill(0))
     assert.deepEqual(b.patch_backlog.packages, [])
     assert.deepEqual(b.priority_actions, [])
     assert.deepEqual(b.attack_surface.public_addresses, { total: 0, ours: 0, unconfirmed: 0, listed: 0 })

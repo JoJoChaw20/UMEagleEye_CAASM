@@ -26,7 +26,7 @@ function GapRow({ label, definition, count, onClick, warning = false }) {
   </button>
 }
 
-export default function AssetVisibility({ summary, loading, onInventory, onAgents, tenantId }) {
+export default function AssetVisibility({ summary, sources: listed, loading, onInventory, onAgents, tenantId }) {
   const navigate = useNavigate()
   const surface = summary?.attack_surface
   const mix = surface?.device_mix
@@ -36,14 +36,13 @@ export default function AssetVisibility({ summary, loading, onInventory, onAgent
   const coverage = summary?.coverage
   const collection = summary?.collection
   // Coverage findings (GET /assets/findings): the same counts and definitions as the Inventory bar and
-  // the reports; each opens its list. listed: what connected tools list that UMEagleEye has not seen.
+  // the reports; each opens its list. listed (GET /sources/summary, loaded by the page): what connected
+  // tools list that UMEagleEye has not seen.
   const [findings, setFindings] = useState(null)
-  const [listed, setListed] = useState(null)
   useEffect(() => {
     let live = true
     const params = tenantId ? { tenant_id: tenantId } : {}
     client.get('/assets/findings', { params }).then((r) => { if (live) setFindings(r.data) }).catch(() => { if (live) setFindings(null) })
-    client.get('/sources/summary', { params }).then((r) => { if (live) setListed(r.data) }).catch(() => { if (live) setListed(null) })
     return () => { live = false }
   }, [tenantId])
   const findingRows = FINDING_KEYS
@@ -52,8 +51,8 @@ export default function AssetVisibility({ summary, loading, onInventory, onAgent
     .map((k) => ({ label: FINDING_META[k].label, definition: FINDING_META[k].definition, count: findings?.counts?.[k], warning: k === 'retired_active', onClick: () => navigate(findingHref(k, tenantId)) }))
   // Not coverage findings, but where monitoring is incomplete
   const others = [
-    { label: 'Missing SBOM', definition: 'Servers and workstations without software inventory', count: hygiene?.no_sbom?.count, onClick: () => navigate('/inventory?gap=no_sbom') },
-    { label: 'Security settings below standard', definition: 'Computers below the security-baseline target, and phones failing a phone security check', count: coverage?.settings_issues ?? coverage?.posture?.machines_with_failures, onClick: () => navigate('/inventory?gap=settings_issues') },
+    { label: 'Missing SBOM', definition: 'Servers and workstations without software inventory', count: hygiene?.no_sbom?.count, onClick: () => navigate(dashboardHref('/inventory', { gap: 'no_sbom' }, tenantId)) },
+    { label: 'Security settings below standard', definition: 'Computers below the security-baseline target, and phones failing a phone security check', count: coverage?.settings_issues ?? coverage?.posture?.machines_with_failures, onClick: () => navigate(dashboardHref('/inventory', { gap: 'settings_issues' }, tenantId)) },
     { label: 'Offline or degraded agents', definition: 'Agent heartbeats indicate interrupted monitoring', count: (collection?.agents_offline ?? 0) + (collection?.agents_degraded ?? 0), onClick: onAgents },
     { label: 'Network devices without SNMP management', definition: 'Known routers and switches without SNMP system data', count: surface?.network_devices_unmanaged, onClick: () => onInventory({ device_type: 'network' }) },
   ]

@@ -76,6 +76,7 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
           criticality: assets.criticalityScore, internetFacing: assets.isInternetFacing,
           internetFacingOverride: assets.internetFacingOverride,
           lastScanned: assets.lastScanned, createdAt: assets.createdAt, source: assets.source,
+          inMyAssets: assets.inMyAssets,
           inventoryAt: assets.inventoryCollectedAt, postureScore: assets.postureScore, postureChecks: assets.postureChecks,
           baselinePercent: assets.securityBaselinePercent,
           // the table named: in a one-table select drizzle writes bare "tenant_id", which here would mean t's own
@@ -401,6 +402,9 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
       }))),
       overview: {
         known_assets: assetRows.length,
+        // the Inventory's two tabs (in service, as its counts): My Assets and Discovered
+        my_assets: assetRows.filter(a => a.inMyAssets).length,
+        discovered_assets: assetRows.filter(a => !a.inMyAssets).length,
         new_assets_7d: newDevices.length,
         assets_without_owner: assetRows.filter(a => !a.owner?.trim()).length,
         urgent_issues: priorityMetrics[0]?.urgent ?? 0,

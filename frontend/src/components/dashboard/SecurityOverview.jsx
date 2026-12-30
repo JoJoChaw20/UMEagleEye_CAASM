@@ -1,7 +1,10 @@
+import { Link } from 'react-router-dom'
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react'
+import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import PostureGauge, { postureBand } from '../ui/PostureGauge'
 import Sparkline from '../ui/Sparkline'
-import { historicalScoreChange } from './dashboardUtils'
+import { CHART_TOOLTIP_STYLE } from '../common/alertMeta'
+import { dashboardHref, historicalScoreChange } from './dashboardUtils'
 
 const number = (value) => value == null ? '—' : Number(value).toLocaleString()
 
@@ -63,7 +66,78 @@ function Meter({ parts, label }) {
   )
 }
 
-export default function SecurityOverview({ summary, posture, history, loading, onAssets, onAlerts, onAgents, onPosture }) {
+// The posture score per day (GET /posture/history), with a guide at the 7-day comparison point.
+function PostureTrendChart({ points, weekAgo, color }) {
+  const data = points.map((p) => ({
+    date: new Date(p.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+    score: Number(p.overall_score),
+  }))
+  if (data.length < 2) return <div className="flex h-[150px] items-center justify-center text-xs text-dark-400">Not enough history to show a trend yet.</div>
+  return (
+    <div role="img" aria-label="Posture score over the last 30 days">
+      <ResponsiveContainer width="100%" height={150}>
+        <AreaChart data={data} margin={{ top: 6, right: 6, left: -22, bottom: 0 }}>
+          <defs><linearGradient id="postureTrendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor={color} stopOpacity={0.25} /><stop offset="95%" stopColor={color} stopOpacity={0} /></linearGradient></defs>
+          <CartesianGrid vertical={false} stroke="rgb(var(--dark-700))" strokeDasharray="2 4" />
+          <XAxis dataKey="date" minTickGap={28} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 10 }} axisLine={false} tickLine={false} />
+          <YAxis domain={[0, 100]} ticks={[0, 50, 100]} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 10 }} axisLine={false} tickLine={false} />
+          {weekAgo != null && <ReferenceLine x={data[weekAgo]?.date} stroke="rgb(var(--dark-500))" strokeDasharray="3 3" />}
+          <Tooltip contentStyle={CHART_TOOLTIP_STYLE} formatter={(value) => [`${value}/100`, 'Posture score']} />
+          <Area type="monotone" dataKey="score" stroke={color} fill="url(#postureTrendFill)" strokeWidth={2} dot={false}
+            activeDot={{ r: 4, fill: 'rgb(var(--dark-800))', stroke: color, strokeWidth: 2 }} />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  )
+}
+
+// Assets: the Inventory's My Assets and Discovered tabs (in service), and what connected tools list
+// that UMEagleEye has not seen (Listed only, GET /sources/summary). Each row opens its tab.
+function AssetsTile({ overview, sources, loading, assetDelta, tenantId, onAssets }) {
+  const ph = loading ? '…' : '—'
+  const mine = overview?.my_assets
+  const discovered = overview?.discovered_assets
+  const tools = Number(sources?.integrations ?? 0) > 0
+  const rows = [
+    { key: 'mine', label: 'My Assets', hint: 'Managed and tracked', value: mine, dot: 'bg-eagle-500' },
+    { key: 'discovered', label: 'Discovered', hint: 'Found by scans, not yet added', value: discovered, dot: 'bg-series-4' },
+    { key: 'listed', label: 'Listed only', hint: tools ? 'In connected tools, not seen yet' : sources ? 'No tool or spreadsheet connected' : loading ? '' : 'Unavailable', value: tools ? sources?.listed_only?.total : null, dot: 'bg-dark-500', off: !tools },
+  ]
+  const total = Number(mine ?? 0) + Number(discovered ?? 0)
+  return (
+    <div className="flex min-w-0 flex-col rounded-xl border border-dark-700/80 bg-dark-800 p-5 shadow-panel">
+      <button type="button" onClick={onAssets} className="group flex flex-col text-left">
+        <span className="flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node transition-colors group-hover:bg-eagle-400" /><span className="text-sm font-medium text-dark-200">Assets</span></span>
+          <ArrowUpRight className="h-4 w-4 text-dark-600 transition-colors group-hover:text-eagle-400" />
+        </span>
+        <span className="mt-3 font-display text-[32px] font-semibold leading-none tabular-nums text-dark-50">{overview ? number(overview.known_assets) : ph}</span>
+        <span className="mt-2 flex flex-wrap items-center gap-x-2 text-xs leading-relaxed text-dark-400">
+          {overview ? <>{number(overview.new_assets_7d)} discovered in the last 7 days<span aria-hidden="true" className="text-dark-600">·</span><Delta value={assetDelta} goodWhenUp={null} suffix="in 7 days" /></> : 'Inventory unavailable'}
+        </span>
+      </button>
+      {overview && total > 0 && (
+        <span className="mt-3 flex h-1.5 overflow-hidden rounded-full bg-dark-700/70" role="img" aria-label={`${mine} in My Assets, ${discovered} discovered`}>
+          <span className="bg-eagle-500 transition-[width] duration-700 ease-out" style={{ width: `${(Number(mine) / total) * 100}%` }} />
+          <span className="bg-series-4 transition-[width] duration-700 ease-out" style={{ width: `${(Number(discovered) / total) * 100}%` }} />
+        </span>
+      )}
+      <div className="-mx-2 mt-auto pt-2">
+        {rows.map((r) => {
+          const body = <>
+            <span className="flex min-w-0 items-center gap-2"><span className={`h-2 w-2 flex-shrink-0 rounded-sm ${r.dot}`} /><span className="min-w-0"><span className="block text-xs font-medium text-dark-200 group-hover:text-eagle-400">{r.label}</span><span className="block truncate text-[11px] text-dark-500">{r.hint}</span></span></span>
+            <span className="font-display text-base font-semibold tabular-nums text-dark-100">{r.off ? '—' : r.value == null ? ph : number(r.value)}</span>
+          </>
+          return r.off
+            ? <div key={r.key} className="flex items-center justify-between gap-3 px-2 py-1.5">{body}</div>
+            : <Link key={r.key} to={dashboardHref('/inventory', { scope: r.key }, tenantId)} className="group flex items-center justify-between gap-3 rounded-md px-2 py-1.5 transition-colors hover:bg-eagle-500/[0.05]">{body}</Link>
+        })}
+      </div>
+    </div>
+  )
+}
+
+export default function SecurityOverview({ summary, posture, history, sources, loading, tenantId, onAssets, onAlerts, onAgents }) {
   const overview = summary?.overview
   const collection = summary?.collection
   const surface = summary?.attack_surface
@@ -103,31 +177,25 @@ export default function SecurityOverview({ summary, posture, history, loading, o
 
         <div className="mt-4 border-t border-dark-700/70 pt-3">
           <div className="mb-1.5 flex items-center justify-between text-[11px] text-dark-400">
-            <span>Score, last 30 days</span>
+            <span>Trend, last 30 days{delta ? <span className="text-dark-500"> · previous {delta.previous}</span> : null}</span>
             {weekAgo != null && <span className="inline-flex items-center gap-1.5"><span className="inline-block h-3 border-l border-dashed border-dark-500" />7 days ago</span>}
           </div>
-          {loading ? <div className="h-9 animate-pulse rounded bg-dark-700/40" />
-            : <Sparkline values={points.map((p) => p.overall_score)} min={0} max={100} height={36} markIndex={weekAgo}
-                color={band.color} label="Posture score over the last 30 days" />}
+          {loading ? <div className="h-[150px] animate-pulse rounded-lg bg-dark-700/35" />
+            : <PostureTrendChart points={points} weekAgo={weekAgo} color={band.color} />}
           <div className="mt-3 flex items-center justify-between gap-2 text-xs">
             <span className="text-dark-400">
               Open critical <span className="font-semibold tabular-nums text-dark-100">{number(posture?.open_critical_events)}</span>
               <span aria-hidden="true" className="mx-1.5 text-dark-600">·</span>
               high <span className="font-semibold tabular-nums text-dark-100">{number(posture?.open_high_events)}</span>
             </span>
-            <button type="button" onClick={onPosture} className="font-medium text-eagle-400 hover:text-eagle-300">Trend detail</button>
           </div>
+          <p className="mt-2 text-[11px] leading-relaxed text-dark-500">History is rebuilt from asset creation dates and the findings open at each day's end; no points are invented.</p>
         </div>
       </div>
 
       {/* KPI tiles */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:col-span-8">
-        <Tile label="Known assets" value={overview ? number(overview.known_assets) : ph} onClick={onAssets}
-          detail={overview ? `${number(overview.new_assets_7d)} discovered in the last 7 days` : 'Inventory unavailable'}
-          foot={<span className="block">
-            <span className="mb-1 flex items-center justify-between text-[11px] text-dark-400"><span>Inventory size, 30 days</span><Delta value={assetDelta} goodWhenUp={null} suffix="in 7 days" /></span>
-            <Sparkline values={points.map((p) => p.total_assets)} height={28} markIndex={weekAgo} label="Known assets over the last 30 days" />
-          </span>} />
+        <AssetsTile overview={overview} sources={sources} loading={loading} assetDelta={assetDelta} tenantId={tenantId} onAssets={onAssets} />
 
         <Tile label="Urgent issues" value={overview ? number(overview.urgent_issues) : ph} onClick={onAlerts}
           tone={overview?.urgent_issues > 0 ? 'critical' : 'neutral'}

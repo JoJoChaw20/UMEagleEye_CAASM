@@ -1,8 +1,6 @@
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Clock3 } from 'lucide-react'
+import { ArrowRight, Clock3 } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { CHART_TOOLTIP_STYLE } from '../common/alertMeta'
-import { dashboardHref, historicalScoreChange } from './dashboardUtils'
+import { dashboardHref } from './dashboardUtils'
 import SectionHeader from '../ui/SectionHeader'
 import PanelHeading from '../ui/PanelHeading'
 import FixTimeCard from './FixTimeCard'
@@ -41,40 +39,14 @@ function RemediationProgress({ remediation, loading, onManage, tenantId }) {
   </div>
 }
 
-function SecurityPostureTrend({ posture, history, loading }) {
-  const change = historicalScoreChange(history)
-  const data = history.map(point => ({
-    date: new Date(point.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
-    score: Number(point.overall_score),
-    total_assets: Number(point.total_assets),
-  }))
-  const deltaColor = change?.delta > 0 ? 'text-emerald-400' : change?.delta < 0 ? 'text-red-400' : 'text-dark-400'
-  return <div id="posture-trend" className="glass-card p-5 lg:p-6">
-    <PanelHeading title="Security posture trend" detail="Daily reconstructed score · last 30 days" className="mb-4"
-      action={change && <span className={`inline-flex items-center gap-1 text-sm font-medium ${deltaColor}`}>{change.delta > 0 ? <ArrowUpRight className="h-4 w-4" /> : change.delta < 0 ? <ArrowDownRight className="h-4 w-4" /> : null}{change.delta > 0 ? '+' : ''}{change.delta} in 7 days</span>} />
-    <div className="mb-3 flex items-end gap-3"><span className="font-display text-3xl font-semibold leading-none tabular-nums text-dark-50">{posture?.overall_score == null ? '—' : posture.overall_score}</span><span className="pb-1 text-xs text-dark-400">current score / 100</span>{change && <span className="pb-1 text-xs text-dark-500">previous {change.previous}</span>}</div>
-    {loading ? <div className="h-[190px] animate-pulse rounded-lg bg-dark-700/35" /> : data.length < 2 ? <div className="flex h-[190px] items-center justify-center text-sm text-dark-400">Not enough historical data to show a trend.</div> :
-      <ResponsiveContainer width="100%" height={190}>
-        <AreaChart data={data} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-          <defs><linearGradient id="postureTrendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="rgb(var(--eagle-500))" stopOpacity={0.22} /><stop offset="95%" stopColor="rgb(var(--eagle-500))" stopOpacity={0} /></linearGradient></defs>
-          <CartesianGrid vertical={false} stroke="rgb(var(--dark-700))" strokeDasharray="2 4" />
-          <XAxis dataKey="date" minTickGap={24} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
-          <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
-          <Tooltip contentStyle={CHART_TOOLTIP_STYLE} formatter={value => [`${value}/100`, 'Posture score']} />
-          <Area type="monotone" dataKey="score" stroke="rgb(var(--eagle-400))" fill="url(#postureTrendFill)" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: 'rgb(var(--dark-800))', stroke: 'rgb(var(--eagle-400))', strokeWidth: 2 }} />
-        </AreaChart>
-      </ResponsiveContainer>}
-    <p className="mt-2 text-[11px] text-dark-500">History is reconstructed from asset creation dates and findings open at each day end; no synthetic points are added.</p>
-  </div>
-}
-
-export default function RemediationAndTrend({ remediation, fixTime, posture, history, loading, onManage, tenantId }) {
+// The posture trend is in the Security posture card at the top of the dashboard.
+export default function RemediationAndTrend({ remediation, fixTime, loading, onManage, tenantId }) {
   return <section aria-labelledby="remediation-trend-title">
-    <SectionHeader id="remediation-trend-title" title="Remediation & security trends" className="mb-4"
-      description="Follow-through on known risks, and how the scored posture is changing." />
+    <SectionHeader id="remediation-trend-title" title="Remediation" className="mb-4"
+      description="Follow-through on known risks: fix times, advisory progress and work past its SLA." />
     <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
       <FixTimeCard fixTime={fixTime} loading={loading} tenantId={tenantId} />
-      <RemediationProgress remediation={remediation} loading={loading} onManage={onManage} tenantId={tenantId} /><SecurityPostureTrend posture={posture} history={history} loading={loading} />
+      <RemediationProgress remediation={remediation} loading={loading} onManage={onManage} tenantId={tenantId} />
     </div>
   </section>
 }

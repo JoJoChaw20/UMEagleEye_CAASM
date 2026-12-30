@@ -101,7 +101,7 @@ export default function PriorityActionCentre({ actions, loading, available, tena
         </table>
       </div>
       <div className="flex items-center gap-2 border-t border-dark-700/50 px-5 py-3 text-xs text-dark-500">
-        <ListFilter className="h-3.5 w-3.5 flex-shrink-0" />Priorities map existing scores: P1 ≥100, P2 ≥75, P3 below 75. Direct threat-intel matches are P0 and indicate a possible compromise, not confirmation.
+        <ListFilter className="h-3.5 w-3.5 flex-shrink-0" />P1 Compromise: high or critical threat intelligence seen on a host (a possible compromise, not a confirmed one). P2 Exploited: on CISA KEV. P3 Fix: other vulnerabilities and exposures. P4 Review: changes and new devices.
       </div>
       </div>
     </section>

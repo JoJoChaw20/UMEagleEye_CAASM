@@ -18,11 +18,13 @@ export default function DashboardPage() {
   // Recent changes are alerts (GET /events: alert.view), which the dashboard does not need
   const { can } = useAuth()
   const canAlerts = can('alert.view')
+  const canAssets = can('asset.view')
   const [tenantFilter, setTenantFilter] = useState('')
   const [summary, setSummary] = useState(null)
   const [posture, setPosture] = useState(null)
   const [history, setHistory] = useState([])
   const [recentChanges, setRecentChanges] = useState([])
+  const [sources, setSources] = useState(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [errors, setErrors] = useState({})
@@ -31,7 +33,7 @@ export default function DashboardPage() {
     if (background) setRefreshing(true)
     else {
       setLoading(true)
-      setSummary(null); setPosture(null); setHistory([]); setRecentChanges([])
+      setSummary(null); setPosture(null); setHistory([]); setRecentChanges([]); setSources(null)
     }
     const tenant = tenantFilter ? { tenant_id: tenantFilter } : {}
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
@@ -40,6 +42,8 @@ export default function DashboardPage() {
       client.get('/posture/current', { params: tenant }),
       client.get('/posture/history', { params: { limit: 30, ...tenant } }),
       canAlerts ? client.get('/events', { params: { page: 1, page_size: 30, since, sort: 'time', ...tenant } }) : Promise.resolve({ data: null }),
+      // what connected tools list (Listed only): the Assets tile and Coverage findings
+      canAssets ? client.get('/sources/summary', { params: tenant }) : Promise.resolve({ data: null }),
     ])
     const values = results.map(result => result.status === 'fulfilled' ? result.value.data : null)
     const nextErrors = {
@@ -52,10 +56,11 @@ export default function DashboardPage() {
     setPosture(values[1])
     setHistory(values[2]?.items ?? [])
     setRecentChanges(values[3]?.items ?? [])
+    setSources(values[4])
     setErrors(nextErrors)
     setLoading(false)
     setRefreshing(false)
-  }, [tenantFilter, canAlerts])
+  }, [tenantFilter, canAlerts, canAssets])
 
   useEffect(() => { loadDashboard() }, [loadDashboard])
 
@@ -66,7 +71,6 @@ export default function DashboardPage() {
 
   const openInventory = (filters = {}) => navigate(dashboardHref('/inventory', filters, tenantFilter))
   const openAlerts = (filters = {}) => navigate(dashboardHref('/alerts', filters, tenantFilter))
-  const openPostureTrend = () => document.getElementById('posture-trend')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   const openAgents = () => navigate(dashboardHref('/agents', {}, tenantFilter))
   const openAdvisories = () => navigate(dashboardHref('/advisories', {}, tenantFilter))
 
@@ -107,12 +111,12 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <SecurityOverview summary={summary} posture={posture} history={history} loading={loading} onAssets={() => openInventory({ scope: 'any' })} onAlerts={() => openAlerts({ sort: 'priority' })} onAgents={openAgents} onPosture={openPostureTrend} />
+      <SecurityOverview summary={summary} posture={posture} history={history} sources={sources} loading={loading} tenantId={tenantFilter} onAssets={() => openInventory({ scope: 'any' })} onAlerts={() => openAlerts({ sort: 'priority' })} onAgents={openAgents} />
       <PriorityActionCentre actions={priorityActions} loading={loading} available={!errors.summary} tenantId={tenantFilter} />
       {can('cti.view') && <MycertCard tenantId={tenantFilter} />}
       <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface} recentChanges={recentChanges} changesLoading={loading} changesError={errors.changes} showChanges={canAlerts} tenantId={tenantFilter} />
-      <AssetVisibility summary={summary} loading={loading} onInventory={openInventory} onAgents={openAgents} tenantId={tenantFilter} />
-      <RemediationAndTrend remediation={summary?.remediation} fixTime={summary?.fix_time} posture={posture} history={history} loading={loading} onManage={openAdvisories} tenantId={tenantFilter} />
+      <AssetVisibility summary={summary} sources={sources} loading={loading} onInventory={openInventory} onAgents={openAgents} tenantId={tenantFilter} />
+      <RemediationAndTrend remediation={summary?.remediation} fixTime={summary?.fix_time} loading={loading} onManage={openAdvisories} tenantId={tenantFilter} />
       <p className="text-right text-[11px] text-dark-500">Windows: new assets 7 days · security changes 24 hours · posture trend 30 days</p>
     </div>
   )

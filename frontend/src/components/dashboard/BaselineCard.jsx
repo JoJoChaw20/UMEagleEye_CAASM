@@ -24,7 +24,8 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
             <span className={`font-display text-3xl font-semibold tabular-nums ${cls}`}>{b.percent == null ? '—' : `${b.percent}%`}</span>
             <span className="ml-2 text-xs text-dark-400">{b.target != null ? `target ${b.target}%` : 'each organisation\'s own target'}</span>
           </div>
-          <Link to={dashboardHref('/alerts', { type: 'security_baseline' }, tenantId)} className="text-sm text-dark-200 hover:text-eagle-400">
+          <Link to={dashboardHref('/alerts', { type: 'security_baseline' }, tenantId)} className="text-sm text-dark-200 hover:text-eagle-400"
+            title="Opens the security-baseline alerts: the computers below target">
             <span className="tabular-nums font-semibold">{b.at_target}</span> of <span className="tabular-nums">{b.assessed}</span> computers at target
           </Link>
         </div>
