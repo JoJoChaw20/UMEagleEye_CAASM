@@ -21,7 +21,7 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
     { label: 'SLA compliance', value: onTime.pct == null ? '—' : `${onTime.pct}%`, sub: `${fmt(onTime.on_time)} of ${fmt(onTime.resolved)} resolved within SLA, 30 days`,
       cls: BAND[onTimeBand(onTime.pct)] ?? 'text-dark-100', to: dashboardHref('/alerts/sla/performance', {}, tenantId) },
   ] : []
-  return <div className="glass-card p-5 lg:p-6 xl:col-span-2">
+  return <div className="glass-card p-5 lg:p-6">
     <PanelHeading title="Resolution SLA" detail="What is due, the work it takes, and how long fixes take here." />
     {loading ? <div className="h-20 animate-pulse rounded-lg bg-dark-700/35" /> : !ft ? <p className="py-6 text-center text-sm text-dark-400">SLA data unavailable.</p> : <>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">

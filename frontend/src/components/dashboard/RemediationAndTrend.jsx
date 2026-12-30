@@ -23,16 +23,21 @@ function RemediationProgress({ remediation, loading, onManage, tenantId }) {
       <div className="flex h-2.5 gap-px overflow-hidden rounded-full bg-dark-700/50" role="img" aria-label={`${fmt(total)} advisories by lifecycle status`}>
         {STATUSES.map(status => counts[status.id] > 0 && <span key={status.id} className={`${status.color} transition-[width] duration-700 ease-out`} style={{ width: `${counts[status.id] / (total || 1) * 100}%` }} title={`${status.label}: ${fmt(counts[status.id])}`} />)}
       </div>
-      <div className="mt-4 grid grid-cols-2 gap-2">
-        {STATUSES.map(status => <Link key={status.id} to={dashboardHref('/advisories', { status: status.id }, tenantId)} className="rounded-md border border-transparent px-2.5 py-2 transition-colors hover:border-dark-700 hover:bg-dark-900">
-          <span className="flex items-center justify-between gap-2"><span className="inline-flex items-center gap-2 text-xs text-dark-400"><span className={`h-2 w-2 rounded-sm ${status.color}`} />{status.label}</span><span className={`font-display text-base font-semibold tabular-nums ${status.text}`}>{fmt(counts[status.id])}</span></span>
+      {/* one row: the four statuses, then unassigned work and advisories left open (past SLA alerts are in Resolution SLA, the same rule and list) */}
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+        {STATUSES.map(status => <Link key={status.id} to={dashboardHref('/advisories', { status: status.id }, tenantId)} className="rounded-md border border-dark-700/50 px-3 py-2.5 transition-colors hover:border-dark-600 hover:bg-dark-900">
+          <span className="inline-flex items-center gap-2 text-xs text-dark-400"><span className={`h-2 w-2 rounded-sm ${status.color}`} />{status.label}</span>
+          <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${status.text}`}>{fmt(counts[status.id])}</span>
         </Link>)}
-      </div>
-      <div className="mt-4 flex items-center justify-between border-t border-dark-700/50 pt-4">
-        <Link to={dashboardHref('/advisories', { assigned_to: 'none' }, tenantId)} className="text-xs text-dark-400 hover:text-eagle-400"
-          title="Advisories not resolved and assigned to no one">Unassigned: <span className="font-semibold text-dark-100">{fmt(remediation.unassigned)}</span></Link>
-        {/* past SLA alerts are in Fix time & SLA (the same rule and list) */}
-        <span className="text-xs text-dark-400" title="Open advisories created more than 72 hours ago">Open over 72 h: <span className={`font-semibold ${remediation.advisories_open_over_72h > 0 ? 'text-amber-400' : 'text-dark-100'}`}>{fmt(remediation.advisories_open_over_72h)}</span></span>
+        <Link to={dashboardHref('/advisories', { assigned_to: 'none' }, tenantId)} className="rounded-md border border-dark-700/50 px-3 py-2.5 transition-colors hover:border-dark-600 hover:bg-dark-900"
+          title="Advisories not resolved and assigned to no one">
+          <span className="text-xs text-dark-400">Unassigned</span>
+          <span className="mt-1 block font-display text-2xl font-semibold tabular-nums text-dark-100">{fmt(remediation.unassigned)}</span>
+        </Link>
+        <div className="rounded-md border border-dark-700/50 px-3 py-2.5" title="Open advisories created more than 72 hours ago">
+          <span className="text-xs text-dark-400">Open over 72 h</span>
+          <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${remediation.advisories_open_over_72h > 0 ? 'text-amber-400' : 'text-dark-100'}`}>{fmt(remediation.advisories_open_over_72h)}</span>
+        </div>
       </div>
     </>}
   </div>
@@ -43,7 +48,8 @@ export default function RemediationAndTrend({ remediation, fixTime, loading, onM
   return <section aria-labelledby="remediation-trend-title">
     <SectionHeader id="remediation-trend-title" title="Remediation" className="mb-4"
       description="Follow-through on known risks: fix times, advisory progress and work past its SLA." />
-    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+    {/* full-width cards, one above the other */}
+    <div className="space-y-4">
       <FixTimeCard fixTime={fixTime} loading={loading} tenantId={tenantId} />
       <RemediationProgress remediation={remediation} loading={loading} onManage={onManage} tenantId={tenantId} />
     </div>

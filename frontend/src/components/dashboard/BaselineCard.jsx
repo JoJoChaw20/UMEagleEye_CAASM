@@ -18,7 +18,8 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
     <PanelHeading title="Security baseline (BNM RMiT)" detail="Computers' settings, each check mapped to the BNM RMiT requirement it supports (settings from the CIS Benchmarks)." />
     {loading ? <div className="h-20 animate-pulse rounded-lg bg-dark-700/35" />
       : !b || b.computers === 0 ? <p className="py-6 text-center text-sm text-dark-400">No computer has reported its baseline yet. Agents send it from the build of 23 November 2026.</p>
-      : <>
+      : <div className="grid grid-cols-1 gap-x-8 gap-y-4 lg:grid-cols-3">
+        <div>
         <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
           <div>
             <span className={`font-display text-3xl font-semibold tabular-nums ${cls}`}>{b.percent == null ? '—' : `${b.percent}%`}</span>
@@ -37,7 +38,8 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
             <span className="text-[11px] text-dark-500">{v.at_target} of {v.assessed} at target</span>
           </div>)}
         </div>
-        {groups.length > 0 && <div className="mt-3">
+        </div>
+        {groups.length > 0 && <div>
           <p className="mb-1 text-xs font-medium text-dark-300">By RMiT requirement <span className="font-normal text-dark-500">· weakest first</span></p>
           <ul className="space-y-1.5 text-xs">
             {groups.map((g) => <li key={g.group} title={`RMiT ${g.paras}: ${g.passed} of ${g.judged} checks passed (checks that do not apply or could not be read are left out)`}>
@@ -49,8 +51,8 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
             </li>)}
           </ul>
         </div>}
-        {b.lowest.length > 0 && <div className="mt-3">
-          <p className="mb-1 text-xs font-medium text-dark-300">Lowest</p>
+        {b.lowest.length > 0 && <div>
+          <p className="mb-1 text-xs font-medium text-dark-300">Lowest computers</p>
           <ul className="space-y-1 text-xs">
             {b.lowest.map(r => <li key={r.asset_id} className="flex justify-between gap-2">
               <Link to={`/inventory/${r.asset_id}#security-baseline`} className="truncate text-dark-200 hover:text-eagle-400">{r.hostname ?? r.asset_id.slice(0, 8)}</Link>
@@ -58,6 +60,6 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
             </li>)}
           </ul>
         </div>}
-      </>}
+      </div>}
   </div>
 }
