@@ -67,7 +67,7 @@ function Attention({ title, value, short, full, tone, to, ph }) {
     <div className={`relative flex min-w-0 flex-col rounded-xl border bg-dark-800 shadow-panel transition-colors ${hot && tone === 'critical' ? 'border-red-500/30' : 'border-dark-700/80'}`}>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
         className="flex flex-1 flex-col rounded-xl px-4 py-3.5 pr-11 text-left hover:bg-dark-900/40">
-        <span className="text-base font-semibold text-dark-50">{title}</span>
+        <span className="text-lg font-semibold text-dark-50">{title}</span>
         <span className={`mt-1.5 font-display text-[32px] font-semibold leading-none tabular-nums ${valueTone}`}>{value == null ? ph : number(value)}</span>
         {/* the situation at first sight: bold and strong, the figure in it highlighted */}
         <span className="mt-2 text-[13px] font-semibold leading-snug text-dark-200">{short}</span>
@@ -93,7 +93,7 @@ function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAs
   const facing = summary?.attack_surface?.internet_facing_total
   return (
     <section aria-labelledby="attention-title">
-      <h2 id="attention-title" className="mb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-dark-400">Needs attention now</h2>
+      <h2 id="attention-title" className="mb-2.5 text-sm font-semibold uppercase tracking-[0.06em] text-dark-300">Needs attention now</h2>
       <div className="grid grid-cols-2 items-start gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Attention title="Critical threats" value={o?.urgent_issues} tone="critical" ph={ph}
           short={o ? <><Em n={o.urgent_issues_new_7d} tone="critical" /> new this week</> : 'Unavailable'}
@@ -158,8 +158,8 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
     <div className="flex flex-col rounded-xl border border-dark-700/80 bg-dark-800 p-5 shadow-panel xl:col-span-8">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h3 className="text-base font-semibold text-dark-50">Asset estate</h3></div>
-          <p className="mt-1 pl-[17.5px] text-xs text-dark-400">
+          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h3 className="text-lg font-semibold text-dark-50">Asset estate</h3></div>
+          <p className="mt-1 pl-[17.5px] text-sm text-dark-400">
             {o ? <>{number(known)} devices in service{mine != null && known ? ` · ${Math.round((Number(mine) / known) * 100)}% in My Assets` : ''}</> : 'Inventory unavailable'}
           </p>
         </div>
@@ -307,8 +307,8 @@ function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
     <div className="flex flex-col rounded-xl border border-dark-700/80 bg-dark-800 p-5 shadow-panel xl:col-span-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h3 className="text-base font-semibold text-dark-50">Security posture</h3></div>
-          <p className="mt-1 pl-[17.5px] text-xs text-dark-400">Scored live from open findings</p>
+          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h3 className="text-lg font-semibold text-dark-50">Security posture</h3></div>
+          <p className="mt-1 pl-[17.5px] text-sm text-dark-400">Scored live from open findings</p>
         </div>
         <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${band.chip} ${band.text}`}>{band.label}</span>
       </div>

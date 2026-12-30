@@ -15,8 +15,8 @@ export default function TenantComparison({ data, loading, error, onSelect }) {
     <section aria-labelledby="tenants-title" className="rounded-xl border border-dark-700/80 bg-dark-800 shadow-panel">
       <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5">
         <div>
-          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="tenants-title" className="text-base font-semibold text-dark-50">Organisations</h2></div>
-          <p className="mt-1 pl-[17.5px] text-xs text-dark-400">
+          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="tenants-title" className="text-lg font-semibold text-dark-50">Organisations</h2></div>
+          <p className="mt-1 pl-[17.5px] text-sm text-dark-400">
             Each organisation on its own, the one most in need first. The sections below add all organisations together: open one to see its own figures.
           </p>
         </div>

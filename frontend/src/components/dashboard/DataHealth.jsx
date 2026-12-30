@@ -30,8 +30,8 @@ export function MonitoringAcrossTenants({ tenants, loading, error, onSelect }) {
       className={`rounded-xl border bg-dark-800 p-5 shadow-panel ${down.length ? 'border-red-500/30' : 'border-dark-700/80'}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="monitoring-title" className="text-base font-semibold text-dark-50">Monitoring</h2></div>
-          <p className="mt-1 pl-[17.5px] text-xs text-dark-400">
+          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="monitoring-title" className="text-lg font-semibold text-dark-50">Monitoring</h2></div>
+          <p className="mt-1 pl-[17.5px] text-sm text-dark-400">
             {error || !tenants ? 'Monitoring by organisation is unavailable.'
               : <>Interrupted in <b className="tabular-nums text-dark-100">{down.length}</b> of {monitored.length} monitored organisations{unmonitored > 0 ? ` · ${unmonitored} with no agent or scan yet` : ''}. Choose one to see its agents and scans.</>}
           </p>
@@ -110,8 +110,8 @@ export default function DataHealth({ collection, loading, tenantId, canAgents, c
       className={`rounded-xl border bg-dark-800 p-5 shadow-panel ${degraded ? 'border-red-500/30' : 'border-dark-700/80'}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="monitoring-title" className="text-base font-semibold text-dark-50">Monitoring</h2></div>
-          <p className="mt-1 pl-[17.5px] text-xs text-dark-400">Whether agents and scans are reporting, so the figures below are current.</p>
+          <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="monitoring-title" className="text-lg font-semibold text-dark-50">Monitoring</h2></div>
+          <p className="mt-1 pl-[17.5px] text-sm text-dark-400">Whether agents and scans are reporting, so the figures below are current.</p>
         </div>
         <span role="status" className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${degraded ? 'border-red-500/30 bg-red-500/10 text-red-400' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'}`}>
           {degraded ? 'Interrupted' : 'Healthy'}

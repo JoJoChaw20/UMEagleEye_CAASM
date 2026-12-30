@@ -7,9 +7,9 @@ export default function PanelHeading({ title, detail, action, as: Tag = 'h3', id
       <div className="min-w-0">
         <div className="flex items-center gap-2.5">
           <span aria-hidden="true" className="trace-node" />
-          <Tag id={id} className="text-base font-semibold leading-6 text-dark-50">{title}</Tag>
+          <Tag id={id} className="text-lg font-semibold leading-7 text-dark-50">{title}</Tag>
         </div>
-        {detail && <p className="mt-1 pl-[17.5px] text-xs text-dark-400">{detail}</p>}
+        {detail && <p className="mt-1 pl-[17.5px] text-sm text-dark-400">{detail}</p>}
       </div>
       {action && <div className="flex-shrink-0 pt-0.5">{action}</div>}
     </div>
