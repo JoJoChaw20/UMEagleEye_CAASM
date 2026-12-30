@@ -37,8 +37,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import sbom as sbom_tools
-from .api import AgentClient
+from .api import TRY_AGAIN_LATER, AgentClient
 from .config import Settings
+from .outbox import Outbox, outbox_path_for
 from . import netinfo, policy
 from .passive import PassiveSuite
 from .sightings import SightingsMonitor
@@ -95,6 +96,9 @@ SBOM_ANSWERED_WITHIN = 60 * 60
 # this soon after the agent starts, instead of a day later (29 Dec: a reload stopped one 17 min in).
 SBOM_RESUME_DELAY = 120
 SBOM_RETRY_SECONDS = 3600
+# What the outbox holds is offered to the server at most this often while the server keeps refusing
+# or cannot be reached; the first good heartbeat after an outage offers it at once.
+OUTBOX_RETRY_SECONDS = 60
 # A failed automatic inventory (typically at start-up, before Wi-Fi is up) is retried after
 # 5 min, doubling while it keeps failing, never later than the normal interval.
 INVENTORY_RETRY_SECONDS = 300
@@ -144,6 +148,11 @@ class AgentService:
         self.sightings: Optional[SightingsMonitor] = None
         self._sightings_path = sightings_path
         self.schedule_state = ScheduleState(state_path, settings.agent_id)
+        # What could not reach the server (a finished SBOM, failure reports), sent once it can (outbox.py)
+        self.outbox = Outbox(outbox_path_for(state_path), settings.agent_id)
+        self._outbox_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="outbox")
+        self._outbox_future: Optional[Future[None]] = None
+        self._outbox_next = 0.0
         self.history: deque[RunRecord] = deque(maxlen=50)
         self.last_heartbeat_at: Optional[datetime] = None
         self.last_heartbeat_ok: Optional[bool] = None
@@ -328,7 +337,7 @@ class AgentService:
         if not started_id:
             log.warning("SBOM not started: %s", reason)
             if scan_id:      # leave a reason on the dashboard's job instead of letting it expire
-                self.client.mark_scan_failed(scan_id, reason or "The agent could not start the SBOM scan")
+                self._report_failed(scan_id, reason or "The agent could not start the SBOM scan")
             return None
         # Stops Syft/Grype within seconds when the agent stops, and within ~15 s of a
         # Cancel on the dashboard's SBOM page.
@@ -338,10 +347,17 @@ class AgentService:
         result = Pipeline("sbom", [
             SbomBuildStage(self.settings.sbom_extra_paths, include_binaries=self.settings.sbom_include_binaries,
                            cache=self.sbom_cache, full=full),
-            CveCheckStage(), SbomUploadStage(self.client),
+            CveCheckStage(),
+            SbomUploadStage(self.client, keep=lambda sid, document, scope, run, findings: self._keep_sbom(
+                sid, document, scope, run, findings, started_at, bool(ctx.summary.get("sbom_full", full)))),
         ], self.on_event).run(ctx)
         ran_full = bool(ctx.summary.get("sbom_full", full))
         if result.ok:
+            # A newer SBOM arrived: an older one still waiting in the outbox is out of date
+            kept = self.outbox.kept_sbom()
+            if kept is not None and kept["scan_id"] != started_id:
+                self.outbox.sbom_done(kept["scan_id"])
+                self._report_failed(kept["scan_id"], "Replaced by a newer SBOM of this computer before it could be sent")
             # Remembered across restarts: the next daily run counts from here (__init__)
             self.schedule_state.mark_job("sbom", started_at)
             if ran_full:
@@ -357,11 +373,92 @@ class AgentService:
         if result.ok and ran_full and (trigger == "schedule" or self.sbom_cache.last_full is None):
             self.sbom_cache.last_full = started_at
             self.sbom_cache.save()
-        self._finish(started_id, result)
+        if ctx.summary.get("sbom_kept"):
+            # Not failed: the job stays open on the server and the outbox completes it (_deliver_outbox)
+            log.info("SBOM %s finished but the server could not be reached: kept on this computer, sent when it can "
+                     "be reached again", started_id[:8])
+        else:
+            self._finish(started_id, result)
         if result.status == "cancelled":    # no-op when the dashboard already cancelled it
-            self.client.mark_scan_failed(started_id, "The agent was stopped before the SBOM scan finished")
+            self._report_failed(started_id, "The agent was stopped before the SBOM scan finished")
         self._record("sbom", trigger, "this computer", result)
         return result
+
+    def _keep_sbom(self, scan_id: str, document: Optional[dict[str, Any]], scope: list[str],
+                   run: Optional[dict[str, Any]], findings: list[dict[str, Any]], started_at: float,
+                   full: bool) -> None:
+        replaced = self.outbox.keep_sbom(scan_id, document, scope, run, findings, started_at, full)
+        if replaced:
+            self._report_failed(replaced, "Replaced by a newer SBOM of this computer before it could be sent")
+
+    def _report_failed(self, scan_id: str, reason: str) -> None:
+        """Mark a job failed on the server; when the server cannot be reached, keep the report and send it
+        after reconnecting, so the dashboard does not show a job as running that has ended (M7, 30 Dec)."""
+        if self.client.mark_scan_failed(scan_id, reason) is False:
+            self.outbox.add_failure(scan_id, reason)
+            log.info("Failure of job %s kept: sent when the server can be reached again", scan_id[:8])
+
+    def _maybe_deliver_outbox(self) -> None:
+        """Offer the outbox to the server once a heartbeat has got through (never while an SBOM runs, so the
+        kept one never lands after a newer one)."""
+        if self._outbox_future is not None:
+            if not self._outbox_future.done():
+                return
+            try:
+                self._outbox_future.result()
+            except Exception as exc:  # noqa: BLE001 - kept; offered again later
+                log.error("Sending the outbox failed: %s", exc, exc_info=True)
+            self._outbox_future = None
+        if self.outbox.empty() or not self.last_heartbeat_ok or time.time() < self._outbox_next or self._stop.is_set():
+            return
+        if self.outbox.kept_sbom() is not None and self.sbom_running:
+            return
+        self._outbox_next = time.time() + OUTBOX_RETRY_SECONDS
+        try:
+            self._outbox_future = self._outbox_pool.submit(self._deliver_outbox)
+        except RuntimeError:            # stopping
+            pass
+
+    def _deliver_outbox(self) -> None:
+        for f in self.outbox.pending_failures():
+            if self.client.mark_scan_failed(f["scan_id"], f["reason"]) is False:
+                return                  # still unreachable: the rest waits too
+            self.outbox.failure_done(f["scan_id"])
+            log.info("Sent the failure of job %s kept while the server could not be reached", f["scan_id"][:8])
+        kept = self.outbox.kept_sbom()
+        if kept is None:
+            return
+        scan_id = kept["scan_id"]
+        if self.outbox.sbom_expired():
+            self.outbox.sbom_done(scan_id)
+            self._report_failed(scan_id, "The finished SBOM could not be sent within 24 hours and was given up")
+            log.warning("Kept SBOM %s was older than a day: given up", scan_id[:8])
+            return
+        if kept.get("document") is not None:
+            ok, detail = self.client.send_sbom(scan_id, kept["document"], kept.get("scope") or [], kept.get("run"))
+            if not ok:
+                if not detail.startswith(TRY_AGAIN_LATER):
+                    self.outbox.sbom_done(scan_id)          # refused (e.g. cancelled): sending again changes nothing
+                    log.warning("Kept SBOM %s refused by the server: %s", scan_id[:8], detail)
+                return
+            self.outbox.sbom_done(scan_id, document_sent=True)
+        ok, detail = self.client.send_cve_findings(scan_id, kept.get("findings") or [])
+        if not ok:
+            if not detail.startswith(TRY_AGAIN_LATER):
+                self.outbox.sbom_done(scan_id)
+                log.warning("Findings of kept SBOM %s refused by the server: %s", scan_id[:8], detail)
+            return
+        self.outbox.sbom_done(scan_id)
+        # It counts as the run that worked: the next daily run counts from when it was built
+        started_at = float(kept.get("started_at") or time.time())
+        if started_at >= self.schedule_state.job_time("sbom"):
+            self.schedule_state.mark_job("sbom", started_at)
+        if kept.get("full"):
+            self.schedule_state.mark_job("sbom_full", time.time())
+            self._sbom_full_ok_at = time.time()
+        minutes = max(1, round((time.time() - float(kept.get("kept_at") or time.time())) / 60))
+        log.info("Sent the SBOM %s kept while the server could not be reached (%d min later): %s",
+                 scan_id[:8], minutes, detail)
 
     @property
     def sbom_running(self) -> bool:
@@ -511,7 +608,7 @@ class AgentService:
 
     def _finish(self, scan_id: Optional[str], result: PipelineResult) -> None:
         if result.status == "failed" and scan_id:
-            self.client.mark_scan_failed(scan_id, result.error or "Scan failed on the agent")
+            self._report_failed(scan_id, result.error or "Scan failed on the agent")
         elif result.status == "cancelled" and scan_id:
             log.info("Scan %s cancelled by the user", scan_id[:8])
 
@@ -527,7 +624,7 @@ class AgentService:
     def _decline(self, scan_id: Optional[str], reason: str) -> None:
         log.warning("Declining scan %s: %s", (scan_id or "?")[:8], reason)
         if scan_id:
-            self.client.mark_scan_failed(scan_id, reason)
+            self._report_failed(scan_id, reason)
 
     def _dispatch(self, scan: dict[str, Any]) -> None:
         scan_id = scan.get("scan_id") or scan.get("scanId")
@@ -623,6 +720,7 @@ class AgentService:
             log.info("No pending scans")
         self._maybe_sbom()              # after the dashboard's jobs: a full run they asked for goes first
         self._maybe_flush_passive()
+        self._maybe_deliver_outbox()
 
     # ── the administrator's settings ──
     def _report(self) -> dict[str, Any]:
@@ -727,8 +825,12 @@ class AgentService:
         except Exception as exc:  # noqa: BLE001 - the heartbeat must go out anyway
             log.debug("Agent report skipped: %s", exc)
             report = None
+        was_ok = self.last_heartbeat_ok
         self.last_heartbeat_ok = self.client.send_heartbeat(report) if report is not None else self.client.send_heartbeat()
         self.last_heartbeat_at = datetime.now()
+        if self.last_heartbeat_ok and not was_ok and not self.outbox.empty():
+            self._outbox_next = 0.0                     # back online: offer the outbox now
+            self._wake.set()
         self.rejected = getattr(self.client, "rejected", None)
         if self.last_heartbeat_ok and not self._update_settled:
             # After an update: mark it healthy (stops a Linux rollback), or fail its job when the
@@ -811,3 +913,4 @@ class AgentService:
         self._active_pool.shutdown(wait=False, cancel_futures=True)
         self._inventory_pool.shutdown(wait=False, cancel_futures=True)
         self._sbom_pool.shutdown(wait=False, cancel_futures=True)
+        self._outbox_pool.shutdown(wait=False, cancel_futures=True)

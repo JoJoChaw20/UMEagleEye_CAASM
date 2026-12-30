@@ -114,9 +114,14 @@ class SbomUploadStage(Stage):
     # failed" for a while after standby). Wait and try again instead of losing the run.
     RETRY_DELAYS: tuple[float, ...] = (30.0, 60.0, 120.0)
 
-    def __init__(self, client: AgentClient, sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(self, client: AgentClient, sleep: Callable[[float], None] = time.sleep,
+                 keep: Optional[Callable[[str, Optional[dict[str, Any]], list[str], Optional[dict[str, Any]],
+                                          list[dict[str, Any]]], None]] = None) -> None:
         self.client = client
         self.sleep = sleep
+        # When the server stays unreachable after the retries: keep the finished result on disk to send later
+        # (outbox.py), instead of losing it (keep(scan_id, document or None if it arrived, scope, run, findings)).
+        self.keep = keep
 
     def _send(self, ctx: PipelineContext, send: Callable[[], tuple[bool, str]]) -> str:
         delays = list(self.RETRY_DELAYS)
@@ -140,9 +145,20 @@ class SbomUploadStage(Stage):
         if not scan_id:
             raise StageError("no scan record to upload to")
         document = sbom.slim_document(ctx.summary["sbom"])
-        self._send(ctx, lambda: self.client.send_sbom(scan_id, document, ctx.summary.get("sbom_scope") or [],
-                                                      ctx.summary.get("sbom_run")))
-        ctx.progress(self._send(ctx, lambda: self.client.send_cve_findings(scan_id, ctx.summary.get("findings") or [])))
+        scope, run = ctx.summary.get("sbom_scope") or [], ctx.summary.get("sbom_run")
+        findings = ctx.summary.get("findings") or []
+        document_sent = False
+        try:
+            self._send(ctx, lambda: self.client.send_sbom(scan_id, document, scope, run))
+            document_sent = True
+            ctx.progress(self._send(ctx, lambda: self.client.send_cve_findings(scan_id, findings)))
+        except StageError as exc:
+            if self.keep is None or not str(exc).startswith(TRY_AGAIN_LATER):
+                raise
+            self.keep(scan_id, None if document_sent else document, scope, run, findings)
+            ctx.summary["sbom_kept"] = True
+            raise StageError(f"{exc}; the result is kept on this computer and sent when the server can be "
+                             f"reached again") from exc
 
 
 class SbomDryRunStage(Stage):

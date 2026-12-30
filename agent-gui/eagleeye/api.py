@@ -235,13 +235,19 @@ class AgentClient:
             resp.close()
         tmp.replace(dest)
 
-    def mark_scan_failed(self, scan_id: str, reason: str) -> None:
-        """Mark a scan failed and keep a concise, user-visible reason."""
+    def mark_scan_failed(self, scan_id: str, reason: str) -> bool:
+        """Mark a scan failed and keep a concise, user-visible reason. False when the server could not be
+        reached (or answered 5xx every time): worth sending again later. A refusal (4xx: the job is gone or
+        already finished) is True, since sending it again would not change the answer."""
         body = {"agent_id": self.agent_id, "scan_id": scan_id, "reason": reason[:1000]}
         try:
-            self._request("POST", "/scans/fail", 15, data=json.dumps(body)).raise_for_status()
+            resp = self._request("POST", "/scans/fail", 15, data=json.dumps(body))
         except httpclient.RequestException as exc:
             log.warning("Could not mark scan %s as failed: %s", scan_id[:8], exc)
+            return False
+        if not resp.ok:
+            log.warning("Server refused to mark scan %s as failed: %s", scan_id[:8], self._detail(resp))
+        return True
 
     def ingest(
         self,
