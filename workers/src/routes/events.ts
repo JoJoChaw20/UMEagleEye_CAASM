@@ -173,6 +173,8 @@ export function listConditions(user: User, q: (k: string) => string | undefined)
       q('overdue') === 'true' ? and(isOpenEvent(), overdueCondition()) : undefined,
       // tier=1..4 (lib/alertRank.ts): Compromise, Exploited, Fix, Review
       /^[1-4]$/.test(q('tier') ?? '') ? sql`${tierExpr} = ${Number(q('tier'))}` : undefined,
+      // tier_max=3: P1-P3, fixes without the P4 reviews (the Dashboard's fixes past SLA)
+      /^[1-4]$/.test(q('tier_max') ?? '') ? sql`${tierExpr} <= ${Number(q('tier_max'))}` : undefined,
       q('due') === 'soon' ? and(isOpenEvent(), sql`${dueStatusExpr} = 'due_soon'`) : undefined,
       // due in the next 7 days and not yet overdue: the Dashboard's fix-time count (services/fixTime.ts)
       q('due') === '7d' ? and(isOpenEvent(), sql`${dueAtExpr} between ${NOW_ISO} and ${isoShift('+7 days')}`) : undefined,

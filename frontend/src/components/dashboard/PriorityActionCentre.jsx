@@ -24,11 +24,11 @@ function Context({ item }) {
   </div> : <span className="text-xs text-dark-500">Risk score {Math.round(Number(item.priority_score ?? 0) % 1000)}</span>
 }
 
-export default function PriorityActionCentre({ actions, loading, available, tenantId }) {
+export default function PriorityActionCentre({ actions, openCount, loading, available, tenantId }) {
   return (
     <section aria-labelledby="priority-actions-title">
       <SectionHeader id="priority-actions-title" title="Priority Action Centre" className="mb-4"
-        description="Security issues requiring attention, prioritised by risk and operational impact."
+        description={openCount != null && actions.length ? `The ${actions.length} to do first, of ${Number(openCount).toLocaleString()} open alerts, by priority.` : 'Security issues requiring attention, prioritised by risk and operational impact.'}
         actions={<Link to={dashboardHref('/alerts', { sort: 'priority' }, tenantId)} className="btn-secondary">
           View all issues <ArrowUpRight className="h-4 w-4" />
         </Link>} />
@@ -42,7 +42,7 @@ export default function PriorityActionCentre({ actions, loading, available, tena
               <th className="px-4 py-3 font-medium">Affected asset</th>
               <th className="px-4 py-3 font-medium">Security issue</th>
               <th className="px-4 py-3 font-medium">Risk context</th>
-              <th className="px-4 py-3 font-medium">Asset owner / assignee</th>
+              <th className="px-4 py-3 font-medium">Owner · assignee</th>
               <th className="px-5 py-3 font-medium">Recommended action</th>
             </tr>
           </thead>
@@ -78,11 +78,11 @@ export default function PriorityActionCentre({ actions, loading, available, tena
                     </td>
                     <td className="px-4 py-4"><Context item={item} /></td>
                     <td className="px-4 py-4">
-                      <div className="text-xs text-dark-400">Owner</div><div className="text-dark-200">{item.asset?.owner || 'Unassigned'}</div>
-                      <div className="mt-2 text-xs text-dark-400">Remediation assignee</div><div className="text-dark-200">{assignee || 'Unassigned'}</div>
+                      <div className={item.asset?.owner ? 'text-dark-200' : 'text-amber-400'} title="Asset owner">{item.asset?.owner || 'No owner'}</div>
+                      <div className="mt-1 text-xs text-dark-400" title="Remediation assignee">{assignee ? `Assigned to ${assignee}` : 'Not assigned'}</div>
                     </td>
                     <td className="px-5 py-4">
-                      <p className="max-w-[260px] text-xs leading-relaxed text-dark-300">{action}</p>
+                      <p className="max-w-[280px] line-clamp-2 text-xs leading-relaxed text-dark-300" title={action}>{action}</p>
                       <Link to={item.advisory_id ? dashboardHref('/advisories', {}, tenantId) : itemHref(item, tenantId)} state={item.advisory_id ? { openAdvisoryId: item.advisory_id } : undefined} className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-eagle-400 hover:underline">
                         {item.advisory_id ? 'Open advisory' : item.event_type === 'new_device' ? 'Open asset' : 'Open finding'} <ArrowUpRight className="h-3.5 w-3.5" />
                       </Link>

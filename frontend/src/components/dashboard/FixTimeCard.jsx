@@ -12,9 +12,19 @@ const BAND = { good: 'text-emerald-400', fair: 'text-amber-400', poor: 'text-red
 export default function FixTimeCard({ fixTime, loading, tenantId }) {
   const ft = fixTime
   const onTime = ft?.on_time_30d ?? {}
+  // past SLA, split: fixes (P1-P3) and reviews (P4: changes, new devices), so reviews do not hide the fixes
+  const fixes = ft?.overdue_fixes ?? null
+  const reviews = ft && fixes ? { count: ft.overdue.count - fixes.count, hours: Math.round((ft.overdue.hours - fixes.hours) * 10) / 10 } : null
   const tiles = ft ? [
-    { label: 'SLA breached', value: fmt(ft.overdue.count), sub: `${workText(ft.overdue.hours)} of work`, cls: ft.overdue.count ? 'text-red-400' : 'text-dark-100',
-      to: dashboardHref('/alerts', { view: 'overdue' }, tenantId) },
+    ...(fixes ? [
+      { label: 'Fixes past SLA · P1 to P3', value: fmt(fixes.count), sub: `${workText(fixes.hours)} of work`, cls: fixes.count ? 'text-red-400' : 'text-dark-100',
+        to: dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) },
+      { label: 'Reviews past SLA · P4', value: fmt(reviews.count), sub: `${workText(reviews.hours)} of work: changes, new devices`, cls: reviews.count ? 'text-amber-400' : 'text-dark-100',
+        to: dashboardHref('/alerts', { view: 'overdue', tier: '4' }, tenantId) },
+    ] : [
+      { label: 'SLA breached', value: fmt(ft.overdue.count), sub: `${workText(ft.overdue.hours)} of work`, cls: ft.overdue.count ? 'text-red-400' : 'text-dark-100',
+        to: dashboardHref('/alerts', { view: 'overdue' }, tenantId) },
+    ]),
     { label: 'SLA due in 7 days', value: fmt(ft.due_7d.count), sub: `${workText(ft.due_7d.hours)} of work`, cls: ft.due_7d.count ? 'text-amber-400' : 'text-dark-100',
       to: dashboardHref('/alerts', { view: 'due-soon' }, tenantId) },
     { label: 'Work waiting', value: `${Math.round(ft.open.hours)} h`, sub: `${fmt(ft.open.count)} open alerts${ft.open.hours >= 16 ? `, ~${Math.round(ft.open.hours / 0.8) / 10} working days` : ''}`, cls: 'text-dark-100' },
@@ -24,7 +34,7 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
   return <div className="glass-card p-5 lg:p-6">
     <PanelHeading title="Resolution SLA" detail="What is due, the work it takes, and how long fixes take here." />
     {loading ? <div className="h-20 animate-pulse rounded-lg bg-dark-700/35" /> : !ft ? <p className="py-6 text-center text-sm text-dark-400">SLA data unavailable.</p> : <>
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-2 ${fixes ? 'md:grid-cols-3 xl:grid-cols-5' : 'md:grid-cols-4'}`}>
         {tiles.map(t => {
           const body = <>
             <span className="text-xs text-dark-400">{t.label}</span>

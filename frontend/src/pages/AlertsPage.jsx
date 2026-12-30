@@ -90,7 +90,10 @@ export default function AlertsPage() {
   const [debounced,    setDebounced]    = useState(search)
   const [severity,     setSeverity]     = useState(() => searchParams.get('severity') ?? '')
   const [tier,         setTier]         = useState(() => (/^[1-4]$/.test(searchParams.get('tier') ?? '') ? searchParams.get('tier') : ''))
-  const [age,          setAge]          = useState('')
+  // tier_max=3 from the Dashboard's fixes past SLA: P1-P3, the P4 reviews left out
+  const [tierMax,      setTierMax]      = useState(() => (/^[1-4]$/.test(searchParams.get('tier_max') ?? '') ? searchParams.get('tier_max') : ''))
+  // age from a link (the Dashboard's new devices in 24 h: age=lt1d); the server ignores an unknown value
+  const [age,          setAge]          = useState(() => searchParams.get('age') ?? '')
   // Exact filters from deep links: one asset, or one CVE package
   const [assetFilter,  setAssetFilter]  = useState(() => searchParams.get('asset_id')
     ? { id: searchParams.get('asset_id'), label: searchParams.get('label') } : null)
@@ -128,6 +131,7 @@ export default function AlertsPage() {
     const p = { page, page_size: PAGE_SIZE, sort: activeView.sort ?? sort, ...activeView.params }
     if (severity) p.severity = severity
     if (tier) p.tier = tier
+    if (tierMax) p.tier_max = tierMax
     if (age) p.age = age
     if (assetFilter) p.asset_id = assetFilter.id
     if (pkgFilter) p.package = pkgFilter
@@ -138,7 +142,7 @@ export default function AlertsPage() {
     if (debounced) p.q = debounced
     if (tenantFilter) p.tenant_id = tenantFilter
     return p
-  }, [page, sort, activeView, severity, tier, age, assetFilter, pkgFilter, typeFilter, deviceType, onlyExposed, onlyNew, debounced, tenantFilter])
+  }, [page, sort, activeView, severity, tier, tierMax, age, assetFilter, pkgFilter, typeFilter, deviceType, onlyExposed, onlyNew, debounced, tenantFilter])
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -245,9 +249,9 @@ export default function AlertsPage() {
     return n
   })
 
-  const filtersActive = severity || tier || age || assetFilter || pkgFilter || typeFilter || deviceType || onlyExposed || onlyNew || search
+  const filtersActive = severity || tier || tierMax || age || assetFilter || pkgFilter || typeFilter || deviceType || onlyExposed || onlyNew || search
   const clearFilters = () => {
-    setSeverity(''); setTier(''); setAge(''); setAssetFilter(null); setPkgFilter(''); setTypeFilter(''); setDeviceType(''); setOnlyExposed(false); setOnlyNew(false); setSearch(''); setPage(1)
+    setSeverity(''); setTier(''); setTierMax(''); setAge(''); setAssetFilter(null); setPkgFilter(''); setTypeFilter(''); setDeviceType(''); setOnlyExposed(false); setOnlyNew(false); setSearch(''); setPage(1)
   }
   const assetLabel = assetFilter && (assetFilter.label || events[0]?.asset_hostname || events[0]?.asset_ip || 'selected asset')
   // From the drawer: narrow the queue to one asset / one package
@@ -412,6 +416,12 @@ export default function AlertsPage() {
           <span className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md border border-eagle-500/40 text-eagle-300 bg-eagle-500/10">
             <Server className="w-3 h-3" />Asset: {assetLabel}
             <button onClick={() => resetPage(setAssetFilter)(null)} aria-label="Remove asset filter"><X className="w-3 h-3" /></button>
+          </span>
+        )}
+        {tierMax && (
+          <span className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md border border-eagle-500/40 text-eagle-300 bg-eagle-500/10">
+            {tierMax === '1' ? 'P1 only' : `P1–P${tierMax} only`}{tierMax === '3' ? ' (reviews left out)' : ''}
+            <button onClick={() => resetPage(setTierMax)('')} aria-label="Remove priority filter"><X className="w-3 h-3" /></button>
           </span>
         )}
         {pkgFilter && (

@@ -68,6 +68,8 @@ test('open work, overdue, due in 7 days, by effort, and on time in 30 days (type
     const s = await fixTimeSummary(t.db, tenantId)
     assert.deepEqual(s.open, { count: 4, hours: 5 })
     assert.deepEqual(s.overdue, { count: 2, hours: 4.3 })
+    // the compromise (P1) is a fix past its SLA; the new device (P4) is a review, left out
+    assert.deepEqual(s.overdue_fixes, { count: 1, hours: 4 })
     assert.deepEqual(s.due_7d, { count: 1, hours: 0.3 })
     assert.deepEqual(s.by_effort.map((e) => [e.key, e.open, e.hours, e.overdue, e.due_7d, e.hours_each]), [
       ['investigate', 1, 4, 1, 0, 4], ['exposure', 1, 0.5, 0, 0, 0.5], ['review', 2, 0.5, 1, 1, 0.25],

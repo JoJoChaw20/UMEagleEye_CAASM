@@ -14,7 +14,7 @@ import type { getDb } from '../db/client'
 import { NOW_ISO, isoShift } from '../db/d1Sql'
 import { assets, events } from '../db/schema.d1'
 import { isOpenEvent } from '../lib/eventStatus'
-import { clockStartExpr, dueAtExpr, effortHoursExpr, effortKeyExpr } from '../lib/priority'
+import { clockStartExpr, dueAtExpr, effortHoursExpr, effortKeyExpr, tierExpr } from '../lib/priority'
 import { EFFORT_HOURS, EFFORT_LABEL, type EffortKey } from '../lib/alertRank'
 
 type DB = ReturnType<typeof getDb>
@@ -26,6 +26,8 @@ export interface Workload { count: number; hours: number }
 export interface FixTime {
   open: Workload
   overdue: Workload
+  /** overdue fixes: P1-P3 past their SLA, P4 reviews (changes, new devices) left out (Alerts ?overdue=true&tier_max=3) */
+  overdue_fixes: Workload
   due_7d: Workload
   by_effort: Array<{ key: EffortKey; label: string; hours_each: number; open: number; hours: number; overdue: number; due_7d: number }>
   on_time_30d: { resolved: number; on_time: number; pct: number | null }
@@ -92,6 +94,8 @@ export async function fixTimeSummary(db: DB, tenantId: string | undefined): Prom
         hours: sql<number>`sum(${effortHoursExpr})`,
         overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
         overdueHours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${NOW_ISO} > ${dueAtExpr}), 0)`,
+        overdueFix: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr} and ${tierExpr} <= 3)`,
+        overdueFixHours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${NOW_ISO} > ${dueAtExpr} and ${tierExpr} <= 3), 0)`,
         due7: sql<number>`count(*) filter (where ${dueAtExpr} between ${NOW_ISO} and ${week})`,
         due7Hours: sql<number>`COALESCE(sum(${effortHoursExpr}) filter (where ${dueAtExpr} between ${NOW_ISO} and ${week}), 0)`,
       })
@@ -120,6 +124,7 @@ export async function fixTimeSummary(db: DB, tenantId: string | undefined): Prom
   return {
     open: { count: sum((w) => w.open), hours: sum((w) => w.hours) },
     overdue: { count: sum((w) => w.overdue), hours: sum((w) => w.overdueHours) },
+    overdue_fixes: { count: sum((w) => w.overdueFix), hours: sum((w) => w.overdueFixHours) },
     due_7d: { count: sum((w) => w.due7), hours: sum((w) => w.due7Hours) },
     by_effort,
     on_time_30d: { resolved, on_time: inTime, pct: resolved ? Math.round((inTime / resolved) * 100) : null },

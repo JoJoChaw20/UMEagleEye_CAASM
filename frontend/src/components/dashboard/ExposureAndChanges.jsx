@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { alertLabel, renderDetail, timeAgo, RISKY_PORTS } from '../common/alertMeta'
 import { classifyRecentChanges, dashboardHref } from './dashboardUtils'
 import SectionHeader from '../ui/SectionHeader'
+import MycertCard from './MycertCard'
 import PanelHeading from '../ui/PanelHeading'
 
 const fmt = value => value == null ? '—' : Number(value).toLocaleString()
@@ -10,7 +11,7 @@ const fmt = value => value == null ? '—' : Number(value).toLocaleString()
 // One cell of the exposure grid: a divided 2x2 inside the single panel, no inner cards.
 function ExposureMetric({ label, value, detail, to, tone = 'neutral', tenantId }) {
   return <Link to={dashboardHref(to.split('?')[0], Object.fromEntries(new URLSearchParams(to.split('?')[1] ?? '')), tenantId)}
-    className="group relative flex flex-col p-5 transition-colors hover:bg-eagle-500/[0.05] sm:[&:nth-child(odd)]:border-r sm:[&:nth-child(-n+2)]:border-b max-sm:[&:not(:last-child)]:border-b border-dark-700/70">
+    className="group relative flex flex-col p-5 transition-colors hover:bg-eagle-500/[0.05] sm:[&:not(:last-child)]:border-r max-sm:[&:not(:last-child)]:border-b border-dark-700/70">
     <span className="flex items-start justify-between gap-2">
       <span className="text-sm font-medium text-dark-200 group-hover:text-eagle-400">{label}</span>
       <ArrowUpRight className="h-4 w-4 flex-shrink-0 text-dark-600 transition-colors group-hover:text-eagle-400" />
@@ -43,8 +44,9 @@ function RecentChange({ event, tenantId }) {
   </Link>
 }
 
-// showChanges is false without alert.view: the recent changes are alerts
-export default function ExposureAndChanges({ overview, surface, recentChanges, changesLoading, changesError, showChanges = true, tenantId }) {
+// showChanges is false without alert.view: the recent changes are alerts. newDevices: how many new-device
+// alerts were first seen in 24 h (one line, not one row each); recentChanges: the other changes.
+export default function ExposureAndChanges({ overview, surface, recentChanges, newDevices, changesLoading, changesError, showChanges = true, showMycert = false, tenantId }) {
   const changes = classifyRecentChanges(recentChanges)
   return (
     <section aria-labelledby="exposure-title">
@@ -55,10 +57,9 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, c
           <div className="px-5 pt-5 lg:px-6 lg:pt-6">
             <PanelHeading title="Security exposure" detail="Open findings, with finding and asset counts kept distinct." className="mb-4" />
           </div>
-          <div className="grid grid-cols-1 border-y border-dark-700/70 sm:grid-cols-2">
+          <div className="grid grid-cols-1 border-y border-dark-700/70 sm:grid-cols-3">
             <ExposureMetric label="Known exploited CVEs" value={overview?.kev_cves} detail={`${fmt(overview?.kev_assets)} affected assets`} to="/alerts?view=exploitable" tone="critical" tenantId={tenantId} />
             <ExposureMetric label="Threat-intel matches" value={overview?.threat_intel_matches} detail={`${fmt(overview?.threat_intel_assets)} affected assets · possible indicators`} to="/alerts?view=threat_intel" tone="critical" tenantId={tenantId} />
-            <ExposureMetric label="Internet-facing with high-risk findings" value={overview?.high_risk_exposure_assets} detail="Unique assets with open critical/high findings" to="/alerts?view=exposed" tone="warning" tenantId={tenantId} />
             <ExposureMetric label="High-priority vulnerable packages" value={overview?.high_priority_fix_groups} detail="One alert per package on a device (its CVEs inside): exploited, or a fix score of 60 or more" to="/alerts?view=cve" tenantId={tenantId} />
           </div>
           <div className="px-5 pb-5 lg:px-6 lg:pb-6">
@@ -81,6 +82,7 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, c
               </p>
               <Link to={dashboardHref('/network-map', {}, tenantId)} className="inline-flex items-center gap-1 font-medium text-eagle-400 hover:text-eagle-300">Review public addresses <ArrowRight className="h-3.5 w-3.5" /></Link>
             </div>}
+            {showMycert && <div className="mt-4 border-t border-dark-700/60 pt-4"><MycertCard tenantId={tenantId} embedded /></div>}
             <p className="mt-4 text-xs text-dark-500">Threat-intel matches are possible compromise indicators and are not confirmation of compromise.</p>
           </div>
         </div>
@@ -90,7 +92,14 @@ export default function ExposureAndChanges({ overview, surface, recentChanges, c
             action={<Link to={dashboardHref('/alerts', { view: 'drift' }, tenantId)} className="inline-flex items-center gap-1 text-xs font-medium text-eagle-400 hover:text-eagle-300">All drift <ArrowUpRight className="h-3.5 w-3.5" /></Link>} />
           {changesLoading ? <div className="space-y-3 animate-pulse py-3">{[0,1,2,3].map(n => <div key={n} className="h-10 rounded bg-dark-700/50" />)}</div>
             : changesError ? <p className="py-8 text-center text-sm text-dark-400">Recent change data unavailable.</p>
-              : changes.length ? <div className="divide-y divide-dark-700/50">{changes.map(event => <RecentChange key={event.event_id} event={event} tenantId={tenantId} />)}</div>
+              : changes.length || newDevices > 0 ? <div className="divide-y divide-dark-700/50">
+                  {newDevices > 0 && <Link to={dashboardHref('/alerts', { type: 'new_device', age: 'lt1d' }, tenantId)} className="group flex items-start gap-3 rounded-md px-2 py-3 transition-colors hover:bg-eagle-500/[0.05]">
+                    <span className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full border border-dark-500" />
+                    <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-dark-100 group-hover:text-eagle-400">{fmt(newDevices)} new device{newDevices === 1 ? '' : 's'} discovered</span><span className="mt-1 block text-xs text-dark-500">Review them in Discovered: add yours to My Assets</span></span>
+                    <span className="flex-shrink-0 text-xs text-dark-500">24 h</span>
+                  </Link>}
+                  {changes.map(event => <RecentChange key={event.event_id} event={event} tenantId={tenantId} />)}
+                </div>
                 : <div className="flex flex-col items-center gap-3 py-8 text-center">
                     <span aria-hidden="true" className="flex w-24 items-center"><span className="trace-line" /><span className="trace-node" /></span>
                     <p className="text-sm text-dark-300">No supported security changes in the last 24 hours.</p>

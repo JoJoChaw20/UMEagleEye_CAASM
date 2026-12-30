@@ -110,6 +110,10 @@ test('list filters: status, severity, type, sighting, match kind, age, overdue, 
     const due7 = all.filter((i: any) => i.due_at && Date.parse(i.due_at) >= Date.now() && Date.parse(i.due_at) <= horizon).map((i: any) => i.event_id as string)
     assert.ok(due7.includes(e.soon) && due7.length > 1 && due7.length < all.length)
     same(await ids('?due=7d'), due7)
+    // tier_max=3: P1-P3 only, the P4 reviews left out; the same tiers the list reports
+    const fixes = all.filter((i: any) => i.tier <= 3).map((i: any) => i.event_id as string)
+    assert.ok(fixes.includes(e.kev) && !fixes.includes(e.soon) && fixes.length < all.length)
+    same(await ids('?status=open&tier_max=3&page_size=200'), fixes)
     same(await ids('?assigned_to=me'), [e.progress])
     same(await ids(`?assigned_to=${w.userId}`), [e.progress])
     const unassigned = await ids('?assigned_to=unassigned')

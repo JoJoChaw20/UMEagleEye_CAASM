@@ -12,7 +12,8 @@ const barOf = (p, target) => (p == null ? 'bg-dark-600' : target != null && p >=
 
 export default function BaselineCard({ baseline: b, loading, tenantId }) {
   const below = b && b.percent != null && b.target != null && b.percent < b.target
-  const cls = !b || b.percent == null ? 'text-dark-300' : below ? (b.percent < 80 ? 'text-red-400' : 'text-amber-400') : 'text-emerald-400'
+  // green only against a target: across tenants (each its own target) the figure stays neutral
+  const cls = !b || b.percent == null ? 'text-dark-300' : b.target == null ? 'text-dark-50' : below ? (b.percent < 80 ? 'text-red-400' : 'text-amber-400') : 'text-emerald-400'
   const groups = [...(b?.by_group ?? [])].sort((x, y) => (x.percent ?? 101) - (y.percent ?? 101))
   return <div className="glass-card p-5 lg:p-6">
     <PanelHeading title="Security baseline (BNM RMiT)" detail="Computers' settings, each check mapped to the BNM RMiT requirement it supports (settings from the CIS Benchmarks)." />

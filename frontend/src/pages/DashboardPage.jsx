@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, RefreshCw, ScanLine, ArrowRight } from 'lucide-react'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
 import SectionHeader from '../components/ui/SectionHeader'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
+import DataHealth from '../components/dashboard/DataHealth'
 import SecurityOverview from '../components/dashboard/SecurityOverview'
 import PriorityActionCentre from '../components/dashboard/PriorityActionCentre'
 import AssetVisibility from '../components/dashboard/AssetVisibility'
 import ExposureAndChanges from '../components/dashboard/ExposureAndChanges'
 import RemediationAndTrend from '../components/dashboard/RemediationAndTrend'
-import MycertCard from '../components/dashboard/MycertCard'
 import { buildPriorityActions, dashboardHref } from '../components/dashboard/dashboardUtils'
 
+// The other changes worth a look (dashboardUtils classifyRecentChanges); new devices are counted apart
+const CHANGE_TYPES_CSV = 'port_opened,exposure,version_downgrade,config_change'
+
+// The order follows how an engineer reads the estate: can I trust the data (Data health), what needs
+// action today, what we have and how exposed it is, what to do first, then the detail and follow-through.
 export default function DashboardPage() {
   const navigate = useNavigate()
   // Recent changes are alerts (GET /events: alert.view), which the dashboard does not need
@@ -20,12 +25,15 @@ export default function DashboardPage() {
   const canAlerts = can('alert.view')
   const canAssets = can('asset.view')
   const canAgents = can('agent.view')
+  const canScans = can('scan.view')
   const [tenantFilter, setTenantFilter] = useState('')
   const [summary, setSummary] = useState(null)
   const [posture, setPosture] = useState(null)
   const [history, setHistory] = useState([])
   const [recentChanges, setRecentChanges] = useState([])
+  const [newDevices, setNewDevices] = useState(null)
   const [sources, setSources] = useState(null)
+  const [findings, setFindings] = useState(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [errors, setErrors] = useState({})
@@ -34,17 +42,22 @@ export default function DashboardPage() {
     if (background) setRefreshing(true)
     else {
       setLoading(true)
-      setSummary(null); setPosture(null); setHistory([]); setRecentChanges([]); setSources(null)
+      setSummary(null); setPosture(null); setHistory([]); setRecentChanges([]); setNewDevices(null); setSources(null); setFindings(null)
     }
     const tenant = tenantFilter ? { tenant_id: tenantFilter } : {}
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const none = Promise.resolve({ data: null })
     const results = await Promise.allSettled([
       client.get('/dashboard/summary', { params: tenant }),
       client.get('/posture/current', { params: tenant }),
       client.get('/posture/history', { params: { limit: 30, ...tenant } }),
-      canAlerts ? client.get('/events', { params: { page: 1, page_size: 30, since, sort: 'time', ...tenant } }) : Promise.resolve({ data: null }),
-      // what connected tools list (Listed only): the Assets tile and Coverage findings
-      canAssets ? client.get('/sources/summary', { params: tenant }) : Promise.resolve({ data: null }),
+      canAlerts ? client.get('/events', { params: { page: 1, page_size: 30, since, sort: 'time', event_type: CHANGE_TYPES_CSV, ...tenant } }) : none,
+      // what connected tools list (Listed only): Asset estate and Coverage findings
+      canAssets ? client.get('/sources/summary', { params: tenant }) : none,
+      // new devices first seen in 24 h: one count, not a row each
+      canAlerts ? client.get('/events', { params: { page: 1, page_size: 1, since, event_type: 'new_device', ...tenant } }) : none,
+      // coverage findings (the Inventory's definitions): Needs attention, Asset estate, Coverage findings
+      canAssets ? client.get('/assets/findings', { params: tenant }) : none,
     ])
     const values = results.map(result => result.status === 'fulfilled' ? result.value.data : null)
     const nextErrors = {
@@ -58,6 +71,8 @@ export default function DashboardPage() {
     setHistory(values[2]?.items ?? [])
     setRecentChanges(values[3]?.items ?? [])
     setSources(values[4])
+    setNewDevices(values[5]?.total ?? null)
+    setFindings(values[6])
     setErrors(nextErrors)
     setLoading(false)
     setRefreshing(false)
@@ -71,15 +86,14 @@ export default function DashboardPage() {
   )
 
   const openInventory = (filters = {}) => navigate(dashboardHref('/inventory', filters, tenantFilter))
-  const openAlerts = (filters = {}) => navigate(dashboardHref('/alerts', filters, tenantFilter))
-  const openAgents = () => navigate(dashboardHref('/agents', {}, tenantFilter))
   const openAdvisories = () => navigate(dashboardHref('/advisories', {}, tenantFilter))
 
   const updatedAt = summary?.generated_at ? new Date(summary.generated_at) : null
   const fresh = updatedAt && Date.now() - updatedAt.getTime() < 5 * 60 * 1000
 
   return (
-    <div className="dashboard-page mx-auto w-full max-w-[1800px] space-y-8 pb-8">
+    // pb-24: the last cards scroll clear of the chat button
+    <div className="dashboard-page mx-auto w-full max-w-[1800px] space-y-6 pb-24">
       <SectionHeader as="h1" title="Security overview"
         description="From asset visibility to prioritised remediation, in one operational view."
         actions={<>
@@ -103,22 +117,18 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {summary?.collection?.recent_failures?.length > 0 && (
-        <div role="status" className="flex flex-wrap items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/[0.07] px-4 py-3 text-sm">
-          <ScanLine className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-400" />
-          <span className="font-semibold text-red-400">Recent scan failure</span>
-          <span className="text-dark-300">{summary.collection.recent_failures[0].scan_type} scan{summary.collection.recent_failures[0].subnet ? ` of ${summary.collection.recent_failures[0].subnet}` : ''} failed. Network inventory may be stale.</span>
-          <button type="button" onClick={() => navigate('/discovery')} className="ml-auto whitespace-nowrap font-medium text-eagle-400 hover:text-eagle-300">Review discovery<ArrowRight aria-hidden="true" className="ml-1 inline h-3.5 w-3.5 align-[-3px]" /></button>
-        </div>
-      )}
-
-      <SecurityOverview summary={summary} posture={posture} history={history} sources={sources} loading={loading} tenantId={tenantFilter} onAssets={canAssets ? () => openInventory({ scope: 'any' }) : null} onAlerts={canAlerts ? () => openAlerts({ sort: 'priority' }) : null} onAgents={canAgents ? openAgents : null} />
-      {/* alert details and links to alerts: only with alert.view, as Recent changes */}
-      {canAlerts && <PriorityActionCentre actions={priorityActions} loading={loading} available={!errors.summary} tenantId={tenantFilter} />}
-      {can('cti.view') && <MycertCard tenantId={tenantFilter} />}
-      <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface} recentChanges={recentChanges} changesLoading={loading} changesError={errors.changes} showChanges={canAlerts} tenantId={tenantFilter} />
-      {/* its findings and listed records need asset.view (GET /assets/findings, /sources/summary) */}
-      {canAssets && <AssetVisibility summary={summary} sources={sources} loading={loading} onInventory={openInventory} onAgents={canAgents ? openAgents : null} tenantId={tenantFilter} />}
+      {/* 1. can the figures be trusted: agents reporting, last scans, a failed scan */}
+      <DataHealth collection={summary?.collection} loading={loading} tenantId={tenantFilter} canAgents={canAgents} canScans={canScans} />
+      {/* 2. needs attention now, 3. asset estate and posture */}
+      <SecurityOverview summary={summary} posture={posture} history={history} sources={sources} findings={findings} loading={loading}
+        tenantId={tenantFilter} canAlerts={canAlerts} canAssets={canAssets} />
+      {/* 4. what to do first: alert details and links to alerts, only with alert.view */}
+      {canAlerts && <PriorityActionCentre actions={priorityActions} openCount={summary?.fix_time?.open?.count} loading={loading} available={!errors.summary} tenantId={tenantFilter} />}
+      {/* 5. threat and exposure (MyCERT inside), and the changes of the last 24 hours */}
+      <ExposureAndChanges overview={summary?.overview} surface={summary?.attack_surface} recentChanges={recentChanges} newDevices={newDevices}
+        changesLoading={loading} changesError={errors.changes} showChanges={canAlerts} showMycert={can('cti.view')} tenantId={tenantFilter} />
+      {/* 6. detail: security baseline and every coverage finding (they need asset.view), then follow-through */}
+      {canAssets && <AssetVisibility summary={summary} sources={sources} findings={findings} loading={loading} onInventory={openInventory} tenantId={tenantFilter} />}
       <RemediationAndTrend remediation={summary?.remediation} fixTime={summary?.fix_time} loading={loading} onManage={openAdvisories} tenantId={tenantFilter} />
       <p className="text-right text-[11px] text-dark-500">Windows: new assets 7 days · security changes 24 hours · posture trend 30 days</p>
     </div>

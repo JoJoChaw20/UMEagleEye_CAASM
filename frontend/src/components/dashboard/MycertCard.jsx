@@ -10,7 +10,8 @@ const day = (ts) => (ts ? new Date(ts).toLocaleDateString([], { day: 'numeric', 
 // MyCERT (CyberSecurity Malaysia), the main threat-intel source: how many of its advisories touch this
 // organisation's devices, and the ones to look at first (an exploited CVE, then the most devices).
 // GET /cti/mycert (workers/src/routes/cti.ts); tenantId: the superadmin's tenant picker.
-export default function MycertCard({ tenantId }) {
+// embedded: inside the Security exposure panel, no card of its own and the top 3
+export default function MycertCard({ tenantId, embedded = false }) {
   const [data, setData] = useState(null)
   const [failed, setFailed] = useState(false)
 
@@ -27,11 +28,13 @@ export default function MycertCard({ tenantId }) {
   const s = data?.summary
   const top = [...(data?.items ?? [])]
     .sort((a, b) => (b.exploited_cves.length > 0) - (a.exploited_cves.length > 0) || b.devices - a.devices)
-    .slice(0, 4)
+    .slice(0, embedded ? 3 : 4)
 
   return (
-    <div className="glass-card p-5 lg:p-6">
-      <PanelHeading title="MyCERT advisories" detail="Malaysia's national CERT: which of its advisories touch your devices." />
+    <div className={embedded ? '' : 'glass-card p-5 lg:p-6'}>
+      {embedded
+        ? <p className="mb-2 text-xs font-medium uppercase tracking-wide text-dark-500">MyCERT advisories <span className="normal-case tracking-normal text-dark-500">· Malaysia's national CERT</span></p>
+        : <PanelHeading title="MyCERT advisories" detail="Malaysia's national CERT: which of its advisories touch your devices." />}
       {failed ? <p className="py-4 text-sm text-dark-400">MyCERT advisories unavailable.</p>
         : !data ? <div className="h-16 animate-pulse rounded-lg bg-dark-700/35" /> : (
           <>
