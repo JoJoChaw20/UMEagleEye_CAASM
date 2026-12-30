@@ -17,7 +17,7 @@ export default function TenantComparison({ data, loading, error, onSelect }) {
         <div>
           <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h2 id="tenants-title" className="text-lg font-semibold text-dark-50">Organisations</h2></div>
           <p className="mt-1 pl-[17.5px] text-sm text-dark-400">
-            Each organisation on its own, the one most in need first. The sections below add all organisations together: open one to see its own figures.
+            Each organisation on its own, the one most in need first. Choose one to open its full dashboard.
           </p>
         </div>
       </div>
