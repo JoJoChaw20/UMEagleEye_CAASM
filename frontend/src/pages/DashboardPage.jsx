@@ -92,8 +92,7 @@ export default function DashboardPage() {
   const fresh = updatedAt && Date.now() - updatedAt.getTime() < 5 * 60 * 1000
 
   return (
-    // pb-24: the last cards scroll clear of the chat button
-    <div className="dashboard-page mx-auto w-full max-w-[1800px] space-y-6 pb-24">
+    <div className="dashboard-page mx-auto w-full max-w-[1800px] space-y-6 pb-8">
       <SectionHeader as="h1" title="Security overview"
         description="From asset visibility to prioritised remediation, in one operational view."
         actions={<>
