@@ -11,9 +11,10 @@ export function buildWeekly(kit, data, t) {
   const vs = (c) => (c.text ? { ...c, text: `${c.text} ${t.vsPrev.weekly}` } : c)
 
   kit.tiles([
-    { value: String(wk.tiles.p1.now), label: term('p1'), why: t.tile.p1, color: wk.tiles.p1.now ? C.red : C.ink },
-    { value: String(wk.tiles.p2.now), label: term('p2'), why: t.tile.p2, color: wk.tiles.p2.now ? C.red : C.ink },
-    { value: String(wk.tiles.fixes_past_sla.now), label: term('fixesPastSla'), why: t.tile.fixesPastSla(st.fixes_past_sla_unassigned),
+    // the first three are open work now; the other three are the closed week's
+    { value: String(wk.tiles.p1.now), label: term('p1'), why: `${t.tile.openNow} ${t.tile.p1}`, color: wk.tiles.p1.now ? C.red : C.ink },
+    { value: String(wk.tiles.p2.now), label: term('p2'), why: `${t.tile.openNow} ${t.tile.p2}`, color: wk.tiles.p2.now ? C.red : C.ink },
+    { value: String(wk.tiles.fixes_past_sla.now), label: term('fixesPastSla'), why: `${t.tile.openNow} ${t.tile.fixesPastSla(st.fixes_past_sla_unassigned)}`,
       color: wk.tiles.fixes_past_sla.now ? C.amber : C.ink },
     { value: String(wk.tiles.new.now), label: t.label.newProblems, why: t.tile.newProblems, change: vs(kit.change(wk.tiles.new.now, wk.tiles.new.then, 'down')) },
     { value: String(wk.tiles.resolved.now), label: t.label.fixedProblems, why: t.tile.fixed, change: vs(kit.change(wk.tiles.resolved.now, wk.tiles.resolved.then, 'up')) },
@@ -31,6 +32,8 @@ export function buildWeekly(kit, data, t) {
     { label: t.col.deadline, w: 0.14, get: (r) => r.due, bold: true, color: dueColor },
     { label: t.col.handledBy, w: 0.14, get: handler, color: (r) => (r.handler ? C.body : C.amber) },
   ], wk.act_now.map((r, i) => ({ ...r, n: i + 1 })), { empty: t.noneOpen })
+  // the list is capped (services/reportLists.ts actNowList): say so when there are more
+  if (wk.act_now.length < st.critical_threats) kit.paragraph(t.week.actNowMore(wk.act_now.length, st.critical_threats), 8, C.muted)
 
   // 2. Late fixes by person, then the longest late by name
   kit.section(2, t.section.lateByOwner)

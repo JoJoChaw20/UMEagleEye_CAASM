@@ -97,3 +97,17 @@ test('a term is explained once, never inside its own explanation', async () => {
     }
   } finally { w.t.close() }
 })
+
+// Final review: the Weekly's state tiles say "now"; an Act now list shorter than the critical threats says so
+test('the Weekly marks now figures and a shortened Act now list', async () => {
+  const w = await seedReportWorld()
+  try {
+    const data = await buildReportData(w.t.db, w.tenantId, 'weekly', null, 'en') as any
+    data.state.critical_threats = 52
+    const text = pdf(data, 'weekly', 'en').output()
+    const all = [...text.matchAll(/\((.*?)\) Tj/g)].map((m) => m[1]!).join(' ')
+    assert.equal((all.match(/Open now\./g) ?? []).length, 3)
+    assert.match(all, new RegExp(`first ${data.weekly.act_now.length} of 52`))
+    assert.ok(!/EPSS|CVSS/.test(all))
+  } finally { w.t.close() }
+})

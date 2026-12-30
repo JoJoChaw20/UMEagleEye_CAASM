@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { REPORT_TEXT, firstMention, reportDate, reportDateTime } from '../../../frontend/src/utils/reportText.js'
 import { storyText } from './storyText'
-import { dueLabel } from './reportActions'
+import { dueLabel, whyAndDue } from './reportActions'
 
 type Tree = Record<string, unknown>
 
@@ -153,4 +153,34 @@ test('the due-soon section says it holds fixes and change reviews', () => {
   assert.match(en.section.dueSoon[1], /^Fixes and change reviews /)
   assert.match(ms.week.dueCount(27), /^27 amaran /)
   assert.match(ms.section.dueSoon[1], /^Pembetulan dan semakan perubahan /)
+})
+
+// Final review: EPSS and CVSS stay out of the main text (design §8.2); the Weekly has no appendix to explain them
+test('why a fix matters is in plain words, never EPSS or CVSS', () => {
+  for (const lang of ['en', 'ms'] as const) {
+    const { why } = whyAndDue(storyText(lang), lang, 'cve_detected', 'critical', { max_epss: 0.34, max_cvss: 9.8 }, { isInternetFacing: false, criticalityScore: 0 })
+    assert.equal(why.length, 2, why.join(' / '))
+    for (const w of why) assert.ok(!/EPSS|CVSS/.test(w), w)
+  }
+  assert.deepEqual(whyAndDue(storyText('en'), 'en', 'cve_detected', 'critical', { max_epss: 0.34, max_cvss: 9.8 }, { isInternetFacing: false, criticalityScore: 0 }).why,
+    ['high chance of attack (34%)', 'severity 9.8 of 10'])
+})
+
+// Final review: the Weekly's state figures are "now", its week table is the closed week; the week row of fixed by
+// deadline counts every priority (services/weekly.ts), unlike the fixes-only tile
+test('the Weekly tells now from the closed week, and all priorities from fixes', () => {
+  const { en, ms } = REPORT_TEXT as any
+  assert.equal(en.tile.openNow, 'Open now.')
+  assert.equal(ms.tile.openNow, 'Terbuka sekarang.')
+  assert.equal(en.week.measures.on_time_pct, 'Fixed by their deadline, all priorities (%)')
+  assert.equal(ms.week.measures.on_time_pct, 'Dibetulkan menjelang tarikh akhir, semua keutamaan (%)')
+  assert.equal(en.week.actNowMore(15, 52), 'This list shows the first 15 of 52 open P1 and P2 alerts; the Alerts page lists them all.')
+  assert.match(ms.week.actNowMore(15, 52), /15 daripada 52/)
+})
+
+// Final review: the MyCERT warnings that concern us are not a subset of those published this month
+test('the Monthly MyCERT line keeps published and concerning apart', () => {
+  const { en, ms } = REPORT_TEXT as any
+  assert.equal(en.month.mycertLine(3, 12), 'MyCERT warnings published this month: 3. MyCERT warnings linked to our open alerts: 12.')
+  assert.ok(!/of which|daripadanya/.test(en.month.mycertLine(3, 12) + ms.month.mycertLine(3, 12)))
 })

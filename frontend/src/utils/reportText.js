@@ -369,6 +369,7 @@ const EN_R = {
   tile: {
     posture: 'Higher is better. 80 or more is good.',
     criticalThreats: (mu) => (mu > 0 ? `${mu} of them most urgent.` : 'None of them most urgent.'),
+    openNow: 'Open now.',
     fixesPastSla: (u) => (u > 0 ? `${u} with no one assigned.` : 'Every one has someone assigned.'),
     onTime: 'Fixes done by their deadline, of those fixed.',
     p1: 'Check these first: someone may be inside.',
@@ -445,9 +446,10 @@ const EN_R = {
       return `The backlog: ${opened} new, ${closed} closed, ${net > 0 ? `so it grew by ${net}` : net < 0 ? `so it shrank by ${-net}` : 'so it stayed the same'}.`
     },
     noWeekTable: 'A report for every organisation has no week table: weeks are recorded for each organisation.',
+    actNowMore: (shown, total) => `This list shows the first ${shown} of ${total} open P1 and P2 alerts; the Alerts page lists them all.`,
     measures: {
       open_end: 'Open problems', tier12: 'Critical threats (P1 and P2)', overdue_fix_end: 'Fixes past SLA (P1 to P3)', overdue_review_end: 'Reviews past SLA (P4)',
-      new: 'New problems', resolved: 'Problems fixed', on_time_pct: 'Fixed by their deadline (%)', median_resolve_hours: 'MTTR (hours)',
+      new: 'New problems', resolved: 'Problems fixed', on_time_pct: 'Fixed by their deadline, all priorities (%)', median_resolve_hours: 'MTTR (hours)',
       kev_open_end: 'Open flaws attackers are using', mycert_touching: 'MyCERT warnings that concern us', assets_total: 'Devices',
       posture_score: 'Posture score', baseline_pct: 'Security baseline (%)', baseline_at_target: 'Computers at the baseline target',
     },
@@ -484,7 +486,8 @@ const EN_R = {
     baselineLine: (p) => (p == null ? 'Security baseline: not measured yet.' : `Security baseline, checks passed: ${p}%.`),
     vulnNew: (n) => `New this month: ${n}.`, vulnFixed: (n) => `Fixed this month: ${n}.`, vulnExploited: (n) => `Flaws attackers are using: ${n}.`,
     vulnOpen: (n) => `Open now: ${n}.`,
-    mycertLine: (pub, ours) => `MyCERT warnings published this month: ${pub}, of which ${ours} concern our devices.`,
+    // two counts: the warnings linked to our open alerts may have been published in any month
+    mycertLine: (pub, ours) => `MyCERT warnings published this month: ${pub}. MyCERT warnings linked to our open alerts: ${ours}.`,
     intelLine: (n, c) => `Warning signs on our devices: ${n} new, ${c} closed.`,
     handlers: (n, u) => (n === 0 ? 'no one yet' : `${pl(n, 'handler')}${u > 0 ? `, ${u} with no one` : ''}`),
     appendix: [
@@ -585,6 +588,7 @@ const MS_R = {
   tile: {
     posture: 'Lebih tinggi lebih baik. 80 ke atas adalah baik.',
     criticalThreats: (mu) => (mu > 0 ? `${mu} daripadanya paling mendesak.` : 'Tiada yang paling mendesak.'),
+    openNow: 'Terbuka sekarang.',
     fixesPastSla: (u) => (u > 0 ? `${u} tanpa sesiapa yang ditugaskan.` : 'Setiap satu mempunyai orang yang ditugaskan.'),
     onTime: 'Pembetulan yang siap menjelang tarikh akhir, daripada yang dibetulkan.',
     p1: 'Semak ini dahulu: mungkin ada orang di dalam.',
@@ -661,9 +665,10 @@ const MS_R = {
       return `Tunggakan: ${opened} baharu, ${closed} ditutup, ${net > 0 ? `jadi ia bertambah sebanyak ${net}` : net < 0 ? `jadi ia berkurang sebanyak ${-net}` : 'jadi ia tidak berubah'}.`
     },
     noWeekTable: 'Laporan bagi semua organisasi tiada jadual mingguan: minggu direkodkan bagi setiap organisasi.',
+    actNowMore: (shown, total) => `Senarai ini menunjukkan ${shown} daripada ${total} amaran P1 dan P2 yang terbuka; halaman Alerts menyenaraikan kesemuanya.`,
     measures: {
       open_end: 'Masalah terbuka', tier12: 'Ancaman kritikal (P1 dan P2)', overdue_fix_end: 'Pembetulan melepasi SLA (P1 hingga P3)', overdue_review_end: 'Semakan melepasi SLA (P4)',
-      new: 'Masalah baharu', resolved: 'Masalah dibetulkan', on_time_pct: 'Dibetulkan menjelang tarikh akhir (%)', median_resolve_hours: 'MTTR (jam)',
+      new: 'Masalah baharu', resolved: 'Masalah dibetulkan', on_time_pct: 'Dibetulkan menjelang tarikh akhir, semua keutamaan (%)', median_resolve_hours: 'MTTR (jam)',
       kev_open_end: 'Kelemahan terbuka yang digunakan penyerang', mycert_touching: 'Amaran MyCERT yang berkaitan dengan kita', assets_total: 'Peranti',
       posture_score: 'Skor postur', baseline_pct: 'Garis dasar keselamatan (%)', baseline_at_target: 'Komputer yang mencapai sasaran garis dasar',
     },
@@ -700,7 +705,7 @@ const MS_R = {
     baselineLine: (p) => (p == null ? 'Garis dasar keselamatan: belum diukur.' : `Garis dasar keselamatan, semakan lulus: ${p}%.`),
     vulnNew: (n) => `Baharu bulan ini: ${n}.`, vulnFixed: (n) => `Dibetulkan bulan ini: ${n}.`, vulnExploited: (n) => `Kelemahan yang digunakan penyerang: ${n}.`,
     vulnOpen: (n) => `Terbuka sekarang: ${n}.`,
-    mycertLine: (pub, ours) => `Amaran MyCERT yang diterbitkan bulan ini: ${pub}, dan ${ours} daripadanya berkaitan dengan peranti kita.`,
+    mycertLine: (pub, ours) => `Amaran MyCERT yang diterbitkan bulan ini: ${pub}. Amaran MyCERT yang berkaitan dengan amaran terbuka kita: ${ours}.`,
     intelLine: (n, c) => `Tanda amaran pada peranti kita: ${n} baharu, ${c} ditutup.`,
     handlers: (n, u) => (n === 0 ? 'belum ada sesiapa' : `${n} pengendali${u > 0 ? `, ${u} tanpa sesiapa` : ''}`),
     appendix: [

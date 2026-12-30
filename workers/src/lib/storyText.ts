@@ -28,7 +28,9 @@ export interface StoryText {
   downgrade: (attr: string, from?: unknown, to?: unknown) => string
   configChange: (attr?: unknown) => string
   review: (type: string) => string
-  why: { kev: string; intel: string; patchExploited: string; internet: string; critical: (c: number) => string; severity: (sev: string) => string }
+  why: { kev: string; intel: string; patchExploited: string; internet: string; critical: (c: number) => string; severity: (sev: string) => string
+    /** EPSS and CVSS in plain words (the reports keep the acronyms out of their main text) */
+    epss: (pct: number) => string; cvss: (score: number) => string }
   headline: {
     kev: (n: number) => string
     intel: (n: number) => string
@@ -63,6 +65,7 @@ const EN: StoryText = {
   why: {
     kev: 'exploited in the wild (CISA KEV)', intel: 'named by threat intelligence', patchExploited: 'missing fixes include exploited CVEs',
     internet: 'internet-facing', critical: () => 'asset of critical importance', severity: (sev) => `${sev} severity`,
+    epss: (pct) => `high chance of attack (${pct}%)`, cvss: (score) => `severity ${score} of 10`,
   },
   headline: {
     kev: (n) => `${n} alert${n === 1 ? ' is' : 's are'} on CVEs exploited in the wild`,
@@ -98,6 +101,7 @@ const MS: StoryText = {
   why: {
     kev: 'dieksploitasi secara aktif (CISA KEV)', intel: 'dinamakan oleh perisikan ancaman', patchExploited: 'kemas kini yang tertinggal termasuk CVE yang dieksploitasi',
     internet: 'terdedah kepada Internet', critical: () => 'aset berkepentingan kritikal', severity: (sev) => `keterukan ${SEV_MS[sev] ?? sev}`,
+    epss: (pct) => `peluang diserang tinggi (${pct}%)`, cvss: (score) => `keterukan ${score} daripada 10`,
   },
   headline: {
     kev: (n) => `${n} amaran melibatkan CVE yang dieksploitasi secara aktif`,
