@@ -143,3 +143,14 @@ test('the posture parts are named as on the Dashboard, as scores out of 100', ()
     assert.match(ms.better.parts[k], /^100 bermakna/)
   }
 })
+
+// "Due in the next 7 days" lists what the Dashboard counts as due in 7 days: fixes and change reviews together (on
+// staging 26 of 27 were new-device reviews), so it does not call them all fixes.
+test('the due-soon section says it holds fixes and change reviews', () => {
+  const { en, ms } = REPORT_TEXT as any
+  assert.equal(en.week.dueCount(27), '27 alerts fall due in the next 7 days, fixes and change reviews together, as on the Dashboard.')
+  assert.equal(en.week.dueCount(1), '1 alert falls due in the next 7 days, fixes and change reviews together, as on the Dashboard.')
+  assert.match(en.section.dueSoon[1], /^Fixes and change reviews /)
+  assert.match(ms.week.dueCount(27), /^27 amaran /)
+  assert.match(ms.section.dueSoon[1], /^Pembetulan dan semakan perubahan /)
+})
