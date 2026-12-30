@@ -22,7 +22,9 @@ const LAST_SEEN = sql.raw(`max(coalesce("assets"."last_scanned", "assets"."inven
 // the day counts are constants (lib/sourceChecks.ts)
 const SEEN_RECENT = isoShift(`-${SEEN_RECENT_DAYS} days`)
 const NOT_SEEN_SINCE = isoShift(`-${NOT_SEEN_DAYS} days`)
-const RECORD = (extra = '') => sql.raw(`EXISTS (SELECT 1 FROM source_records sr WHERE sr.asset_id = "assets"."asset_id" AND sr.removed_at IS NULL${extra})`)
+// a record and its device share the organisation (integrationSync.ts writes both with the integration's tenant); naming
+// tenant_id lets SQLite use idx_source_records_asset (tenant_id, asset_id) instead of scanning every record per device
+const RECORD = (extra = '') => sql.raw(`EXISTS (SELECT 1 FROM source_records sr WHERE sr.tenant_id = "assets"."tenant_id" AND sr.asset_id = "assets"."asset_id" AND sr.removed_at IS NULL${extra})`)
 const ACTIVE = ` AND COALESCE(sr.data->>'status', 'active') = 'active'`
 
 /** A WHERE fragment on assets for one check. */

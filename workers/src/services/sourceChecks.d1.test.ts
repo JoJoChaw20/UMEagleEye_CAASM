@@ -275,3 +275,19 @@ test('listed only: a long search term with _ and % is a literal and stays fast o
     assert.deepEqual((await listedOnly(w.t.db, w.tenantId, { search: longWild, page: 1, limit: 50 })).items.map((i) => i.external_id), ['lit'])
   } finally { w.t.close() }
 })
+
+// Every check looks a device's records up by the (tenant_id, asset_id) index: a lookup on asset_id alone scans the
+// whole table for each device, about 6 million rows on staging (2,737 records x 2,281 devices), and D1 refused
+// the reports that ran it ("D1 DB is overloaded").
+test('each source check finds a device\'s records through the index, not by scanning them all', () => {
+  const t = testDb()
+  try {
+    for (const check of SOURCE_CHECKS) {
+      const q = t.db.select({ n: sql<number>`count(*)` }).from(assets).where(sourceCheckSql(check)).toSQL()
+      const plan = (t.raw.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...(q.params as never[])) as { detail: string }[]).map((r) => r.detail)
+      const records = plan.filter((d) => /\bsr\b/.test(d))
+      assert.ok(records.length > 0, `${check}: ${plan.join(' / ')}`)
+      for (const d of records) assert.match(d, /USING (COVERING )?INDEX idx_source_records_asset/, `${check}: ${d}`)
+    }
+  } finally { t.close() }
+})
