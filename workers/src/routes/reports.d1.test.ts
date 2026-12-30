@@ -52,10 +52,11 @@ test('POST /reports/snapshot counts the tenant open critical and high alerts, ho
     const b = await json(res)
     assert.equal(b.message, 'Snapshot saved')
     const s = b.snapshot
-    // 100 - min(8 x 5, 40) - 3 x 2 - 10: 40 of 150 assets are critical (27%, over the 20% limit)
+    // version 2 (services/postureScore.ts): no device seen in 30 days, so exposure 0; nothing late, on time 100;
+    // no device typed or seen, coverage 0: 0.25 x 100 = 25
     assert.equal(s.tenantId, w.tenantId)
     assert.deepEqual([s.totalAssets, s.totalCriticalAssets, s.openCriticalEvents], [150, 40, 8])
-    assert.equal(s.overallScore, 100 - 40 - 6 - 10)
+    assert.equal(s.overallScore, 25)
     assert.equal(typeof s.overallScore, 'number')
     assert.equal(Array.isArray(s.topRisks), true)
     assert.equal(s.topRisks.length, 5)

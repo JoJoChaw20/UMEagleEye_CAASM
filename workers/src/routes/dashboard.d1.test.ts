@@ -146,12 +146,13 @@ test('GET /dashboard/tenants: one row per tenant, each equal to that tenant\'s o
     const res = await call(w.saHeaders)
     assert.equal(res.status, 200)
     const { items } = await json(res)
-    assert.deepEqual(items.map((i: any) => i.tenant_id), [w.tenantId, w.other], 'worst posture first (83, then 85)')
-    const [mine, other] = items
+    // posture version 2: the other tenant 38 (exposure 0, on time 100, coverage 50), this one 47 (0, 99, 89)
+    assert.deepEqual(items.map((i: any) => i.tenant_id), [w.other, w.tenantId], 'worst posture first (38, then 47)')
+    const [other, mine] = items
     // hand-counted: 3 in service (1 in My Assets, 1 critical asset), 5 open alerts (1 critical, 1 high), 1 agent online
     assert.deepEqual([mine.posture_score, mine.assets, mine.my_assets, mine.unreviewed_devices, mine.open_alerts, mine.open_critical, mine.open_high, mine.agents_total, mine.agents_online],
-      [83, 3, 1, 2, 5, 1, 1, 1, 1])
-    assert.deepEqual([other.posture_score, other.assets, other.my_assets, other.agents_total], [85, 1, 0, 0])
+      [47, 3, 1, 2, 5, 1, 1, 1, 1])
+    assert.deepEqual([other.posture_score, other.assets, other.my_assets, other.agents_total], [38, 1, 0, 0])
     for (const row of items) {
       for (const [k, v] of Object.entries(row)) if (!['tenant_id', 'name', 'is_active', 'monitoring'].includes(k)) assert.equal(typeof v, 'number', k)
       // the same figures as the tenant's own dashboard and posture card

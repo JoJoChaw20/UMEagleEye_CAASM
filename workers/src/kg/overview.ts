@@ -10,14 +10,15 @@
 import { and, eq, gte, isNull, sql } from 'drizzle-orm'
 import { inService } from '../lib/assetLifecycle'
 import type { getDb } from '../db/client'
-import { NOW_ISO, descPg } from '../db/d1Sql'
+import { NOW_ISO, descPg, isoShift } from '../db/d1Sql'
 import { advisories, agents, assets, events, scanResults } from '../db/schema.d1'
 import { agentLiveness } from '../lib/agentLiveness'
 import { ACTIVE_ADVISORY_STATUSES } from '../lib/advisoryScope'
-import { isOpenEvent, postureScore } from '../lib/eventStatus'
+import { isOpenEvent } from '../lib/eventStatus'
 import { dueAtExpr, priorityExpr, tierExpr } from '../lib/priority'
 import { kbLabel } from '../lib/alertSignals'
 import { TIER_LABEL, tierOfPriority } from '../lib/alertRank'
+import { actNowExpr, combinePosture, overdueExpr, riskExpr, seenSince } from '../services/postureScore'
 
 type DB = ReturnType<typeof getDb>
 
@@ -66,6 +67,10 @@ export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now(
       total: sql<number>`count(*)`,
       critical: sql<number>`count(*) filter (where ${assets.criticalityScore} >= 8)`,
       internet: sql<number>`count(*) filter (where COALESCE(${assets.internetFacingOverride}, ${assets.isInternetFacing}))`,
+      // the posture score's inputs (services/postureScore.ts), read here so the overview stays within its reads
+      assessed: sql<number>`count(*) filter (where ${seenSince(isoShift('-30 days'))})`,
+      seen7d: sql<number>`count(*) filter (where ${seenSince(isoShift('-7 days'))})`,
+      typed: sql<number>`count(*) filter (where ${assets.deviceType} <> 'unknown')`,
     }).from(assets).where(and(assetScope, inService())),   // retired, lost and disposed assets do not count
     db.select({ kind: agents.kind, lastHeartbeat: agents.lastHeartbeat }).from(agents)
       .where(and(scope.tenantId ? eq(agents.tenantId, scope.tenantId) : undefined, isNull(agents.retiredAt))),
@@ -86,6 +91,9 @@ export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now(
       p1: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
       p2: sql<number>`count(*) filter (where ${tierExpr} = 3)`,
       overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
+      risk: sql<number>`COALESCE(sum(${riskExpr}) filter (where ${inService()}), 0)`,
+      riskOverdue: sql<number>`COALESCE(sum(${riskExpr}) filter (where ${inService()} AND ${overdueExpr}), 0)`,
+      actNow: sql<number>`count(*) filter (where ${inService()} AND ${actNowExpr})`,
     }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(and(assetScope, open)),
     db.select({ status: advisories.status, n: sql<number>`count(*)` }).from(advisories)
       .innerJoin(events, eq(advisories.eventId, events.eventId)).innerJoin(assets, eq(events.assetId, assets.assetId))
@@ -128,7 +136,12 @@ export function buildOverview(rows: OverviewRows, scope: OverviewScope, now = Da
     scope: scope.tenantId ? 'this company' : 'all companies',
     // Stated as a value: verification reads numbers in values, not inside field names like scans_last_7_days.
     period_days: 7,
-    posture_score: postureScore(openCritical, openHigh, totalAssets, criticalAssets),
+    // version 2, the dashboard's score (services/postureScore.ts)
+    posture_score: combinePosture({
+      risk: num(rows.alerts?.risk), riskOverdue: num(rows.alerts?.riskOverdue), actNow: num(rows.alerts?.actNow),
+      inService: totalAssets, assessed: num(rows.assets?.assessed), seen7d: num(rows.assets?.seen7d), typed: num(rows.assets?.typed),
+      agentsDeployed: rows.agents.length, agentsOnline: live.online,
+    }).score,
     assets: { total: totalAssets, critical: criticalAssets, internet_facing: num(rows.assets?.internet) },
     agents: { total: rows.agents.length, ...live },
     scans_last_7_days: { total: num(rows.scans?.total), failed: num(rows.scans?.failed), in_progress: num(rows.scans?.running), last_completed: iso(rows.scans?.last) },

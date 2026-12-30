@@ -1,8 +1,8 @@
 import type { DB } from '../db/client'
 import { assets, events, advisories, postureMetrics } from '../db/schema.d1'
 import { eq, and, sql } from 'drizzle-orm'
-import { inJson } from '../db/d1Sql'
-import { isOpenEvent, postureScore } from '../lib/eventStatus'
+import { isOpenEvent } from '../lib/eventStatus'
+import { postureOf } from './postureScore'
 import { inService } from '../lib/assetLifecycle'
 
 interface PostureResult {
@@ -26,17 +26,16 @@ export async function computePosture(db: DB, tenantId?: string): Promise<Posture
   const criticalAssets = allAssets.filter(a => (a.criticalityScore ?? 0) >= 8)
   const totalCriticalAssets = criticalAssets.length
 
-  // Open critical/high alerts — same definition as /posture/current
+  // Open critical alerts — same definition as /posture/current
   const sevRows = await db
-    .select({ severity: events.severity, count: sql<number>`count(*)` })
+    .select({ count: sql<number>`count(*)` })
     .from(events)
     .innerJoin(assets, eq(events.assetId, assets.assetId))
-    .where(and(assetFilter, isOpenEvent(), inJson(events.severity, ['critical', 'high'])))
-    .groupBy(events.severity)
-  const openCriticalEvents = sevRows.find(r => r.severity === 'critical')?.count ?? 0
-  const openHighEvents     = sevRows.find(r => r.severity === 'high')?.count ?? 0
+    .where(and(assetFilter, isOpenEvent(), eq(events.severity, 'critical')))
+  const openCriticalEvents = sevRows[0]?.count ?? 0
 
-  const score = postureScore(openCriticalEvents, openHighEvents, totalAssets, totalCriticalAssets)
+  // the organisation's score, version 2 (services/postureScore.ts): the same number the dashboard shows
+  const score = (await postureOf(db, tenantId)).score
 
   // Top risks: assets with most recent critical events
   const topRisks = criticalAssets.slice(0, 5).map(a => ({

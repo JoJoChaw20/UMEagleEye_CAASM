@@ -248,61 +248,103 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
   )
 }
 
-// ── Why the score is what it is: 100 minus each rule's deduction (GET /posture/current score_drivers) ──
-// Each rule in plain words: a title, then short points (what would change it, what the issues mostly are)
-function driverText(d) {
-  if (d.key === 'critical_assets') {
-    return {
-      title: 'Business-critical devices',
-      points: [`${d.percent ?? 0}% of devices`, Math.abs(d.impact) > 0 ? `Over the ${d.limit_percent}% limit` : `Under the ${d.limit_percent}% limit`],
-    }
-  }
-  const sev = d.key === 'critical_alerts' ? 'Critical' : 'High-risk'
-  const lost = Math.abs(d.impact ?? 0)
-  const mostly = (d.top_types ?? []).slice(0, 2).map((t) => `${EVENT_TYPE_LABELS[t.event_type] ?? t.event_type} ${number(t.count)}`).join(', ')
-  return {
-    title: `${number(d.count)} ${sev.toLowerCase()} issues open`,
-    points: [
-      d.count === 0 ? 'None open' : lost >= d.max ? `Most it can take (${d.max})` : `${d.per} points each`,
-      d.count > 0 && lost >= d.max && `Points return below ${Math.ceil(d.max / d.per)} open`,
-      mostly && `Mostly ${mostly}`,
-    ].filter(Boolean),
-  }
+// ── Why the score is what it is (GET /posture/current, version 2: docs/plans/2026-12-30-posture-score-v2.md) ──
+// Three parts, each 0-100, and their weights: how much risk is open per device, how much of it is inside its fix
+// target, and how much of the estate is watched. Act now sits beside the score, never inside it.
+const pct = (n, d) => (d > 0 ? Math.round((100 * n) / d) : 0)
+// the gauge's bands (ui/PostureGauge postureBand): 80 Good, 50 Needs attention, below At risk
+const partTone = (v) => (v == null ? 'text-dark-400' : v >= 80 ? 'text-emerald-400' : v >= 50 ? 'text-amber-400' : 'text-red-400')
+const partBar = (v) => (v == null ? 'bg-dark-600' : v >= 80 ? 'bg-emerald-500' : v >= 50 ? 'bg-amber-500' : 'bg-red-500')
+
+function scoreParts(p) {
+  const cp = p.coverage_parts ?? {}
+  const mostly = (p.top_types ?? []).filter((t) => t.share > 0).slice(0, 2)
+    .map((t) => `${EVENT_TYPE_LABELS[t.event_type] ?? t.event_type} ${t.share}%`).join(', ')
+  const late = p.parts?.on_time == null ? null : 100 - p.parts.on_time
+  return [
+    {
+      key: 'exposure', title: 'Open risk', weight: p.weights?.exposure ?? 0.5, value: p.parts?.exposure,
+      points: [
+        `${number(p.risk_per_100_devices)} risk points per 100 devices`,
+        mostly && `Mostly ${mostly}`,
+      ].filter(Boolean),
+    },
+    {
+      key: 'on_time', title: 'Fixed on time', weight: p.weights?.on_time ?? 0.25, value: p.parts?.on_time,
+      points: [late > 0 ? `${late}% of the risk is past its fix target` : 'Nothing past its fix target'],
+    },
+    {
+      key: 'coverage', title: 'Estate watched', weight: p.weights?.coverage ?? 0.25, value: p.parts?.coverage,
+      points: p.parts?.coverage == null ? ['No devices yet'] : [
+        cp.agents && `Agents reporting ${number(cp.agents.online)} of ${number(cp.agents.deployed)}`,
+        cp.typed && `${pct(cp.typed.count, cp.typed.total)}% of devices have a type`,
+        cp.seen_7d && `${pct(cp.seen_7d.count, cp.seen_7d.total)}% seen in the last 7 days`,
+      ].filter(Boolean),
+    },
+  ]
 }
 
-function ScoreDrivers({ score, drivers, tenantId, canAlerts }) {
-  if (!drivers?.length) return null
+function ScoreParts({ posture, tenantId, canAlerts }) {
+  const [how, setHow] = useState(false)
+  if (!posture?.parts) return null
+  const score = posture.overall_score
+  const parts = scoreParts(posture)
+  const actNow = posture.act_now ?? 0
   return (
     <div className="mt-4 border-t border-dark-700/60 pt-3">
+      {/* outside the score: what cannot wait for any average */}
+      <Go to={actNow > 0 && canAlerts ? dashboardHref('/alerts', { tier_max: '2' }, tenantId) : null} title={actNow > 0 ? 'Open the urgent alerts' : undefined}
+        className={`mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${actNow > 0 ? 'border-red-500/30 bg-red-500/10 hover:bg-red-500/15' : 'border-dark-700/80 bg-dark-900/30'}`}>
+        <AlertTriangle className={`h-4 w-4 flex-shrink-0 ${actNow > 0 ? 'text-red-400' : 'text-dark-500'}`} />
+        <span className="min-w-0">
+          <b className={`font-display tabular-nums ${actNow > 0 ? 'text-red-400' : 'text-dark-100'}`}>{number(actNow)}</b>
+          <span className="font-semibold text-dark-100"> to act on now</span>
+          <span className="block text-xs text-dark-400">Compromised devices, or exploited flaws on internet-facing ones. Not averaged into the score.</span>
+        </span>
+      </Go>
       <p className="text-sm font-semibold text-dark-100">Why the score is {score}</p>
-      {/* the sum at a glance: 100 minus each rule */}
-      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 font-display text-sm font-semibold tabular-nums">
-        <span className="text-dark-100">100</span>
-        {drivers.map((d) => <span key={d.key} className={Math.abs(d.impact) > 0 ? 'text-red-400' : 'text-dark-500'}>− {Math.abs(d.impact ?? 0)}</span>)}
-        <span className="text-dark-400">=</span><span className="text-dark-50">{score}</span>
+      {/* the sum at a glance: each part times its weight */}
+      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-dark-400">
+        {parts.map((x, i) => (
+          <span key={x.key} className="inline-flex items-center gap-1.5">
+            {i > 0 && <span>+</span>}
+            <span>{Math.round(x.weight * 100)}% × <b className={`font-display text-sm ${partTone(x.value)}`}>{x.value ?? '—'}</b></span>
+          </span>
+        ))}
+        <span>=</span><b className="font-display text-sm text-dark-50">{score}</b>
       </p>
       <ul className="mt-3 space-y-3">
-        {drivers.map((d) => {
-          const lost = Math.abs(d.impact ?? 0)
-          const isAlerts = d.key !== 'critical_assets'
-          const to = isAlerts && canAlerts && d.count > 0 ? dashboardHref('/alerts', { severity: d.key === 'critical_alerts' ? 'critical' : 'high' }, tenantId) : null
-          const { title, points } = driverText(d)
+        {parts.map((x) => {
+          const to = x.key === 'exposure' && canAlerts ? dashboardHref('/alerts', {}, tenantId) : null
           return (
-            <li key={d.key} className="flex gap-3">
-              <span className={`flex h-9 w-12 flex-shrink-0 items-center justify-center rounded-md font-display text-base font-bold tabular-nums ${lost > 0 ? 'bg-red-500/10 text-red-400' : 'bg-dark-700/40 text-dark-400'}`}>
-                {lost > 0 ? `−${lost}` : '0'}
-              </span>
-              <span className="min-w-0">
-                <Go to={to} title={to ? 'Open these alerts' : undefined}
-                  className={`block text-sm font-semibold text-dark-100 ${to ? 'hover:text-eagle-400' : ''}`}>{title}</Go>
-                <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-xs text-dark-300 marker:text-dark-500">
-                  {points.map((p) => <li key={p}>{p}</li>)}
-                </ul>
-              </span>
+            <li key={x.key}>
+              <div className="flex items-baseline justify-between gap-2">
+                <Go to={to} title={to ? 'Open the open alerts' : undefined} className={`text-sm font-semibold text-dark-100 ${to ? 'hover:text-eagle-400' : ''}`}>
+                  {x.title} <span className="text-xs font-normal text-dark-400">· {Math.round(x.weight * 100)}% of the score</span>
+                </Go>
+                <b className={`font-display text-base tabular-nums ${partTone(x.value)}`}>{x.value ?? '—'}</b>
+              </div>
+              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-dark-700/60" aria-hidden="true">
+                <div className={`h-full rounded-full ${partBar(x.value)}`} style={{ width: `${x.value ?? 0}%` }} />
+              </div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-dark-300 marker:text-dark-500">
+                {x.points.map((t) => <li key={t}>{t}</li>)}
+              </ul>
             </li>
           )
         })}
       </ul>
+      <button type="button" onClick={() => setHow((v) => !v)} aria-expanded={how}
+        className="mt-3 inline-flex items-center gap-1 text-[11px] font-medium text-eagle-400">
+        How this score is calculated<ChevronDown className={`h-3 w-3 transition-transform ${how ? 'rotate-180' : ''}`} />
+      </button>
+      {how && <div className="mt-2 space-y-1.5 rounded-lg border border-dark-700/80 bg-dark-900/30 p-3 text-xs leading-relaxed text-dark-300">
+        <p>Each open alert weighs <b className="text-dark-100">severity × threat × device importance × internet exposure</b>. Threat is highest for a compromise, then a flaw known to be exploited, then by its chance of being exploited (EPSS).</p>
+        <p><b className="text-dark-100">Open risk</b> is that weight per 100 devices seen in 30 days, on a curve: no risk is 100, and more devices share the same risk more lightly.</p>
+        <p><b className="text-dark-100">Fixed on time</b> is the share of that weight still inside its fix target (the SLA set for this organisation).</p>
+        <p><b className="text-dark-100">Estate watched</b> averages agents reporting, devices with a known type, and devices seen in the last 7 days.</p>
+        <p>Score = 50% open risk + 25% fixed on time + 25% estate watched. 80 or more is Good, 50 to 79 Needs attention, below 50 At risk. The past days are rebuilt from the alerts open then; the estate part uses today&apos;s value.</p>
+      </div>}
     </div>
   )
 }
@@ -318,7 +360,7 @@ function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5"><span aria-hidden="true" className="trace-node" /><h3 className="text-lg font-semibold text-dark-50">Security posture</h3></div>
-          <p className="mt-1 pl-[17.5px] text-sm text-dark-400">Scored live from open findings</p>
+          <p className="mt-1 pl-[17.5px] text-sm text-dark-400">Open risk, fixes on time, estate watched</p>
         </div>
         <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${band.chip} ${band.text}`}>{band.label}</span>
       </div>
@@ -326,7 +368,7 @@ function PostureCompact({ posture, history, loading, tenantId, canAlerts }) {
         <PostureGauge score={score} loading={loading} />
         <div className="mt-1"><Delta value={delta?.delta ?? null} /></div>
       </div>
-      {!loading && <ScoreDrivers score={score} drivers={posture?.score_drivers} tenantId={tenantId} canAlerts={canAlerts} />}
+      {!loading && <ScoreParts posture={posture} tenantId={tenantId} canAlerts={canAlerts} />}
       <div className="mt-auto pt-4">
         <div className="mb-1.5 flex items-center justify-between text-xs">
           <span className="font-semibold text-dark-200">Score, last 30 days</span>

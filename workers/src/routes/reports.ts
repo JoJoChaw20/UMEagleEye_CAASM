@@ -10,6 +10,7 @@ import { isOpenEvent } from '../lib/eventStatus'
 import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
 import { LANGUAGES, langOf } from '../lib/language'
+import { postureOf } from '../services/postureScore'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -256,27 +257,20 @@ app.post('/snapshot', authMiddleware, requireAction('report.snapshot'), async (c
 
     const total_assets = assetRows.length
     const total_critical_assets = assetRows.filter((a) => (a.criticalityScore ?? 0) >= 8).length
-    const highCriticalityPercent = total_assets > 0 ? total_critical_assets / total_assets : 0
 
     let criticalCount = 0
-    let highCount = 0
     let topRisks: unknown[] = []
 
     if (total_assets > 0) {
       // the in-service assets of the tenant, as a join (a list of their ids would be one parameter per asset: D1 allows 100)
       const scoped = and(tenantCondition, inService())
 
-      const [critResult, highResult, topRiskRows] = await Promise.all([
+      const [critResult, topRiskRows] = await Promise.all([
         db
           .select({ count: sql<number>`count(*)` })
           .from(events)
           .innerJoin(assets, eq(events.assetId, assets.assetId))
           .where(and(scoped, isOpenEvent(), eq(events.severity, 'critical'))),
-        db
-          .select({ count: sql<number>`count(*)` })
-          .from(events)
-          .innerJoin(assets, eq(events.assetId, assets.assetId))
-          .where(and(scoped, isOpenEvent(), eq(events.severity, 'high'))),
         db
           .select({
             eventId: events.eventId,
@@ -291,16 +285,11 @@ app.post('/snapshot', authMiddleware, requireAction('report.snapshot'), async (c
       ])
 
       criticalCount = critResult[0]?.count ?? 0
-      highCount = highResult[0]?.count ?? 0
       topRisks = topRiskRows
     }
 
-    // Score algorithm
-    let score = 100
-    score -= Math.min(criticalCount * 5, 40)
-    score -= Math.min(highCount * 2, 20)
-    if (highCriticalityPercent > 0.2) score -= 10
-    score = Math.max(0, Math.min(100, score))
+    // the posture score as the dashboard shows it, version 2 (services/postureScore.ts)
+    const score = (await postureOf(db, user.role !== 'superadmin' ? (user.tenantId ?? undefined) : undefined)).score
 
     const [snapshot] = await db
       .insert(postureMetrics)

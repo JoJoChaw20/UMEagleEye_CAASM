@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
-import { eq, and, gte, sql, isNull, or, ne } from 'drizzle-orm'
+import { eq, and, sql } from 'drizzle-orm'
 import { inJson, descPg } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { assets, events } from '../db/schema.d1'
-import { isOpenEvent, postureScore } from '../lib/eventStatus'
+import { isOpenEvent } from '../lib/eventStatus'
+import { WEIGHTS, postureHistory, postureOf, riskByType } from '../services/postureScore'
 import { inService } from '../lib/assetLifecycle'
 import { weeklyView } from '../services/weekly'
 import { compareWeeks, isoWeek } from '../lib/weekly'
@@ -13,8 +14,8 @@ import { compareWeeks, isoWeek } from '../lib/weekly'
 const app = new Hono<{ Bindings: Env }>()
 
 // ── GET /current ─────────────────────────────────────────────────
-// Counts OPEN critical/high alerts (open + in_progress) — the same definition
-// the Alerts page, /history and the nightly snapshot use.
+// The posture score, version 2 (services/postureScore.ts), with its parts, and the OPEN critical/high
+// alert counts (open + in_progress), the same definition the Alerts page uses.
 app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) => {
   try {
     const user = c.get('user')
@@ -36,7 +37,6 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
 
     const total_assets = assetRows.length
     const total_critical_assets = assetRows.filter((a) => (a.criticalityScore ?? 0) >= 8).length
-    const highCriticalityPercent = total_assets > 0 ? total_critical_assets / total_assets : 0
 
     let criticalCount = 0
     let highCount = 0
@@ -79,32 +79,24 @@ app.get('/current', authMiddleware, requireAction('dashboard.view'), async (c) =
       }))
     }
 
-    const score = postureScore(criticalCount, highCount, total_assets, total_critical_assets)
-
-    // What makes up the score (lib/eventStatus.ts postureScore: 100 minus these), so an analyst can explain
-    // the number: every rule, also one that takes nothing off, with its count, points per item, cap and the
-    // alert types behind the count. 100 + the impacts = the score (before the 0-100 clamp, which they never pass).
-    const typesOf = (sev: string) => sevRows.filter(r => r.severity === sev)
-      .sort((a, b) => b.count - a.count).slice(0, 3)
-      .map(r => ({ event_type: r.eventType, count: r.count }))
-    const criticalPercent = Math.round(highCriticalityPercent * 100)
-    const score_drivers = [
-      { key: 'critical_alerts', label: `${criticalCount} open critical alert${criticalCount === 1 ? '' : 's'}`,
-        count: criticalCount, per: 5, max: 40, impact: -Math.min(criticalCount * 5, 40), top_types: typesOf('critical') },
-      { key: 'high_alerts', label: `${highCount} open high alert${highCount === 1 ? '' : 's'}`,
-        count: highCount, per: 2, max: 20, impact: -Math.min(highCount * 2, 20), top_types: typesOf('high') },
-      { key: 'critical_assets', label: `${criticalPercent}% of assets are of critical importance (limit 20%)`,
-        count: total_critical_assets, percent: criticalPercent, limit_percent: 20, max: 10,
-        impact: highCriticalityPercent > 0.2 ? -10 : 0 },
-    ]
+    // version 2 (services/postureScore.ts, docs/plans/2026-12-30-posture-score-v2.md): risk per device,
+    // on time against the SLA, and coverage; the alert types carrying the most risk explain it
+    const [p, contributors] = await Promise.all([postureOf(db, effectiveTenantId), riskByType(db, effectiveTenantId)])
 
     return c.json({
-      overall_score: score,
+      overall_score: p.score,
+      score_version: p.version,
+      parts: { exposure: p.exposure, on_time: p.on_time, coverage: p.coverage },
+      weights: WEIGHTS,
+      coverage_parts: p.coverage_parts,
+      act_now: p.act_now,
+      risk_per_100_devices: p.risk_per_100_devices,
+      assessed_assets: p.assessed_assets,
+      top_types: contributors,
       total_assets,
       total_critical_assets,
       open_critical_events: criticalCount,
       open_high_events: highCount,
-      score_drivers,
       top_risks: topRisks,
     })
   } catch (err) {
@@ -122,62 +114,23 @@ app.get('/history', authMiddleware, requireAction('dashboard.view'), async (c) =
     const raw   = c.req.query('limit') ?? c.req.query('days') ?? '14'
     const limit = Math.min(365, Math.max(1, parseInt(raw)))
     const now   = new Date()
-    const since = new Date(now)
-    since.setDate(since.getDate() - limit)
 
     const tenantIdParam = c.req.query('tenant_id')
     const effectiveTenantId = user.role === 'superadmin'
       ? (tenantIdParam ?? undefined)
       : (user.tenantId ?? undefined)
-    const tenantCondition = effectiveTenantId ? eq(assets.tenantId, effectiveTenantId) : undefined
 
-    // 2 bulk queries — no per-day loops. An alert counts on a day if it was
-    // open at that day's end (raised by then, not yet closed); false positives
-    // never count.
-    const [allAssets, seriousEvents] = await Promise.all([
-      db.select({ criticalityScore: assets.criticalityScore, createdAt: assets.createdAt })
-        .from(assets)
-        .where(and(tenantCondition, inService())),
-      db.select({ severity: events.severity, firstSeen: events.firstSeen, resolvedAt: events.resolvedAt })
-        .from(events)
-        .innerJoin(assets, eq(events.assetId, assets.assetId))
-        .where(and(
-          tenantCondition,
-          inJson(events.severity, ['critical', 'high']),
-          ne(events.status, 'false_positive'),
-          or(isNull(events.resolvedAt), gte(events.resolvedAt, since)),
-        )),
-    ])
-
-    const openAt = (sev: 'critical' | 'high', t: number) => seriousEvents.filter(e =>
-      e.severity === sev
-      && new Date(e.firstSeen).getTime() <= t
-      && (!e.resolvedAt || new Date(e.resolvedAt).getTime() > t)).length
-
-    const items = []
-    for (let i = limit - 1; i >= 0; i--) {
-      const dayEnd = new Date(now)
-      dayEnd.setDate(dayEnd.getDate() - i)
-      dayEnd.setHours(23, 59, 59, 999)
-      const dayEndMs = Math.min(dayEnd.getTime(), now.getTime())
-
-      const dayAssets   = allAssets.filter(a => a.createdAt && new Date(a.createdAt).getTime() <= dayEndMs)
-      const totalAssets = dayAssets.length
-      const totalCriticalAssets = dayAssets.filter(a => (a.criticalityScore ?? 0) >= 8).length
-      const critCount   = openAt('critical', dayEndMs)
-      const highCount   = openAt('high', dayEndMs)
-
-      items.push({
-        snapshot_id:           '00000000-0000-0000-0000-000000000000',
-        overall_score:         postureScore(critCount, highCount, totalAssets, totalCriticalAssets),
-        total_assets:          totalAssets,
-        total_critical_assets: totalCriticalAssets,
-        open_critical_events:  critCount,
-        open_high_events:      highCount,
-        top_risks:             [],
-        timestamp:             dayEnd.toISOString(),
-      })
-    }
+    // version 2 per day (services/postureScore.ts postureHistory): exposure and on time from the alerts open at
+    // each day's end, coverage today's
+    const days = await postureHistory(db, effectiveTenantId, limit, now)
+    const items = days.map(({ at, parts }) => ({
+      snapshot_id:     '00000000-0000-0000-0000-000000000000',
+      overall_score:   parts.score,
+      score_version:   parts.version,
+      parts:           { exposure: parts.exposure, on_time: parts.on_time, coverage: parts.coverage },
+      top_risks:       [],
+      timestamp:       at.toISOString(),
+    }))
 
     return c.json({ items })
   } catch (err) {

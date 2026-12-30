@@ -13,7 +13,8 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { assets, agents, scanResults, sboms, events, advisories, users, cveFindings, tenants } from '../db/schema.d1'
-import { isOpenEvent, postureScore } from '../lib/eventStatus'
+import { isOpenEvent } from '../lib/eventStatus'
+import { emptyPosture, postureByTenant } from '../services/postureScore'
 import { dueAtExpr, dueStatusExpr, priorityExpr, rankScoreExpr, tierExpr } from '../lib/priority'
 import { DIRECT_INTEL, KEV_ALERT } from '../lib/alertSignals'
 import { RISKY_PORTS, compareVersions } from '../lib/exposure'
@@ -453,7 +454,7 @@ app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) =
     const now = Date.now()
     const sevCount = (sev: string) => sql<number>`count(*) filter (where ${events.severity} = ${sev})`
 
-    const [tenantRows, assetRows, eventRows, agentRows, scanRowsAll] = await Promise.all([
+    const [tenantRows, assetRows, eventRows, agentRows, scanRowsAll, postureBy] = await Promise.all([
       db.select({ tenantId: tenants.tenantId, name: tenants.name, isActive: tenants.isActive }).from(tenants),
       db.select({
           tenantId: assets.tenantId,
@@ -482,6 +483,8 @@ app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) =
                  row_number() OVER (PARTITION BY tenant_id ORDER BY started_at DESC) AS rn
           FROM scan_results WHERE tenant_id IS NOT NULL)
         WHERE rn <= 20`),
+      // each tenant's posture score, version 2 (services/postureScore.ts), as its own dashboard shows it
+      postureByTenant(db),
     ])
 
     const assetBy = new Map(assetRows.map((r) => [r.tenantId, r]))
@@ -522,7 +525,7 @@ app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) =
         tenant_id: t.tenantId,
         name: t.name,
         is_active: t.isActive,
-        posture_score: postureScore(e?.critical ?? 0, e?.high ?? 0, total, a?.critical ?? 0),
+        posture_score: (postureBy.get(t.tenantId) ?? emptyPosture()).score,
         open_alerts: e?.open ?? 0,
         open_critical: e?.critical ?? 0,
         open_high: e?.high ?? 0,

@@ -40,7 +40,7 @@ test('the scheduled posture job writes one posture_metrics row with an ISO times
     assert.equal(rows.length, 3, 'one platform row and one per tenant')
     for (const r of rows) assert.match(r.timestamp, ISO)
     const mine = rows.find((r) => r.tenant_id === a)
-    assert.deepEqual([mine.overall_score, mine.open_critical_events, mine.total_assets], [100 - 5 - 10, 1, 1])
+    assert.deepEqual([mine.overall_score, mine.open_critical_events, mine.total_assets], [25, 1, 1], 'version 2: exposure 0 (never seen), on time 100, coverage 0')
     assert.equal(rows.filter((r) => r.tenant_id === null).length, 1)
     assert.equal(rows.find((r) => r.tenant_id === b).total_assets, 0)
     const last = JSON.parse((await kv.get('cron:last:posture-snapshot')) as string)
