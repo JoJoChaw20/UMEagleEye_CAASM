@@ -50,6 +50,17 @@ test('week against week: the change, and whether it is better (fewer open, more 
   assert.equal(compareWeeks(week({ posture_score: null }), week({})).find((x) => x.key === 'posture_score')!.delta, null)
 })
 
+test('week against week: SLA breached splits into fixes past SLA (P1-P3) and reviews past SLA (P4); an old record shows nothing', () => {
+  const rows = compareWeeks(week({ overdue_end: 10, overdue_fix_end: 4 }), week({ overdue_end: 8, overdue_fix_end: 5 }))
+  assert.equal(rows.find((x) => x.key === 'overdue_end'), undefined)
+  const fix = rows.find((x) => x.key === 'overdue_fix_end')!, review = rows.find((x) => x.key === 'overdue_review_end')!
+  assert.deepEqual([fix.label, fix.now, fix.then, fix.trend], ['Fixes past SLA (P1-P3)', 4, 5, 'better'])
+  assert.deepEqual([review.label, review.now, review.then, review.trend], ['Reviews past SLA (P4)', 6, 3, 'worse'])
+  // a week recorded before the split has no fixes count: both rows show nothing rather than a guess
+  const old = compareWeeks(week({ overdue_end: 10 }), null)
+  assert.deepEqual([old.find((x) => x.key === 'overdue_fix_end')!.now, old.find((x) => x.key === 'overdue_review_end')!.now], [null, null])
+})
+
 test('0045 adds the weekly table only, and changes no data', () => {
   const code = readFileSync(join(process.cwd(), 'drizzle/0045_weekly_history.sql'), 'utf8')
     .split('\n').filter((l) => !l.trim().startsWith('--')).join('\n')

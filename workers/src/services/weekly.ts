@@ -46,11 +46,14 @@ export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[
           't2', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${tierExpr} = 2),
           't3', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${tierExpr} = 3),
           't4', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${tierExpr} = 4),
-          'critical', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'critical'),
-          'high', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'high'),
-          'medium', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'medium'),
-          'low', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'low'),
+          -- nested: D1 allows json_object 32 arguments (16 pairs)
+          'sev', json_object(
+            'critical', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'critical'),
+            'high', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'high'),
+            'medium', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'medium'),
+            'low', count(*) FILTER (WHERE ${OPEN_AT_END} AND "events"."severity" = 'low')),
           'overdue_end', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${dueAtExpr} < w.e),
+          'overdue_fix_end', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${dueAtExpr} < w.e AND ${tierExpr} <= 3),
           'kev_open_end', count(*) FILTER (WHERE ${OPEN_AT_END} AND ${KEV_ALERT}),
           'new', count(*) FILTER (WHERE ${IN_WEEK('"events"."first_seen"')}),
           'resolved', count(*) FILTER (WHERE "events"."status" = 'resolved' AND ${IN_WEEK('"events"."resolved_at"')}),
@@ -91,6 +94,10 @@ export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[
   for (const r of res) {
     const e = r.ev ?? {}
     const n = (k: string) => Number(e[k] ?? 0)
+    // the nested severity object (a JSON string when the driver does not parse nested JSON)
+    const sevRaw = (e as Record<string, unknown>)['sev']
+    const sevObj = (typeof sevRaw === 'string' ? JSON.parse(sevRaw) : sevRaw ?? {}) as Record<string, number>
+    const sev = (k: string) => Number(sevObj[k] ?? 0)
     const resolved = n('resolved')
     const prev = prevTotals.get(addWeeks(r.week_start, -1))
     const at = new Map((r.med ?? []).map(([rank, h]) => [Number(rank) - 1, Number(h)]))
@@ -102,9 +109,9 @@ export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[
       assets_removed: prev == null ? null : Math.max(0, prev + Number(r.assets_added) - Number(r.assets_total)),
       open_end: n('open_end'),
       open_by_tier: { 1: n('t1'), 2: n('t2'), 3: n('t3'), 4: n('t4') },
-      open_by_severity: { critical: n('critical'), high: n('high'), medium: n('medium'), low: n('low') },
+      open_by_severity: { critical: sev('critical'), high: sev('high'), medium: sev('medium'), low: sev('low') },
       open_by_type: Object.fromEntries(Object.entries(r.by_type ?? {}).map(([k, v]) => [k, Number(v)])),
-      overdue_end: n('overdue_end'), new: n('new'), resolved, closed_other: n('closed_other'),
+      overdue_end: n('overdue_end'), overdue_fix_end: n('overdue_fix_end'), new: n('new'), resolved, closed_other: n('closed_other'),
       median_resolve_hours: median, on_time: n('on_time'), on_time_pct: resolved ? Math.round((n('on_time') / resolved) * 100) : null,
       kev_open_end: n('kev_open_end'), sightings_new: n('sightings_new'),
       mycert_new: Number(r.mycert_new ?? 0), mycert_touching: Number(r.mycert_touching ?? 0),

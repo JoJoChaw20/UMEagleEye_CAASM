@@ -72,6 +72,7 @@ test("weekly snapshot groups by ISO week like date_trunc('week') (Monday 00:00 M
       open_by_severity: { critical: 1, high: 2, medium: 1, low: 3 },
       open_by_type: { new_device: 3, exposure: 1, cti_match: 1, cve_detected: 2 },
       overdue_end: 3,       // e1 (due one second before the end), e8, e12; e2 is due exactly at the end, not before it
+      overdue_fix_end: 1,   // of those, the fixes (P1 to P3): e8 (a high sighting, P1); e1 and e12 are new-device reviews (P4)
       new: 6, resolved: 2, closed_other: 1,
       median_resolve_hours: 104, on_time: 1, on_time_pct: 50,
       kev_open_end: 1, sightings_new: 1,

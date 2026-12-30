@@ -61,6 +61,7 @@ export interface WeekMetrics {
   open_by_severity: Record<'critical' | 'high' | 'medium' | 'low', number>
   open_by_type: Record<string, number>
   overdue_end: number                // open and past the fix-time target when the week ended
+  overdue_fix_end?: number           // of those, the fixes (P1 to P3); absent in weeks recorded before 31 Dec 2026
   new: number                        // first seen that week
   resolved: number                   // fixed that week
   closed_other: number               // closed as false positive or accepted risk that week
@@ -82,10 +83,12 @@ export interface WeekMetrics {
 }
 
 /** The numbers compared week to week, and which way is better. */
-export const COMPARED: Array<{ key: keyof WeekMetrics | 'tier12'; label: string; better: 'down' | 'up' }> = [
+export const COMPARED: Array<{ key: keyof WeekMetrics | 'tier12' | 'overdue_review_end'; label: string; better: 'down' | 'up' }> = [
   { key: 'open_end', label: 'Open alerts', better: 'down' },
   { key: 'tier12', label: 'Compromise or exploited (P1-P2)', better: 'down' },
-  { key: 'overdue_end', label: 'SLA breached', better: 'down' },
+  // late fixes apart from late reviews, as the Alerts page's Fixes past SLA and Reviews past SLA
+  { key: 'overdue_fix_end', label: 'Fixes past SLA (P1-P3)', better: 'down' },
+  { key: 'overdue_review_end', label: 'Reviews past SLA (P4)', better: 'down' },
   { key: 'new', label: 'New alerts', better: 'down' },
   { key: 'resolved', label: 'Resolved', better: 'up' },
   { key: 'on_time_pct', label: 'Resolved within SLA (%)', better: 'up' },
@@ -100,6 +103,8 @@ export const COMPARED: Array<{ key: keyof WeekMetrics | 'tier12'; label: string;
 
 export function valueOf(m: WeekMetrics, key: (typeof COMPARED)[number]['key']): number | null {
   if (key === 'tier12') return (m.open_by_tier?.['1'] ?? 0) + (m.open_by_tier?.['2'] ?? 0)
+  // a week recorded before the split has no fixes count: nothing, rather than a guess
+  if (key === 'overdue_review_end') return typeof m.overdue_fix_end === 'number' ? m.overdue_end - m.overdue_fix_end : null
   const v = m[key as keyof WeekMetrics]
   return typeof v === 'number' ? v : null
 }
