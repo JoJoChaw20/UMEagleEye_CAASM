@@ -23,6 +23,8 @@ import { ClearFilters, EmptyState, FilterBar, FilterChip, ListPager, ListTotal, 
 // same filter bar, total and Previous / Next pager (components/common/ListParts.jsx).
 
 const PAGE_SIZE = 20
+// a figure inside a tile's sentence
+const B = ({ children }) => <b className="font-semibold text-dark-100">{children}</b>
 const STALE_HOURS = 36       // the sources load nightly: older than this means a run was missed
 
 function ConfBar({ score }) {
@@ -326,20 +328,20 @@ function ThreatIntelContent({ view, showToast }) {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile large label="Matches on our devices" icon={Crosshair} tone={m?.open > 0 ? 'danger' : 'good'}
           value={m ? <>{m.open.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">on {plural(m.assets, 'device')}</span></> : '—'}
-          sub={m ? (m.open > 0 ? `${m.high} critical or high · ${m.overdue ?? 0} past SLA · ${(m.unassigned ?? 0) > 0 ? `${m.unassigned} unassigned` : 'all have an owner'}` : 'nothing matched') : ' '}
+          sub={m ? (m.open > 0 ? <><B>{m.high}</B> are critical or high, <B>{m.overdue ?? 0}</B> {(m.overdue ?? 0) === 1 ? 'is' : 'are'} past their deadline, and {(m.unassigned ?? 0) > 0 ? <><B>{m.unassigned}</B> {m.unassigned === 1 ? 'has' : 'have'} no owner yet</> : 'all have an owner'}.</> : 'Nothing on your devices matches threat intelligence.') : ' '}
           onClick={canMatches ? () => navigate('/threat-intel/matches') : undefined} />
         <StatTile large label="MyCERT advisories touching our devices" icon={Shield} tone={mycert?.affecting > 0 ? 'warning' : 'muted'}
           value={mycert ? <>{mycert.affecting.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">of {mycert.total.toLocaleString()}</span></> : '—'}
-          sub={mycert ? `${mycert.exploited_affecting} with a CVE exploited in the wild` : ' '}
+          sub={mycert ? (mycert.exploited_affecting > 0 ? <><B>{mycert.exploited_affecting}</B> of them {mycert.exploited_affecting === 1 ? 'names' : 'name'} a CVE exploited in the wild.</> : 'None of them names a CVE exploited in the wild.') : ' '}
           onClick={() => { setTab('mycert'); setMycertPreset((n) => n + 1); panel.close() }} />
         <StatTile large label="Our threat-intel events" icon={BookOpen}
           value={ev ? ev.ours.toLocaleString() : '—'}
-          sub={ev ? `${ev.ours_published} published · ${ev.shared} shared with us` : ' '}
+          sub={ev ? <><B>{ev.ours_published}</B> of yours {ev.ours_published === 1 ? 'is' : 'are'} published, and other organisations share <B>{ev.shared}</B> with you.</> : ' '}
           onClick={canEvents ? () => navigate('/threat-intel/events') : undefined} />
         {/* what is actually matched, not everything stored (workers/src/services/threatIntel.ts indicatorUseSql) */}
         <StatTile large label="Indicators in use" icon={Database}
           value={stats?.usage ? (stats.usage.agents + stats.usage.assets).toLocaleString() : '—'}
-          sub={stats?.usage ? `${stats.usage.agents.toLocaleString()} checked by agents · ${stats.usage.assets.toLocaleString()} against devices` : ' '}
+          sub={stats?.usage ? <><B>{stats.usage.agents.toLocaleString()}</B> are checked by agents on the computers and <B>{stats.usage.assets.toLocaleString()}</B> against device addresses and names.</> : ' '}
           onClick={() => setTab('indicators')} />
       </div>
 
