@@ -12,6 +12,8 @@ import { NOW_ISO, rows as sqlRows } from '../db/d1Sql'
 import { assets, events } from '../db/schema.d1'
 import { isOpenEvent, unownedCondition } from '../lib/eventStatus'
 import { PACKAGE_SHAPE } from '../lib/packageAlerts'
+import { DIRECT_INTEL } from '../lib/alertSignals'
+import { MYCERT_ORIGIN } from '../lib/mycert'
 import { dueAtExpr, tierExpr } from '../lib/priority'
 import { ACTIVE_FEEDS, LAST_INGEST_KEY, type LastIngest } from './cti'
 
@@ -26,8 +28,9 @@ export function feedStates(last: LastIngest | null): FeedState[] {
   }))
 }
 
-export async function feedHealth(kv: KVNamespace): Promise<FeedState[]> {
-  return feedStates(await kv.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null))
+/** kv null (a script, a test): every feed reads as not yet loaded. */
+export async function feedHealth(kv: KVNamespace | null): Promise<FeedState[]> {
+  return feedStates(kv ? await kv.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null) : null)
 }
 
 export async function sbomSummary(db: DB, tenantId: string | undefined) {
@@ -71,7 +74,7 @@ export async function sbomSummary(db: DB, tenantId: string | undefined) {
   }
 }
 
-export async function threatIntelSummary(db: DB, kv: KVNamespace, tenantId: string | undefined) {
+export async function threatIntelSummary(db: DB, kv: KVNamespace | null, tenantId: string | undefined) {
   const [rows, feeds] = await Promise.all([
     db.select({
         open: sql<number>`count(*)`,
@@ -83,4 +86,16 @@ export async function threatIntelSummary(db: DB, kv: KVNamespace, tenantId: stri
   ])
   const r = rows[0]
   return { open: Number(r?.open ?? 0), overdue: Number(r?.overdue ?? 0), unassigned: Number(r?.unassigned ?? 0), feeds }
+}
+
+/** The Monthly's warning signs for the month [start, end): MyCERT advisories published, and threat-intel alerts on our
+ *  devices closed (the new ones are services/reportPeriodFacts.ts changes.new_intel). */
+export async function intelInWindow(db: DB, tenantId: string | undefined, start: string, end: string) {
+  const [pub, closed] = await Promise.all([
+    sqlRows<{ n: number }>(db, sql`SELECT count(*) AS n FROM ti_events te WHERE te.origin = ${MYCERT_ORIGIN} AND te.published_at >= ${start} AND te.published_at < ${end}`),
+    db.select({ n: sql<number>`count(*)` }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+      .where(and(tenantId ? eq(assets.tenantId, tenantId) : undefined, DIRECT_INTEL,
+        sql`${events.status} IN ('resolved', 'false_positive', 'accepted_risk') AND ${events.resolvedAt} >= ${start} AND ${events.resolvedAt} < ${end}`)),
+  ])
+  return { mycert_published: Number(pub[0]?.n ?? 0), closed: Number(closed[0]?.n ?? 0) }
 }

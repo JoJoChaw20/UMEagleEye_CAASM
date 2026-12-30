@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { REPORT_TEXT, reportDate, reportDateTime } from '../../../frontend/src/utils/reportText.js'
 import { storyText } from './storyText'
-import { dueLabel } from '../services/reportStory'
+import { dueLabel } from './reportActions'
 
 type Tree = Record<string, unknown>
 

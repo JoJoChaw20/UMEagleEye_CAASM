@@ -1,4 +1,4 @@
-// The sentences of the report's storyline (services/reportStory.ts) in English and Bahasa Melayu. English is
+// The sentences of the reports (lib/reportActions.ts) in English and Bahasa Melayu. English is
 // worded exactly as before; the Malay follows docs/i18n/glossary-ms.md (CVE, EPSS, CVSS, SBOM, KEV kept as is;
 // Malay has no plural "s"). Tested by storyText.test.ts.
 import type { Lang } from './language'

@@ -1,6 +1,6 @@
 /**
  * lib/reportActions.ts: how a report words one alert: the action to take, why it matters and when it is due.
- * Moved out of services/reportStory.ts unchanged, so every report wording comes from one place.
+ * Moved out of the old services/reportStory.ts unchanged, so every report wording comes from one place.
  */
 import { isDirectIntel, isKevAlert, kbLabel } from './alertSignals'
 import { shortDate, type Lang } from './language'

@@ -1,5 +1,6 @@
 import { buildPdf } from '../../../frontend/src/utils/reportPdf.js'
 import { buildReportData } from '../services/reportData'
+import { isReportType } from '../lib/reportPeriod'
 import type { Env } from '../types'
 import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
@@ -72,6 +73,7 @@ type Job = AdvisoryJob | ReportJob | CtiIngestJob | NightlyJob | ServiceCveJob |
 // layout (frontend/src/utils/reportPdf.js). A queued report is always a tenant's (only tenant
 // admins can queue one), or every tenant's when no tenant is given.
 async function buildReportPdf(db: ReturnType<typeof getDb>, reportType: string, tenantId: string | undefined, kv: KVNamespace, lang: Lang): Promise<ArrayBuffer> {
+  if (!isReportType(reportType)) throw new Error(`Unknown report type: ${reportType}`)
   const data = await buildReportData(db, tenantId, reportType, kv, lang)
   return buildPdf(data, reportType, lang).output('arraybuffer')
 }
