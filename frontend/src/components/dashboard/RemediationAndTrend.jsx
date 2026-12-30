@@ -26,16 +26,16 @@ function RemediationProgress({ remediation, loading, onManage, tenantId }) {
       {/* one row: the four statuses, then unassigned work and advisories left open (past SLA alerts are in Resolution SLA, the same rule and list) */}
       <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
         {STATUSES.map(status => <Link key={status.id} to={dashboardHref('/advisories', { status: status.id }, tenantId)} className="rounded-md border border-dark-700/50 px-3 py-2.5 transition-colors hover:border-dark-600 hover:bg-dark-900">
-          <span className="inline-flex items-center gap-2 text-xs text-dark-400"><span className={`h-2 w-2 rounded-sm ${status.color}`} />{status.label}</span>
+          <span className="inline-flex items-center gap-2 text-sm font-semibold text-dark-200"><span className={`h-2.5 w-2.5 rounded-sm ${status.color}`} />{status.label}</span>
           <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${status.text}`}>{fmt(counts[status.id])}</span>
         </Link>)}
         <Link to={dashboardHref('/advisories', { assigned_to: 'none' }, tenantId)} className="rounded-md border border-dark-700/50 px-3 py-2.5 transition-colors hover:border-dark-600 hover:bg-dark-900"
           title="Advisories not resolved and assigned to no one">
-          <span className="text-xs text-dark-400">Unassigned</span>
+          <span className="text-sm font-semibold text-dark-200">Unassigned</span>
           <span className="mt-1 block font-display text-2xl font-semibold tabular-nums text-dark-100">{fmt(remediation.unassigned)}</span>
         </Link>
         <div className="rounded-md border border-dark-700/50 px-3 py-2.5" title="Open advisories created more than 72 hours ago">
-          <span className="text-xs text-dark-400">Open over 72 h</span>
+          <span className="text-sm font-semibold text-dark-200">Open over 72 h</span>
           <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${remediation.advisories_open_over_72h > 0 ? 'text-amber-400' : 'text-dark-100'}`}>{fmt(remediation.advisories_open_over_72h)}</span>
         </div>
       </div>

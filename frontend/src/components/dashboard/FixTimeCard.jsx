@@ -37,7 +37,7 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
       <div className={`grid grid-cols-2 gap-2 ${fixes ? 'md:grid-cols-3 xl:grid-cols-5' : 'md:grid-cols-4'}`}>
         {tiles.map(t => {
           const body = <>
-            <span className="text-xs font-medium text-dark-300">{t.label}</span>
+            <span className="text-sm font-semibold text-dark-200">{t.label}</span>
             <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${t.cls}`}>{t.value}</span>
             <span className="text-xs text-dark-400">{t.sub}</span>
           </>

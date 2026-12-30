@@ -66,7 +66,9 @@ export default function TenantComparison({ data, loading, error, onSelect }) {
                         <td className="max-w-[260px] px-3 py-2.5 text-xs">
                           {!t.monitoring?.monitored ? <span className="text-dark-500">Not monitored yet</span>
                             : t.monitoring.interrupted
-                              ? <span className="text-red-300" title={monitoringReasons(t.monitoring).join(' · ')}><b className="font-semibold text-red-400">Interrupted</b>: {monitoringReasons(t.monitoring).join(' · ')}</span>
+                              ? <span className="block text-red-300"><b className="font-semibold text-red-400">Interrupted</b>
+                                <ul className="mt-0.5 list-disc space-y-0.5 pl-4 marker:text-red-400/60">{monitoringReasons(t.monitoring).map((r) => <li key={r}>{r}</li>)}</ul>
+                              </span>
                               : <span className="text-emerald-400">Healthy</span>}
                         </td>
                         <td className={`${cell} text-dark-300`}>{number(t.open_alerts)}</td>

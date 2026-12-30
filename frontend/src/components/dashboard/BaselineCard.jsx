@@ -34,14 +34,14 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
         {b.computers > b.assessed && <p className="mt-1 text-xs text-dark-400">{b.computers - b.assessed} more reported too few readable checks to score (agent not running as Administrator / root).</p>}
         <div className="mt-3 grid grid-cols-2 gap-2">
           {Object.entries(b.by_os).map(([os, v]) => <div key={os} className="rounded-md border border-dark-700/50 px-3 py-2">
-            <span className="text-xs text-dark-400">{osLabel(os)}</span>
+            <span className="text-sm font-semibold text-dark-200">{osLabel(os)}</span>
             <span className="block font-display text-xl font-semibold tabular-nums text-dark-100">{v.percent == null ? '—' : `${v.percent}%`}</span>
             <span className="text-xs text-dark-400">{v.at_target} of {v.assessed} at target</span>
           </div>)}
         </div>
         </div>
         {groups.length > 0 && <div>
-          <p className="mb-1 text-xs font-medium text-dark-300">By RMiT requirement <span className="font-normal text-dark-500">· weakest first</span></p>
+          <p className="mb-1 text-sm font-semibold text-dark-100">By RMiT requirement <span className="text-xs font-normal text-dark-400">· weakest first</span></p>
           <ul className="space-y-1.5 text-xs">
             {groups.map((g) => <li key={g.group} title={`RMiT ${g.paras}: ${g.passed} of ${g.judged} checks passed (checks that do not apply or could not be read are left out)`}>
               <div className="flex justify-between gap-2">
@@ -53,7 +53,7 @@ export default function BaselineCard({ baseline: b, loading, tenantId }) {
           </ul>
         </div>}
         {b.lowest.length > 0 && <div>
-          <p className="mb-1 text-xs font-medium text-dark-300">Lowest computers</p>
+          <p className="mb-1 text-sm font-semibold text-dark-100">Lowest computers</p>
           <ul className="space-y-1 text-xs">
             {b.lowest.map(r => <li key={r.asset_id} className="flex justify-between gap-2">
               <Link to={`/inventory/${r.asset_id}#security-baseline`} className="truncate text-dark-200 hover:text-eagle-400">{r.hostname ?? r.asset_id.slice(0, 8)}</Link>

@@ -49,7 +49,9 @@ export function MonitoringAcrossTenants({ tenants, loading, error, onSelect }) {
               <ArrowUpRight className="h-3.5 w-3.5 flex-shrink-0 text-dark-600 transition-colors group-hover:text-eagle-400" />
             </span>
             <span className="mt-0.5 block text-xs text-dark-400">Agents {number(t.agents_online)} / {number(t.agents_total)} reporting</span>
-            <span className="mt-1 block text-xs leading-snug text-red-300">{monitoringReasons(t.monitoring).join(' · ')}</span>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs leading-snug text-red-300 marker:text-red-400/60">
+              {monitoringReasons(t.monitoring).map((r) => <li key={r}>{r}</li>)}
+            </ul>
           </button>
         ))}
       </div>}
@@ -62,7 +64,7 @@ function Tile({ to, label, value, detail, bad, children }) {
   const body = (
     <>
       <span className="flex items-start justify-between gap-2">
-        <span className="text-xs text-dark-300">{label}</span>
+        <span className="text-sm font-semibold text-dark-200">{label}</span>
         {to && <ArrowUpRight className="h-3.5 w-3.5 flex-shrink-0 text-dark-600 transition-colors group-hover:text-eagle-400" />}
       </span>
       <span className={`mt-1 block font-display text-xl font-semibold tabular-nums ${bad ? 'text-red-400' : 'text-dark-50'}`}>{value}</span>

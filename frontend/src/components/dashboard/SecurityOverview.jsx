@@ -67,7 +67,7 @@ function Attention({ title, value, short, full, tone, to, ph }) {
     <div className={`relative flex min-w-0 flex-col rounded-xl border bg-dark-800 shadow-panel transition-colors ${hot && tone === 'critical' ? 'border-red-500/30' : 'border-dark-700/80'}`}>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
         className="flex flex-1 flex-col rounded-xl px-4 py-3.5 pr-11 text-left hover:bg-dark-900/40">
-        <span className="text-sm font-semibold text-dark-100">{title}</span>
+        <span className="text-base font-semibold text-dark-50">{title}</span>
         <span className={`mt-1.5 font-display text-[32px] font-semibold leading-none tabular-nums ${valueTone}`}>{value == null ? ph : number(value)}</span>
         {/* the situation at first sight: bold and strong, the figure in it highlighted */}
         <span className="mt-2 text-[13px] font-semibold leading-snug text-dark-200">{short}</span>
@@ -171,7 +171,7 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
         {scopes.map((s) => (
           <Go key={s.key} to={s.off ? null : inv({ scope: s.key })}
             className={`rounded-lg border border-dark-700/60 px-3 py-2.5 ${s.off || !canAssets ? '' : 'transition-colors hover:border-dark-600 hover:bg-dark-900'}`}>
-            <span className="flex items-center gap-2 text-xs text-dark-300"><span className={`h-2 w-2 rounded-sm ${s.color}`} />{s.label}</span>
+            <span className="flex items-center gap-2 text-sm font-semibold text-dark-200"><span className={`h-2.5 w-2.5 rounded-sm ${s.color}`} />{s.label}</span>
             <span className={`mt-1 block font-display text-2xl font-semibold tabular-nums ${s.tone}`}>{s.off ? '—' : s.value == null ? ph : number(s.value)}</span>
             <span className="block truncate text-xs text-dark-400">{s.hint}</span>
           </Go>
@@ -202,7 +202,7 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
                     <span className="flex items-center gap-2">
                       <span className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md ${m.tint}`}><Icon className={`h-4 w-4 ${m.text}`} aria-hidden="true" /></span>
                       <span className="min-w-0">
-                        <span className="block truncate text-xs font-semibold text-dark-200">{m.label}</span>
+                        <span className="block truncate text-sm font-semibold text-dark-200">{m.label}</span>
                         <span className="block truncate text-xs text-dark-400">{m.hint}</span>
                       </span>
                     </span>
@@ -239,22 +239,24 @@ function AssetEstate({ summary, sources, findings, loading, tenantId, canAssets 
 }
 
 // ── Why the score is what it is: 100 minus each rule's deduction (GET /posture/current score_drivers) ──
-// One plain sentence per rule: what it is, then what would change it
+// Each rule in plain words: a title, then short points (what would change it, what the issues mostly are)
 function driverText(d) {
-  const n = number(d.count)
   if (d.key === 'critical_assets') {
     return {
-      title: `${d.percent ?? 0}% of devices are business-critical`,
-      note: Math.abs(d.impact) > 0 ? `More than ${d.limit_percent}%: ${d.max} points off` : `Under ${d.limit_percent}%: no points off`,
+      title: 'Business-critical devices',
+      points: [`${d.percent ?? 0}% of devices`, Math.abs(d.impact) > 0 ? `Over the ${d.limit_percent}% limit` : `Under the ${d.limit_percent}% limit`],
     }
   }
-  const sev = d.key === 'critical_alerts' ? 'critical' : 'high-risk'
+  const sev = d.key === 'critical_alerts' ? 'Critical' : 'High-risk'
   const lost = Math.abs(d.impact ?? 0)
+  const mostly = (d.top_types ?? []).slice(0, 2).map((t) => `${EVENT_TYPE_LABELS[t.event_type] ?? t.event_type} ${number(t.count)}`).join(', ')
   return {
-    title: d.count > 0 ? `${n} ${sev} issues open` : `No ${sev} issues open`,
-    note: d.count === 0 ? 'No points off'
-      : lost >= d.max ? `Full ${d.max} points off. Points come back when fewer than ${Math.ceil(d.max / d.per)} are open`
-        : `${d.per} points off for each one`,
+    title: `${number(d.count)} ${sev.toLowerCase()} issues open`,
+    points: [
+      d.count === 0 ? 'None open' : lost >= d.max ? `Most it can take (${d.max})` : `${d.per} points each`,
+      d.count > 0 && lost >= d.max && `Points return below ${Math.ceil(d.max / d.per)} open`,
+      mostly && `Mostly ${mostly}`,
+    ].filter(Boolean),
   }
 }
 
@@ -262,29 +264,31 @@ function ScoreDrivers({ score, drivers, tenantId, canAlerts }) {
   if (!drivers?.length) return null
   return (
     <div className="mt-4 border-t border-dark-700/60 pt-3">
-      <p className="mb-3 flex items-baseline justify-between gap-2">
-        <span className="text-sm font-semibold text-dark-100">Why the score is {score}</span>
-        <span className="text-xs text-dark-400">Starts at 100</span>
+      <p className="text-sm font-semibold text-dark-100">Why the score is {score}</p>
+      {/* the sum at a glance: 100 minus each rule */}
+      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 font-display text-sm font-semibold tabular-nums">
+        <span className="text-dark-100">100</span>
+        {drivers.map((d) => <span key={d.key} className={Math.abs(d.impact) > 0 ? 'text-red-400' : 'text-dark-500'}>− {Math.abs(d.impact ?? 0)}</span>)}
+        <span className="text-dark-400">=</span><span className="text-dark-50">{score}</span>
       </p>
-      <ul className="space-y-3">
+      <ul className="mt-3 space-y-3">
         {drivers.map((d) => {
           const lost = Math.abs(d.impact ?? 0)
           const isAlerts = d.key !== 'critical_assets'
           const to = isAlerts && canAlerts && d.count > 0 ? dashboardHref('/alerts', { severity: d.key === 'critical_alerts' ? 'critical' : 'high' }, tenantId) : null
-          const { title, note } = driverText(d)
-          const mostly = (d.top_types ?? []).slice(0, 2).map((t) => `${EVENT_TYPE_LABELS[t.event_type] ?? t.event_type} (${number(t.count)})`).join(', ')
+          const { title, points } = driverText(d)
           return (
-            <li key={d.key}>
-              <div className="flex items-baseline justify-between gap-3">
-                <Go to={to} title={to ? 'Open these alerts' : undefined}
-                  className={`min-w-0 text-sm font-semibold text-dark-100 ${to ? 'hover:text-eagle-400' : ''}`}>{title}</Go>
-                <span className={`flex-shrink-0 font-display text-base font-bold tabular-nums ${lost > 0 ? 'text-red-400' : 'text-dark-400'}`}>{lost > 0 ? `−${lost}` : '0'}</span>
-              </div>
-              <span className="mt-1 flex h-1.5 overflow-hidden rounded-full bg-dark-700/60" aria-hidden="true">
-                {lost > 0 && <span className="bg-red-500/70" style={{ width: `${(lost / d.max) * 100}%` }} />}
+            <li key={d.key} className="flex gap-3">
+              <span className={`flex h-9 w-12 flex-shrink-0 items-center justify-center rounded-md font-display text-base font-bold tabular-nums ${lost > 0 ? 'bg-red-500/10 text-red-400' : 'bg-dark-700/40 text-dark-400'}`}>
+                {lost > 0 ? `−${lost}` : '0'}
               </span>
-              <p className="mt-1 text-xs leading-snug text-dark-300">{note}</p>
-              {mostly && <p className="text-xs leading-snug text-dark-400">Mostly {mostly}</p>}
+              <span className="min-w-0">
+                <Go to={to} title={to ? 'Open these alerts' : undefined}
+                  className={`block text-sm font-semibold text-dark-100 ${to ? 'hover:text-eagle-400' : ''}`}>{title}</Go>
+                <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-xs text-dark-300 marker:text-dark-500">
+                  {points.map((p) => <li key={p}>{p}</li>)}
+                </ul>
+              </span>
             </li>
           )
         })}

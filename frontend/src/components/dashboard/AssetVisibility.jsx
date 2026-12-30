@@ -53,7 +53,7 @@ export default function AssetVisibility({ summary, sources: listed, findings, lo
             : !findings ? <p className="py-8 text-center text-sm text-dark-400">Coverage findings unavailable.</p>
               : <div className="grid grid-cols-1 gap-x-8 lg:grid-cols-2">
                 <div className="-mx-2 divide-y divide-dark-700/50">
-                  <p className="px-2 pb-1 text-[11px] uppercase tracking-wide text-dark-500">Coverage</p>
+                  <p className="px-2 pb-1 text-sm font-semibold text-dark-100">Coverage</p>
                   {findingRows.filter((r) => Number(r.count ?? 0) > 0).map(r => <GapRow key={r.label} {...r} />)}
                   {findingRows.every(r => Number(r.count ?? 0) === 0) && <div className="px-2 py-4 text-sm text-accent-green"><CircleCheck className="mr-2 inline h-4 w-4" />No coverage findings.</div>}
                   {listed?.integrations > 0 && listed.listed_only.total > 0 && (
@@ -62,7 +62,7 @@ export default function AssetVisibility({ summary, sources: listed, findings, lo
                   )}
                 </div>
                 <div className="-mx-2 divide-y divide-dark-700/50">
-                  <p className="px-2 pb-1 pt-4 text-[11px] uppercase tracking-wide text-dark-500 lg:pt-0">Monitoring</p>
+                  <p className="px-2 pb-1 pt-4 text-sm font-semibold text-dark-100 lg:pt-0">Monitoring</p>
                   {summary && others.filter((r) => Number(r.count ?? 0) > 0).map(r => <GapRow key={r.label} {...r} />)}
                   {summary && others.every((r) => Number(r.count ?? 0) === 0) && <div className="px-2 py-4 text-sm text-accent-green"><CircleCheck className="mr-2 inline h-4 w-4" />Monitoring is complete.</div>}
                 </div>
