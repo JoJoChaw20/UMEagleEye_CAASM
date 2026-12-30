@@ -102,8 +102,8 @@ function AssetsTile({ overview, sources, loading, assetDelta, tenantId, onAssets
   const tools = Number(sources?.integrations ?? 0) > 0
   const rows = [
     { key: 'mine', label: 'My Assets', hint: 'Managed and tracked', value: mine, dot: 'bg-eagle-500' },
-    { key: 'discovered', label: 'Discovered', hint: 'Found by scans, not yet added', value: discovered, dot: 'bg-series-4' },
-    { key: 'listed', label: 'Listed only', hint: tools ? 'In connected tools, not seen yet' : sources ? 'No tool or spreadsheet connected' : loading ? '' : 'Unavailable', value: tools ? sources?.listed_only?.total : null, dot: 'bg-dark-500', off: !tools },
+    { key: 'discovered', label: 'Discovered', hint: 'Found by scans, not yet added', value: discovered, dot: 'bg-series-5' },
+    { key: 'listed', label: 'Listed only', hint: tools ? 'In connected tools, not seen yet' : sources ? 'No tool or spreadsheet connected' : loading ? '' : 'Unavailable', value: tools ? sources?.listed_only?.total : null, dot: tools ? 'bg-series-6' : 'bg-dark-500', off: !tools },
   ]
   const total = Number(mine ?? 0) + Number(discovered ?? 0)
   return (
@@ -121,7 +121,7 @@ function AssetsTile({ overview, sources, loading, assetDelta, tenantId, onAssets
       {overview && total > 0 && (
         <span className="mt-3 flex h-1.5 overflow-hidden rounded-full bg-dark-700/70" role="img" aria-label={`${mine} in My Assets, ${discovered} discovered`}>
           <span className="bg-eagle-500 transition-[width] duration-700 ease-out" style={{ width: `${(Number(mine) / total) * 100}%` }} />
-          <span className="bg-series-4 transition-[width] duration-700 ease-out" style={{ width: `${(Number(discovered) / total) * 100}%` }} />
+          <span className="bg-series-5 transition-[width] duration-700 ease-out" style={{ width: `${(Number(discovered) / total) * 100}%` }} />
         </span>
       )}
       <div className="-mx-2 mt-auto pt-2">
