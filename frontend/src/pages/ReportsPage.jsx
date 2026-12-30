@@ -5,14 +5,20 @@ import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
 import { reportTitle } from '../utils/reportTitle'
+import { reportText } from '../utils/reportText'
 
-const REPORT_TYPES = [
-  { value: 'executive', label: 'Executive Briefing' },
-  { value: 'weekly',    label: 'Weekly Summary' },
-  { value: 'monthly',   label: 'Monthly Report' },
-]
+const REPORT_TYPES = ['executive', 'weekly', 'monthly']
 
 // ── Helpers ───────────────────────────────────────────────────────
+
+// Save a PDF to the user's computer under the given name
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const a   = document.createElement('a')
+  a.href = url; a.download = filename
+  document.body.appendChild(a); a.click()
+  document.body.removeChild(a); URL.revokeObjectURL(url)
+}
 
 // The PDF itself (storyline and layout): utils/reportPdf.js
 
@@ -24,6 +30,10 @@ export default function ReportsPage() {
   const canGenerate = can('report.generate')
   const canDownload = can('report.download')
   const canRemoveReports = can('report.delete')
+  // The platform superadmin is read-only: it builds any organisation's report (or all of them) and downloads it,
+  // without storing it in the list (POST /reports/upload is refused to it)
+  const isPlatform = user?.role === 'superadmin'
+  const canBuild = canGenerate || (isPlatform && can('report.view') && canDownload)
   const [reports,     setReports]     = useState([])
   const [tenantFilter, setTenantFilter] = useState('')
   const [listLoading, setListLoading] = useState(true)
@@ -46,10 +56,18 @@ export default function ReportsPage() {
   const generateReport = async () => {
     setGenerating(true)
     try {
-      const res  = await client.get('/reports/data', { params: { type: reportType, lang: reportLang } })
+      // the superadmin's organisation picker chooses whose report it is; empty means all organisations
+      const params = { type: reportType, lang: reportLang, ...(isPlatform ? { tenant_id: tenantFilter } : {}) }
+      const res  = await client.get('/reports/data', { params })
       const doc  = buildPdf(res.data, reportType, reportLang)
       const blob = doc.output('blob')
 
+      if (isPlatform) {
+        const t = reportText(reportLang)
+        const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' })
+        saveBlob(blob, `${t.typeNames[reportType]} - ${res.data.organisation ?? t.allOrgs} - ${day}.pdf`.replace(/[\\/:*?"<>|]/g, '-'))
+        return
+      }
       const form = new FormData()
       form.append('pdf', blob, `report_${reportType}.pdf`)
       form.append('report_type', reportType)
@@ -69,11 +87,7 @@ export default function ReportsPage() {
     setDownloading(filename)
     try {
       const res = await client.get(`/reports/download/${filename}`, { responseType: 'blob' })
-      const url = URL.createObjectURL(res.data)
-      const a   = document.createElement('a')
-      a.href = url; a.download = filename
-      document.body.appendChild(a); a.click()
-      document.body.removeChild(a); URL.revokeObjectURL(url)
+      saveBlob(res.data, filename)
     } catch (err) { console.error('Download failed:', err) }
     finally { setDownloading(null) }
   }
@@ -115,12 +129,12 @@ export default function ReportsPage() {
               <Clock className="w-4 h-4" /> Snapshot Now
             </button>
           )}
-          {canGenerate && (
+          {canBuild && (
             <div className="flex items-stretch">
               <div className="relative">
                 <select value={reportType} onChange={e => setReportType(e.target.value)}
                   className="input-field text-sm py-2 pl-3 pr-8 rounded-r-none border-r-0 appearance-none">
-                  {REPORT_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                  {REPORT_TYPES.map(v => <option key={v} value={v}>{reportText('en').typeNames[v]}</option>)}
                 </select>
                 <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-dark-400 pointer-events-none" />
               </div>
@@ -135,12 +149,20 @@ export default function ReportsPage() {
               <button onClick={generateReport} disabled={generating}
                 className="btn-primary flex items-center gap-2 rounded-l-none">
                 {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
-                {generating ? 'Generating...' : 'Generate PDF'}
+                {generating ? 'Generating...' : isPlatform ? 'Download PDF' : 'Generate PDF'}
               </button>
             </div>
           )}
         </div>
       </div>
+
+      {/* Who the chosen report is for and the period it covers */}
+      {canBuild && (
+        <p className="text-dark-300 text-sm -mt-3">
+          {reportText('en').typeHelp[reportType]}
+          {isPlatform && ` The report is for ${tenantFilter ? 'the organisation chosen above' : 'all organisations'}; it downloads to your computer and is not stored here.`}
+        </p>
+      )}
 
       <div className="glass-card overflow-hidden">
         {listLoading ? (
@@ -163,7 +185,7 @@ export default function ReportsPage() {
                       )}
                     </span>
                   </td>
-                  <td className="text-dark-300 text-sm capitalize">{r.report_type?.replace('_',' ')??'—'}</td>
+                  <td className="text-dark-300 text-sm">{reportText('en').typeNames[r.report_type] ?? r.report_type?.replace('_', ' ') ?? '—'}</td>
                   <td className="text-dark-400 text-xs">{r.created_at ? new Date(r.created_at).toLocaleString() : '—'}</td>
                   <td>
                     <div className="flex items-center gap-2">
@@ -191,11 +213,11 @@ export default function ReportsPage() {
           <div className="text-center py-20 text-dark-400">
             <FileText className="w-16 h-16 mx-auto mb-4 opacity-20" />
             <p className="text-lg font-medium mb-2">No reports yet</p>
-            {canGenerate && (
+            {canBuild && (
               <>
-                <p className="text-sm mb-4">Select a report type and click Generate PDF</p>
+                <p className="text-sm mb-4">Select a report type and click {isPlatform ? 'Download PDF' : 'Generate PDF'}</p>
                 <button onClick={generateReport} disabled={generating} className="btn-primary">
-                  {generating ? 'Generating...' : 'Generate PDF'}
+                  {generating ? 'Generating...' : isPlatform ? 'Download PDF' : 'Generate PDF'}
                 </button>
               </>
             )}
