@@ -131,7 +131,7 @@ export default function DashboardPage() {
       )}
       <SectionHeader as="h1" title={overview ? 'All organisations' : tenantName ? `Security overview · ${tenantName}` : 'Security overview'}
         description={overview ? 'Monitoring and security posture of every organisation. Choose one to open its dashboard.'
-          : 'From asset visibility to prioritised remediation, in one operational view.'}
+          : 'What needs action now, what to do first, and the state behind it.'}
         actions={<>
           <span className="inline-flex items-center gap-2 text-xs text-dark-400" aria-live="polite">
             {loading || refreshing

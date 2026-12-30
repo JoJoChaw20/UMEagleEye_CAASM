@@ -120,7 +120,7 @@ export default function SlaPolicyPage() {
 
       <Section icon={Megaphone} title="4. Breaches: what UMEagleEye does">
         <ul className="list-disc pl-5 text-sm text-dark-300 space-y-1">
-          <li>The alert shows <span className="text-red-400">SLA breached</span> or <span className="text-red-400">No response</span> in the queue, and the <Link to="/alerts?view=overdue" className="text-eagle-400 hover:underline">SLA breached</Link> view lists every alert past its resolution target.</li>
+          <li>The alert shows <span className="text-red-400">SLA breached</span> or <span className="text-red-400">No response</span> in the queue, and the Alerts page lists every alert past its resolution target: <Link to="/alerts?view=overdue-fix" className="text-eagle-400 hover:underline">Fixes past SLA</Link> and <Link to="/alerts?view=overdue-review" className="text-eagle-400 hover:underline">Reviews past SLA</Link>.</li>
           <li>The notification bell shows the number of alerts past their resolution target, and of those with no response in time.</li>
           <li>The Dashboard's Resolution SLA card shows what is breached and due in 7 days, with the estimated work.</li>
           <li>SLA performance (with its 12-week trend) and the PDF reports (Reports) show breached alerts and SLA compliance.</li>

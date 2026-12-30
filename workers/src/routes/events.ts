@@ -122,6 +122,11 @@ function overdueCondition() {
   return sql`${NOW_ISO} > ${dueAtExpr}`
 }
 
+// No one owns it: neither the alert nor its latest advisory is assigned (the Advisories page assigns the advisory;
+// the list's Owner column falls back to it, as the Dashboard's Priority action centre does)
+const ownerExpr = sql`COALESCE(${events.assignedTo}, (SELECT a.assigned_to FROM advisories a WHERE a.event_id = ${events.eventId} ORDER BY a.created_at DESC LIMIT 1))`
+const unownedCondition = sql`(${ownerExpr} IS NULL)`
+
 type User = { userId: string; role: string; tenantId?: string }
 
 function scopeTenant(user: User, tenantIdParam: string | undefined): string | undefined {
@@ -186,9 +191,10 @@ export function listConditions(user: User, q: (k: string) => string | undefined)
       q('due') === 'soon' ? and(isOpenEvent(), sql`${dueStatusExpr} = 'due_soon'`) : undefined,
       // due in the next 7 days and not yet overdue: the Dashboard's fix-time count (services/fixTime.ts)
       q('due') === '7d' ? and(isOpenEvent(), sql`${dueAtExpr} between ${NOW_ISO} and ${isoShift('+7 days')}`) : undefined,
-      assignedTo === 'me' ? eq(events.assignedTo, user.userId)
-        : assignedTo === 'unassigned' ? isNull(events.assignedTo)
-        : assignedTo && z.string().uuid().safeParse(assignedTo).success ? eq(events.assignedTo, assignedTo)
+      // the owner: the alert's assignee, or its latest advisory's (the Owner column shows the same)
+      assignedTo === 'me' ? sql`${ownerExpr} = ${user.userId}`
+        : assignedTo === 'unassigned' ? unownedCondition
+        : assignedTo && z.string().uuid().safeParse(assignedTo).success ? sql`${ownerExpr} = ${assignedTo}`
         : undefined,
       search ? or(
         ciLike(assets.hostname, `%${search}%`),
@@ -268,11 +274,12 @@ app.get('/', authMiddleware, requireAction('alert.view'), async (c) => {
 
     // Advisory state for the returned page
     const pageEventIds = rows.map(r => r.eventId)
-    const advisoryByEvent = new Map<string, { advisoryId: string; status: string }>()
+    const advisoryByEvent = new Map<string, { advisoryId: string; status: string; assignee: string | null }>()
     if (pageEventIds.length > 0) {
       const advRows = await db
-        .select({ eventId: advisories.eventId, advisoryId: advisories.advisoryId, status: advisories.status })
+        .select({ eventId: advisories.eventId, advisoryId: advisories.advisoryId, status: advisories.status, assignee: users.username })
         .from(advisories)
+        .leftJoin(users, eq(advisories.assignedTo, users.userId))
         .where(inJson(advisories.eventId, pageEventIds))
         .orderBy(descPg(advisories.createdAt))
       for (const a of advRows) if (!advisoryByEvent.has(a.eventId)) advisoryByEvent.set(a.eventId, a)
@@ -302,7 +309,7 @@ function serializeEvent(
     slaHours?: number | null; reopenedAt?: Date | null; reopenCount?: number | null
     acknowledgedAt?: Date | null; ackDueAt?: string | Date | null; ackStatus?: string | null
   },
-  advisory?: { advisoryId: string; status: string },
+  advisory?: { advisoryId: string; status: string; assignee?: string | null },
 ) {
   const open = row.status === 'open' || row.status === 'in_progress'
   return {
@@ -344,6 +351,8 @@ function serializeEvent(
     has_advisory:          !!advisory,
     advisory_id:           advisory?.advisoryId ?? null,
     advisory_status:       advisory?.status ?? null,
+    // the latest advisory's assignee (username only): the owner when the alert itself has none
+    advisory_assignee:     advisory?.assignee ?? null,
   }
 }
 
@@ -427,7 +436,15 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
         })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, gte(events.firstSeen, days30))),
-      base().where(and(tenantCond, isOpenEvent(), overdueCondition())),
+      // past their target: fixes (P1-P3) apart from reviews (P4), and the fixes no one owns
+      db.select({
+          count:        sql<number>`count(*)`,
+          fix:          sql<number>`count(*) filter (where ${tierExpr} <= 3)`,
+          fixUnowned:   sql<number>`count(*) filter (where ${tierExpr} <= 3 and ${unownedCondition})`,
+          review:       sql<number>`count(*) filter (where ${tierExpr} = 4)`,
+        })
+        .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+        .where(and(tenantCond, isOpenEvent(), overdueCondition())),
       db.select({ day: sql<string>`substr(${events.firstSeen}, 1, 10)`, count: sql<number>`count(*)` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, gte(events.firstSeen, days7)))
@@ -436,7 +453,8 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, inJson(events.status, CLOSED_STATUSES), gte(events.resolvedAt, days7)))
         .groupBy(sql`substr(${events.resolvedAt}, 1, 10)`),
-      db.select({ severity: events.severity, bucket: sql<string>`${ageCase}`, count: sql<number>`count(*)` })
+      db.select({ severity: events.severity, bucket: sql<string>`${ageCase}`, count: sql<number>`count(*)`,
+          overdue: sql<number>`count(*) filter (where ${overdueCondition()})` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent()))
         .groupBy(events.severity, sql`2`),
@@ -448,12 +466,13 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
         ? db.select({ policy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
         : Promise.resolve([] as { policy: unknown }[]),
       // open alerts per tier (lib/alertRank.ts), for the Alerts page's tier filter
-      db.select({ tier: sql<number>`${tierExpr}`, count: sql<number>`count(*)` })
+      db.select({ tier: sql<number>`${tierExpr}`, count: sql<number>`count(*)`, unowned: sql<number>`count(*) filter (where ${unownedCondition})` })
         .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
         .where(and(tenantCond, isOpenEvent())).groupBy(sql`1`),
     ])
     const by_tier: Record<string, number> = { 1: 0, 2: 0, 3: 0, 4: 0 }
-    for (const r of byTier) by_tier[String(r.tier)] = r.count
+    const by_tier_unassigned: Record<string, number> = { 1: 0, 2: 0, 3: 0, 4: 0 }
+    for (const r of byTier) { by_tier[String(r.tier)] = r.count; by_tier_unassigned[String(r.tier)] = r.unowned }
 
     const by_status: Record<string, number> = { open: 0, in_progress: 0, resolved: 0, false_positive: 0, accepted_risk: 0 }
     for (const r of byStatus) by_status[r.status] = r.count
@@ -476,7 +495,10 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
     // aging[severity][bucket] = open alerts of that severity first seen in that window
     const aging: Record<string, Record<string, number>> = {}
     for (const sev of SEVERITY_VALUES) aging[sev] = Object.fromEntries(AGE_BUCKETS.map(b => [b.id, 0]))
-    for (const r of agingRows) aging[r.severity]![r.bucket] = r.count
+    // aging_overdue: of those, the ones past their own target (tier, severity and the tenant's SLA policy)
+    const aging_overdue: Record<string, Record<string, number>> = {}
+    for (const sev of SEVERITY_VALUES) aging_overdue[sev] = Object.fromEntries(AGE_BUCKETS.map(b => [b.id, 0]))
+    for (const r of agingRows) { aging[r.severity]![r.bucket] = r.count; aging_overdue[r.severity]![r.bucket] = r.overdue }
 
     const total30  = recent30[0]?.total ?? 0
     const closed30 = recent30[0]?.closed ?? 0
@@ -488,6 +510,7 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
       by_status,
       by_severity,                           // open only
       by_tier,                               // open only: 1 compromise, 2 exploited, 3 fix, 4 review
+      by_tier_unassigned,                    // of those, owned by no one (neither the alert nor its advisory)
       by_type,                               // open only
       total_critical:   by_severity.critical,
       avg_risk_score:   avgRisk[0]?.avg ?? 0,
@@ -495,10 +518,14 @@ app.get('/stats/summary', authMiddleware, requireAction('alert.view'), async (c)
       resolved_7d:      resolvedCount[0]?.count ?? 0,
       mttr_hours:       mttr[0]?.hours ?? null,
       sla_breaches:     slaBreaches[0]?.count ?? 0,     // open alerts past their fix-time target
+      sla_breaches_fix: slaBreaches[0]?.fix ?? 0,       // of those, fixes (P1-P3)
+      sla_breaches_fix_unassigned: slaBreaches[0]?.fixUnowned ?? 0,
+      sla_breaches_review: slaBreaches[0]?.review ?? 0, // and reviews (P4: new devices, changes)
       sla_policy:       slaPolicy(policyRow[0]?.policy),  // the targets in force, hours
       resolution_rate:  total30 > 0 ? Math.round((closed30 / total30) * 100) : 100,
       daily_trend,
       aging,
+      aging_overdue,
       age_buckets:      AGE_BUCKETS,
       concerns:         concernRows[0] ?? null,
     })

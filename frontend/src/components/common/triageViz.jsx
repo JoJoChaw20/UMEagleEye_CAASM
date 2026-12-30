@@ -2,7 +2,7 @@
 // here carries a meaning (severity or urgency) and is always paired with a text
 // label, so nothing is readable by color alone.
 import { ChevronRight, Clock, CheckCircle2, ArrowRight, UserCheck } from 'lucide-react'
-import { SEVERITY_COLORS, TONE, CONCERNS, priorityTier, dueInfo, responseInfo } from './alertMeta'
+import { SEVERITY_COLORS, TONE, CONCERNS, concernAction, priorityTier, dueInfo, responseInfo } from './alertMeta'
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low']
 const cap = (s) => s[0].toUpperCase() + s.slice(1)
@@ -76,7 +76,7 @@ export function ConcernCard({ meta, count, loading, onOpen }) {
 
 // Compact one-row version of the concern cards, used as quick filters on the
 // Alerts page (the Dashboard carries the full explanations).
-export function ConcernFilterBar({ counts, loading, active, onPick }) {
+export function ConcernFilterBar({ counts, loading, active, onPick, policy }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-xs font-semibold uppercase tracking-wide text-dark-500 mr-1">Quick filters</span>
@@ -87,7 +87,7 @@ export function ConcernFilterBar({ counts, loading, active, onPick }) {
         const t = TONE[meta.tone]
         const on = active === meta.id
         return (
-          <button key={meta.id} type="button" onClick={() => onPick(meta.id)} title={`${meta.why} ${meta.action}.`}
+          <button key={meta.id} type="button" onClick={() => onPick(meta.id)} title={`${meta.why} ${concernAction(meta, policy)}.`}
             aria-pressed={on}
             className={`inline-flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-lg border text-sm transition-colors
               ${on ? 'border-eagle-500 bg-eagle-500/10 text-dark-50' : 'border-dark-700 bg-dark-800/60 text-dark-200 hover:border-dark-500'}`}>
@@ -104,14 +104,12 @@ export function ConcernFilterBar({ counts, loading, active, onPick }) {
   )
 }
 
-// Severity × "how long has it been open" grid. Cell shade = count (one hue,
-// log scale); cells past the SLA target are flagged with a clock + red outline.
-// Cells where every alert is past its resolution SLA (backend lib/alertRank.ts): critical and
-// high after 30 days. P1 and P2 alerts are due sooner: the SLA breached view has them all.
-const SLA_PAST = { critical: ['gt30'], high: ['gt30'] }
+// Severity × "how long has it been open" grid. Cell shade = count (one hue, log scale). A cell holding alerts past
+// their own resolution target (GET /events/stats/summary aging_overdue: each alert's priority, severity and the
+// organisation's SLA policy) is outlined red with a clock and the late count.
 const BUCKET_LABELS = { lt1d: '< 1 day', d1_3: '1–3 days', d3_7: '3–7 days', d7_30: '7–30 days', gt30: '> 30 days' }
 
-export function AgingHeatmap({ aging, onCell }) {
+export function AgingHeatmap({ aging, overdue, onCell }) {
   const buckets = Object.keys(BUCKET_LABELS)
   const max = Math.max(1, ...SEVERITIES.flatMap(s => buckets.map(b => aging?.[s]?.[b] ?? 0)))
   const shade = (n) => n ? 0.08 + 0.5 * (Math.log1p(n) / Math.log1p(max)) : 0
@@ -138,11 +136,12 @@ export function AgingHeatmap({ aging, onCell }) {
                 </th>
                 {buckets.map(b => {
                   const n = aging?.[sev]?.[b] ?? 0
-                  const late = n > 0 && SLA_PAST[sev]?.includes(b)
+                  const lateN = overdue?.[sev]?.[b] ?? 0
+                  const late = n > 0 && lateN > 0
                   return (
                     <td key={b} className="p-0">
                       <button type="button" disabled={!n} onClick={() => onCell?.(sev, b)}
-                        title={`${fmtNum(n)} ${sev} alert${n === 1 ? '' : 's'} open ${BUCKET_LABELS[b]}${late ? ' (past the resolution SLA)' : ''}`}
+                        title={`${fmtNum(n)} ${sev} alert${n === 1 ? '' : 's'} open ${BUCKET_LABELS[b]}${late ? `, ${fmtNum(lateN)} past their resolution SLA` : ''}`}
                         className={`w-full h-11 rounded-lg text-center tabular-nums transition-colors
                           ${n ? 'text-dark-50 font-semibold hover:ring-2 hover:ring-eagle-400/60 cursor-pointer' : 'text-dark-600 cursor-default'}
                           ${late ? 'ring-1 ring-inset ring-red-500/70' : ''}`}
@@ -166,7 +165,7 @@ export function AgingHeatmap({ aging, onCell }) {
         </tbody>
       </table>
       <p className="text-xs text-dark-500 mt-3 flex items-center gap-3 flex-wrap">
-        <span className="inline-flex items-center gap-1"><Clock className="w-3 h-3 text-red-400" />red outline = all past their resolution SLA (critical or high, over 30 days); see SLA breached for every late alert</span>
+        <span className="inline-flex items-center gap-1"><Clock className="w-3 h-3 text-red-400" />red outline = some alerts in the cell are past their resolution SLA (hover for how many)</span>
         <span>Darker = more alerts · click a cell to list them</span>
       </p>
     </div>

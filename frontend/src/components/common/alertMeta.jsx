@@ -268,22 +268,22 @@ export const CONCERNS = [
   {
     id: 'threat_intel', title: 'Threat-intel matches', short: 'Threat intel', icon: Crosshair, tone: 'critical',
     why: 'A live threat feed flagged something on your asset. Possible active compromise.',
-    action: 'Isolate and escalate now',
+    action: 'Isolate and escalate',
   },
   {
     id: 'exposed_services', title: 'Risky services exposed', short: 'Risky services', icon: Radio, tone: 'critical',
     why: 'Services attackers try first: a newly opened risky port (SMB, RDP, databases…), a risky setup (Telnet, a database without a password, RDP from the internet), a service version with known CVEs, or a host newly reachable from the internet.',
-    action: 'Close or firewall within 24h',
+    action: 'Close or firewall',
   },
   {
     id: 'identity', title: 'Device identity changed', short: 'Identity changes', icon: Fingerprint, tone: 'serious',
     why: 'Same IP now answers with a different MAC or hostname. Spoofing, or an unrecorded hardware swap.',
-    action: 'Verify within 24h',
+    action: 'Verify',
   },
   {
     id: 'exploitable', title: 'Likely-exploited CVEs', short: 'Exploitable CVEs', icon: Bug, tone: 'serious',
     why: 'Exploited in the wild (CISA KEV or a MyCERT advisory, or a missing Windows update Microsoft marks exploited), ≥10% chance of exploitation in the next 30 days (EPSS), or critical on an internet-facing host.',
-    action: 'Patch within 72h',
+    action: 'Patch',
   },
   {
     id: 'new_devices', title: 'Unclaimed new devices', short: 'New devices', icon: MonitorSmartphone, tone: 'warning',
@@ -291,6 +291,28 @@ export const CONCERNS = [
     action: 'Find the owner or isolate',
   },
 ]
+
+// A fix-time target in words: hours up to two days, then days (the SLA policy is kept in hours)
+export function slaWindow(hours) {
+  const h = Number(hours)
+  if (!Number.isFinite(h) || h <= 0) return null
+  return h < 48 ? `${h} hour${h === 1 ? '' : 's'}` : `${Math.round(h / 24)} days`
+}
+
+/** What a concern asks for and by when: the deadlines come from the organisation's SLA policy (GET /events/stats/summary
+ *  sla_policy, hours), so the page never states a deadline of its own. Without a policy, the action alone. */
+export function concernAction(meta, policy) {
+  const w = (k) => slaWindow(policy?.[k])
+  if (!policy) return meta.action
+  switch (meta.id) {
+    case 'threat_intel': return `${meta.action}: investigate within ${w('compromise')}`
+    case 'exposed_services': return `${meta.action}: within ${w('critical')} if critical, ${w('high')} if high`
+    case 'identity': return `${meta.action}: review within ${w('review')}`
+    case 'exploitable': return `${meta.action}: exploited flaws within ${w('kev_exposed')} if internet-facing, ${w('kev')} otherwise; others by severity`
+    case 'new_devices': return `${meta.action}: review within ${w('review')}`
+    default: return meta.action
+  }
+}
 
 export const TONE = {
   critical: { text: 'text-red-400',    bg: 'bg-red-500/10',    border: 'border-red-500/40',    bar: 'rgb(var(--sev-critical))' },

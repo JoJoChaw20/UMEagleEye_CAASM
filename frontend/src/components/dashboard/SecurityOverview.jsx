@@ -116,7 +116,7 @@ function NeedsAttention({ summary, findings, loading, tenantId, canAlerts, canAs
         <Attention title="Overdue security fixes" value={fixes} tone="critical" ph={ph}
           short={reviews != null ? <>past their deadline, plus <Em n={reviews} tone="warning" /> other overdue change reviews</> : 'Unavailable'}
           full={`Security issues not fixed within your agreed deadline (Alerts › SLA policy): possible compromises, exploited flaws, vulnerable software and exposures. Overdue change reviews (configuration changes, opened ports) are counted apart${reviews != null ? `: ${number(reviews)}` : ''}; new devices waiting for review are in Unreviewed devices, not counted twice.`}
-          to={canAlerts ? dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) : null} />
+          to={canAlerts ? dashboardHref('/alerts', { view: 'overdue-fix' }, tenantId) : null} />
         <Attention title="Unreviewed devices" value={o?.discovered_assets} tone="warning" ph={ph}
           short={o ? <>waiting for review, <Em n={o.new_assets_7d} tone="warning" /> found this week</> : 'Unavailable'}
           full="Devices that scans or network listening found but nobody has confirmed yet. Add the ones your organisation owns to My Assets so they are monitored and get an owner; the rest may be guests, personal devices or something that should not be there. Each has a review alert, which closes when the device is added, given an owner or gets an agent; they are counted here only."

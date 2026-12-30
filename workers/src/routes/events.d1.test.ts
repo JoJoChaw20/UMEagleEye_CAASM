@@ -216,6 +216,37 @@ test('stats/summary: counts, tiers, trend, aging, risk average, MTTR and concern
   } finally { errors.restore(); w.t.close() }
 })
 
+test('stats/summary splits late fixes from late reviews, counts what no one owns, and marks late heatmap cells; the owner falls back to the advisory', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    const p1 = await ev(w, { eventType: 'cti_match', severity: 'critical', details: { match_kind: 'ioc' }, firstSeen: ago(2 * DAY) })   // P1, 24 h: late
+    const fixLate = await ev(w, { eventType: 'exposure', severity: 'critical', firstSeen: ago(20 * DAY) })                       // P3, 15 days: late
+    const advised = await ev(w, { eventType: 'exposure', severity: 'critical', firstSeen: ago(20 * DAY) })                       // late, its advisory assigned
+    await ev(w, { eventType: 'exposure', severity: 'critical', firstSeen: ago(10 * DAY), assignedTo: w.userId })               // P3 in time, assigned
+    await ev(w, { eventType: 'new_device', severity: 'low', firstSeen: ago(9 * DAY) })                                          // P4, 7 days: a late review
+    await w.t.db.insert(advisories).values({ eventId: advised, summary: 's', recommendedAction: 'r', status: 'open', assignedTo: w.userId } as never)
+    const s = await json(await w.call('GET', '/stats/summary'))
+    assert.deepEqual([s.sla_breaches, s.sla_breaches_fix, s.sla_breaches_review, s.sla_breaches_fix_unassigned], [4, 3, 1, 2])
+    assert.deepEqual(s.by_tier, { 1: 1, 2: 0, 3: 3, 4: 1 })
+    assert.deepEqual(s.by_tier_unassigned, { 1: 1, 2: 0, 3: 1, 4: 1 }, 'the advised one and the assigned one are owned')
+    // critical opened 7-30 days ago: 3, of which the two 20-day-old ones are past their 15 days
+    assert.deepEqual([s.aging.critical.d7_30, s.aging_overdue.critical.d7_30], [3, 2])
+    assert.deepEqual([s.aging.critical.d1_3, s.aging_overdue.critical.d1_3], [1, 1], 'the P1 is past its 24 hours at 2 days')
+    // the list: the advisory's assignee is the owner when the alert has none; the owner filters follow it
+    const items = (await json(await w.call('GET', '?status=open&page_size=50'))).items
+    const row = items.find((i: any) => i.event_id === advised)
+    assert.deepEqual([row.assignee_name, row.advisory_assignee], [null, 'boss'])
+    const unassigned = (await json(await w.call('GET', '?status=open&assigned_to=unassigned'))).items.map((i: any) => i.event_id)
+    assert.ok(unassigned.includes(p1) && unassigned.includes(fixLate) && !unassigned.includes(advised))
+    const mine = (await json(await w.call('GET', '?status=open&assigned_to=me'))).items.map((i: any) => i.event_id)
+    assert.equal(mine.length, 2)
+    assert.ok(mine.includes(advised))
+    assert.equal((await json(await w.call('GET', '?status=open&overdue=true&tier_max=3'))).total, 3, 'the fixes-past-SLA list matches its count')
+    assert.deepEqual(errors.messages, [])
+  } finally { errors.restore(); w.t.close() }
+})
+
 test('stats on an empty tenant: zeros, null MTTR, 100 percent resolution', async () => {
   const w = await world()
   try {

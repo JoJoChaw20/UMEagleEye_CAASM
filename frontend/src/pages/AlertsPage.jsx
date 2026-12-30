@@ -14,7 +14,7 @@ import PackageCveList from '../components/common/PackageCveList'
 import {
   SEVERITY_COLORS, cvssColor, EVENT_TYPE_LABELS, TYPE_GROUPS, RETIRED_TYPES, DRIFT_TYPES, alertLabel, renderDetail, playbook,
   StatusBadge, SevBadge, timeAgo, CHART_TOOLTIP_STYLE, RISKY_PORTS, CONCERNS, riskReasons, isCtiHit,
-  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY, isRuleTriage,
+  affectedVersions, versionList, fixFor, isPackageAlert, TIERS, urgencyLabel, AI_EXPLOITABILITY, isRuleTriage, slaWindow,
 } from '../components/common/alertMeta'
 import { tr } from '../i18n/lang'
 import {
@@ -35,7 +35,11 @@ const DRIFT_CSV = [...DRIFT_TYPES].join(',')
 const VIEWS = [
   { id: 'open',      label: 'All open',                   params: { status: 'open' } },
   { id: 'mine',      label: 'My queue',                   params: { status: 'open', assigned_to: 'me' } },
-  { id: 'overdue',   label: 'SLA breached',               params: { status: 'open', overdue: 'true' } },
+  // past their target: fixes (P1-P3) and reviews (P4) apart, so a review backlog does not hide a late fix; every late
+  // alert together stays reachable by link (the SLA policy page, the Dashboard), shown as a chip, not a tab
+  { id: 'overdue-fix', label: 'Fixes past SLA',             params: { status: 'open', overdue: 'true', tier_max: '3' } },
+  { id: 'overdue-review', label: 'Reviews past SLA',        params: { status: 'open', overdue: 'true', tier: '4' } },
+  { id: 'overdue',   label: 'All past SLA',               params: { status: 'open', overdue: 'true' }, hidden: true },
   // due in the next 7 days, not yet breached: the same count as the Dashboard's SLA card
   { id: 'due-soon',  label: 'SLA due in 7 days',          params: { status: 'open', due: '7d' } },
   { id: 'exposed',   label: 'Critical or high on internet-facing', params: { status: 'open', severity: 'critical,high', internet_facing: 'true' } },
@@ -301,94 +305,66 @@ export default function AlertsPage() {
         </div>
       </div>
 
-      {/* ── Open alert summary ── */}
-      <section aria-label="Open alert summary" className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* One tile anatomy; a count takes its severity colour only when it is above 0 */}
-        {[
-          { label: 'Open alerts', value: stats?.open_total, tone: '', sub: 'Current active queue' },
-          { label: 'Critical', value: stats?.by_severity?.critical, tone: 'text-red-400', sub: 'Open, critical severity' },
-          { label: 'High', value: stats?.by_severity?.high, tone: 'text-orange-400', sub: 'Open, high severity' },
-          { label: 'SLA breached', value: stats?.sla_breaches, tone: 'text-red-400', sub: 'Open past their resolution SLA' },
-        ].map(metric => (
-          <div key={metric.label} className="glass-card p-5 xl:p-6">
-            <p className="flex items-center gap-2.5 text-sm font-medium text-dark-200"><span aria-hidden="true" className="trace-node" />{metric.label}</p>
-            <p className={`mt-3 font-display text-[40px] font-semibold leading-none tabular-nums ${(metric.value ?? 0) > 0 && metric.tone ? metric.tone : 'text-dark-50'}`}>{stats ? fmtNum(metric.value) : '—'}</p>
-            <p className="mt-2 text-xs text-dark-400">{metric.sub}</p>
-          </div>
-        ))}
+      {/* ── Open work by priority: the order the queue follows, each with its target (the SLA policy) and who owns it ── */}
+      <section aria-label="Open alerts by priority" className="space-y-2">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+          {(() => {
+            const pol = stats?.sla_policy
+            const w = (k) => slaWindow(pol?.[k]) ?? '—'
+            const tiers = stats?.by_tier ?? {}
+            const un = stats?.by_tier_unassigned ?? {}
+            return [
+              { key: '1', label: 'P1 · Compromise', value: tiers[1], unowned: un[1], tone: 'text-red-400', hot: 'border-red-500/40',
+                target: `Investigate within ${w('compromise')}`, open: () => { setTierMax(''); setTier('1'); pickView('open') } },
+              { key: '2', label: 'P2 · Exploited', value: tiers[2], unowned: un[2], tone: 'text-red-400', hot: 'border-red-500/40',
+                target: `Fix within ${w('kev_exposed')} if internet-facing, ${w('kev')} otherwise`, open: () => { setTierMax(''); setTier('2'); pickView('open') } },
+              { key: '3', label: 'P3 · Fix', value: tiers[3], unowned: un[3], tone: 'text-orange-400', hot: 'border-dark-700',
+                target: `Critical within ${w('critical')}, high within ${w('high')}`, open: () => { setTierMax(''); setTier('3'); pickView('open') } },
+              { key: 'late', label: 'Fixes past SLA', value: stats?.sla_breaches_fix, unowned: stats?.sla_breaches_fix_unassigned, tone: 'text-red-400', hot: 'border-red-500/40',
+                target: stats ? `P1–P3 past their target · ${fmtNum(stats.sla_breaches_review ?? 0)} reviews past SLA apart` : '', open: () => { setTierMax(''); setTier(''); pickView('overdue-fix') } },
+            ].map(m => {
+              const hot = (m.value ?? 0) > 0
+              return (
+                <button key={m.key} type="button" onClick={m.open} disabled={!stats}
+                  className={`glass-card p-5 text-left transition-colors hover:border-eagle-500/50 ${hot ? m.hot : ''}`}>
+                  <p className="flex items-center gap-2.5 text-sm font-semibold text-dark-100"><span aria-hidden="true" className="trace-node" />{m.label}</p>
+                  <p className={`mt-3 font-display text-[40px] font-semibold leading-none tabular-nums ${hot ? m.tone : 'text-dark-50'}`}>{stats ? fmtNum(m.value ?? 0) : '—'}</p>
+                  {/* who owns it: unowned work is the first thing to fix in a queue */}
+                  <p className={`mt-2 text-[13px] font-semibold ${(m.unowned ?? 0) > 0 ? 'text-amber-400' : 'text-dark-300'}`}>
+                    {!stats ? '' : !hot ? 'None open' : (m.unowned ?? 0) > 0 ? `${fmtNum(m.unowned)} unassigned` : 'All have an owner'}
+                  </p>
+                  <p className="mt-1 text-xs text-dark-400">{m.target}</p>
+                </button>
+              )
+            })
+          })()}
+        </div>
+        {stats && <p className="text-xs text-dark-400">
+          {fmtNum(stats.open_total)} open: {fmtNum((stats.by_tier?.[1] ?? 0) + (stats.by_tier?.[2] ?? 0) + (stats.by_tier?.[3] ?? 0))} fixes (P1–P3) and {fmtNum(stats.by_tier?.[4] ?? 0)} reviews (P4: new devices and changes) · {fmtNum(stats.by_severity?.critical)} critical, {fmtNum(stats.by_severity?.high)} high
+        </p>}
       </section>
 
       {/* ── Quick filters (the dashboard explains each category) ── */}
-      <ConcernFilterBar counts={stats?.concerns} loading={!stats} active={view}
+      <ConcernFilterBar counts={stats?.concerns} loading={!stats} active={view} policy={stats?.sla_policy}
         onPick={(id) => pickView(view === id ? 'open' : id)} />
-
-      {/* ── Backlog shape ── */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <div className="glass-card p-6 xl:col-span-2">
-          <h3 className="text-lg font-semibold text-dark-100 flex items-center gap-2">
-            <Timer className="w-4 h-4 text-eagle-400" /> How long has open work been waiting?
-          </h3>
-          <p className="text-sm text-dark-400 mt-2 mb-5">
-            Older critical and high alerts are past their resolution SLA.
-            {stats?.sla_breaches > 0 && <> <button onClick={() => pickView('overdue')} className="text-red-400 hover:underline">{fmtNum(stats.sla_breaches)} SLA breached<ArrowRight aria-hidden="true" className="ml-1 inline h-3.5 w-3.5 align-[-3px]" /></button></>}
-          </p>
-          <AgingHeatmap aging={stats?.aging} onCell={pickCell} />
-        </div>
-
-        <div className="glass-card p-6 flex flex-col">
-          <h3 className="text-lg font-semibold text-dark-100 flex items-center gap-2">
-            <TrendingUp className="w-4 h-4 text-eagle-400" /> Is the team keeping up?
-          </h3>
-          {(() => {
-            const net = stats ? (stats.new_7d ?? 0) - (stats.resolved_7d ?? 0) : null
-            const mttr = stats?.mttr_hours
-            return (
-              <>
-                <div className="flex items-baseline gap-3 mt-5">
-                  <span className={`text-5xl font-semibold tracking-tight tabular-nums ${net > 0 ? 'text-orange-400' : 'text-emerald-400'}`}>
-                    {net == null ? '—' : `${net > 0 ? '+' : ''}${fmtNum(net)}`}
-                  </span>
-                  <span className="text-sm text-dark-300">{net == null ? '' : net > 0 ? 'backlog grew in 7 days' : net < 0 ? 'backlog shrank in 7 days' : 'backlog unchanged'}</span>
-                </div>
-                <p className="text-sm text-dark-400 mt-2">
-                  {stats ? <>{fmtNum(stats.new_7d)} new · {fmtNum(stats.resolved_7d)} closed · {fmtNum(stats.by_status?.in_progress)} in progress
-                    {mttr != null && <> · fixes take {mttr < 48 ? `${mttr}h` : `${Math.round(mttr / 24)}d`} on average</>}</> : ''}
-                </p>
-                <div className="mt-6 flex-1 min-h-[190px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={trendData} barGap={2} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
-                      <CartesianGrid vertical={false} stroke="rgb(var(--dark-700))" />
-                      <XAxis dataKey="date" tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
-                      <YAxis allowDecimals={false} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
-                      <Tooltip contentStyle={CHART_TOOLTIP_STYLE} cursor={{ fill: 'rgb(var(--dark-700) / 0.3)' }} />
-                      {/* the swatch carries the series colour; the label stays readable text in both themes */}
-                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="square" iconSize={9}
-                        formatter={(value) => <span style={{ color: 'rgb(var(--dark-300))' }}>{value}</span>} />
-                      <Bar name="New" dataKey="new" fill="rgb(var(--sev-high))" radius={[4, 4, 0, 0]} maxBarSize={14} />
-                      <Bar name="Closed" dataKey="resolved" fill="rgb(var(--sev-low))" radius={[4, 4, 0, 0]} maxBarSize={14} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </>
-            )
-          })()}
-        </div>
-      </div>
 
       {/* ── Saved views ── */}
       <div className="flex gap-1 overflow-x-auto border-b border-dark-700 -mb-2">
-        {VIEWS.filter(v => !v.concern && (canUpdateAlert || v.id !== 'mine')).map(v => (
+        {VIEWS.filter(v => !v.concern && !v.hidden && (canUpdateAlert || v.id !== 'mine')).map(v => (
           <button key={v.id} onClick={() => { setView(v.id); setPage(1) }}
             className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 transition-colors ${view === v.id
               ? 'border-eagle-500 text-eagle-400 font-medium'
               : 'border-transparent text-dark-400 hover:text-dark-200'}`}>
             {v.label}
-            {v.id === 'overdue' && (stats?.sla_breaches ?? 0) > 0 && (
-              <span className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-300">{fmtNum(stats.sla_breaches)}</span>
+            {v.id === 'overdue-fix' && (stats?.sla_breaches_fix ?? 0) > 0 && (
+              <span className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-300">{fmtNum(stats.sla_breaches_fix)}</span>
+            )}
+            {v.id === 'overdue-review' && (stats?.sla_breaches_review ?? 0) > 0 && (
+              <span className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300">{fmtNum(stats.sla_breaches_review)}</span>
             )}
           </button>
         ))}
-        {activeView.concern && (
+        {(activeView.concern || activeView.hidden) && (
           <span className="px-3 py-2 text-sm whitespace-nowrap border-b-2 border-eagle-500 text-eagle-400 font-medium inline-flex items-center gap-1.5">
             {activeView.label}
             <button onClick={() => pickView('open')} aria-label="Back to all open" className="text-dark-400 hover:text-dark-100"><X className="w-3.5 h-3.5" /></button>
@@ -635,7 +611,10 @@ export default function AlertsPage() {
                   </td>
                   <td><StatusBadge status={e.status} note={e.resolution_note} /></td>
                   <td className="text-xs text-dark-300 whitespace-nowrap">
-                    {e.assignee_name ? <span className="inline-flex items-center gap-1"><User className="w-3 h-3" />{e.assignee_name}</span> : <span className="text-dark-500">Unassigned</span>}
+                    {/* the owner: the alert's assignee, else its advisory's (the Advisories page assigns the advisory) */}
+                    {e.assignee_name ? <span className="inline-flex items-center gap-1"><User className="w-3 h-3" />{e.assignee_name}</span>
+                      : e.advisory_assignee ? <span className="inline-flex items-center gap-1" title="Assigned on its advisory"><User className="w-3 h-3" />{e.advisory_assignee} <span className="text-dark-500">(advisory)</span></span>
+                      : <span className="text-dark-500">Unassigned</span>}
                   </td>
                 </tr>
               ))}
@@ -659,6 +638,59 @@ export default function AlertsPage() {
           <button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages} className="btn-secondary text-sm py-1 px-3 disabled:opacity-30">Next</button>
         </div>
       )}
+
+      {/* ── Backlog shape: below the queue, the work itself comes first ── */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <div className="glass-card p-6 xl:col-span-2">
+          <h3 className="text-lg font-semibold text-dark-100 flex items-center gap-2">
+            <Timer className="w-4 h-4 text-eagle-400" /> How long has open work been waiting?
+          </h3>
+          <p className="text-sm text-dark-400 mt-2 mb-5">
+            Each alert has its own target, by priority and severity.
+            {stats?.sla_breaches_fix > 0 && <> <button onClick={() => pickView('overdue-fix')} className="text-red-400 hover:underline">{fmtNum(stats.sla_breaches_fix)} fixes past SLA<ArrowRight aria-hidden="true" className="ml-1 inline h-3.5 w-3.5 align-[-3px]" /></button></>}
+          </p>
+          <AgingHeatmap aging={stats?.aging} overdue={stats?.aging_overdue} onCell={pickCell} />
+        </div>
+
+        <div className="glass-card p-6 flex flex-col">
+          <h3 className="text-lg font-semibold text-dark-100 flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-eagle-400" /> Is the team keeping up?
+          </h3>
+          {(() => {
+            const net = stats ? (stats.new_7d ?? 0) - (stats.resolved_7d ?? 0) : null
+            const mttr = stats?.mttr_hours
+            return (
+              <>
+                <div className="flex items-baseline gap-3 mt-5">
+                  <span className={`text-5xl font-semibold tracking-tight tabular-nums ${net > 0 ? 'text-orange-400' : 'text-emerald-400'}`}>
+                    {net == null ? '—' : `${net > 0 ? '+' : ''}${fmtNum(net)}`}
+                  </span>
+                  <span className="text-sm text-dark-300">{net == null ? '' : net > 0 ? 'backlog grew in 7 days' : net < 0 ? 'backlog shrank in 7 days' : 'backlog unchanged'}</span>
+                </div>
+                <p className="text-sm text-dark-400 mt-2">
+                  {stats ? <>{fmtNum(stats.new_7d)} new · {fmtNum(stats.resolved_7d)} closed · {fmtNum(stats.by_status?.in_progress)} in progress
+                    {mttr != null && <> · fixes take {mttr < 48 ? `${mttr}h` : `${Math.round(mttr / 24)}d`} on average</>}</> : ''}
+                </p>
+                <div className="mt-6 flex-1 min-h-[190px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={trendData} barGap={2} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
+                      <CartesianGrid vertical={false} stroke="rgb(var(--dark-700))" />
+                      <XAxis dataKey="date" tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
+                      <YAxis allowDecimals={false} tick={{ fill: 'rgb(var(--dark-400))', fontSize: 11 }} axisLine={false} tickLine={false} />
+                      <Tooltip contentStyle={CHART_TOOLTIP_STYLE} cursor={{ fill: 'rgb(var(--dark-700) / 0.3)' }} />
+                      {/* the swatch carries the series colour; the label stays readable text in both themes */}
+                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="square" iconSize={9}
+                        formatter={(value) => <span style={{ color: 'rgb(var(--dark-300))' }}>{value}</span>} />
+                      <Bar name="New" dataKey="new" fill="rgb(var(--sev-high))" radius={[4, 4, 0, 0]} maxBarSize={14} />
+                      <Bar name="Closed" dataKey="resolved" fill="rgb(var(--sev-low))" radius={[4, 4, 0, 0]} maxBarSize={14} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </>
+            )
+          })()}
+        </div>
+      </div>
 
       {detailId && (
         <AlertDrawer

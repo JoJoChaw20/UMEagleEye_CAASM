@@ -28,9 +28,9 @@ export default function FixTimeCard({ fixTime, loading, tenantId }) {
   const tiles = ft ? [
     ...(fixes ? [
       { label: 'Overdue security fixes', value: fmt(fixes.count), sub: `${workText(fixes.hours)} of work`, cls: fixes.count ? 'text-red-400' : 'text-dark-100',
-        to: dashboardHref('/alerts', { view: 'overdue', tier_max: '3' }, tenantId) },
+        to: dashboardHref('/alerts', { view: 'overdue-fix' }, tenantId) },
       { label: 'Overdue change reviews', value: fmt(reviews.count), sub: `${workText(reviews.hours)} of work: configuration changes, opened ports${nd ? '. New devices are under Unreviewed devices' : ''}`, cls: reviews.count ? 'text-amber-400' : 'text-dark-100',
-        to: dashboardHref('/alerts', { view: 'overdue', tier: '4', ...(nd ? { exclude_type: 'new_device' } : {}) }, tenantId) },
+        to: dashboardHref('/alerts', { view: 'overdue-review', ...(nd ? { exclude_type: 'new_device' } : {}) }, tenantId) },
     ] : [
       { label: 'SLA breached', value: fmt(ft.overdue.count), sub: `${workText(ft.overdue.hours)} of work`, cls: ft.overdue.count ? 'text-red-400' : 'text-dark-100',
         to: dashboardHref('/alerts', { view: 'overdue' }, tenantId) },
