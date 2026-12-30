@@ -308,7 +308,8 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
       ORDER BY lower(COALESCE(a.hostname, a.ip_address)) ASC NULLS LAST, a.asset_id
       LIMIT 500`, { run: 'json', scope: 'json', component_count: 'int' })
 
-    // per computer, its package alerts by what the work asks: exploited (P2), past their fix-time target, owned by no one
+    // per computer, its package alerts by what the work asks: exploited (P2), fixes (P1-P3) past their target (the Alerts
+    // page's Fixes past SLA; a P4, judged unlikely to be exploitable here, is a review), owned by no one
     // (lib/priority.ts, lib/eventStatus.ts: the Alerts page's own rules), and the targets in force
     const ids = result.map((r) => String(r.asset_id))
     const [workRows, policyRows] = await Promise.all([
@@ -316,10 +317,10 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
         ? db.select({
             assetId: events.assetId,
             exploited: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
-            overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
+            overdue: sql<number>`count(*) filter (where ${tierExpr} <= 3 and ${NOW_ISO} > ${dueAtExpr})`,
             unassigned: sql<number>`count(*) filter (where ${unownedCondition})`,
             exploitedUnassigned: sql<number>`count(*) filter (where ${tierExpr} = 2 and ${unownedCondition})`,
-            overdueUnassigned: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr} and ${unownedCondition})`,
+            overdueUnassigned: sql<number>`count(*) filter (where ${tierExpr} <= 3 and ${NOW_ISO} > ${dueAtExpr} and ${unownedCondition})`,
           })
           .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
           .where(and(inJson(events.assetId, ids), eq(events.eventType, 'cve_detected'), isOpenEvent()))
