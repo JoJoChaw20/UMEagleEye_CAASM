@@ -223,10 +223,13 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
 
     // ── Priority actions (top 30 open alerts; UI consolidates CVEs by fix) ─
     const topIds = topRows.map(r => r.eventId)
-    const advByEvent = new Map<string, { recommendedAction: string; advisoryId: string }>()
+    const advByEvent = new Map<string, { recommendedAction: string; advisoryId: string; assignee: string | null }>()
     if (topIds.length > 0) {
-      const advRows = await db.select({ eventId: advisories.eventId, advisoryId: advisories.advisoryId, recommendedAction: advisories.recommendedAction })
-        .from(advisories).where(inJson(advisories.eventId, topIds)).orderBy(descPg(advisories.createdAt))
+      // the advisory's assignee too: the Advisories page assigns the advisory, not its alert
+      const advRows = await db.select({ eventId: advisories.eventId, advisoryId: advisories.advisoryId, recommendedAction: advisories.recommendedAction,
+          assignee: users.username })
+        .from(advisories).leftJoin(users, eq(advisories.assignedTo, users.userId))
+        .where(inJson(advisories.eventId, topIds)).orderBy(descPg(advisories.createdAt))
       for (const a of advRows) if (!advByEvent.has(a.eventId)) advByEvent.set(a.eventId, a)
     }
     const priority_actions = topRows.map(r => {
@@ -240,6 +243,7 @@ app.get('/summary', authMiddleware, requireAction('dashboard.view'), async (c) =
         assigned_to: r.assignedTo, assignee: r.assignee,
         asset: { asset_id: r.assetId, hostname: r.hostname, owner: r.owner, ip: r.ip, internet_facing: r.internetFacing, criticality: r.criticality, device_type: r.deviceType },
         advisory_id: adv?.advisoryId ?? null,
+        advisory_assignee: adv?.assignee ?? null,
         recommended_action: adv?.recommendedAction?.slice(0, 280) ?? null,
       }
     })

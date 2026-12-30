@@ -97,6 +97,11 @@ test('dashboard summary numbers equal hand-counted seed data, as numbers', async
     assert.equal(top.due_status, 'on_track')
     assert.match(top.due_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     assert.equal(top.recommended_action.length, 280)
+    assert.equal(top.advisory_assignee, null, 'its advisory is not assigned yet')
+    // assigned on the Advisories page (the advisory only, not the alert): the dashboard shows it
+    w.t.raw.prepare(`UPDATE advisories SET assigned_to = (SELECT user_id FROM users WHERE username = 'boss')`).run()
+    const after = (await json(await w.get())).priority_actions[0]
+    assert.deepEqual([after.event_id, after.assignee, after.advisory_assignee], [s.e1, null, 'boss'])
     assert.equal(top.risk_score, 9.5)
     assert.equal(top.asset.internet_facing, true)
     assert.deepEqual(top.details.kev, true)

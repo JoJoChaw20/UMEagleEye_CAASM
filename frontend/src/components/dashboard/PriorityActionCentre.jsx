@@ -42,7 +42,7 @@ export default function PriorityActionCentre({ actions, openCount, loading, avai
               <th className="px-4 py-3 font-medium">Affected asset</th>
               <th className="px-4 py-3 font-medium">Security issue</th>
               <th className="px-4 py-3 font-medium">Risk context</th>
-              <th className="px-4 py-3 font-medium">Owner · assignee</th>
+              <th className="px-4 py-3 font-medium">Device owner · assigned to</th>
               <th className="px-5 py-3 font-medium">Recommended action</th>
             </tr>
           </thead>
@@ -56,7 +56,9 @@ export default function PriorityActionCentre({ actions, openCount, loading, avai
                 const tier = operationalTier(item)
                 const action = item.recommended_action || playbook(item).text.split('\n')[0]
                 const issue = `${alertLabel(item)} · ${renderDetail(item)}`
-                const assignee = item.assignee || item.assignees?.[0] || null
+                // the alert's assignee, else the advisory's (the Advisories page assigns the advisory)
+                const alertAssignee = item.assignee || item.assignees?.[0] || null
+                const assignee = alertAssignee || item.advisory_assignee || null
                 return (
                   <tr key={item.key} className="align-top transition-colors hover:bg-eagle-500/[0.04]">
                     <td className="px-5 py-4">
@@ -78,8 +80,10 @@ export default function PriorityActionCentre({ actions, openCount, loading, avai
                     </td>
                     <td className="px-4 py-4"><Context item={item} /></td>
                     <td className="px-4 py-4">
-                      <div className={item.asset?.owner ? 'text-dark-200' : 'text-amber-400'} title="Asset owner">{item.asset?.owner || 'No owner'}</div>
-                      <div className="mt-1 text-xs text-dark-400" title="Remediation assignee">{assignee ? `Assigned to ${assignee}` : 'Not assigned'}</div>
+                      <div className={item.asset?.owner ? 'text-dark-200' : 'text-amber-400'} title="The device's owner, set in the Inventory">{item.asset?.owner || 'No device owner'}</div>
+                      <div className="mt-1 text-xs text-dark-400" title={alertAssignee ? 'Assigned on the alert' : assignee ? 'Assigned on its advisory' : 'Neither the alert nor its advisory is assigned'}>
+                        {assignee ? <>Assigned to <span className="font-medium text-dark-200">{assignee}</span>{!alertAssignee && <span className="text-dark-500"> (advisory)</span>}</> : 'Not assigned'}
+                      </div>
                     </td>
                     <td className="px-5 py-4">
                       <p className="max-w-[280px] line-clamp-2 text-xs leading-relaxed text-dark-300" title={action}>{action}</p>
