@@ -22,7 +22,7 @@ import {
 } from '../db/schema.d1'
 import { agentBaseline, buildBaseline, baselinePackagesKnown, extractPorts, type AssetBaseline } from '../services/drift'
 import { driftField, driftValues } from '../lib/driftFacts'
-import { OPEN_STATUSES, CLOSED_STATUSES, isOpenEvent, type EventStatus } from '../lib/eventStatus'
+import { OPEN_STATUSES, CLOSED_STATUSES, isOpenEvent, ownerExpr, unownedCondition, type EventStatus } from '../lib/eventStatus'
 import { SLA_LISTS, SLA_LIST_PAGE_MAX, slaAlertList, slaPerformance, type SlaList } from '../services/slaPerformance'
 import {
   ackDueAtExpr, ackStatusExpr, acknowledgedExpr, dueAtExpr, dueStatusExpr, effortHoursExpr, effortKeyExpr, priorityExpr,
@@ -124,8 +124,6 @@ function overdueCondition() {
 
 // No one owns it: neither the alert nor its latest advisory is assigned (the Advisories page assigns the advisory;
 // the list's Owner column falls back to it, as the Dashboard's Priority action centre does)
-const ownerExpr = sql`COALESCE(${events.assignedTo}, (SELECT a.assigned_to FROM advisories a WHERE a.event_id = ${events.eventId} ORDER BY a.created_at DESC LIMIT 1))`
-const unownedCondition = sql`(${ownerExpr} IS NULL)`
 
 type User = { userId: string; role: string; tenantId?: string }
 

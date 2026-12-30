@@ -12,6 +12,11 @@ export const CLOSED_STATUSES: EventStatus[] = ['resolved', 'false_positive', 'ac
 
 export const isOpenEvent = () => inJson(events.status, OPEN_STATUSES)
 
+// Who owns an alert: its own assignee, else its latest advisory's (the Advisories page assigns the advisory). The
+// Alerts list, its filters and every "unassigned" count use this one rule.
+export const ownerExpr = sql`COALESCE(${events.assignedTo}, (SELECT a.assigned_to FROM advisories a WHERE a.event_id = ${events.eventId} ORDER BY a.created_at DESC LIMIT 1))`
+export const unownedCondition = sql`(${ownerExpr} IS NULL)`
+
 // An event was open at `at` if it had been raised by then and was not yet
 // closed. False positives never counted, so they are excluded outright.
 export const wasOpenAt = (at: Date) => sql`(

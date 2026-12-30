@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   Package, RefreshCw, Monitor, Bug, Clock3, AlertTriangle, XCircle, Download, Trash2, Play,
 } from 'lucide-react'
@@ -10,6 +10,7 @@ import PackageSearch from '../components/common/PackageSearch'
 import { sbomRunProblems } from '../components/common/SbomRunNote'
 import ComputerPanel from '../components/sbom/ComputerPanel'
 import { Tabs, StatTile, Toast, useToast, Spinner, ago, RowMenu } from '../components/common/PageParts'
+import { slaWindow } from '../components/common/alertMeta'
 
 // SBOM: one row per computer. Every computer with an EagleEye agent should have one (the
 // agent builds it daily with Syft and checks it with Grype); computers without one, or
@@ -29,6 +30,9 @@ function elapsed(from, now) {
   return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`
 }
 
+// a computer whose package list cannot be trusted: no SBOM yet, its last run failed, or it is out of date
+const needsAttention = (c) => c.state === 'none' || c.state === 'failed' || c.state === 'stale'
+
 export default function SBOMPage() {
   const { can, user } = useAuth()
   const canRunSbom = can('sbom.scan')
@@ -40,6 +44,9 @@ export default function SBOMPage() {
   const [tenantFilter, setTenantFilter] = useState('')
   const [computers, setComputers] = useState(null)
   const [staleHours, setStaleHours] = useState(48)
+  const [policy, setPolicy] = useState(null)             // the fix-time targets in force (hours)
+  const [show, setShow] = useState('all')                // the table: every computer, or those needing attention
+  const navigate = useNavigate()
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState(null)
   const [busy, setBusy] = useState({})                   // asset_id → true while a request runs
@@ -53,6 +60,7 @@ export default function SBOMPage() {
       const res = await client.get('/sboms/computers', { params: tenantFilter ? { tenant_id: tenantFilter } : {} })
       setComputers(res.data.items || [])
       setStaleHours(res.data.stale_hours ?? 48)
+      setPolicy(res.data.sla_policy ?? null)
       setNoFix((cur) => ({ ...cur, on: res.data.no_fix_alerts ?? null, canSet: !!res.data.can_set_no_fix }))
     } catch (err) {
       showToast(err?.response?.data?.detail || 'Failed to load computers', 'error')
@@ -152,10 +160,30 @@ export default function SBOMPage() {
       // severity describes packages (an alert is as severe as its worst CVE)
       critical: list.reduce((n, c) => n + (c.packages?.critical ?? 0), 0),
       kev: list.reduce((n, c) => n + c.cves.kev, 0),
+      // the work, as the Alerts page counts it: exploited (P2), past the fix-time target, owned by no one
+      exploited: list.reduce((n, c) => n + (c.packages?.exploited ?? 0), 0),
+      exploitedUnassigned: list.reduce((n, c) => n + (c.packages?.exploited_unassigned ?? 0), 0),
+      overdue: list.reduce((n, c) => n + (c.packages?.overdue ?? 0), 0),
+      overdueUnassigned: list.reduce((n, c) => n + (c.packages?.overdue_unassigned ?? 0), 0),
       stale: list.filter((c) => c.state === 'stale').length,
       missing: withAgent.filter((c) => !c.sbom).length,
+      attention: list.filter(needsAttention).length,
     }
   }, [computers])
+
+  // worst first: exploited, then past their target, critical, any vulnerable package; then by name (the server's order)
+  const rows = useMemo(() => {
+    const list = (computers ?? []).filter((c) => show === 'all' || needsAttention(c))
+    const k = (c) => [c.packages?.exploited ?? 0, c.packages?.overdue ?? 0, c.packages?.critical ?? 0, c.packages?.open ?? 0]
+    return list.map((c, i) => ({ c, i })).sort((a, b) => {
+      const ka = k(a.c), kb = k(b.c)
+      for (let j = 0; j < ka.length; j++) if (kb[j] !== ka[j]) return kb[j] - ka[j]
+      return a.i - b.i
+    }).map((x) => x.c)
+  }, [computers, show])
+  const alertsHref = (params) => `/alerts?${new URLSearchParams({ ...params, ...(tenantFilter ? { tenant_id: tenantFilter } : {}) })}`
+  const w = (k) => slaWindow(policy?.[k]) ?? '—'
+  const unassignedText = (n) => (n > 0 ? `${n} unassigned` : 'all have an owner')
 
   return (
     <div className="space-y-6">
@@ -176,21 +204,25 @@ export default function SBOMPage() {
         </div>
       </div>
 
+      {/* the work first, in the Alerts page's units (one alert per vulnerable package), then whether the lists can be trusted */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatTile label="Coverage" icon={Monitor}
+        <StatTile label="Exploited packages" icon={AlertTriangle}
+          value={computers ? summary.exploited.toLocaleString() : '—'} tone={summary.exploited > 0 ? 'danger' : 'good'}
+          sub={computers ? (summary.exploited > 0 ? `Fix within ${w('kev_exposed')} if internet-facing, ${w('kev')} otherwise · ${unassignedText(summary.exploitedUnassigned)}` : 'No known-exploited CVE in an open package') : ' '}
+          onClick={summary.exploited > 0 ? () => navigate(alertsHref({ view: 'cve', tier: '2' })) : undefined} />
+        <StatTile label="Vulnerable packages" icon={Bug}
+          value={computers ? summary.vulnerablePackages.toLocaleString() : '—'} tone={summary.critical > 0 ? 'danger' : summary.vulnerablePackages > 0 ? 'warning' : 'good'}
+          sub={computers ? `${summary.critical} critical · ${summary.cves.toLocaleString()} CVEs in them · one upgrade each` : ' '}
+          onClick={summary.vulnerablePackages > 0 ? () => navigate(alertsHref({ view: 'cve' })) : undefined} />
+        <StatTile label="Package fixes past SLA" icon={Clock3}
+          value={computers ? summary.overdue.toLocaleString() : '—'} tone={summary.overdue > 0 ? 'danger' : 'good'}
+          sub={computers ? (summary.overdue > 0 ? `Past their target (critical ${w('critical')}, high ${w('high')}) · ${unassignedText(summary.overdueUnassigned)}` : 'Every package fix inside its target') : ' '}
+          onClick={summary.overdue > 0 ? () => navigate(alertsHref({ view: 'overdue-fix', type: 'cve_detected' })) : undefined} />
+        <StatTile label="SBOM coverage" icon={Monitor}
           value={computers ? `${summary.covered} of ${summary.agents}` : '—'}
-          tone={computers && summary.missing > 0 ? 'warning' : 'default'}
-          sub={summary.missing > 0 ? `${summary.missing} agent computer${summary.missing === 1 ? '' : 's'} without an SBOM` : 'agent computers with an SBOM'} />
-        <StatTile label="Packages" icon={Package}
-          value={computers ? summary.packages.toLocaleString() : '—'} sub="across all computers" />
-        <Link to="/alerts?view=cve" className="block">
-          <StatTile label="Open CVEs" icon={Bug}
-            value={computers ? summary.cves.toLocaleString() : '—'} tone={summary.critical > 0 ? 'danger' : summary.cves > 0 ? 'warning' : 'good'}
-            sub={computers ? `in ${summary.vulnerablePackages} vulnerable package${summary.vulnerablePackages === 1 ? '' : 's'} (${summary.critical} critical)${summary.kev ? ` · ${summary.kev} known exploited CVE${summary.kev === 1 ? '' : 's'}` : ''}` : ' '} />
-        </Link>
-        <StatTile label="Out of date" icon={Clock3}
-          value={computers ? summary.stale : '—'} tone={summary.stale > 0 ? 'warning' : 'good'}
-          sub={`SBOM older than ${Math.round(staleHours / 24)} days`} />
+          tone={computers && (summary.missing > 0 || summary.stale > 0) ? 'warning' : 'default'}
+          sub={computers ? `${summary.missing > 0 ? `${summary.missing} without an SBOM · ` : ''}${summary.stale > 0 ? `${summary.stale} older than ${Math.round(staleHours / 24)} days · ` : ''}${summary.packages.toLocaleString()} packages listed` : ' '}
+          onClick={summary.attention > 0 ? () => { setTab('computers'); setShow('attention') } : undefined} />
       </div>
 
       <Tabs label="SBOM views" active={tab} onChange={setTab} tabs={[
@@ -224,12 +256,21 @@ export default function SBOMPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
+              {/* every computer, or the ones whose package list cannot be trusted; worst first either way */}
+              <div className="flex items-center gap-2 border-b border-dark-700/60 px-4 py-2.5 text-sm">
+                {[['all', `All computers (${computers.length})`], ['attention', `Need attention (${summary.attention})`]].map(([id, label]) => (
+                  <button key={id} type="button" onClick={() => setShow(id)} aria-pressed={show === id}
+                    className={`rounded-lg border px-3 py-1 ${show === id ? 'border-eagle-500 bg-eagle-500/10 text-dark-50' : 'border-dark-700 text-dark-300 hover:border-dark-500'}`}>{label}</button>
+                ))}
+                <span className="ml-auto text-xs text-dark-500">Most exploited and overdue first</span>
+              </div>
+              {rows.length === 0 ? <p className="px-4 py-10 text-center text-sm text-dark-400">Every computer has an up-to-date SBOM.</p> : (
               <table className="data-table">
                 <thead>
-                  <tr><th>Computer</th><th>Packages</th><th>Open CVEs</th><th>Awaiting a fix</th><th>Last SBOM</th><th>Status</th><th className="w-px" /></tr>
+                  <tr><th>Computer</th><th>Vulnerable packages</th><th>Awaiting a fix</th><th>Packages listed</th><th>Last SBOM</th><th>Status</th><th className="w-px" /></tr>
                 </thead>
                 <tbody>
-                  {computers.map((c) => {
+                  {rows.map((c) => {
                     const st = STATE[c.state] ?? STATE.none
                     const inProgress = c.state === 'running' || c.state === 'queued'
                     const problems = sbomRunProblems(c.sbom?.run)
@@ -243,21 +284,15 @@ export default function SBOMPage() {
                             {c.agent ? ` · ${c.agent.name}` : ' · no agent'}
                           </span>
                         </td>
-                        <td>
-                          <span className="text-sm text-dark-100">{c.sbom?.component_count?.toLocaleString() ?? '—'}</span>
-                          {problems > 0 && (
-                            <span title={`${problems} folder(s) not listed in the last run; open the computer for details`}>
-                              <AlertTriangle className="inline w-4 h-4 ml-1.5 text-amber-400 align-text-bottom" />
-                            </span>
-                          )}
-                        </td>
                         <td onClick={(e) => e.stopPropagation()}>
-                          {c.cves.open > 0 ? (
-                            <Link to={`/alerts?view=cve&asset_id=${c.asset_id}&label=${encodeURIComponent(c.hostname || c.ip_address)}`} className="text-sm hover:underline">
-                              <span className="text-dark-100">{c.cves.open}</span>
-                              {c.packages?.open > 0 && <span className="text-dark-400 text-xs ml-1.5">in {c.packages.open} package{c.packages.open === 1 ? '' : 's'}</span>}
-                              {c.packages?.critical > 0 && <span className="text-red-400 text-xs ml-1.5">{c.packages.critical} critical</span>}
-                              {c.cves.kev > 0 && <span className="text-red-400 text-xs ml-1.5">{c.cves.kev} exploited</span>}
+                          {/* the work on this computer: one alert per package; exploited and late ones called out */}
+                          {c.packages?.open > 0 ? (
+                            <Link to={`/alerts?view=cve&asset_id=${c.asset_id}&label=${encodeURIComponent(c.hostname || c.ip_address)}`} className="block text-sm hover:underline">
+                              <span className="font-semibold text-dark-100">{c.packages.open}</span>
+                              {c.packages.exploited > 0 && <span className="text-red-400 text-xs font-semibold ml-1.5">{c.packages.exploited} exploited</span>}
+                              {c.packages.overdue > 0 && <span className="text-red-400 text-xs ml-1.5">{c.packages.overdue} past SLA</span>}
+                              {c.packages.critical > 0 && <span className="text-orange-400 text-xs ml-1.5">{c.packages.critical} critical</span>}
+                              <span className="block text-xs text-dark-500">{c.cves.open.toLocaleString()} CVE{c.cves.open === 1 ? '' : 's'}</span>
                             </Link>
                           ) : <span className="text-dark-500 text-sm">{c.sbom ? '0' : '—'}</span>}
                         </td>
@@ -268,6 +303,14 @@ export default function SBOMPage() {
                               <span className="text-dark-400 text-xs ml-1.5">{c.awaiting_fix.cves} CVE{c.awaiting_fix.cves === 1 ? '' : 's'}</span>
                             </span>
                           ) : <span className="text-dark-500 text-sm">{c.sbom ? '0' : '—'}</span>}
+                        </td>
+                        <td>
+                          <span className="text-sm text-dark-300">{c.sbom?.component_count?.toLocaleString() ?? '—'}</span>
+                          {problems > 0 && (
+                            <span title={`${problems} folder(s) not listed in the last run; open the computer for details`}>
+                              <AlertTriangle className="inline w-4 h-4 ml-1.5 text-amber-400 align-text-bottom" />
+                            </span>
+                          )}
                         </td>
                         <td className={`text-xs whitespace-nowrap ${c.state === 'stale' ? 'text-amber-400' : 'text-dark-400'}`}
                           title={c.sbom ? new Date(c.sbom.generated_at).toLocaleString() : undefined}>
@@ -308,6 +351,7 @@ export default function SBOMPage() {
                   })}
                 </tbody>
               </table>
+              )}
             </div>
           )}
         </div>

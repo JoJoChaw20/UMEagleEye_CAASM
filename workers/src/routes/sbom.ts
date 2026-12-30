@@ -11,7 +11,11 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { ciLike, descPg, inJson, jsonMerge, jx, rawStatement, jsonChunks, rows as sqlRows } from '../db/d1Sql'
-import { sboms, dependencies, assets, scanResults, agents, tenants } from '../db/schema.d1'
+import { sboms, dependencies, assets, scanResults, agents, tenants, events } from '../db/schema.d1'
+import { NOW_ISO } from '../db/d1Sql'
+import { dueAtExpr, tierExpr } from '../lib/priority'
+import { isOpenEvent, unownedCondition } from '../lib/eventStatus'
+import { slaPolicy } from '../lib/alertRank'
 import { buildPackageMap, planPackageBaselineCompletion, type AssetBaseline } from '../services/drift'
 import { cveIntelFor, linkCveIndicators, type CveIntel } from '../services/threatIntel'
 import { matchIocs } from '../services/iocMatch'
@@ -304,8 +308,29 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
       ORDER BY lower(COALESCE(a.hostname, a.ip_address)) ASC NULLS LAST, a.asset_id
       LIMIT 500`, { run: 'json', scope: 'json', component_count: 'int' })
 
+    // per computer, its package alerts by what the work asks: exploited (P2), past their fix-time target, owned by no one
+    // (lib/priority.ts, lib/eventStatus.ts: the Alerts page's own rules), and the targets in force
+    const ids = result.map((r) => String(r.asset_id))
+    const [workRows, policyRows] = await Promise.all([
+      ids.length
+        ? db.select({
+            assetId: events.assetId,
+            exploited: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
+            overdue: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr})`,
+            unassigned: sql<number>`count(*) filter (where ${unownedCondition})`,
+            exploitedUnassigned: sql<number>`count(*) filter (where ${tierExpr} = 2 and ${unownedCondition})`,
+            overdueUnassigned: sql<number>`count(*) filter (where ${NOW_ISO} > ${dueAtExpr} and ${unownedCondition})`,
+          })
+          .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+          .where(and(inJson(events.assetId, ids), eq(events.eventType, 'cve_detected'), isOpenEvent()))
+          .groupBy(events.assetId)
+        : Promise.resolve([]),
+      tenantId ? db.select({ policy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1) : Promise.resolve([] as { policy: unknown }[]),
+    ])
+    const work = new Map(workRows.map((w) => [w.assetId, w]))
     const now = new Date()
     const items = result.map((r) => {
+      const w = work.get(String(r.asset_id))
       const job = r.job_id
         ? {
             scan_id: r.job_id, status: r.job_status, failure_reason: r.job_failure,
@@ -329,7 +354,9 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
           : null,
         cves: { open: r.cve_open ?? 0, critical: r.cve_critical ?? 0, high: r.cve_high ?? 0, kev: r.cve_kev ?? 0 },
         // open SBOM alerts: one per vulnerable package
-        packages: { open: r.pkg_open ?? 0, critical: r.pkg_critical ?? 0, high: r.pkg_high ?? 0 },
+        packages: { open: r.pkg_open ?? 0, critical: r.pkg_critical ?? 0, high: r.pkg_high ?? 0,
+          exploited: w?.exploited ?? 0, overdue: w?.overdue ?? 0, unassigned: w?.unassigned ?? 0,
+          exploited_unassigned: w?.exploitedUnassigned ?? 0, overdue_unassigned: w?.overdueUnassigned ?? 0 },
         // vulnerable packages with no fix yet and nothing exploited: tracked, not alerted
         awaiting_fix: { packages: r.wait_packages ?? 0, cves: r.wait_cves ?? 0 },
         job,
@@ -343,7 +370,7 @@ app.get('/computers', authMiddleware, requireAction('sbom.view'), async (c) => {
     const [setting] = tenantId
       ? await db.select({ on: tenants.noFixAlerts }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
       : []
-    return c.json({ items, stale_hours: SBOM_STALE_HOURS,
+    return c.json({ items, stale_hours: SBOM_STALE_HOURS, sla_policy: slaPolicy(policyRows[0]?.policy),
       no_fix_alerts: setting ? setting.on : null, can_set_no_fix: user.role === 'tenant_superadmin' && !!tenantId })
   } catch (err) {
     console.error('sboms GET /computers error:', err)

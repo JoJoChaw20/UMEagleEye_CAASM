@@ -101,7 +101,7 @@ test('CTI stats counts are numbers: totals, by source and type, matches, events,
     await ind(w, 'domain', 'bad.example', { source: 'URLhaus' })
     await ind(w, 'email', 'a@b.example', { source: 'CISA KEV' })
     const asset = await seedAsset(d, { tenantId: w.tenantId, hostname: 'h1' })
-    await seedEvent(d, { assetId: asset, eventType: 'cti_match', severity: 'critical', details: { match_kind: 'sighting' } })
+    await seedEvent(d, { assetId: asset, eventType: 'cti_match', severity: 'critical', details: { match_kind: 'sighting' }, firstSeen: ago(2) })   // P1, past its 24 hours
     await seedEvent(d, { assetId: asset, eventType: 'cti_match', severity: 'low', details: {} })
     await seedEvent(d, { assetId: asset, eventType: 'cti_match', severity: 'high', status: 'resolved', resolvedAt: ago(2), details: { match_kind: 'malicious_package' } })
     await seedEvent(d, { assetId: asset, eventType: 'cti_match', severity: 'high', status: 'false_positive', resolvedAt: ago(1), details: {} })
@@ -118,7 +118,7 @@ test('CTI stats counts are numbers: totals, by source and type, matches, events,
     assert.equal(res.status, 200)
     const s = await json(res)
     assert.deepEqual([s.total_indicators, s.recent_7d, s.by_source, s.by_type], [4, 3, { ThreatFox: 2, URLhaus: 1, 'CISA KEV': 1 }, { ip: 2, domain: 1, email: 1 }])
-    assert.deepEqual(s.matches, { open: 2, high: 1, assets: 1, sightings: 1 })
+    assert.deepEqual(s.matches, { open: 2, high: 1, assets: 1, sightings: 1, overdue: 1, unassigned: 2 })
     assert.deepEqual(s.ti_events, { total: 3, published: 2, ours: 2, ours_published: 1, shared: 1 })
     assert.deepEqual(s.outcomes_90d, { ioc: { resolved: 0, false_positive: 1, accepted_risk: 0 }, malicious_package: { resolved: 1, false_positive: 0, accepted_risk: 0 } })
     assert.equal(s.usage.agents + s.usage.assets + s.usage.reference, 4)

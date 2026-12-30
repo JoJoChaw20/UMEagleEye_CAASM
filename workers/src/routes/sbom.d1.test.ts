@@ -365,8 +365,9 @@ test('/computers: one row per computer with its latest SBOM, CVE and package cou
     // two agents on pc-01: the latest heartbeat wins, a never-heard-from agent loses
     await w.t.db.insert(agents).values({ tenantId: w.tenantId, name: 'pc-01-silent', apiKeyHash: 'x', kind: 'host', hostAssetId: w.assetId, lastHeartbeat: null })
     // alerts: package alerts (events) and findings
-    const e1 = await seedEvent(w.t.db, { assetId: w.assetId, severity: 'critical', details: { shape: 'package' } })
-    const e2 = await seedEvent(w.t.db, { assetId: w.assetId, severity: 'high', details: { shape: 'package' } })
+    // e1 exploited (P2, KEV); e2 a high past its 30 days
+    const e1 = await seedEvent(w.t.db, { assetId: w.assetId, severity: 'critical', details: { shape: 'package', kev: true } })
+    const e2 = await seedEvent(w.t.db, { assetId: w.assetId, severity: 'high', details: { shape: 'package' }, firstSeen: new Date(Date.now() - 40 * 86400_000) })
     await seedEvent(w.t.db, { assetId: w.assetId, severity: 'high', status: 'resolved', details: { shape: 'package' } })
     const f = (eventId: string, cveId: string, sev: 'critical' | 'high', over: Partial<typeof cveFindings.$inferInsert> = {}) =>
       ({ eventId, assetId: w.assetId, cveId, packageName: 'p' + cveId, severity: sev, ...over })
@@ -392,14 +393,15 @@ test('/computers: one row per computer with its latest SBOM, CVE and package cou
     assert.deepEqual(pc.sbom.run, { mode: 'quick', seconds: 2 }, 'a JSON object, not text')
     assert.equal(pc.sbom.generated_by, 'syft 1.0')
     assert.deepEqual(pc.cves, { open: 3, critical: 1, high: 2, kev: 1 })
-    assert.deepEqual(pc.packages, { open: 2, critical: 1, high: 1 })
+    assert.deepEqual(pc.packages, { open: 2, critical: 1, high: 1, exploited: 1, overdue: 1, unassigned: 2, exploited_unassigned: 1, overdue_unassigned: 1 })
+    assert.equal(res.sla_policy.kev_exposed, 168, 'the targets in force, hours')
     assert.deepEqual(pc.job, { scan_id: job.scanId, status: 'running', failure_reason: null, started_at: pc.job.started_at, completed_at: null, mode: 'quick' })
     assert.equal(typeof pc.cves.open, 'number')
     const zeta = res.items.find((i: any) => i.hostname === 'Zeta')
     assert.equal(zeta.agent, null)
     assert.strictEqual(zeta.sbom.component_count, 3, 'counted from the components of an old, database-held document')
     assert.deepEqual([zeta.sbom.run, zeta.sbom.scope, zeta.sbom.generated_by], [null, [], null])
-    assert.deepEqual([zeta.cves, zeta.packages, zeta.job], [{ open: 0, critical: 0, high: 0, kev: 0 }, { open: 0, critical: 0, high: 0 }, null])
+    assert.deepEqual([zeta.cves, zeta.packages, zeta.job], [{ open: 0, critical: 0, high: 0, kev: 0 }, { open: 0, critical: 0, high: 0, exploited: 0, overdue: 0, unassigned: 0, exploited_unassigned: 0, overdue_unassigned: 0 }, null])
     const alpha = res.items.find((i: any) => i.hostname === 'alpha')
     assert.equal(alpha.sbom, null)
     assert.equal(typeof alpha.state, 'string')

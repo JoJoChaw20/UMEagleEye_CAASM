@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom'
 import { Crosshair, ExternalLink, ArrowRight } from 'lucide-react'
 import client from '../../api/client'
 import { SevBadge, timeAgo } from '../common/alertMeta'
+import { DueLabel, PriorityTier } from '../common/triageViz'
 import { Spinner } from '../common/PageParts'
 import { ClearFilters, ChipDivider, EmptyState, FilterBar, FilterChip, ListPager, ListTotal, pageWithin } from '../common/ListParts'
 import { SearchBox, useSettled } from './tiParts'
@@ -90,18 +91,24 @@ export default function MatchesPanel({ showToast }) {
           <>
             <div className="overflow-x-auto">
               <table className="data-table">
-                <thead><tr><th>Severity</th><th>Device</th><th>Indicator</th><th>How it matched</th><th>Listed by</th><th>Since</th></tr></thead>
+                {/* priority first (P1 a possible compromise, P4 watched software), then its deadline and who owns it, as on the Alerts page */}
+                <thead><tr><th>Priority</th><th>Device</th><th>Indicator</th><th>How it matched</th><th>Listed by</th><th>Seen / due</th><th>Owner</th></tr></thead>
                 <tbody>
                   {list.items.map((e) => (
                     <tr key={e.event_id} tabIndex={0} className="cursor-pointer hover:bg-dark-700/30" onClick={() => open(e)}
                       onKeyDown={(ev) => { if (ev.key === 'Enter') open(e) }}>
-                      <td><SevBadge sev={e.severity} /></td>
+                      <td><div className="flex flex-col items-start gap-1"><PriorityTier score={e.priority_score} tier={e.tier} /><SevBadge sev={e.severity} /></div></td>
                       <td className="text-sm text-dark-100">{deviceOf(e)}{e.asset_hostname && e.asset_ip && <div className="font-mono text-[11px] text-dark-500">{e.asset_ip}</div>}</td>
                       <td className="max-w-[16rem] break-all font-mono text-xs text-accent-cyan">{indicatorOf(e)}</td>
                       <td className="text-xs text-dark-300" title={kindOf(e).hint}>{kindOf(e).label}
                         {e.details?.observed && <div className="max-w-[16rem] truncate font-mono text-[11px] text-dark-500">{e.details.observed}</div>}</td>
                       <td className="text-xs text-dark-300">{(e.details?.sources ?? []).join(', ') || '—'}</td>
-                      <td className="whitespace-nowrap text-xs text-dark-400">{timeAgo(e.first_seen)}</td>
+                      <td className="whitespace-nowrap text-xs text-dark-400">{timeAgo(e.first_seen)}<div className="mt-0.5"><DueLabel e={e} /></div></td>
+                      <td className="whitespace-nowrap text-xs">
+                        {e.assignee_name ? <span className="text-dark-200">{e.assignee_name}</span>
+                          : e.advisory_assignee ? <span className="text-dark-200" title="Assigned on its advisory">{e.advisory_assignee} <span className="text-dark-500">(advisory)</span></span>
+                          : <span className="text-amber-400">Unassigned</span>}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

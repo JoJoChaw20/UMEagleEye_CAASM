@@ -8,7 +8,9 @@ import { eq, and, or, isNull, gte, ne, sql, type SQL } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction, requirePlatformSuperadmin } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
-import { ciLike, csLike, descPg, inJson, jsonList, rows as sqlRows, type Decode } from '../db/d1Sql'
+import { NOW_ISO, ciLike, csLike, descPg, inJson, jsonList, rows as sqlRows, type Decode } from '../db/d1Sql'
+import { dueAtExpr } from '../lib/priority'
+import { unownedCondition } from '../lib/eventStatus'
 import { ACTIVE_FEEDS, CTI_INGEST_LOCK, FEED_UNITS, LAST_INGEST_KEY, feedRefresh, type LastIngest } from '../services/cti'
 import { maybeHarvestMycert } from '../services/mycert'
 import { MYCERT_ORIGIN, MYCERT_SOURCE } from '../lib/mycert'
@@ -189,6 +191,9 @@ app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
           assets: sql<number>`count(DISTINCT ${events.assetId})`,
           // R7: an agent saw its computer contact a listed domain or IP (routes/sightings.ts)
           sightings: sql<number>`count(*) FILTER (WHERE ${events.details}->>'match_kind' = 'sighting')`,
+          // past their target (P1: investigate within the compromise SLA) and owned by no one (lib/eventStatus.ts ownerExpr)
+          overdue: sql<number>`count(*) FILTER (WHERE ${NOW_ISO} > ${dueAtExpr})`,
+          unassigned: sql<number>`count(*) FILTER (WHERE ${unownedCondition})`,
         })
         .from(events)
         .innerJoin(assets, eq(assets.assetId, events.assetId))
@@ -257,6 +262,8 @@ app.get('/stats', authMiddleware, requireAction('cti.view'), async (c) => {
         high:   matchRows[0]?.high ?? 0,
         assets: matchRows[0]?.assets ?? 0,
         sightings: matchRows[0]?.sightings ?? 0,
+        overdue: matchRows[0]?.overdue ?? 0,
+        unassigned: matchRows[0]?.unassigned ?? 0,
       },
       ti_events: {
         total: eventRows[0]?.total ?? 0, published: eventRows[0]?.published ?? 0,

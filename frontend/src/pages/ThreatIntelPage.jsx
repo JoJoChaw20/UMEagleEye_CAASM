@@ -307,11 +307,26 @@ function ThreatIntelContent({ view, showToast }) {
         {lookupForm}
       </div>
 
+      {/* a source that failed or is old means new threats are not being matched: said plainly, above the figures it affects */}
+      {(() => {
+        const bad = (stats?.feeds ?? []).filter((f) => f.ok === false || (f.last_ok_at && (Date.now() - new Date(f.last_ok_at).getTime()) / 3600000 > STALE_HOURS))
+        return bad.length > 0 && (
+          <div role="status" className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-4 py-3 text-sm text-amber-300">
+            <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+            <span>
+              <b className="font-semibold">Matching may be missing new threats.</b>{' '}
+              {bad.map((f) => `${f.source} ${f.ok === false ? 'failed' : 'is out of date'}${f.last_ok_at ? ` (last loaded ${ago(f.last_ok_at)})` : ''}`).join('; ')}.
+              {' '}New indicators from {bad.length === 1 ? 'it' : 'them'} are not checked against your devices until the next successful update.
+            </span>
+          </div>
+        )
+      })()}
+
       {/* Four tiles, each counting one thing and saying what */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile label="Matches on our devices" icon={Crosshair} tone={m?.open > 0 ? 'danger' : 'good'}
           value={m ? <>{m.open.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">on {plural(m.assets, 'device')}</span></> : '—'}
-          sub={m ? (m.open > 0 ? `${m.high} critical or high · open alerts` : 'nothing matched') : ' '}
+          sub={m ? (m.open > 0 ? `${m.high} critical or high · ${m.overdue ?? 0} past SLA · ${(m.unassigned ?? 0) > 0 ? `${m.unassigned} unassigned` : 'all have an owner'}` : 'nothing matched') : ' '}
           onClick={canMatches ? () => navigate('/threat-intel/matches') : undefined} />
         <StatTile label="MyCERT advisories touching our devices" icon={Shield} tone={mycert?.affecting > 0 ? 'warning' : 'muted'}
           value={mycert ? <>{mycert.affecting.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">of {mycert.total.toLocaleString()}</span></> : '—'}
