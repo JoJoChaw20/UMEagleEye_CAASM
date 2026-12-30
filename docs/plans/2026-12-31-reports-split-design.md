@@ -39,7 +39,7 @@ Non-goals
 Anti-goals (a failure even if it works)
 - A report figure that differs from the page it names.
 - Personal data beyond a username (PDPA): no email addresses, no device owner names sent anywhere new.
-- An Executive briefing over 2 pages, or with jargon in it (CVE ids, EPSS, CVSS, SLA, KEV: §8).
+- An Executive briefing over 2 pages, or a term used without its first-mention explanation (§8).
 - Words joined by dots ("·") instead of sentences or points.
 - Breaking the scheduled reports or the Frameworks page, which reads the last automatic Monthly report.
 
@@ -108,16 +108,20 @@ Every report is read by people who do not work in security every day. The words 
 
 1. **Sentences or bullet points, never fragments joined by dots.** No "·" or "|" between words in titles, tiles, headers or
    notes. Write "Weekly security summary for 22 to 28 December 2026", not "Weekly security summary · week 52".
-2. **Plain words first; the technical name, if kept, once in brackets.** The Executive briefing uses plain words only. The
-   Weekly and Monthly may keep a technical name in brackets the first time, so a team lead can find it in the system.
+2. **The system's own terms, explained once.** Reports use the terms the user sees on the pages (P1 to P4, SLA, KEV,
+   SBOM, posture score, threat intel, MyCERT, internet-facing), so the report and the system read alike. The first time a
+   term appears in a report it carries a short plain explanation in brackets, for example "Fixes past SLA (past their fix
+   deadline)". Terms the pages never show (EPSS, CVSS) stay out of the main text (decided by the user, 31 Dec 2026).
 3. **Every figure says what it means.** A tile has its number, a plain label, and one short line on why it matters.
 4. **Every table has a one-line lead-in** saying what the list is and what to do with it.
 5. **Numbers in words a reader can act on**: "3 days late", "due in 2 days", "41 days late", not timestamps or scores out
    of context.
 
-Plain-word glossary (used in the PDF text, English and Bahasa Melayu):
+First-mention explanations (the term stays; the explanation follows it once per report, English and Bahasa Melayu).
+The layouts below are written in the plain explanations to show the meaning; the PDF text uses the term first.
 
-| Technical term | Plain words in the reports |
+| Term (kept) | Explanation on first mention |
+
 |---|---|
 | P1 Compromise | Priority 1: possible break-in |
 | P2 Exploited | Priority 2: flaw attackers are using now |
