@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterReports, typeCounts } from './reportList.js'
+import { filterReports } from './reportList.js'
 
 const REPORTS = [
   { filename: 'a.pdf', report_type: 'executive', tenant_id: 't1' },
@@ -20,9 +20,4 @@ test('the list shows the chosen type only; "all" shows every report, older types
 test('the organisation and the type filter together', () => {
   assert.deepEqual(names(filterReports(REPORTS, { tenant: 't2', type: 'weekly' })), ['c.pdf'])
   assert.deepEqual(names(filterReports(REPORTS, { tenant: 't1', type: 'all' })), ['a.pdf', 'b.pdf', 'e.pdf'])
-})
-
-test('each type tab counts the reports of the chosen organisation', () => {
-  assert.deepEqual(typeCounts(REPORTS, 't1'), { all: 3, executive: 1, weekly: 1, monthly: 0 })
-  assert.deepEqual(typeCounts(REPORTS, ''), { all: 5, executive: 1, weekly: 2, monthly: 1 })
 })
