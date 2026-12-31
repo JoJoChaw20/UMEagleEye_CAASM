@@ -85,3 +85,15 @@ test('rows: unique ids across all frameworks, cited, linked to a real page, neve
   assert.match(text, /not a certification or compliance rating/)
   assert.ok(ISO27001.outside.some((o) => /Statement of Applicability/.test(o.title)))
 })
+
+// Staging review: "past SLA ·0 computers" (no space), and "Least privilege and accounts — · Passwords and sign-in —"
+test('figures are spaced, and a part not judged yet says so in words', () => {
+  assert.match(rowOf(clean(), 'iso_vulns').figure, /past SLA · 0 computers on an unsupported OS$/)
+  const none = clean()
+  none.baseline.groups = {}
+  assert.equal(rowOf(none, 'iso_privileged').figure, 'Least privilege and accounts, Passwords and sign-in: no computer judged yet')
+  const half = clean()
+  delete half.baseline.groups.passwords
+  assert.equal(rowOf(half, 'iso_privileged').figure, 'Least privilege and accounts 96% · Passwords and sign-in not judged yet')
+  for (const row of evaluateFramework(ISO27001, none, NOW).rows) assert.ok(!/—/.test(row.figure), `${row.id}: ${row.figure}`)
+})

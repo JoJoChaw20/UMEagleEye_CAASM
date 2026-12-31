@@ -29,7 +29,8 @@ const TONES = {
   muted:   'text-dark-300',
 }
 
-// large: a page's headline tiles (SBOM, Threat Intelligence): the title one size up and in strong text
+// large: a page's headline tiles (SBOM, Threat Intelligence, Compliance): the title one size up and in strong text, and
+// the figure at the Dashboard cards' size (text-3xl)
 export function StatTile({ label, value, sub, tone = 'default', icon: Icon, onClick, title, large = false }) {
   const body = (
     <>
@@ -37,7 +38,7 @@ export function StatTile({ label, value, sub, tone = 'default', icon: Icon, onCl
         <span className={large ? 'text-base font-semibold text-dark-50' : 'text-xs font-medium text-dark-400'}>{label}</span>
         {Icon && <span className="flex h-7 w-7 items-center justify-center rounded-md border border-dark-700 bg-dark-900"><Icon className={`h-3.5 w-3.5 ${tone === 'default' ? 'text-eagle-400' : TONES[tone]}`} /></span>}
       </div>
-      <p className={`font-display text-[26px] font-semibold leading-none tabular-nums ${TONES[tone] ?? TONES.default}`}>{value}</p>
+      <p className={`font-display ${large ? 'text-3xl' : 'text-[26px]'} font-semibold leading-none tabular-nums ${TONES[tone] ?? TONES.default}`}>{value}</p>
       {sub && <p className="mt-2 text-xs text-dark-400">{sub}</p>}
     </>
   )

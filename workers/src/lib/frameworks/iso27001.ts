@@ -134,7 +134,10 @@ const ROWS: FrameworkRow[] = [
     link: '/inventory?scope=any&gap=settings_issues',
     evaluate: (m) => ({
       status: groupsStatus(m, ['privilege', 'passwords']),
-      figure: `Least privilege and accounts ${pct(m.baseline.groups.privilege)} · Passwords and sign-in ${pct(m.baseline.groups.passwords)}`,
+      // a part not judged yet says so in words, not with a dash
+      figure: m.baseline.groups.privilege == null && m.baseline.groups.passwords == null
+        ? 'Least privilege and accounts, Passwords and sign-in: no computer judged yet'
+        : ['privilege', 'passwords'].map((g, i) => `${['Least privilege and accounts', 'Passwords and sign-in'][i]} ${m.baseline.groups[g] == null ? 'not judged yet' : pct(m.baseline.groups[g])}`).join(' · '),
       detail: `Target ${m.baseline.target}% of checks passed. No guest or shared accounts, few administrators, password and lock-out rules`,
     }),
   },
@@ -166,7 +169,7 @@ const ROWS: FrameworkRow[] = [
       const issues = v.exploited_open + v.unsupported_os + m.fix.overdue + not_assessed.length
       return {
         status: issues ? 'attention' : 'ok',
-        figure: `${plural(v.exploited_open, 'exploited vulnerability alert')} open · ${plural(m.fix.overdue, 'alert')} past SLA ·${plural(v.unsupported_os, 'computer')} on an unsupported OS`,
+        figure: `${plural(v.exploited_open, 'exploited vulnerability alert')} open · ${plural(m.fix.overdue, 'alert')} past SLA · ${plural(v.unsupported_os, 'computer')} on an unsupported OS`,
         detail: [
           `${plural(v.open_cve_alerts, 'vulnerable package')} open in all`,
           active ? `${n(active - not_assessed.length)} of ${plural(active, 'network')} fully scanned in ${ASSESSMENT_DAYS} days` : 'No network reported by an agent yet',

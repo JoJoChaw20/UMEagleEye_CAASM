@@ -13,6 +13,7 @@ import { EmptyState, FilterBar, FilterChip, ListTotal } from '../components/comm
 import { Badge } from '../components/threatintel/tiParts'
 import { DpoRecord, PersonalDataReview } from '../components/frameworks/PdpaPanels'
 import BreachRegister from '../components/frameworks/BreachRegister'
+import { complianceTiles } from '../utils/complianceTiles'
 
 const STATUS = {
   attention: { label: 'Needs attention', icon: AlertTriangle, cls: 'border-amber-500/40 bg-amber-500/10 text-amber-300' },
@@ -127,20 +128,16 @@ export default function FrameworksPage() {
       ) : !data || data.framework !== active ? <Spinner className="py-20" /> : (
         <>
           <p className="max-w-3xl text-sm text-dark-300">{data.intro}</p>
-          {data.coverage && (
-            <p className="max-w-3xl text-sm text-dark-400">
-              Evidence for <b className="text-dark-100">{data.coverage.evidenced}</b> of the {data.coverage.total} Annex A controls
-              {data.coverage.partial_only > 0 && <> ({data.coverage.partial_only} of them partial only)</>}; the others are listed under Outside UMEagleEye.
-            </p>
-          )}
 
+          {/* the page's headline tiles, as on SBOM and Threat Intelligence: what needs attention (named), partial
+              evidence, no open issues (these three filter the table), and how much of the framework has evidence */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {ORDER.map((s) => (
-              <StatTile key={s} label={STATUS[s].label} icon={STATUS[s].icon} value={counts[s] ?? 0}
-                tone={s === 'attention' ? (counts[s] ? 'warning' : 'muted') : s === 'ok' ? 'good' : 'muted'}
-                sub={s === 'attention' ? 'requirements with something to fix' : s === 'partial' ? 'UMEagleEye covers part of them'
-                  : s === 'ok' ? 'nothing open in UMEagleEye' : 'shown for information'}
-                onClick={() => setStatus(status === s ? '' : s)} title={`Show only: ${STATUS[s].label}`} />
+            {complianceTiles(data).map((tile) => tile.status ? (
+              <StatTile key={tile.status} large label={STATUS[tile.status].label} icon={STATUS[tile.status].icon} value={tile.value}
+                tone={tile.tone} sub={tile.sub}
+                onClick={() => setStatus(status === tile.status ? '' : tile.status)} title={`Show only: ${STATUS[tile.status].label}`} />
+            ) : (
+              <StatTile key="coverage" large label={tile.label} icon={Landmark} value={tile.value} tone={tile.tone} sub={tile.sub} />
             ))}
           </div>
 
