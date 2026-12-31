@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
 import { reportTitle } from '../utils/reportTitle'
 import { reportText } from '../utils/reportText'
+import { LIST_TYPES, filterReports, typeCounts } from '../utils/reportList'
 
 const REPORT_TYPES = ['executive', 'weekly', 'monthly']
 
@@ -41,6 +42,9 @@ export default function ReportsPage() {
   const [downloading, setDownloading] = useState(null)
   const [deleting,    setDeleting]    = useState(null)
   const [reportType,  setReportType]  = useState('executive')
+  // the list's type tab: all, or one type; choosing a type to make also shows that type's reports
+  const [listType,    setListType]    = useState('all')
+  const chooseType = (v) => { setReportType(v); setListType(v) }
 
   useEffect(() => { loadReports() }, [])
 
@@ -111,9 +115,9 @@ export default function ReportsPage() {
     catch (err) { console.error(err) }
   }
 
-  const filteredReports = tenantFilter
-    ? reports.filter(r => r.tenant_id === tenantFilter)
-    : reports
+  const filteredReports = filterReports(reports, { tenant: tenantFilter, type: listType })
+  const counts = typeCounts(reports, tenantFilter)
+  const typeLabel = (k) => (k === 'all' ? 'All types' : reportText('en').typeNames[k])
 
   return (
     <div className="space-y-6">
@@ -132,7 +136,7 @@ export default function ReportsPage() {
           {canBuild && (
             <div className="flex items-stretch">
               <div className="relative">
-                <select value={reportType} onChange={e => setReportType(e.target.value)}
+                <select value={reportType} onChange={e => chooseType(e.target.value)}
                   className="input-field text-sm py-2 pl-3 pr-8 rounded-r-none border-r-0 appearance-none">
                   {REPORT_TYPES.map(v => <option key={v} value={v}>{reportText('en').typeNames[v]}</option>)}
                 </select>
@@ -165,6 +169,17 @@ export default function ReportsPage() {
       )}
 
       <div className="glass-card overflow-hidden">
+        {/* Filter the list by type: every report, or the Executive, Weekly or Monthly ones */}
+        <div className="flex flex-wrap gap-2 px-4 pt-4" role="tablist" aria-label="Report type">
+          {LIST_TYPES.map(k => (
+            <button key={k} role="tab" aria-selected={listType === k} onClick={() => setListType(k)}
+              className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${listType === k
+                ? 'bg-eagle-500/20 border-eagle-500/50 text-eagle-300 font-medium'
+                : 'border-dark-600 text-dark-300 hover:text-dark-100 hover:border-dark-400'}`}>
+              {typeLabel(k)} <span className="opacity-70">({counts[k]})</span>
+            </button>
+          ))}
+        </div>
         {listLoading ? (
           <div className="flex justify-center py-20">
             <div className="w-8 h-8 border-4 border-eagle-500/30 border-t-eagle-500 rounded-full animate-spin" />
@@ -212,7 +227,7 @@ export default function ReportsPage() {
         ) : (
           <div className="text-center py-20 text-dark-400">
             <FileText className="w-16 h-16 mx-auto mb-4 opacity-20" />
-            <p className="text-lg font-medium mb-2">No reports yet</p>
+            <p className="text-lg font-medium mb-2">{listType === 'all' ? 'No reports yet' : `No ${typeLabel(listType)} reports yet`}</p>
             {canBuild && (
               <>
                 <p className="text-sm mb-4">Select a report type and click {isPlatform ? 'Download PDF' : 'Generate PDF'}</p>
