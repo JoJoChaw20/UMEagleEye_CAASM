@@ -9,6 +9,7 @@ import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
 import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, tenants, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
+import { listReportMetas } from '../services/reportStore'
 import { isReportType } from '../lib/reportPeriod'
 import { LANGUAGES, langOf } from '../lib/language'
 import { postureOf } from '../services/postureScore'
@@ -136,44 +137,10 @@ app.get('/list', authMiddleware, requireAction('report.view'), async (c) => {
   try {
     const user = c.get('user')
 
-    // List keys with prefix 'report:' from KV
-    const list = await c.env.KV_CACHE.list({ prefix: 'report:' })
-
-    const reportMetas: Array<{
-      filename: string
-      report_type: string
-      created_at: string
-      r2_key: string
-      tenant_id: string | null
-      status: string
-    }> = []
-
-    for (const key of list.keys) {
-      const raw = await c.env.KV_CACHE.get(key.name)
-      if (!raw) continue
-
-      try {
-        const meta = JSON.parse(raw) as {
-          filename: string
-          report_type: string
-          created_at: string
-          r2_key: string
-          tenant_id: string | null
-          status: string
-        }
-
-        // Only show PDF reports
-        if (!meta.filename?.endsWith('.pdf')) continue
-
-        // Every organisation's reports (tenant_id null, stored under global) are the superadmin's alone; anyone else sees
-        // their own organisation's only
-        if (user.role !== 'superadmin' && (!meta.tenant_id || meta.tenant_id !== user.tenantId)) continue
-
-        reportMetas.push(meta)
-      } catch {
-        // Skip malformed entries
-      }
-    }
+    // Every organisation's reports (tenant_id null, stored under global) are the superadmin's alone; anyone else sees
+    // their own organisation's only
+    const reportMetas = (await listReportMetas(c.env.KV_CACHE))
+      .filter((meta) => user.role === 'superadmin' || (meta.tenant_id && meta.tenant_id === user.tenantId))
 
     // Sort by created_at descending
     reportMetas.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())

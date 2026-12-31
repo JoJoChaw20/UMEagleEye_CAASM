@@ -23,7 +23,8 @@ export function buildExecutive(kit, data, t) {
   kit.section(1, t.section.topRisks)
   if (!ex.top_risks.length) kit.paragraph(t.noneOpen, 9, C.muted)
   ex.top_risks.forEach((r, i) => {
-    kit.ensure(26)
+    kit.ensure(29)
+    kit.itemGap()
     kit.paragraph(`${i + 1}. ${term(`p${r.tier}`)}: ${r.action}`, 9.5, C.ink)
     kit.bullets([
       `${t.risk.what}: ${t.risk.impact[r.tier] ?? t.risk.impact[3]}`,
@@ -41,7 +42,7 @@ export function buildExecutive(kit, data, t) {
   const hist = ex.posture_history ?? []
   kit.paragraph(t.better.scoreLine(score, ex.posture_then), 9)
   kit.lineChart(hist.map((h) => ({ value: h.score })), {
-    h: 26, first: hist[0] ? reportDate(hist[0].at, kit.lang) : '', last: hist.length ? reportDate(hist[hist.length - 1].at, kit.lang) : '',
+    h: 22, first: hist[0] ? reportDate(hist[0].at, kit.lang) : '', last: hist.length ? reportDate(hist[hist.length - 1].at, kit.lang) : '',
   })
   kit.hbar(term('exposure'), st.posture?.exposure ?? null, t.better.parts.exposure)
   kit.hbar(term('onTime'), st.posture?.on_time ?? null, t.better.parts.onTime)

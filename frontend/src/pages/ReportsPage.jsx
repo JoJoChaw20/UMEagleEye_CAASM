@@ -66,7 +66,9 @@ export default function ReportsPage() {
       if (isPlatform) {
         const t = reportText(reportLang)
         const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' })
-        saveBlob(blob, `${t.typeNames[reportType]} - ${res.data.organisation ?? t.allOrgs} - ${day}.pdf`.replace(/[\\/:*?"<>|]/g, '-'))
+        // one organisation's report, or (All tenants) the portfolio summary
+        const name = res.data.portfolio ? `${t.portfolio.name} (${t.typeNames[reportType]})` : `${t.typeNames[reportType]} - ${res.data.organisation ?? t.allOrgs}`
+        saveBlob(blob, `${name} - ${day}.pdf`.replace(/[\\/:*?"<>|]/g, '-'))
         return
       }
       const form = new FormData()
@@ -161,7 +163,9 @@ export default function ReportsPage() {
       {canBuild && (
         <p className="text-dark-300 text-sm -mt-3">
           {reportText('en').typeHelp[reportType]}
-          {isPlatform && ` The report is for ${tenantFilter ? 'the organisation chosen above' : 'all organisations'}; it downloads to your computer and is not stored here.`}
+          {isPlatform && (tenantFilter
+            ? ' The report is for the organisation chosen above; it downloads to your computer and is not stored here.'
+            : ' With All tenants it is a portfolio summary for this period: one row per organisation, worst first, with no device names or usernames. It downloads to your computer and is not stored here.')}
         </p>
       )}
 

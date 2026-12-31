@@ -98,7 +98,11 @@ export function createKit(doc, t, lang, runningText) {
 
   /** A numbered section title and its one-line lead-in, after a blank line (none at the top of a page). keep: the mm
    *  its first block needs, so the title moves to the next page with it rather than sit alone at the bottom. */
-  const SECTION_GAP = 5
+  // the gaps, largest to smallest: between sections, between items inside one (the top risks, sub-headings), between points
+  const SECTION_GAP = 5, ITEM_GAP = 3, POINT_GAP = 2.4
+  let afterSection = null   // where the last section's title and lead-in ended: an item right under it needs no gap
+  /** The gap before an item inside a section; none at the top of a page or right under the section's title. */
+  const itemGap = () => { if (y > 18 && y !== afterSection) y += ITEM_GAP }
   const section = (num, [title, lead], keep = 0) => {
     ensure(SECTION_GAP + 18 + keep)
     if (y > 18) y += SECTION_GAP
@@ -109,8 +113,9 @@ export function createKit(doc, t, lang, runningText) {
     y += 4.5
     if (lead) paragraph(lead, 8.5, C.muted)
     y += 1
+    afterSection = y
   }
-  const subheading = (text) => { ensure(10); const l = lines(text, CW, 9, 'bold'); font(9, 'bold', C.ink); doc.text(l, M, y); y += l.length * 3.9 + 1.5 }
+  const subheading = (text) => { ensure(ITEM_GAP + 10); itemGap(); const l = lines(text, CW, 9, 'bold'); font(9, 'bold', C.ink); doc.text(l, M, y); y += l.length * 3.9 + 1.5 }
 
   const paragraph = (text, size = 9, color = C.body, width = CW, x = M) => {
     const l = lines(text, width, size)
@@ -128,7 +133,7 @@ export function createKit(doc, t, lang, runningText) {
       ensure(l.length * size * 0.42 + 1.5)
       fill(C.eagle); doc.circle(M + 1.3, y - 1.1, 0.8, 'F')
       font(size, 'normal', color); doc.text(l, M + 5, y)
-      y += l.length * size * 0.42 + 1.4
+      y += l.length * size * 0.42 + POINT_GAP
       for (const sub of (typeof item === 'object' && item.sub) || []) {
         const sl = lines(sub, CW - 12, size - 0.5)
         ensure(sl.length * (size - 0.5) * 0.42 + 1)
@@ -147,7 +152,7 @@ export function createKit(doc, t, lang, runningText) {
       fill(C.eagle); doc.circle(M + 2.2, y - 1.1, 2.2, 'F')
       font(7, 'bold', C.white); doc.text(String(i + 1), M + 2.2, y - 0.1, { align: 'center' })
       font(9, 'normal', C.body); doc.text(l, M + 7, y)
-      y += l.length * 3.9 + 2.2
+      y += l.length * 3.9 + POINT_GAP + 0.8
     })
     y += 1.5
   }
@@ -272,7 +277,7 @@ export function createKit(doc, t, lang, runningText) {
 
   return {
     doc, t, lang, term, W, M, CW,
-    get y() { return y }, set y(v) { y = v },
+    get y() { return y }, set y(v) { y = v }, itemGap,
     font, fill, stroke, newPage, ensure, space, band, situation, tiles, section, subheading, paragraph, bullets, numbered, table,
     lineChart, pairedBars, hbar, change, footer,
   }

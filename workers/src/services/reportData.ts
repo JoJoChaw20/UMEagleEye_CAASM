@@ -3,6 +3,9 @@
  * organisation or, for the platform superadmin, every organisation. Used by GET /reports/data (the browser builds the PDF)
  * and by the report queue (the Worker builds it), so both PDFs are the same; the layouts are frontend/src/utils/report*.js.
  *
+ * Every organisation together (no tenantId, the platform superadmin's All tenants) is the portfolio summary instead
+ * (services/reportPortfolio.ts): one row per organisation, no device names or usernames.
+ *
  * Every type carries the common part (organisation, period, state as of now, verdict, guide targets) and only its own
  * part, and runs only the services that part needs:
  *   executive  top 3 risks, decisions, posture over 30 days, opened against fixed, compliance at a glance
@@ -15,7 +18,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import { assets, events, tenants } from '../db/schema.d1'
 import { inService, lastSeenExpr } from '../lib/assetLifecycle'
-import { slaPolicy, slaPolicyAcross, type ResolutionKey } from '../lib/alertRank'
+import { slaPolicy, type ResolutionKey } from '../lib/alertRank'
 import { isOpenEvent } from '../lib/eventStatus'
 import { evaluateFramework } from '../lib/frameworks/measures'
 import { ISO27001 } from '../lib/frameworks/iso27001'
@@ -30,6 +33,8 @@ import { addWeeks, compareWeeks, weekBounds, weekStartOf, type Change, type Week
 import { coverageFindings } from './coverageFindings'
 import { frameworkMeasures } from './frameworkMeasures'
 import { postureHistory } from './postureScore'
+import { dailyScores, scoreAt } from './postureAt'
+import { portfolioSummary, type Portfolio } from './reportPortfolio'
 import { actNowList, dueSoon, hotspots, longestLate, pastSlaByOwner, topRisks, type ReportRow } from './reportLists'
 import { intelInWindow, sbomSummary, threatIntelSummary } from './reportDomains'
 import { periodFacts, type PeriodFacts } from './reportPeriodFacts'
@@ -58,26 +63,14 @@ function monthSpans(p: ReportPeriod) {
   return out
 }
 
-/** The fix deadlines in force, in hours, as [strictest, loosest]: one organisation's own (the two equal), or across
- *  every organisation (lib/alertRank.ts slaPolicyAcross). */
-async function slaHours(db: DB, tenantId: string | undefined) {
-  const rows = await db.select({ policy: tenants.slaPolicy }).from(tenants).where(tenantId ? eq(tenants.tenantId, tenantId) : undefined)
-  const across = tenantId ? null : slaPolicyAcross(rows.map((r) => r.policy))
-  const own = tenantId ? slaPolicy(rows[0]?.policy) : null
-  return Object.fromEntries(RESOLUTION_KEYS.map((k) => [k, own ? [own[k], own[k]] : [across!.sla_policy[k], across!.sla_policy_max[k]]])) as Record<ResolutionKey, [number, number]>
+/** The organisation's fix deadlines in force, in hours, as [strictest, loosest] (one organisation's: the two equal; the
+ *  text also reads a range). */
+async function slaHours(db: DB, tenantId: string) {
+  const rows = await db.select({ policy: tenants.slaPolicy }).from(tenants).where(eq(tenants.tenantId, tenantId))
+  const own = slaPolicy(rows[0]?.policy)
+  return Object.fromEntries(RESOLUTION_KEYS.map((k) => [k, [own[k], own[k]]])) as Record<ResolutionKey, [number, number]>
 }
 
-/** Daily v2 scores from `from` to now, oldest first. A day is the runtime's (UTC) day; a period boundary at 00:00 Malaysia
- *  time (16:00 UTC) takes the UTC day it falls in, so "the score at" an instant is the last day ending before it + 8 hours. */
-async function dailyScores(db: DB, tenantId: string | undefined, from: string, now: Date) {
-  const days = Math.max(1, Math.ceil((now.getTime() - Date.parse(from)) / DAY) + 1)
-  return (await postureHistory(db, tenantId, days, now)).map((h) => ({ at: h.at.toISOString(), score: h.parts.score }))
-}
-function scoreAt(scores: Array<{ at: string; score: number }>, at: string): number | null {
-  const limit = Date.parse(at) + MYT_OFFSET_MS
-  const before = scores.filter((s) => Date.parse(s.at) < limit)
-  return before.length ? before[before.length - 1]!.score : null
-}
 
 /** Open reviews (P4) by kind: how many, and how many past their deadline. */
 async function reviewsByKind(db: DB, tenantId: string | undefined) {
@@ -202,7 +195,7 @@ async function monthlyPart(db: DB, tenantId: string | undefined, kv: KVNamespace
     db.select({ kind: events.eventType, n: sql<number>`count(*)` }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(scope, isOpenEvent(), sql`${tierExpr} = 2`)).groupBy(events.eventType),
     frameworkResults(kv, db, tenantId, now),
-    slaHours(db, tenantId),
+    tenantId ? slaHours(db, tenantId) : Promise.resolve(null),
   ])
   const then = weeks?.get(atStart.key) ?? null
   const cov = state.posture.coverage_parts
@@ -257,6 +250,8 @@ export interface ReportData {
   executive?: Awaited<ReturnType<typeof executivePart>>
   weekly?: Awaited<ReturnType<typeof weeklyPart>>
   monthly?: Awaited<ReturnType<typeof monthlyPart>>
+  /** every organisation (the platform superadmin's All tenants): one row each, never their alerts merged */
+  portfolio?: Portfolio
 }
 export type { ReportRow, PeriodFacts }
 
@@ -273,6 +268,13 @@ export async function buildReportData(db: DB, tenantId: string | undefined, repo
     period, state,
     verdict: { level: verdictLevel({ p1: state.by_tier[1], p2: state.by_tier[2], mostUrgent: state.most_urgent, fixesPastSla: state.fixes_past_sla }) },
     guide: GUIDE_TARGETS,
+  }
+  if (!tenantId) {
+    // every organisation: the portfolio summary for this type's period; the situation is the worst organisation's
+    base.portfolio = await portfolioSummary(db, kv, reportType, period, now)
+    const levels = base.portfolio.tenants.map((t) => t.level)
+    base.verdict = { level: levels.includes('critical') ? 'critical' : levels.includes('elevated') ? 'elevated' : 'stable' }
+    return base
   }
   if (reportType === 'executive') base.executive = await executivePart(db, tenantId, kv, lang, period, state, now)
   else if (reportType === 'weekly') base.weekly = await weeklyPart(db, tenantId, kv, lang, period, state, now)

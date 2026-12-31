@@ -31,7 +31,8 @@ const SAMPLE_STATE = { by_tier: { 1: 1, 2: 2, 3: 3, 4: 1 }, by_tier_unassigned: 
 const SAMPLE_PERIOD = { type: 'weekly', start: '2026-12-20T16:00:00.000Z', end: '2026-12-27T16:00:00.000Z', isoWeek: '2026-W52', month: '2026-11', days: 7 }
 const SAMPLE_SLA = { compromise: [24, 24], kev_exposed: [168, 168], kev: [336, 336], critical: [72, 360], high: [720, 720], medium: [2160, 2160], low: [4320, 4320], review: [168, 168] }
 const ARG_SETS: unknown[][] = [[1, 2, 3], [2, 5, 9], [{ n: 2, weeks: 3 }], [SAMPLE_PERIOD, '2026-12-31T01:00:00.000Z'], [SAMPLE_STATE], [{ source: 'MyCERT', ok: true, last_ok_at: '2026-12-30T22:00:00.000Z' }], [{ evidenced: 14, total: 93, partial_only: 6 }],
-  [{ handler: 'alice', handler_inactive: true }], [SAMPLE_SLA]]
+  [{ handler: 'alice', handler_inactive: true }], [SAMPLE_SLA],
+  [{ organisations: 5, critical: 1, elevated: 2, stable: 2 }], [{ critical_threats: 2, most_urgent: 1, fixes_past_sla: 82, fixes_past_sla_unassigned: 77 }]]
 const BROKEN = /undefined|NaN|\[object/
 function call(fn: (...a: unknown[]) => unknown): string[] {
   const out: string[] = []

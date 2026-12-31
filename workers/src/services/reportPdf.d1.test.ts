@@ -131,6 +131,26 @@ test('each section starts after a blank line, except at the top of a page', asyn
   assert.equal(used(100) - used(18), 5)
 })
 
+// Inside a section, smaller gaps: 3 mm between items (the top risks, sub-headings), and 2.4 mm between bullet points
+// (3.2 between numbered ones), all less than the 5 mm between sections; none at the top of a page
+test('items and points inside a section are spaced, less than sections are', async () => {
+  const { createKit } = await import('../../../frontend/src/utils/reportPdfKit.js')
+  const page = new Proxy({}, { get: (_, k) => (k === 'splitTextToSize' ? (s: string) => [s] : () => undefined) })
+  const run = (start: number, f: (kit: any) => void) => {
+    const kit = createKit(page, REPORT_TEXT.en, 'en', 'x') as any
+    kit.y = start
+    f(kit)
+    return kit.y - start
+  }
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.01, `${a} vs ${b}`)
+  near(run(100, (k) => k.itemGap()), 3)
+  near(run(18, (k) => k.itemGap()), 0)
+  near(run(100, (k) => k.subheading('A')) - run(18, (k) => k.subheading('A')), 3)
+  const line = 9 * 0.42
+  near(run(100, (k) => k.bullets(['a', 'b'])) - run(100, (k) => k.bullets(['a'])) - line, 2.4)
+  near(run(100, (k) => k.numbered(['a', 'b'])) - run(100, (k) => k.numbered(['a'])) - 3.9, 3.2)
+})
+
 // A heading moves to the next page with its first block (the Executive's "Is it getting better?" and its chart) when
 // both do not fit at the bottom of a page; with room, it stays
 test('a section heading keeps its first block on the same page', async () => {
@@ -145,6 +165,35 @@ test('a section heading keeps its first block on the same page', async () => {
   assert.ok(after(240) > 240)                // no block to keep: stays at the bottom
   assert.ok(after(240, 45) < 60)              // heading and a 45 mm block: both on the next page
   assert.ok(after(100, 45) > 100)             // room for both: stays
+})
+
+// The superadmin's All tenants report is the portfolio summary: each organisation by name, never a device or a person
+test('the portfolio summary PDF names organisations only, in both languages, on at most 2 pages', async () => {
+  const w = await seedReportWorld()
+  try {
+    for (const type of TYPES) for (const lang of ['en', 'ms'] as const) {
+      const doc = pdf(await buildReportData(w.t.db, undefined, type, null, lang), type, lang)
+      const text = [...doc.output().matchAll(/\((.*?)\) Tj/g)].map((m) => m[1]!).join(' ')
+      assert.ok(doc.getNumberOfPages() <= 2, `${type} ${lang}: ${doc.getNumberOfPages()} pages`)
+      assert.ok(text.includes('Lab network') && text.includes('Other org'), `${type} ${lang}`)
+      for (const gone of ['srv-01', 'pc-01', 'other-01', 'alice', DEVICE_OWNER, 'example.com']) assert.ok(!text.includes(gone), `${type} ${lang}: ${gone}`)
+      assert.match(text, lang === 'en' ? /Portfolio summary of all organisations/ : /Ringkasan portfolio semua organisasi/)
+    }
+  } finally { w.t.close() }
+})
+
+// Staging: an organisation with no devices scores 100 and reads Stable, so Needs your attention says it has none yet
+test('the portfolio names an organisation with no devices under Needs your attention', async () => {
+  const w = await seedReportWorld()
+  try {
+    for (const lang of ['en', 'ms'] as const) {
+      const data = await buildReportData(w.t.db, undefined, 'weekly', null, lang) as any
+      const first = data.portfolio.tenants[0]
+      data.portfolio.tenants.push({ ...first, organisation: 'Empty org', level: 'stable', devices: 0, last_data: null, critical_threats: 0, most_urgent: 0, fixes_past_sla: 0, fixes_past_sla_unassigned: 0 })
+      const text = [...pdf(data, 'weekly', lang).output().matchAll(/\((.*?)\) Tj/g)].map((m) => m[1]!).join(' ')
+      assert.ok(text.includes(`Empty org: ${REPORT_TEXT[lang].portfolio.noDevices}`), `${lang}: ${text.slice(0, 400)}`)
+    }
+  } finally { w.t.close() }
 })
 
 // Final review: the Weekly's state tiles say "now"; an Act now list shorter than the critical threats says so

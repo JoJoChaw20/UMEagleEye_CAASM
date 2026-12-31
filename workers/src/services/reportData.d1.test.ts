@@ -62,11 +62,12 @@ test('week vs week uses fixes past SLA apart from reviews, and the v2 score', as
   } finally { w.t.close() }
 })
 
-test('all organisations weekly has no week table', async () => {
+test('all organisations is the portfolio summary, with everyone\'s open work in the state', async () => {
   const w = await seedReportWorld()
   try {
     const d: any = await buildReportData(w.t.db, undefined, 'weekly', null, 'en')
-    assert.equal(d.weekly.week_vs_week, null)
+    assert.equal(d.weekly, undefined)
+    assert.deepEqual(d.portfolio.tenants.map((r: any) => r.organisation), ['Lab network', 'Other org'])
     assert.equal(d.organisation, null)
     assert.equal(d.state.by_tier['1'], 2)                     // both organisations' possible break-ins
   } finally { w.t.close() }
@@ -146,10 +147,10 @@ test('the Monthly devices line counts those added and removed in the month, and 
     assert.deepEqual(d.monthly.sla_hours.critical, [72, 72])
     assert.deepEqual(d.monthly.sla_hours.compromise, [24, 24])
     assert.deepEqual(Object.keys(d.monthly.sla_hours), ['compromise', 'kev_exposed', 'kev', 'critical', 'high', 'medium', 'low', 'review'])
-    // every organisation: the strictest and the loosest
+    // every organisation: the portfolio says their deadlines differ
     await seedTenant(t.db, { slaPolicy: { critical: 480 } } as never)
     const all: any = await buildReportData(t.db, undefined, 'monthly', null, 'en', new Date('2026-12-15T04:00:00Z'))
-    assert.deepEqual(all.monthly.sla_hours.critical, [72, 480])
+    assert.equal(all.portfolio.sla_differs, true)
   } finally { t.close() }
 })
 
