@@ -135,7 +135,8 @@ export async function computeWindows(db: DB, tenantId: string, windows: Array<{ 
  *  A week recorded within a day of its end is "live"; later ones are reconstructed. Returns how many. */
 export async function recordWeeks(db: DB, now: Date = new Date()): Promise<{ weeks: number; tenants: number; live: Array<{ tenantId: string; weekStart: string }> }> {
   const candidates = finishedWeeks(now, MAX_BACKFILL)
-  const rows = await db.select({ tenantId: tenants.tenantId, createdAt: tenants.createdAt }).from(tenants)
+  // not a suspended tenant (services/tenantStatus.ts): its missing weeks are filled in once it is reactivated
+  const rows = await db.select({ tenantId: tenants.tenantId, createdAt: tenants.createdAt }).from(tenants).where(eq(tenants.isActive, true))
   const have = await db.select({ tenantId: weeklySnapshots.tenantId, weekStart: weeklySnapshots.weekStart, metrics: weeklySnapshots.metrics, backfilled: weeklySnapshots.backfilled })
     .from(weeklySnapshots).where(gte(weeklySnapshots.weekStart, addWeeks(candidates[0]!, -1)))
   let weeks = 0, touched = 0

@@ -11,7 +11,7 @@ import LostMfaHelp from '../components/auth/LostMfaHelp'
 import { FormAlert, Spin, TotpField, errorText, useSingleFlight } from '../components/auth/AuthParts'
 import {
   isMfaTokenExpired, isRecoveryCodeComplete, loginReasonMessage, normalizeRecoveryCode, recoveryCodesLeftText,
-  SET_UP_MFA_TO_CONTINUE, SIGN_IN_TOOK_TOO_LONG,
+  SET_UP_MFA_TO_CONTINUE, SIGN_IN_TOOK_TOO_LONG, TENANT_SUSPENDED,
 } from '../utils/mfa.js'
 
 // Sign-in always ends with MFA. Password or Google sign-in returns { mfa_token, stage }:
@@ -121,7 +121,8 @@ export default function LoginPage() {
       // These end the attempt: back to the password form, which must stay usable (return false
       // so the single-flight guard unlocks).
       if (isMfaTokenExpired(response)) { restart(SIGN_IN_TOOK_TOO_LONG); return false }
-      if (response?.status === 401 && /deactivated/i.test(response?.data?.detail || '')) {
+      // deactivated, or the organisation suspended, during the sign-in: back to the password form, saying why
+      if ((response?.status === 401 && /deactivated/i.test(response?.data?.detail || '')) || response?.data?.detail === TENANT_SUSPENDED) {
         restart(response.data.detail)
         return false
       }

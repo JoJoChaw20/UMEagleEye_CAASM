@@ -297,3 +297,41 @@ test('an unknown step ends the chain without a retry', async () => {
     assert.deepEqual([m.acked, m.retried, env.ADVISORY_QUEUE.sent.length], [1, 0, 0])
   } finally { errors.restore(); t.close() }
 })
+
+test('a suspended organisation is skipped by the night: no per-tenant unit, no sync, no weekly or monthly report', async () => {
+  const small = async () => {
+    const t = testDb()
+    const env = testEnv(t, { INTEGRATION_KEY: Buffer.alloc(32, 7).toString('base64') })
+    const ids: string[] = []
+    for (let i = 0; i < 2; i++) {
+      const id = await seedTenant(t.db, { createdAt: new Date(Date.parse(NORMAL_NIGHT) - 100 * 86400_000) })
+      ids.push(id)
+      bulk(t, id, 10)
+      await connector(t, env, id, i)
+    }
+    const [active, suspended] = [...ids].sort()
+    await t.db.update(tenants).set({ isActive: false }).where(eq(tenants.tenantId, suspended!))
+    return { t, env, active: active!, suspended: suspended! }
+  }
+  const servers = snipeServers()
+  try {
+    for (const night of [NORMAL_NIGHT, MONDAY_NIGHT, MONTH_NIGHT]) {
+      const w = await small()
+      try {
+        const [first] = await cronMessage(w.env, night)
+        const { steps, other } = await drain(w.t, w.env, first)
+        for (const s of ['retired-active', 'security-baseline', 'relationships', 'rescore']) {
+          assert.deepEqual(steps.filter((x) => x.step === s).map((x) => x.cursor?.replace(/^>/, '').split('|')[0] ?? null).filter((c) => c === w.suspended), [], `${night} ${s}`)
+          assert.equal(steps.filter((x) => x.step === s).length, 1, `${night} ${s}: the active organisation only`)
+        }
+        assert.equal(steps.filter((x) => x.step === 'posture-snapshot').length, 2, 'the platform, then the active organisation')
+        assert.equal(steps.filter((x) => x.step === 'integration-sync').length, 1, 'the active organisation\'s connector only')
+        const synced = w.t.raw.prepare('SELECT tenant_id FROM integrations WHERE last_sync_ok = 1').all() as { tenant_id: string }[]
+        assert.deepEqual(synced.map((r) => r.tenant_id), [w.active])
+        const reports = [...other, ...(w.env.REPORT_QUEUE.sent as unknown[])] as { type?: string; tenantId?: string }[]
+        assert.deepEqual(reports.filter((r) => r.tenantId === w.suspended), [], `${night}: no report for the suspended one`)
+        if (night !== NORMAL_NIGHT) assert.ok(reports.some((r) => r.tenantId === w.active), `${night}: the active one still gets its report`)
+      } finally { w.t.close() }
+    }
+  } finally { servers.mock.restore() }
+})

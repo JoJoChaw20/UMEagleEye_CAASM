@@ -7,6 +7,8 @@ const SIGN_IN_EXPIRED = 'Your sign-in has expired. Sign in again.'
 export const SIGN_IN_TOOK_TOO_LONG = 'The sign-in took too long. Sign in again.'
 export const SET_UP_MFA_TO_CONTINUE = 'Set up MFA to continue.'
 const DEACTIVATED = 'Your account is deactivated. Contact your Tenant Superadmin.'
+/** The organisation was suspended by the platform administrator (workers services/tenantStatus.ts). */
+export const TENANT_SUSPENDED = 'Your organisation is suspended. Contact the platform administrator.'
 
 /** Text for "Copy" and "Download .txt" on the recovery-codes screen: a short header, then one code per line. */
 export function formatRecoveryCodes(codes) {
@@ -58,7 +60,15 @@ export function readRecoveryLink(search) {
 export function loginReasonMessage(reason) {
   if (reason === 'mfa_setup') return SET_UP_MFA_TO_CONTINUE
   if (reason === 'deactivated') return DEACTIVATED
+  if (reason === 'suspended') return TENANT_SUSPENDED
   return ''
+}
+
+/** The login page's ?reason= for a session that ended with this text, or null when it needs none. */
+export function sessionEndReason(detail) {
+  if (detail === TENANT_SUSPENDED) return 'suspended'
+  if (/deactivated/i.test(detail || '')) return 'deactivated'
+  return null
 }
 
 /** The 401 texts that mean the session itself is over (middleware/auth.ts, lib/sessionGate.ts). */
@@ -67,6 +77,7 @@ const SESSION_ENDED = new Set([
   'Token expired or invalid',
   'Your session has ended. Sign in again.',
   DEACTIVATED,
+  TENANT_SUSPENDED,
 ])
 
 /**

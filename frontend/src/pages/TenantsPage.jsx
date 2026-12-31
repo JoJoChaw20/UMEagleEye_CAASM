@@ -351,8 +351,11 @@ export default function TenantsPage() {
   }
 
   const handleDeactivate = async (tenantId, currentActive) => {
-    const action = currentActive ? 'deactivate' : 'activate'
-    if (!confirm(`${action.charAt(0).toUpperCase() + action.slice(1)} this tenant?`)) return
+    // what each does (workers services/tenantStatus.ts): the data is kept either way
+    const question = currentActive
+      ? 'Deactivate this tenant?\n\nIts users are signed out and cannot sign in, its agents are refused, and nightly jobs and scheduled reports stop for it. Its data is kept, and you can activate it again at any time.'
+      : 'Activate this tenant?\n\nIts users can sign in again and its agents reconnect by themselves.'
+    if (!confirm(question)) return
     try {
       await client.patch(`/tenants/${tenantId}`, { is_active: !currentActive })
       setTenants(prev => prev.map(t => t.tenant_id === tenantId ? { ...t, is_active: !currentActive } : t))

@@ -65,10 +65,11 @@ const TAIL = '￿'
 /** Cursor value before the first tenant, after a unit that comes first. */
 const TENANTS = ''
 
-/** The tenant after `cursor` (tenant_id order) and whether another follows. */
+/** The active tenant after `cursor` (tenant_id order) and whether another follows; a suspended one is skipped
+ * (services/tenantStatus.ts): its data stays as it was until it is reactivated. */
 async function nextTenant(db: DB, cursor: string | null): Promise<{ id: string | null; more: boolean }> {
   const rows = await db.select({ id: tenants.tenantId }).from(tenants)
-    .where(cursor ? gt(tenants.tenantId, cursor) : undefined).orderBy(tenants.tenantId).limit(2)
+    .where(and(eq(tenants.isActive, true), cursor ? gt(tenants.tenantId, cursor) : undefined)).orderBy(tenants.tenantId).limit(2)
   return { id: rows[0]?.id ?? null, more: rows.length > 1 }
 }
 
@@ -149,7 +150,8 @@ const STEPS: Step[] = [
     name: 'integration-sync',
     async plan({ db }, cursor) {
       const rows = await db.select({ id: integrations.integrationId, kind: integrations.kind }).from(integrations)
-        .where(and(eq(integrations.enabled, true), cursor ? gt(integrations.integrationId, cursor) : undefined))
+        .innerJoin(tenants, eq(tenants.tenantId, integrations.tenantId))   // not a suspended tenant's
+        .where(and(eq(integrations.enabled, true), eq(tenants.isActive, true), cursor ? gt(integrations.integrationId, cursor) : undefined))
         .orderBy(integrations.integrationId)
       const live = rows.filter((r) => !connectorOf(r.kind)?.uploaded)
       const first = live[0]
@@ -223,7 +225,8 @@ const STEPS: Step[] = [
     name: 'monthly-report',
     plan: whole,
     async run({ env, db, scheduledAt }, _t, acc) {
-      const rows = await db.select({ id: tenants.tenantId, lang: tenants.reportLanguage }).from(tenants).orderBy(tenants.tenantId)
+      const rows = await db.select({ id: tenants.tenantId, lang: tenants.reportLanguage }).from(tenants)
+        .where(eq(tenants.isActive, true)).orderBy(tenants.tenantId)   // not a suspended tenant
       for (const t of rows) {
         const filename = monthlyReportName(scheduledAt, t.id)
         await env.REPORT_QUEUE.send({ type: 'report', reportType: 'monthly', filename,

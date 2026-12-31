@@ -183,3 +183,14 @@ test('exempt account: password only, no code sent', async () => {
   assert.equal(stepUpReady({ hasPassword: false, password: '', code: '', mfaExempt: true }), false)
   assert.deepEqual(stepUpBody({ hasPassword: true, password: 'pw', code: '123456', mfaExempt: true }), { password: 'pw' })
 })
+
+test('a suspended organisation ends the session and the login page says why', async () => {
+  const { TENANT_SUSPENDED, sessionEndReason } = await import('./mfa.js')
+  assert.equal(TENANT_SUSPENDED, 'Your organisation is suspended. Contact the platform administrator.')
+  assert.equal(isSessionEnded(401, TENANT_SUSPENDED), true)
+  assert.equal(isSessionEnded(403, TENANT_SUSPENDED), false, 'a refused sign-in has no session to end')
+  assert.equal(loginReasonMessage('suspended'), TENANT_SUSPENDED)
+  assert.equal(sessionEndReason(TENANT_SUSPENDED), 'suspended')
+  assert.equal(sessionEndReason('Your account is deactivated. Contact your Tenant Superadmin.'), 'deactivated')
+  assert.equal(sessionEndReason('Token expired or invalid'), null)
+})

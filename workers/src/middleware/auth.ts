@@ -7,7 +7,8 @@ import { isDeactivated, sessionGate } from '../lib/sessionGate'
 import { flipIfDue } from '../services/deactivation'
 import { invalidateAgentHub, syncAgentHub } from '../services/agentHub'
 import { getDb } from '../db/client'
-import { users } from '../db/schema.d1'
+import { tenants, users } from '../db/schema.d1'
+import { TENANT_SUSPENDED } from '../services/tenantStatus'
 import { eq } from 'drizzle-orm'
 
 declare module 'hono' {
@@ -34,8 +35,10 @@ export const authMiddleware = createMiddleware<{ Bindings: Env }>(async (c, next
   const [row] = await db
     .select({ role: users.role, tenantId: users.tenantId, isActive: users.isActive, actions: users.actions,
       username: users.username, mfaEnabled: users.mfaEnabled, sessionsValidAfter: users.sessionsValidAfter,
-      scheduledDeactivationAt: users.scheduledDeactivationAt, passwordChangeRequired: users.passwordChangeRequired })
+      scheduledDeactivationAt: users.scheduledDeactivationAt, passwordChangeRequired: users.passwordChangeRequired,
+      tenantActive: tenants.isActive })
     .from(users)
+    .leftJoin(tenants, eq(tenants.tenantId, users.tenantId))
     .where(eq(users.userId, payload.sub))
     .limit(1)
   if (!row) {
@@ -45,6 +48,12 @@ export const authMiddleware = createMiddleware<{ Bindings: Env }>(async (c, next
   if (refused) {
     if (isDeactivated(row)) await flipIfDue(db, payload.sub)
     return c.json(refused.body, refused.status)
+  }
+
+  // A suspended organisation (services/tenantStatus.ts): the session ends, as for a deactivated account. The
+  // platform superadmin belongs to none.
+  if (row.role !== 'superadmin' && row.tenantId && row.tenantActive === false) {
+    return c.json({ detail: TENANT_SUSPENDED }, 401)
   }
 
   // The row's role and actions, normalized (lib/accountRows.ts).

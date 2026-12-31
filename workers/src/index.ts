@@ -44,6 +44,7 @@ import { maybeHarvestMycert } from './services/mycert'
 import { isDatabaseUnavailable } from './lib/dbErrors'
 import { perfMiddleware } from './kg/perf'
 import { PAUSED_QUEUE_DELAY_SECONDS, isPaused, maintenanceMiddleware } from './lib/maintenance'
+import { agentTenantGate } from './middleware/agentTenantGate'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -99,6 +100,8 @@ app.get('/oidc/jwks', (c) => {
 
 // ── API v1 routes ─────────────────────────────────────────────────
 const api = new Hono<{ Bindings: Env }>()
+// agents of a suspended organisation are refused before any route (middleware/agentTenantGate.ts)
+api.use('*', agentTenantGate)
 
 api.route('/auth', authRoutes)
 api.route('/assets', assetRoutes)

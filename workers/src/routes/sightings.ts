@@ -26,6 +26,7 @@ import { FEED_FRESH, matchableSql, sharedBySql } from '../services/threatIntel'
 import { urlHostAfterUserSql } from '../services/ctiSql'
 import { insertEvents, refreshEvents, runStatements } from '../services/eventWrites'
 import { hubOf } from '../services/agentHub'
+import { TENANT_SUSPENDED, isTenantSuspended } from '../services/tenantStatus'
 import {
   LIST_PAGE, LIST_RULES, cleanHits, cursorIso, decodeCursor, encodeCursor, listItems, lookupValues, matchHits, planSightings,
   type ExistingSighting, type IndicatorRow,
@@ -84,6 +85,8 @@ app.get('/indicators', async (c) => {
   const agent = await authenticateAgent(c, db)
   if (!agent) return c.json({ detail: 'Invalid credentials' }, 401)
   if (agent.kind !== 'host' || !agent.tenantId) return c.json({ detail: 'Sightings are for a computer\'s own agent' }, 403)
+  // its organisation suspended (services/tenantStatus.ts; middleware/agentTenantGate.ts leaves this route to here)
+  if (await isTenantSuspended(db, agent.tenantId)) return c.json({ detail: TENANT_SUSPENDED }, 403)
   const tenant = sql`${agent.tenantId}`
 
   if (events) {

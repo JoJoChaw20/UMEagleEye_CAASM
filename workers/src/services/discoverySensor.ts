@@ -108,7 +108,7 @@ export async function chooseSensor(db: DB, env: Env | null, tenantId: string, ne
 export async function queueWeeklyScans(db: DB, env: Env | null): Promise<number> {
   const due = await db.select({ tenantId: discoverySensors.tenantId, network: discoverySensors.network, agentId: discoverySensors.agentId })
     .from(discoverySensors).innerJoin(tenants, eq(tenants.tenantId, discoverySensors.tenantId))
-    .where(and(eq(tenants.weeklyNetworkScan, true), eq(tenants.discoverySensor, true)))
+    .where(and(eq(tenants.weeklyNetworkScan, true), eq(tenants.discoverySensor, true), eq(tenants.isActive, true)))   // not a suspended tenant
   const scannable = due.filter((d) => (parseCidr(d.network)?.prefix ?? 0) >= MAX_WEEKLY_PREFIX)
   if (!scannable.length) return 0
   const since = new Date(Date.now() - WEEKLY_SCAN_DAYS * 86400_000)

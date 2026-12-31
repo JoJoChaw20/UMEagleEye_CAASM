@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { isMfaSetupRequired, isSessionEnded } from '../utils/mfa.js'
+import { isMfaSetupRequired, isSessionEnded, sessionEndReason } from '../utils/mfa.js'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api/v1'
 
@@ -48,8 +48,9 @@ client.interceptors.response.use(
     if (!isSignInAttempt && isSessionEnded(status, detail)) {
       localStorage.removeItem('access_token')
       localStorage.removeItem('user')
-      // A user deactivated mid-session keeps the reason so the login page can say why
-      window.location.href = /deactivated/i.test(detail) ? '/login?reason=deactivated' : '/login'
+      // A user deactivated, or whose organisation was suspended, mid-session keeps the reason so the login page can say why
+      const reason = sessionEndReason(detail)
+      window.location.href = reason ? `/login?reason=${reason}` : '/login'
     }
     // An account without MFA (a session from before MFA became mandatory) is refused
     // everywhere outside /auth: end the session and send it to sign in, which sets MFA up.

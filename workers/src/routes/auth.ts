@@ -31,6 +31,7 @@ import { isNotNullViolation, isUniqueViolation } from '../lib/fkViolation'
 import { HOLD_HOURS, breakGlassEligible, nextState } from '../lib/breakGlass'
 import { ACTIONS, GROUPS, PRESETS } from '../lib/actions'
 import { enrolsTwoDevices, signIn, withAccount } from '../lib/accountRows'
+import { TENANT_SUSPENDED, isTenantSuspended } from '../services/tenantStatus'
 import {
   acceptStep, createMfaToken, generateRecoveryCodes, hashRecoveryCode, matchTotpStep, sha256Hex, timingSafeEqualStr, verifyMfaToken, type MfaStage,
 } from '../lib/mfa'
@@ -63,6 +64,11 @@ async function mfaStep(c: Ctx, row: UserRow) {
   // A break-glass reset whose hold is over is applied first: the account then sets MFA up again.
   // The stage comes from the account as it is after that, never from the row read before it.
   const db = getDb(c.env)
+  // the password (or Google) was right, but the organisation is suspended (services/tenantStatus.ts)
+  if (await isTenantSuspended(db, row.tenantId)) {
+    await audit(db, c, { userId: row.userId, tenantId: row.tenantId, actionType: 'auth.login_refused_suspended', targetEntity: row.userId })
+    return c.json({ detail: TENANT_SUSPENDED }, 403)
+  }
   // Staging only: an exempt account with MFA off signs in with the password alone (lib/mfaFlow.ts isMfaExempt);
   // one that set MFA up signs in with its code like everyone else.
   if (!row.mfaEnabled && isMfaExempt(c.env, row.username, row.role)) {
@@ -98,6 +104,7 @@ async function mfaAccount(
     await flipIfDue(db, row.userId)
     return { refused: c.json({ detail: DEACTIVATED }, 401) }
   }
+  if (await isTenantSuspended(db, row.tenantId)) return { refused: c.json({ detail: TENANT_SUSPENDED }, 403) }
   return { row }
 }
 

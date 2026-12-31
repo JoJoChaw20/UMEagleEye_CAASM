@@ -44,6 +44,7 @@ import { cloudMacs, hardwareUuidForms, machineIdentifiers } from '../lib/machine
 import { originPatch, trustedUpdate } from '../lib/fieldTrust'
 import { sourcesStatement } from '../services/assetSources'
 import { ValueTooLarge } from '../lib/valueSize'
+import { TENANT_SUSPENDED, isTenantSuspended } from '../services/tenantStatus'
 import {
   INSTALL_KINDS, cleanBuildReport, cleanManifest, updateState, type InstallKind, type PackageManifest, type UpdateState,
 } from '../lib/agentUpdate'
@@ -589,6 +590,8 @@ router.post(
     if (providedHash !== agent.apiKeyHash) {
       return c.json({ detail: 'Invalid API key' }, 401)
     }
+    // its organisation suspended (services/tenantStatus.ts; the other agent routes: middleware/agentTenantGate.ts)
+    if (await isTenantSuspended(db, agent.tenantId)) return c.json({ detail: TENANT_SUSPENDED }, 403)
 
     // Update heartbeat fields
     const updateData: Record<string, unknown> = {

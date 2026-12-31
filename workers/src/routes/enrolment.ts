@@ -18,6 +18,7 @@ import { NOW_ISO, descPg } from '../db/d1Sql'
 import { agents, auditLogs, enrolmentTokens } from '../db/schema.d1'
 import { generateApiKey } from '../lib/auth'
 import { REFUSAL, agentName, tokenState } from '../lib/enrolment'
+import { TENANT_SUSPENDED, isTenantSuspended } from '../services/tenantStatus'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -102,6 +103,7 @@ app.post('/enrol', zValidator('json', z.object({
     if (!token) return c.json({ detail: 'This install code is not known. Check that it was copied whole.' }, 403)
     const state = tokenState(token)
     if (state !== 'active') return c.json({ detail: REFUSAL[state] }, 403)
+    if (await isTenantSuspended(db, token.tenantId)) return c.json({ detail: TENANT_SUSPENDED }, 403)
     if (body.kind && body.kind !== token.kind) {
       return c.json({ detail: `This install code is for ${token.kind === 'network' ? 'network agents' : token.kind === 'mobile' ? 'phones' : "computers' agents"}` }, 403)
     }
