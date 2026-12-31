@@ -123,6 +123,8 @@ async function executivePart(db: DB, tenantId: string | undefined, kv: KVNamespa
     // the backlog: opened against closed (fixed, or set aside as a false alarm or an accepted risk), as the Weekly
     opened_30d: facts.opened, fixed_30d: facts.resolved, closed_30d: facts.resolved + facts.closed_other,
     on_time_pct: facts.on_time_pct, on_time_then: prev.on_time_pct,
+    // the counts behind the earlier figure: the PDF says them when they are few ("up 80 points" on one fix)
+    on_time_then_of: { on_time: prev.resolved_on_time, of: prev.fixes_resolved },
     compliance,
   }
 }
@@ -156,6 +158,7 @@ async function weeklyPart(db: DB, tenantId: string | undefined, kv: KVNamespace 
     tiles: {
       p1: pair(state.by_tier[1], null), p2: pair(state.by_tier[2], null), fixes_past_sla: pair(state.fixes_past_sla, null),
       new: pair(facts.opened, prev.opened), resolved: pair(facts.resolved, prev.resolved), on_time_pct: pair(facts.on_time_pct, prev.on_time_pct),
+      on_time_then_of: { on_time: prev.resolved_on_time, of: prev.fixes_resolved },
     },
     act_now: actNow, late_by_owner: byOwner, longest_late: longest, due_soon: soon,
     changes: { ...facts.changes, opened: facts.opened, closed: facts.resolved + facts.closed_other, fixed: facts.resolved },

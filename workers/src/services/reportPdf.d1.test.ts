@@ -196,6 +196,50 @@ test('the portfolio names an organisation with no devices under Needs your atten
   } finally { w.t.close() }
 })
 
+/** Every device name in the payload set to name. */
+function rename(v: unknown, name: string): unknown {
+  if (Array.isArray(v)) return v.map((x) => rename(x, name))
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'asset' && typeof x === 'string' ? name : rename(x, name)]))
+  return v
+}
+const pdfText = (doc: { output(): string }) => [...doc.output().matchAll(/\((.*?)\) Tj/g)].map((m) => m[1]!).join(' ')
+
+// Review: the Weekly's Device column printed "DESKTOP-8RMHVM" and "R" on two lines. A name too wide for its column
+// breaks after a - . _ or /, or is set smaller; it is cut mid-word only when even that cannot fit.
+test('a device name too wide for its column breaks at a hyphen or shrinks, never mid-word', async () => {
+  const w = await seedReportWorld()
+  try {
+    for (const name of ['DESKTOP-8RMHVMR', 'WORKSTATION1234']) for (const type of TYPES) {
+      const data = rename(await buildReportData(w.t.db, w.tenantId, type, null, 'en'), name)
+      const text = pdfText(pdf(data, type, 'en'))
+      if (!text.includes(name.slice(0, 6))) continue                                 // this type lists no device
+      assert.ok(!text.includes(`${name.slice(0, -1)} ${name.slice(-1)}`), `${type} ${name}: cut before its last letter`)
+      for (const m of text.matchAll(new RegExp(`${name.slice(0, 4)}\\S*`, 'g'))) {
+        assert.ok(name === m[0] || (name.startsWith(m[0]) && /[-._/]$/.test(m[0])), `${type}: "${m[0]}" is a piece of ${name}`)
+      }
+    }
+  } finally { w.t.close() }
+})
+
+// Review: "up 80 points on the week before" rested on one late fix; with fewer than 5 fixes then, the tile says so
+test('an on-time change resting on few fixes says how many', async () => {
+  const w = await seedReportWorld()
+  try {
+    const wk = await buildReportData(w.t.db, w.tenantId, 'weekly', null, 'en') as any
+    wk.weekly.tiles.on_time_pct = { now: 80, then: 0 }
+    wk.weekly.tiles.on_time_then_of = { on_time: 0, of: 1 }
+    assert.ok(pdfText(pdf(wk, 'weekly', 'en')).includes('then 0 of 1 on time'))   // the PDF escapes the brackets
+    wk.weekly.tiles.on_time_then_of = { on_time: 0, of: 5 }
+    assert.ok(!pdfText(pdf(wk, 'weekly', 'en')).includes('then 0 of'))
+    const ex = await buildReportData(w.t.db, w.tenantId, 'executive', null, 'ms') as any
+    ex.executive.on_time_pct = 50; ex.executive.on_time_then = 100
+    ex.executive.on_time_then_of = { on_time: 2, of: 2 }
+    const doc = pdf(ex, 'executive', 'ms')
+    assert.ok(pdfText(doc).includes('ketika itu 2 daripada 2 tepat masa'))
+    assert.ok(doc.getNumberOfPages() <= 2)
+  } finally { w.t.close() }
+})
+
 // Final review: the Weekly's state tiles say "now"; an Act now list shorter than the critical threats says so
 test('the Weekly marks now figures and a shortened Act now list', async () => {
   const w = await seedReportWorld()

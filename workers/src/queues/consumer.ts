@@ -20,6 +20,7 @@ import { recordJob } from '../kg/perf'
 import { runNightlyUnit, type NightlyJob } from '../cron/nightly'
 import { ACTIVE_ADVISORY_STATUSES, advisoryInTenant } from '../lib/advisoryScope'
 import { handlePlaybookBatch, isPlaybookQueue } from './playbooks'
+import { putReportMeta } from '../services/reportStore'
 
 interface AdvisoryJob {
   type: 'advisory'
@@ -149,7 +150,7 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
             tenant_id:   job.tenantId ?? null,
             status:      'completed',
           }
-          await env.KV_CACHE.put(`report:${filename}`, JSON.stringify(meta), { expirationTtl: 90 * 24 * 3600 })
+          await putReportMeta(env.KV_CACHE, meta)   // kept 13 months (services/reportStore.ts)
         } catch (pdfErr) {
           console.error('[report] PDF generation failed:', pdfErr)
           // Mark as failed so the UI shows an error instead of spinning forever

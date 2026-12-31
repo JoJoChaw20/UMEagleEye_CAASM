@@ -1,6 +1,11 @@
 /**
  * services/reportStore.ts: the stored reports' records (KV report:<filename>, written by routes/reports.ts and the
  * report queue), read by the Reports page list and by the portfolio summary's "last report" column.
+ *
+ * Retention: a report stays listed for 13 months from when it was made (REPORT_RETENTION_DAYS): a year of Monthly
+ * reports plus the current one, as audit evidence (RMiT, ISO 27001), where the record once lapsed after 90 days and the
+ * report left the list while its PDF stayed in R2. Records written with the old 90 days are extended when the list
+ * reads them, once. A failed report's record still lapses after a day.
  */
 export interface ReportMeta {
   filename: string
@@ -9,6 +14,18 @@ export interface ReportMeta {
   r2_key: string
   tenant_id: string | null
   status: string
+}
+
+export const REPORT_RETENTION_DAYS = 395
+
+/** When a report's record lapses: 13 months after it was made, in seconds (KV's expiration). */
+export function reportExpiration(createdAt: string | Date): number {
+  return Math.floor(new Date(createdAt).getTime() / 1000) + REPORT_RETENTION_DAYS * 86_400
+}
+
+/** Store a report's record until its retention ends. */
+export async function putReportMeta(kv: KVNamespace, meta: ReportMeta): Promise<void> {
+  await kv.put(`report:${meta.filename}`, JSON.stringify(meta), { expiration: reportExpiration(meta.created_at) })
 }
 
 /** Every stored PDF report's record; malformed records and other files are skipped. kv null: none. */
@@ -23,7 +40,13 @@ export async function listReportMetas(kv: KVNamespace | null): Promise<ReportMet
       if (!raw) continue
       try {
         const meta = JSON.parse(raw) as ReportMeta
-        if (meta.filename?.endsWith('.pdf')) out.push(meta)
+        if (!meta.filename?.endsWith('.pdf')) continue
+        out.push(meta)
+        // a record written with the old 90 days: kept to its full retention (a day's slack, as KV rounds)
+        const until = reportExpiration(meta.created_at)
+        if (meta.status !== 'failed' && key.expiration != null && key.expiration < until - 86_400 && until > Date.now() / 1000 + 60) {
+          await kv.put(key.name, raw, { expiration: until })
+        }
       } catch { /* a malformed record is skipped */ }
     }
     cursor = page.list_complete ? undefined : (page as { cursor?: string }).cursor

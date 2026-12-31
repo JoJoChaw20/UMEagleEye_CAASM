@@ -134,11 +134,30 @@ test('the report sentences read as the design shows them', () => {
   assert.ok(en.typeHelp.executive && ms.typeHelp.monthly)
 })
 
+// Review: "Fixes done on time 54%" sat beside the posture part "Fixed on time 16" on one page, two measures with one
+// name. The posture part is "Within deadline" (open risk not yet late); closed fixes on time have one name everywhere.
+test('each on-time measure has one name, and the posture part is not one of them', () => {
+  const { en, ms } = REPORT_TEXT as any
+  assert.equal(en.term.onTime[0], 'Within deadline')
+  assert.equal(ms.term.onTime[0], 'Belum melepasi tarikh akhir')
+  for (const [lang, t] of [['en', en], ['ms', ms]] as const) {
+    assert.equal(t.label.fixedByDeadline, undefined, `${lang}: the Weekly tile uses label.fixesOnTime`)
+    assert.equal(t.portfolio.col.onTime, t.label.fixesOnTime, lang)
+    assert.ok(t.month.score.on_time.startsWith(t.label.fixesOnTime), lang)
+    assert.notEqual(t.term.onTime[0], t.label.fixesOnTime, lang)
+  }
+  assert.ok(!JSON.stringify(en).includes('Fixed on time'))
+  assert.equal(en.month.score.on_time, 'Fixes done on time (of those closed this month)')
+  // the earlier figure's counts, said when it rests on few fixes
+  assert.equal(en.thenOf(0, 1), '(then 0 of 1 on time)')
+  assert.equal(ms.thenOf(0, 1), '(ketika itu 0 daripada 1 tepat masa)')
+})
+
 // The posture score's three parts carry the Dashboard's names (components/dashboard/SecurityOverview.jsx) and read as
 // scores where higher is better: "Exposure 77" read as badly exposed when 77 is a good part score.
 test('the posture parts are named as on the Dashboard, as scores out of 100', () => {
   const { en, ms } = REPORT_TEXT as any
-  assert.deepEqual([en.term.exposure[0], en.term.onTime[0], en.term.coverage[0]], ['Open risk', 'Fixed on time', 'Estate watched'])
+  assert.deepEqual([en.term.exposure[0], en.term.onTime[0], en.term.coverage[0]], ['Open risk', 'Within deadline', 'Estate watched'])
   for (const k of ['exposure', 'onTime', 'coverage']) {
     assert.match(en.term[k][1], /out of 100/)
     assert.match(ms.term[k][1], /daripada 100/)

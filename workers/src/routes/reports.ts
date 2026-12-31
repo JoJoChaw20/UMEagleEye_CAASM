@@ -9,7 +9,7 @@ import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
 import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, tenants, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
-import { listReportMetas } from '../services/reportStore'
+import { listReportMetas, putReportMeta } from '../services/reportStore'
 import { isReportType } from '../lib/reportPeriod'
 import { LANGUAGES, langOf } from '../lib/language'
 import { postureOf } from '../services/postureScore'
@@ -78,7 +78,7 @@ app.post('/generate', authMiddleware, requireAction('report.generate'), zValidat
       requested_by: user.userId,
       status: 'queued',
     }
-    await c.env.KV_CACHE.put(`report:${filename}`, JSON.stringify(meta), { expirationTtl: 60 * 60 * 24 * 90 }) // 90 days
+    await putReportMeta(c.env.KV_CACHE, meta)   // kept 13 months (services/reportStore.ts)
 
     return c.json({ message: 'Report generation queued', filename, report_type, r2_key: r2Key }, 202)
   } catch (err) {
@@ -121,9 +121,7 @@ app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) 
       requested_by: user.userId,
       status: 'completed',
     }
-    await c.env.KV_CACHE.put(`report:${filename}`, JSON.stringify(meta), {
-      expirationTtl: 90 * 24 * 3600,
-    })
+    await putReportMeta(c.env.KV_CACHE, meta)   // kept 13 months (services/reportStore.ts)
 
     return c.json({ filename, r2_key: r2Key }, 201)
   } catch (err) {

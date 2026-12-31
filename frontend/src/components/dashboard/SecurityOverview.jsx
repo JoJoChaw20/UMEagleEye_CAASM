@@ -270,7 +270,7 @@ function scoreParts(p) {
       ].filter(Boolean),
     },
     {
-      key: 'on_time', title: 'Fixed on time', weight: p.weights?.on_time ?? 0.25, value: p.parts?.on_time,
+      key: 'on_time', title: 'Within deadline', weight: p.weights?.on_time ?? 0.25, value: p.parts?.on_time,
       points: [late > 0 ? `${late}% of the risk is past its fix target` : 'Nothing past its fix target'],
     },
     {
@@ -343,9 +343,9 @@ function ScoreParts({ posture, urgent, tenantId, canAlerts }) {
       {how && <div className="mt-2 space-y-1.5 rounded-lg border border-dark-700/80 bg-dark-900/30 p-3 text-xs leading-relaxed text-dark-300">
         <p>Each open alert weighs <b className="text-dark-100">severity × threat × device importance × internet exposure</b>. Threat is highest for a compromise, then a flaw known to be exploited, then by its chance of being exploited (EPSS).</p>
         <p><b className="text-dark-100">Open risk</b> is that weight per 100 devices seen in 30 days, on a curve: no risk is 100, and more devices share the same risk more lightly.</p>
-        <p><b className="text-dark-100">Fixed on time</b> is the share of that weight still inside its fix target (the SLA set for this organisation).</p>
+        <p><b className="text-dark-100">Within deadline</b> is the share of that weight still inside its fix target (the SLA set for this organisation).</p>
         <p><b className="text-dark-100">Estate watched</b> averages agents reporting, devices with a known type, devices seen in the last 7 days, and devices confirmed in My Assets. A device nobody has confirmed counts here, not as risk.</p>
-        <p>Score = 50% open risk + 25% fixed on time + 25% estate watched. 80 or more is Good, 50 to 79 Needs attention, below 50 At risk. The past days are rebuilt from the alerts open then; the estate part uses today&apos;s value.</p>
+        <p>Score = 50% open risk + 25% within deadline + 25% estate watched. 80 or more is Good, 50 to 79 Needs attention, below 50 At risk. The past days are rebuilt from the alerts open then; the estate part uses today&apos;s value.</p>
       </div>}
     </div>
   )

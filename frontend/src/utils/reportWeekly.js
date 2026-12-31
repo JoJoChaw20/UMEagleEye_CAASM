@@ -2,6 +2,7 @@
 // Situation, six tiles, 1. Act now, 2. Late fixes by person, 3. Due in 7 days, 4. What changed, 5. Week against week,
 // 6. Software with known flaws, 7. Warning signs, then the reviews past their deadline.
 import { C, TIER_COLOR } from './reportPdfKit.js'
+import { fewFixes } from './reportText.js'
 
 export function buildWeekly(kit, data, t) {
   const st = data.state, wk = data.weekly, term = kit.term
@@ -18,8 +19,8 @@ export function buildWeekly(kit, data, t) {
       color: wk.tiles.fixes_past_sla.now ? C.amber : C.ink },
     { value: String(wk.tiles.new.now), label: t.label.newProblems, why: t.tile.newProblems, change: vs(kit.change(wk.tiles.new.now, wk.tiles.new.then, 'down')) },
     { value: String(wk.tiles.resolved.now), label: t.label.fixedProblems, why: t.tile.fixed, change: vs(kit.change(wk.tiles.resolved.now, wk.tiles.resolved.then, 'up')) },
-    { value: pct(wk.tiles.on_time_pct.now), label: t.label.fixedByDeadline, why: t.tile.onTime,
-      change: vs(kit.change(wk.tiles.on_time_pct.now, wk.tiles.on_time_pct.then, 'up', t.pointsUnit)) },
+    { value: pct(wk.tiles.on_time_pct.now), label: t.label.fixesOnTime, why: t.tile.onTime,
+      change: fewFixes(vs(kit.change(wk.tiles.on_time_pct.now, wk.tiles.on_time_pct.then, 'up', t.pointsUnit)), wk.tiles.on_time_then_of, t) },
   ], 3)
 
   // 1. Act now: every open P1 and P2, as on the Alerts page

@@ -30,7 +30,34 @@ export function createKit(doc, t, lang, runningText) {
   const font = (size, style = 'normal', color = C.body) => { doc.setFont('helvetica', style); doc.setFontSize(size); doc.setTextColor(...color) }
   const fill = (c) => doc.setFillColor(...c)
   const stroke = (c) => doc.setDrawColor(...c)
-  const lines = (text, width, size, style = 'normal') => { font(size, style); return doc.splitTextToSize(safe(text), width) }
+  // jsPDF breaks lines at spaces, and cuts a word wider than the line anywhere ("DESKTOP-8RMHVM" then "R"). Such a word
+  // breaks after a - . _ or / instead; a piece still too wide is left for jsPDF to cut. In the current font.
+  const fits = (s, width) => doc.getTextWidth(s) <= width
+  const breakWord = (word, width) => {
+    const out = []
+    let cur = ''
+    for (const piece of word.match(/[^-._/]*[-._/]|[^-._/]+$/g) ?? [word]) {
+      if (cur && !fits(cur + piece, width)) { out.push(cur); cur = piece } else cur += piece
+    }
+    return cur ? [...out, cur] : out
+  }
+  const wrap = (text, width) => {
+    const words = String(text).split(' ')
+    if (words.every((w) => fits(w, width))) return doc.splitTextToSize(text, width)
+    const out = []
+    let cur = ''
+    const add = (piece, sep) => {
+      const joined = cur ? cur + sep + piece : piece
+      if (cur && !fits(joined, width)) { out.push(cur); cur = piece } else cur = joined
+    }
+    for (const w of words) {
+      if (fits(w, width)) add(w, ' ')
+      else breakWord(w, width).forEach((piece, i) => add(piece, i ? '' : ' '))
+    }
+    if (cur) out.push(cur)
+    return out.flatMap((l) => (fits(l, width) ? [l] : doc.splitTextToSize(l, width)))
+  }
+  const lines = (text, width, size, style = 'normal') => { font(size, style); return wrap(safe(text), width) }
 
   const runningHeader = () => {
     fill(C.navy); doc.rect(0, 0, W, 10, 'F')
@@ -176,17 +203,23 @@ export function createKit(doc, t, lang, runningText) {
     ensure(16); head()
     if (rows.length === 0) { paragraph(empty, 8.5, C.muted); y += 2; return }
     for (const row of rows) {
-      const cells = cols.map((col) => {
+      // a word with no - . _ or / to break at (a device name) is set smaller, down to 6, before it is cut
+      const sizes = []
+      const cells = cols.map((col, ci) => {
         const v = typeof col.get === 'function' ? col.get(row) : row[col.key]
-        const text = Array.isArray(v) ? v.map(safe).join(', ') : safe(v)
-        font(size, col.bold ? 'bold' : 'normal')
-        return doc.splitTextToSize(text || '-', width(col) - 4)
+        const text = (Array.isArray(v) ? v.map(safe).join(', ') : safe(v)) || '-'
+        const style = col.bold ? 'bold' : 'normal', w = width(col) - 4
+        let cs = size
+        font(cs, style)
+        while (cs > 6 && text.split(' ').some((word) => !/[-._/]/.test(word) && !fits(word, w))) { cs -= 0.5; font(cs, style) }
+        sizes[ci] = cs
+        return wrap(text, w)
       })
       const rowH = Math.max(...cells.map((c) => c.length)) * lh + 2.6
       if (y + rowH > BOTTOM) { newPage(); head() }
       let x = M
       cols.forEach((col, ci) => {
-        font(size, col.bold ? 'bold' : 'normal', col.color ? col.color(row) : C.body)
+        font(sizes[ci], col.bold ? 'bold' : 'normal', col.color ? col.color(row) : C.body)
         doc.text(cells[ci], col.align === 'right' ? x + width(col) - 2 : x + 2, y + 0.6, { align: col.align === 'right' ? 'right' : 'left' })
         x += width(col)
       })

@@ -9,6 +9,7 @@ import { postureMetrics } from '../db/schema.d1'
 import { GUIDE_TARGETS } from '../lib/reportRules'
 import { buildReportData } from './reportData'
 import { reportState } from './reportState'
+import { periodFacts } from './reportPeriodFacts'
 
 test('each type carries only its own part, and names no device owner and no email', async () => {
   const w = await seedReportWorld()
@@ -109,6 +110,24 @@ test('the Executive backlog counts every closure, with the fixes apart', async (
     assert.deepEqual([d.executive.fixed_30d, d.executive.closed_30d], [2, 3])
     const wk: any = await buildReportData(w.t.db, w.tenantId, 'weekly', null, 'en')
     assert.equal(wk.weekly.changes.fixed, wk.weekly.tiles.resolved.now)
+  } finally { w.t.close() }
+})
+
+// Staging: "up 80 points on the week before" rested on one late fix. The tiles carry the counts behind the earlier
+// figure so the PDF can say "then 0 of 1 on time" when it rests on few fixes.
+test('the on-time tiles carry the earlier period\'s counts behind its figure', async () => {
+  const w = await seedReportWorld()
+  try {
+    // a fix closed late in the week before
+    await seedEvent(w.t.db, { assetId: w.pc, eventType: 'exposure', severity: 'high', details: {}, status: 'resolved', firstSeen: ago(40 * DAY), resolvedAt: ago(9 * DAY) } as never)
+    for (const type of ['executive', 'weekly'] as const) {
+      const d: any = await buildReportData(w.t.db, w.tenantId, type, null, 'en')
+      const prev = await periodFacts(w.t.db, w.tenantId, d.period.prevStart, d.period.prevEnd)
+      const base = type === 'executive' ? d.executive.on_time_then_of : d.weekly.tiles.on_time_then_of
+      const then = type === 'executive' ? d.executive.on_time_then : d.weekly.tiles.on_time_pct.then
+      assert.deepEqual(base, { on_time: prev.resolved_on_time, of: prev.fixes_resolved }, type)
+      assert.equal(then, prev.fixes_resolved ? Math.round((100 * base.on_time) / base.of) : null, type)
+    }
   } finally { w.t.close() }
 })
 

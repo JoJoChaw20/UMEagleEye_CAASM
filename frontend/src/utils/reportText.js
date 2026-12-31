@@ -345,7 +345,7 @@ const EN_R = {
     mttr: ['MTTR', 'typical time to fix'],
     posture: ['Posture score', 'security score out of 100'],
     // the posture score's parts, named as on the Dashboard; each a score out of 100, higher is better
-    exposure: ['Open risk', 'out of 100, higher means less risk open'], onTime: ['Fixed on time', 'out of 100, higher means less risk past its deadline'],
+    exposure: ['Open risk', 'out of 100, higher means less risk open'], onTime: ['Within deadline', 'out of 100, higher means less open risk is past its deadline'],
     coverage: ['Estate watched', 'out of 100, higher means we see more of our devices'],
     kev: ['KEV', 'flaws known to be used by attackers, from the US CISA list'],
     mycert: ['MyCERT', "Malaysia's national cyber response team"],
@@ -402,7 +402,7 @@ const EN_R = {
     was: 'was',
     col: {
       organisation: 'Organisation', situation: 'Situation', posture: 'Posture (change)', critical: 'Critical threats', late: 'Fixes past SLA',
-      attainment: 'SLA attainment', onTime: 'Fixed on time', watched: 'Estate watched', devices: 'Devices', opened: 'New', closed: 'Closed',
+      attainment: 'SLA attainment', onTime: 'Fixes done on time', watched: 'Estate watched', devices: 'Devices', opened: 'New', closed: 'Closed',
       backlog: 'Backlog change', lastData: 'Last device data', lastReport: (type) => `Last ${type}`,
     },
     notes: [
@@ -424,6 +424,8 @@ const EN_R = {
   pointsUnit: ' points',
   change: { up: (n, unit = '') => `up ${n}${unit}`, down: (n, unit = '') => `down ${n}${unit}`, same: 'no change', none: 'no earlier figure' },
   vsPrev: { executive: 'in 30 days', weekly: 'on the week before', monthly: 'on last month' },
+  // the earlier on-time figure's counts, said when it rests on few fixes (FEW_FIXES)
+  thenOf: (n, of) => `(then ${n} of ${of} on time)`,
   tile: {
     posture: 'Higher is better. 80 or more is good.',
     criticalThreats: (mu) => (mu > 0 ? `${mu} of them most urgent.` : 'None of them most urgent.'),
@@ -436,7 +438,7 @@ const EN_R = {
     fixed: 'Problems fixed this week.',
   },
   label: {
-    fixesOnTime: 'Fixes done on time', newProblems: 'New problems', fixedProblems: 'Problems fixed', fixedByDeadline: 'Fixed by their deadline',
+    fixesOnTime: 'Fixes done on time', newProblems: 'New problems', fixedProblems: 'Problems fixed',
   },
   section: {
     topRisks: ['Top 3 risks', 'The three things most likely to hurt us, worst first.'],
@@ -527,7 +529,7 @@ const EN_R = {
   month: {
     score: {
       posture: 'Posture score at month end', critical_threats: 'Critical threats now', fixes_past_sla: 'Fixes past SLA now',
-      sla_attainment: 'SLA attainment', on_time: 'Fixes done on time', median_fix: 'MTTR',
+      sla_attainment: 'SLA attainment', on_time: 'Fixes done on time (of those closed this month)', median_fix: 'MTTR',
     },
     trendsPosture: 'Posture score by day',
     trendsWeeks: 'New problems against problems fixed, by week',
@@ -607,7 +609,7 @@ const MS_R = {
     mttr: ['MTTR', 'masa biasa untuk membetulkan'],
     posture: ['Skor postur', 'skor keselamatan daripada 100'],
     exposure: ['Risiko terbuka', 'daripada 100, lebih tinggi bermakna kurang risiko terbuka'],
-    onTime: ['Dibetulkan tepat masa', 'daripada 100, lebih tinggi bermakna kurang risiko melepasi tarikh akhir'],
+    onTime: ['Belum melepasi tarikh akhir', 'daripada 100, lebih tinggi bermakna kurang risiko terbuka melepasi tarikh akhir'],
     coverage: ['Aset dipantau', 'daripada 100, lebih tinggi bermakna lebih banyak peranti yang kita lihat'],
     kev: ['KEV', 'kelemahan yang diketahui digunakan penyerang, daripada senarai CISA Amerika Syarikat'],
     mycert: ['MyCERT', 'pasukan tindak balas siber kebangsaan Malaysia'],
@@ -663,7 +665,7 @@ const MS_R = {
     was: 'sebelum',
     col: {
       organisation: 'Organisasi', situation: 'Situasi', posture: 'Postur (perubahan)', critical: 'Ancaman kritikal', late: 'Pembetulan melepasi SLA',
-      attainment: 'Pencapaian SLA', onTime: 'Dibetulkan tepat masa', watched: 'Aset dipantau', devices: 'Peranti', opened: 'Baharu', closed: 'Ditutup',
+      attainment: 'Pencapaian SLA', onTime: 'Pembetulan tepat masa', watched: 'Aset dipantau', devices: 'Peranti', opened: 'Baharu', closed: 'Ditutup',
       backlog: 'Perubahan tunggakan', lastData: 'Data peranti terakhir', lastReport: (type) => `${type} terakhir`,
     },
     notes: [
@@ -684,6 +686,7 @@ const MS_R = {
   pointsUnit: ' mata',
   change: { up: (n, unit = '') => `naik ${n}${unit}`, down: (n, unit = '') => `turun ${n}${unit}`, same: 'tiada perubahan', none: 'tiada angka terdahulu' },
   vsPrev: { executive: 'dalam 30 hari', weekly: 'berbanding minggu sebelumnya', monthly: 'berbanding bulan lalu' },
+  thenOf: (n, of) => `(ketika itu ${n} daripada ${of} tepat masa)`,
   tile: {
     posture: 'Lebih tinggi lebih baik. 80 ke atas adalah baik.',
     criticalThreats: (mu) => (mu > 0 ? `${mu} daripadanya paling mendesak.` : 'Tiada yang paling mendesak.'),
@@ -696,7 +699,7 @@ const MS_R = {
     fixed: 'Masalah yang dibetulkan minggu ini.',
   },
   label: {
-    fixesOnTime: 'Pembetulan tepat masa', newProblems: 'Masalah baharu', fixedProblems: 'Masalah dibetulkan', fixedByDeadline: 'Dibetulkan menjelang tarikh akhir',
+    fixesOnTime: 'Pembetulan tepat masa', newProblems: 'Masalah baharu', fixedProblems: 'Masalah dibetulkan',
   },
   section: {
     topRisks: ['3 risiko utama', 'Tiga perkara yang paling mungkin memudaratkan kita, yang paling teruk dahulu.'],
@@ -786,7 +789,7 @@ const MS_R = {
   month: {
     score: {
       posture: 'Skor postur pada akhir bulan', critical_threats: 'Ancaman kritikal sekarang', fixes_past_sla: 'Pembetulan melepasi SLA sekarang',
-      sla_attainment: 'Pencapaian SLA', on_time: 'Pembetulan tepat masa', median_fix: 'MTTR',
+      sla_attainment: 'Pencapaian SLA', on_time: 'Pembetulan tepat masa (daripada yang ditutup bulan ini)', median_fix: 'MTTR',
     },
     trendsPosture: 'Skor postur mengikut hari',
     trendsWeeks: 'Masalah baharu berbanding masalah dibetulkan, mengikut minggu',
@@ -865,4 +868,11 @@ export function reportDateTime(d, lang) {
 }
 
 export const reportText = (lang) => REPORT_TEXT[lang] ?? REPORT_TEXT.en
+
+/** Fewer fixes than this behind the earlier on-time figure: its change line says how many ("up 80 points" on one fix). */
+export const FEW_FIXES = 5
+/** A tile's change line, with the earlier figure's counts ({ on_time, of }) when it rests on few fixes. */
+export function fewFixes(change, base, t) {
+  return change?.text && base && base.of > 0 && base.of < FEW_FIXES ? { ...change, text: `${change.text} ${t.thenOf(base.on_time, base.of)}` } : change
+}
 export { s as pluralS }

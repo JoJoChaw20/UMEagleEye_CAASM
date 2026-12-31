@@ -1,7 +1,7 @@
 // The Executive briefing (docs/plans/2026-12-31-reports-split-design.md §9.1): for the director, 1 to 2 pages.
 // Situation, four tiles, 1. Top 3 risks, 2. Decisions needed, 3. Is it getting better, 4. Compliance at a glance.
 import { C } from './reportPdfKit.js'
-import { reportDate } from './reportText.js'
+import { fewFixes, reportDate } from './reportText.js'
 
 export function buildExecutive(kit, data, t) {
   const st = data.state, ex = data.executive, term = kit.term
@@ -17,7 +17,7 @@ export function buildExecutive(kit, data, t) {
     { value: String(st.fixes_past_sla), label: term('fixesPastSla'), why: t.tile.fixesPastSla(st.fixes_past_sla_unassigned),
       color: st.fixes_past_sla ? C.amber : C.ink },
     { value: ex.on_time_pct == null ? '-' : `${ex.on_time_pct}%`, label: t.label.fixesOnTime, why: t.tile.onTime,
-      change: withPeriod(kit.change(ex.on_time_pct, ex.on_time_then, 'up', t.pointsUnit), t.vsPrev.executive) },
+      change: fewFixes(withPeriod(kit.change(ex.on_time_pct, ex.on_time_then, 'up', t.pointsUnit), t.vsPrev.executive), ex.on_time_then_of, t) },
   ], 4)
 
   kit.section(1, t.section.topRisks)
