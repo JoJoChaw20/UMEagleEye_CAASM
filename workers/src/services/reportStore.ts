@@ -19,8 +19,10 @@ export interface ReportMeta {
   /** what it covers, as the superadmin's list shows it ("Portfolio summary (Weekly Summary)") */
   title?: string
   requested_by?: string
-  /** the report's language (en, ms); absent on records kept from before it was recorded */
+  /** the report's language (en, ms); on records kept from before it was recorded, read from the PDF (services/reportIdentify.ts) */
   language?: string
+  /** the PDF has been read for its language and organisation: it is not read again */
+  identified?: boolean
 }
 
 /** The platform superadmin's own report: of no organisation (made by it, or an all-organisations one from before). */

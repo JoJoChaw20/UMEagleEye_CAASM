@@ -10,6 +10,7 @@ import { isOpenEvent } from '../lib/eventStatus'
 import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, tenants, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
 import { isPlatformReport, listReportMetas, putReportMeta, type ReportMeta } from '../services/reportStore'
+import { identifyReports } from '../services/reportIdentify'
 import { isReportType } from '../lib/reportPeriod'
 import { LANGUAGES, langOf } from '../lib/language'
 import { postureOf } from '../services/postureScore'
@@ -198,8 +199,15 @@ app.get('/list', authMiddleware, requireAction('report.view'), async (c) => {
 
     // Every organisation's reports (tenant_id null, stored under global) are the superadmin's alone; anyone else sees
     // their own organisation's only
-    const reportMetas = (await listReportMetas(c.env.KV_CACHE))
+    const listed = (await listReportMetas(c.env.KV_CACHE))
       .filter((meta) => user.role === 'superadmin' || (meta.tenant_id && meta.tenant_id === user.tenantId))
+    // reports kept before their language and title were recorded: read once from the PDF (services/reportIdentify.ts)
+    const reportMetas = c.env.REPORTS_BUCKET && c.env.KV_CACHE
+      ? await identifyReports(listed, {
+        bucket: c.env.REPORTS_BUCKET, kv: c.env.KV_CACHE,
+        names: async () => (await getDb(c.env).select({ name: tenants.name }).from(tenants)).map((t) => t.name),
+      })
+      : listed
 
     // Sort by created_at descending
     reportMetas.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())

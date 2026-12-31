@@ -8,3 +8,7 @@ declare module '*/utils/reportText.js' {
   export function reportDate(d: Date | string, lang: string): string
   export function reportDateTime(d: Date | string, lang: string): string
 }
+// What a superadmin report is called (the Reports page and services/reportIdentify.ts)
+declare module '*/utils/reportList.js' {
+  export function platformTitle(t: unknown, type: string, organisation: string | null): string
+}

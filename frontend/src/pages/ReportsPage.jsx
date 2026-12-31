@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import TenantSelector from '../components/common/TenantSelector'
 import { reportTitle } from '../utils/reportTitle'
 import { reportText } from '../utils/reportText'
-import { filterReports, platformTitle, splitReports } from '../utils/reportList'
+import { filterReports, organisationName, platformTitle, splitReports } from '../utils/reportList'
 
 const REPORT_TYPES = ['executive', 'weekly', 'monthly']
 const LANGUAGE_NAMES = { en: 'English', ms: 'Bahasa Melayu' }
@@ -100,7 +100,7 @@ export default function ReportsPage() {
   const [orgFilter,   setOrgFilter]   = useState('')     // 2. Organisation reports: whose
   const [orgType,     setOrgType]     = useState('all')  // 2. Organisation reports: which type
   const [orgLang,     setOrgLang]     = useState('all')  // 2. Organisation reports: which language
-  const [orgNames,    setOrgNames]    = useState({})
+  const [orgNames,    setOrgNames]    = useState(null)   // tenant_id to name; null until loaded
   const [listLoading, setListLoading] = useState(true)
   const [generating,  setGenerating]  = useState(false)
   const [downloading, setDownloading] = useState(null)
@@ -112,7 +112,7 @@ export default function ReportsPage() {
     if (!isPlatform) return
     client.get('/tenants')
       .then(res => setOrgNames(Object.fromEntries((res.data.tenants ?? []).map(t => [t.tenant_id, t.name]))))
-      .catch(() => {})
+      .catch(() => {})   // names unknown: the column shows … rather than call any organisation deleted
   }, [isPlatform])
 
   // added: a report just saved, listed at once though KV's list may not show it for a few seconds
@@ -304,7 +304,7 @@ export default function ReportsPage() {
             </div>
             <div className="glass-card overflow-hidden">
               {listLoading ? spinner : (
-                <ReportTable rows={filterReports(orgs, { tenant: orgFilter, type: orgType, lang: orgLang })} orgName={(id) => orgNames[id] ?? '—'}
+                <ReportTable rows={filterReports(orgs, { tenant: orgFilter, type: orgType, lang: orgLang })} orgName={(id) => organisationName(orgNames, id)}
                   canDelete={false} {...listProps}
                   empty={orgType === 'all' && orgLang === 'all' ? 'No organisation reports yet.' : 'No organisation reports match these filters.'} />
               )}

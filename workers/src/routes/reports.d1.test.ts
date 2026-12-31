@@ -248,3 +248,17 @@ test('a superadmin cannot store a report (read-only), sees every organisation\'s
     assert.equal((await upload(w, w.headers, { report_type: 'daily' })).status, 400)
   } finally { w.t.close() }
 })
+
+test('GET /reports/list gives a report kept before its language was recorded the language of its PDF, and keeps it', async () => {
+  const w = await world()
+  try {
+    const { REPORT_TEXT } = await import('../../../frontend/src/utils/reportText.js')
+    const pdf = (line: string) => new TextEncoder().encode(`%PDF-1.3\nBT (${line}) Tj ET\n`).buffer
+    await w.env.REPORTS_BUCKET.put('reports/t/old.pdf', pdf(REPORT_TEXT.ms.page(1, 3)) as never)
+    const old = { filename: 'report_weekly_1.pdf', report_type: 'weekly', created_at: new Date().toISOString(), r2_key: 'reports/t/old.pdf', tenant_id: w.tenantId, status: 'completed' }
+    await w.env.KV_CACHE.put('report:report_weekly_1.pdf', JSON.stringify(old))
+    const listed = (await json(await w.call('GET', '/list'))).reports.find((r: any) => r.filename === old.filename)
+    assert.equal(listed.language, 'ms')
+    assert.equal(JSON.parse((await w.env.KV_CACHE.get('report:report_weekly_1.pdf'))!).language, 'ms', 'kept, so it is read once')
+  } finally { w.t.close() }
+})

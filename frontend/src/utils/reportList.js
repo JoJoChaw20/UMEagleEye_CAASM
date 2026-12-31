@@ -5,7 +5,8 @@
 
 /**
  * tenant: an organisation id, or empty for every one; type: executive, weekly, monthly or all (the default);
- * lang: en, ms or all (the default). A report kept from before its language was recorded shows under "all" only.
+ * lang: en, ms or all (the default). A report whose language could not be read from its PDF (services/reportIdentify.ts)
+ * shows under "all" only.
  */
 export function filterReports(reports, { tenant = '', type = 'all', lang = 'all' } = {}) {
   return reports.filter((r) => (!tenant || r.tenant_id === tenant) && (type === 'all' || r.report_type === type)
@@ -20,4 +21,13 @@ export function splitReports(reports) {
 /** What a superadmin report covers: the portfolio summary of a type, or one organisation's report of a type. */
 export function platformTitle(t, type, organisation) {
   return organisation ? `${t.typeNames[type]} - ${organisation}` : `${t.portfolio.name} (${t.typeNames[type]})`
+}
+
+/**
+ * The organisation an organisation report belongs to, by its tenant_id (names: the superadmin's /tenants, id to name;
+ * null while loading). An organisation since deleted is named as such: its report and PDF keep no name of their own.
+ */
+export function organisationName(names, tenantId) {
+  if (!names) return '…'
+  return names[tenantId] ?? 'Deleted organisation'
 }

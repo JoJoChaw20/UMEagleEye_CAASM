@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterReports, platformTitle, splitReports } from './reportList.js'
+import { filterReports, organisationName, platformTitle, splitReports } from './reportList.js'
 import { reportText } from './reportText.js'
 
 const REPORTS = [
@@ -46,4 +46,11 @@ test('the list filters by report language too', () => {
   assert.deepEqual(names(filterReports(rs, { lang: 'en', type: 'weekly', tenant: 't1' })), ['e.pdf'])
   assert.deepEqual(names(filterReports(rs, { lang: 'all' })), ['e.pdf', 'm.pdf', 'o.pdf'])
   assert.deepEqual(names(filterReports(rs, {})), ['e.pdf', 'm.pdf', 'o.pdf'])
+})
+
+test('an organisation report is named by its organisation; one whose organisation was deleted says so', () => {
+  const names = { a: 'lab network', b: 'lh network' }
+  assert.equal(organisationName(names, 'a'), 'lab network')
+  assert.equal(organisationName(names, 'gone'), 'Deleted organisation')
+  assert.equal(organisationName(null, 'a'), '…', 'the names are still loading')
 })
