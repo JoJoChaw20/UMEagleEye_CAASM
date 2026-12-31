@@ -10,6 +10,8 @@ import { isOpenEvent } from '../lib/eventStatus'
 import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, tenants, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
 import { listReportMetas } from '../services/reportStore'
+import type { PortfolioRow } from '../services/reportPortfolio'
+import { csvFile } from '../lib/csv'
 import { isReportType } from '../lib/reportPeriod'
 import { LANGUAGES, langOf } from '../lib/language'
 import { postureOf } from '../services/postureScore'
@@ -36,6 +38,40 @@ app.get('/data', authMiddleware, requireAction('report.view'), async (c) => {
   } catch (err) {
     console.error('reports GET /data error:', err)
     return c.json({ detail: 'Failed to fetch report data' }, 500)
+  }
+})
+
+// ── GET /portfolio.csv — the portfolio summary as a spreadsheet ──
+// The platform superadmin's alone: the same rows, in the same order, as the All tenants PDF (services/reportPortfolio.ts),
+// with the period on each row so the file stands on its own. No device name or username, as in the PDF.
+const LEVEL_WORD = { critical: 'Critical', elevated: 'Needs attention', stable: 'Stable' } as const
+const PORTFOLIO_COLUMNS: [string, (r: PortfolioRow) => unknown][] = [
+  ['Organisation', (r) => r.organisation], ['Situation', (r) => LEVEL_WORD[r.level]],
+  ['Posture', (r) => r.posture], ['Posture at period start', (r) => r.posture_then],
+  ['Critical threats', (r) => r.critical_threats], ['Most urgent', (r) => r.most_urgent],
+  ['Fixes past SLA', (r) => r.fixes_past_sla], ['Fixes past SLA with no one assigned', (r) => r.fixes_past_sla_unassigned],
+  ['SLA attainment %', (r) => r.sla_attainment_pct], ['SLA attainment % (period before)', (r) => r.sla_attainment_then],
+  ['Fixed on time %', (r) => r.on_time_pct], ['New', (r) => r.opened], ['Closed', (r) => r.closed],
+  ['Backlog change', (r) => r.opened - r.closed], ['Estate watched', (r) => r.estate_watched], ['Devices', (r) => r.devices],
+  ['Last device data', (r) => r.last_data], ['Last report of this type', (r) => r.last_report],
+]
+
+app.get('/portfolio.csv', authMiddleware, requireAction('report.view'), async (c) => {
+  try {
+    const user = c.get('user')
+    if (user.role !== 'superadmin') return c.json({ detail: 'Only the platform superadmin can export the portfolio summary' }, 403)
+    const type = c.req.query('type') ?? 'executive'
+    if (!isReportType(type)) return c.json({ detail: 'Unknown report type' }, 400)
+    const data = await buildReportData(getDb(c.env), undefined, type, c.env.KV_CACHE)
+    const p = data.period
+    const rows = (data.portfolio?.tenants ?? []).map((r) => [...PORTFOLIO_COLUMNS.map(([, get]) => get(r)), p.start, p.end])
+    const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' })
+    return new Response(csvFile([...PORTFOLIO_COLUMNS.map(([h]) => h), 'Period start', 'Period end'], rows), {
+      headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="portfolio-summary-${type}-${day}.csv"` },
+    })
+  } catch (err) {
+    console.error('reports GET /portfolio.csv error:', err)
+    return c.json({ detail: 'Failed to export the portfolio summary' }, 500)
   }
 })
 

@@ -12,6 +12,7 @@ import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
 import { assets, breachRegister, events } from '../db/schema.d1'
 import { HARM_CRITERIA, breachDeadlines, harmCriteriaOf, mayDelete } from '../lib/breach'
+import { csvFile } from '../lib/csv'
 import { audit } from '../services/audit'
 import { clearFrameworkCache } from '../services/frameworkMeasures'
 
@@ -79,16 +80,12 @@ router.get('/export.csv', requireAction('breach.view'), async (c) => {
     ['Affected people notified', (p) => p.subjects_notified_at], ['Reason for not notifying', (p) => p.no_notice_reason],
     ['Keep until', (p) => p.deadlines.keep_until],
   ]
-  const cell = (v: unknown) => {
-    const s = v == null ? '' : v instanceof Date ? v.toISOString() : String(v)
-    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-  }
   const now = new Date()
-  const lines = [cols.map(([h]) => h).join(','), ...rows.map(({ r, hostname, eventType }) => {
+  const body = csvFile(cols.map(([h]) => h), rows.map(({ r, hostname, eventType }) => {
     const p = present({ ...r, hostname, eventType }, now)
-    return cols.map(([, get]) => cell(get(p))).join(',')
-  })]
-  return new Response(`﻿${lines.join('\r\n')}\r\n`, {
+    return cols.map(([, get]) => get(p))
+  }))
+  return new Response(body, {
     headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="breach-register-${now.toISOString().slice(0, 10)}.csv"` },
   })
 })

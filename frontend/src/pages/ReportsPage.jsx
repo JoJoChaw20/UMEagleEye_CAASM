@@ -109,6 +109,20 @@ export default function ReportsPage() {
     }
   }
 
+  // the superadmin's portfolio summary (All tenants) as a spreadsheet: the same rows as the PDF
+  const [exportingCsv, setExportingCsv] = useState(false)
+  const downloadPortfolioCsv = async () => {
+    setExportingCsv(true)
+    try {
+      const res = await client.get('/reports/portfolio.csv', { params: { type: reportType }, responseType: 'blob' })
+      const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' })
+      saveBlob(res.data, `portfolio-summary-${reportType}-${day}.csv`)
+    } catch (err) {
+      console.error('[ReportsPage] CSV export failed:', err?.message ?? err)
+      alert('Failed to export the portfolio summary.')
+    } finally { setExportingCsv(false) }
+  }
+
   const triggerSnapshot = async () => {
     try { await client.post('/reports/snapshot'); alert('Posture snapshot saved.') }
     catch (err) { console.error(err) }
@@ -156,6 +170,12 @@ export default function ReportsPage() {
               </button>
             </div>
           )}
+          {canBuild && isPlatform && !tenantFilter && (
+            <button onClick={downloadPortfolioCsv} disabled={exportingCsv} className="btn-secondary flex items-center gap-2 text-sm">
+              {exportingCsv ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              Download CSV
+            </button>
+          )}
         </div>
       </div>
 
@@ -165,7 +185,7 @@ export default function ReportsPage() {
           {reportText('en').typeHelp[reportType]}
           {isPlatform && (tenantFilter
             ? ' The report is for the organisation chosen above; it downloads to your computer and is not stored here.'
-            : ' With All tenants it is a portfolio summary for this period: one row per organisation, worst first, with no device names or usernames. It downloads to your computer and is not stored here.')}
+            : ' With All tenants it is a portfolio summary for this period: one row per organisation, worst first, with no device names or usernames. It downloads to your computer and is not stored here. Download CSV gives the same rows as a spreadsheet.')}
         </p>
       )}
 

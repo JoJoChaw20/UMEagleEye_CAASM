@@ -81,3 +81,13 @@ test('breach register: create, list newest first with the asset and alert, updat
     assert.equal((await json(await w.call('GET', ''))).items.length, 2)
   } finally { w.t.close() }
 })
+
+// OWASP CSV injection: typed text that would run as a formula in Excel is made text (lib/csv.ts)
+test('breach register export: a title that starts a formula is made text', async () => {
+  const w = await world()
+  try {
+    assert.equal((await w.call('POST', '', { title: '=cmd|"/c calc"!A1', aware_at: '2026-10-01T09:00:00Z' })).status, 201)
+    const text = await (await w.call('GET', '/export.csv')).text()
+    assert.ok(text.includes('"\'=cmd|""/c calc""!A1"'), text)
+  } finally { w.t.close() }
+})
