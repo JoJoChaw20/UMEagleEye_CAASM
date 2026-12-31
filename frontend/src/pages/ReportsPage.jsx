@@ -23,6 +23,8 @@ function saveBlob(blob, filename) {
 }
 
 const fileSafe = (name) => name.replace(/[\\/:*?"<>|]/g, '-')
+/** The name a report is shown and saved under: the server's ("lab network_report_weekly_….pdf"), else its own. */
+const fileName = (r) => r.display_name ?? r.filename
 const malaysiaDay = (d = new Date()) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kuala_Lumpur' })
 
 /** A list of reports: name, organisation (the superadmin's organisation list), type, when made, and its buttons. */
@@ -43,11 +45,12 @@ function ReportTable({ rows, orgName, canDownload, canDelete, onDownload, onDele
           <tr key={r.filename}>
             <td className="flex items-center gap-2">
               <FileText className="w-4 h-4 text-accent-red flex-shrink-0" />
-              {/* A readable title (what it covers, or the dates a weekly report covers), the file name under it */}
+              {/* A readable title (what it covers, or the dates a weekly report covers), the file name under it:
+                  an organisation's report is named "<organisation>_<file>" (services/reportStore.ts reportFileName) */}
               <span className="min-w-0">
                 <span className="block font-medium text-dark-50 text-sm">{r.title ?? reportTitle(r.filename)}</span>
-                {(r.title ?? reportTitle(r.filename)) !== r.filename && (
-                  <span className="block font-mono text-[11px] text-dark-400 truncate" title={r.filename}>{r.filename}</span>
+                {(r.title ?? reportTitle(r.filename)) !== fileName(r) && (
+                  <span className="block font-mono text-[11px] text-dark-400 truncate" title={fileName(r)}>{fileName(r)}</span>
                 )}
               </span>
             </td>
@@ -176,13 +179,13 @@ export default function ReportsPage() {
     try {
       const res = await client.get(`/reports/download/${r.filename}`, { responseType: 'blob' })
       // a superadmin report downloads under what it covers, as it did when made
-      saveBlob(res.data, r.title ? fileSafe(`${r.title} - ${malaysiaDay(new Date(r.created_at))}.pdf`) : r.filename)
+      saveBlob(res.data, r.title ? fileSafe(`${r.title} - ${malaysiaDay(new Date(r.created_at))}.pdf`) : fileSafe(fileName(r)))
     } catch (err) { console.error('Download failed:', err) }
     finally { setDownloading(null) }
   }
 
   const deleteReport = async (r) => {
-    if (!window.confirm(`Delete "${r.title ?? r.filename}"? This cannot be undone.`)) return
+    if (!window.confirm(`Delete "${r.title ?? fileName(r)}"? This cannot be undone.`)) return
     setDeleting(r.filename)
     try {
       // the superadmin deletes its own reports only (the platform area); an organisation deletes its own

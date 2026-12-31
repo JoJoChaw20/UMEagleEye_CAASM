@@ -9,7 +9,7 @@ import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
 import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, tenants, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
-import { isPlatformReport, listReportMetas, putReportMeta, type ReportMeta } from '../services/reportStore'
+import { isPlatformReport, listReportMetas, putReportMeta, reportFileName, type ReportMeta } from '../services/reportStore'
 import { identifyReports } from '../services/reportIdentify'
 import { isReportType } from '../lib/reportPeriod'
 import { LANGUAGES, langOf } from '../lib/language'
@@ -95,6 +95,13 @@ function formLanguage(formData: FormData): string | undefined | null {
   return (LANGUAGES as readonly string[]).includes(String(v)) ? String(v) : null
 }
 
+/** An organisation's name now; null for none (the superadmin's own reports) or one since deleted. */
+async function organisationName(env: Env, tenantId: string | null): Promise<string | null> {
+  if (!tenantId) return null
+  const [org] = await getDb(env).select({ name: tenants.name }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+  return org?.name ?? null
+}
+
 // ── POST /upload — receive PDF blob from browser, store in R2 ────
 app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) => {
   try {
@@ -135,7 +142,7 @@ app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) 
     await putReportMeta(c.env.KV_CACHE, meta)   // kept 13 months (services/reportStore.ts)
 
     // the record itself: the page lists it at once (KV's list takes a few seconds to show a new key)
-    return c.json({ filename, r2_key: r2Key, report: meta }, 201)
+    return c.json({ filename, r2_key: r2Key, report: { ...meta, display_name: reportFileName(meta, await organisationName(c.env, tenantId)) } }, 201)
   } catch (err) {
     console.error('reports POST /upload error:', err)
     return c.json({ detail: 'Failed to upload report' }, 500)
@@ -201,13 +208,16 @@ app.get('/list', authMiddleware, requireAction('report.view'), async (c) => {
     // their own organisation's only
     const listed = (await listReportMetas(c.env.KV_CACHE))
       .filter((meta) => user.role === 'superadmin' || (meta.tenant_id && meta.tenant_id === user.tenantId))
+    // the organisations' names now (id to name): what each report is named by, and what old PDFs are read for
+    const orgs = new Map(listed.length
+      ? (await getDb(c.env).select({ id: tenants.tenantId, name: tenants.name }).from(tenants)).map((t) => [t.id, t.name] as const)
+      : [])
     // reports kept before their language and title were recorded: read once from the PDF (services/reportIdentify.ts)
-    const reportMetas = c.env.REPORTS_BUCKET && c.env.KV_CACHE
-      ? await identifyReports(listed, {
-        bucket: c.env.REPORTS_BUCKET, kv: c.env.KV_CACHE,
-        names: async () => (await getDb(c.env).select({ name: tenants.name }).from(tenants)).map((t) => t.name),
-      })
+    const identified = c.env.REPORTS_BUCKET && c.env.KV_CACHE
+      ? await identifyReports(listed, { bucket: c.env.REPORTS_BUCKET, kv: c.env.KV_CACHE, names: [...orgs.values()] })
       : listed
+    // "<organisation>_<file>", old reports included (services/reportStore.ts reportFileName)
+    const reportMetas = identified.map((m) => ({ ...m, display_name: reportFileName(m, m.tenant_id ? orgs.get(m.tenant_id) ?? null : null) }))
 
     // Sort by created_at descending
     reportMetas.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
@@ -244,10 +254,12 @@ app.get('/download/:filename', authMiddleware, requireAction('report.download'),
       return c.json({ detail: 'Report file not yet available or still processing — try again in a few seconds.' }, 404)
     }
 
+    // downloaded as "<organisation>_<file>" (services/reportStore.ts reportFileName); the stored name stays
+    const name = reportFileName({ filename, tenant_id: meta.tenant_id }, await organisationName(c.env, meta.tenant_id))
     const buffer = await obj.arrayBuffer()
     return c.newResponse(buffer, 200, {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)}`,
       'Content-Length': String(buffer.byteLength),
     })
   } catch (err) {

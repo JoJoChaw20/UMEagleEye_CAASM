@@ -25,6 +25,18 @@ export interface ReportMeta {
   identified?: boolean
 }
 
+/**
+ * The name a report is listed and downloaded under: an organisation's report has its organisation first
+ * ("lab network_report_weekly_1798702531936.pdf"), so whoever sees it knows whose it is. Made when listed, from the
+ * organisation's name now, so older reports get it too; the stored name (KV and R2 key) does not change. The
+ * superadmin's own reports, and one whose organisation was deleted (organisation null), keep the stored name.
+ */
+export function reportFileName(meta: Pick<ReportMeta, 'filename' | 'tenant_id'>, organisation: string | null): string {
+  if (meta.tenant_id == null || !organisation) return meta.filename
+  // eslint-disable-next-line no-control-regex
+  return `${organisation.replace(/[\\/:*?"<>|\x00-\x1f]/g, '-')}_${meta.filename}`
+}
+
 /** The platform superadmin's own report: of no organisation (made by it, or an all-organisations one from before). */
 export const isPlatformReport = (m: Pick<ReportMeta, 'tenant_id'>) => m.tenant_id == null
 

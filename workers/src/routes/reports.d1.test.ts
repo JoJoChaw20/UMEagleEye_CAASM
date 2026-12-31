@@ -96,7 +96,9 @@ test('POST /reports/generate queues the report in the requester language; list, 
     const upRes = await app.fetch!(new Request('http://localhost/api/v1/reports/upload', { method: 'POST', headers: w.headers, body: form }) as never, w.env,
       { waitUntil() {}, passThroughOnException() {} } as never) as Response
     assert.equal(upRes.status, 201)
-    const { filename } = await json(upRes)
+    const up = await json(upRes)
+    const { filename } = up
+    assert.equal(up.report.display_name, `${(await w.t.db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.tenantId, w.tenantId) }))!.name}_${filename}`, 'named with its organisation at once')
     const list = await json(await w.call('GET', '/list'))
     assert.equal(list.total, 3, 'the two queued reports and the upload, newest first')
     assert.equal(list.reports[0].filename, filename)
@@ -260,5 +262,29 @@ test('GET /reports/list gives a report kept before its language was recorded the
     const listed = (await json(await w.call('GET', '/list'))).reports.find((r: any) => r.filename === old.filename)
     assert.equal(listed.language, 'ms')
     assert.equal(JSON.parse((await w.env.KV_CACHE.get('report:report_weekly_1.pdf'))!).language, 'ms', 'kept, so it is read once')
+  } finally { w.t.close() }
+})
+
+test('an organisation report, old or new, is listed and downloaded as "<organisation>_<file>"; its stored name stays', async () => {
+  const w = await world()
+  try {
+    const { tenants } = await import('../db/schema.d1')
+    const { eq } = await import('drizzle-orm')
+    await w.t.db.update(tenants).set({ name: 'lab network' }).where(eq(tenants.tenantId, w.tenantId))
+    await w.env.REPORTS_BUCKET.put('reports/t/old.pdf', new Uint8Array([37, 80, 68, 70]).buffer as never)
+    const old = { filename: 'report_weekly_1798702531936.pdf', report_type: 'weekly', created_at: new Date().toISOString(), r2_key: 'reports/t/old.pdf', tenant_id: w.tenantId, status: 'completed', language: 'en' }
+    await w.env.KV_CACHE.put(`report:${old.filename}`, JSON.stringify(old))
+    const named = 'lab network_report_weekly_1798702531936.pdf'
+    for (const headers of [w.headers, w.saHeaders]) {
+      const listed = (await json(await w.call('GET', '/list', { headers }))).reports.find((r: any) => r.filename === old.filename)
+      assert.equal(listed.display_name, named, 'the tenant superadmin and the platform superadmin see the same name')
+      const dl = await w.call('GET', `/download/${old.filename}`, { headers })
+      assert.equal(dl.status, 200)
+      assert.equal(dl.headers.get('Content-Disposition'), `attachment; filename="${named}"; filename*=UTF-8''${encodeURIComponent(named)}`)
+    }
+    assert.ok(await w.env.KV_CACHE.get(`report:${old.filename}`), 'still stored under its own name')
+    await w.t.db.update(tenants).set({ name: "Ali's (Sdn) Bhd" }).where(eq(tenants.tenantId, w.tenantId))
+    assert.equal((await w.call('GET', `/download/${old.filename}`)).headers.get('Content-Disposition'),
+      `attachment; filename="Ali's (Sdn) Bhd_${old.filename}"; filename*=UTF-8''Ali%27s%20%28Sdn%29%20Bhd_${old.filename}`, 'quote and brackets encoded')
   } finally { w.t.close() }
 })

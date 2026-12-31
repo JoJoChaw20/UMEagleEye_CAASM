@@ -2,7 +2,7 @@
 // one, as audit evidence), not the 90 days records were first written with
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { REPORT_RETENTION_DAYS, listReportMetas, putReportMeta, reportExpiration } from './reportStore'
+import { REPORT_RETENTION_DAYS, listReportMetas, putReportMeta, reportExpiration, reportFileName } from './reportStore'
 
 const DAY = 86_400
 
@@ -52,4 +52,14 @@ test('the list extends a record written with the old 90 days, once; a failed one
   k.puts.length = 0
   await listReportMetas(k as unknown as KVNamespace)
   assert.deepEqual(k.puts, [], 'and only once')
+})
+
+// An organisation's report is named with its organisation first, so anyone who sees the name or the downloaded file
+// knows whose it is; the stored name (the key) stays as it was, old reports included
+test('an organisation report is named "<organisation>_<file>"; the superadmin\'s own and a deleted organisation\'s keep the file name', () => {
+  const r = { filename: 'report_weekly_1798702531936.pdf', tenant_id: 't1' }
+  assert.equal(reportFileName(r, 'lab network'), 'lab network_report_weekly_1798702531936.pdf')
+  assert.equal(reportFileName(r, null), 'report_weekly_1798702531936.pdf', 'organisation deleted: no name to give')
+  assert.equal(reportFileName({ filename: 'platform_weekly_1.pdf', tenant_id: null }, 'lab network'), 'platform_weekly_1.pdf')
+  assert.equal(reportFileName(r, 'A/B: "Sdn" Bhd'), 'A-B- -Sdn- Bhd_report_weekly_1798702531936.pdf', 'no character a file name cannot hold')
 })
