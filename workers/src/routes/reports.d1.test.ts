@@ -168,6 +168,63 @@ test('a superadmin who names an organisation that does not exist is told so', as
   } finally { w.t.close() }
 })
 
+// The superadmin's own reports (Reports page, 1. My reports): stored in the platform area, never inside an organisation,
+// listed for the superadmin alone, deletable by the superadmin; the organisations' reports stay read-only to it
+const platformUpload = async (w: Awaited<ReturnType<typeof world>>, headers: Record<string, string>, fields: Record<string, string>) => {
+  const form = new FormData()
+  form.append('pdf', new File([new Uint8Array([37, 80, 68, 70])], 'r.pdf', { type: 'application/pdf' }))
+  for (const [k, v] of Object.entries(fields)) form.append(k, v)
+  return app.fetch!(new Request('http://localhost/api/v1/reports/platform/upload', { method: 'POST', headers, body: form }) as never, w.env,
+    { waitUntil() {}, passThroughOnException() {} } as never) as Promise<Response>
+}
+
+test('the superadmin keeps the reports it downloads in the platform area, apart from every organisation', async () => {
+  const w = await world()
+  try {
+    const res = await platformUpload(w, w.saHeaders, { report_type: 'weekly', title: 'Portfolio summary (Weekly Summary)', tenant_id: w.tenantId })
+    assert.equal(res.status, 201)
+    const b = await json(res)
+    assert.match(b.filename, /^platform_weekly_\d+\.pdf$/)
+    assert.ok(b.r2_key.startsWith('reports/platform/'), b.r2_key)
+    assert.deepEqual(w.puts.map((p) => p.key), [b.r2_key])
+    // its language is kept, so the Reports page can filter by it; one that is not English or Malay is refused
+    const ms = await json(await platformUpload(w, w.saHeaders, { report_type: 'weekly', language: 'ms' }))
+    assert.equal(ms.report.language, 'ms')
+    assert.equal((await platformUpload(w, w.saHeaders, { report_type: 'weekly', language: 'fr' })).status, 400)
+    // the saved record comes back, so the page lists it at once (KV's list takes a few seconds to show a new key)
+    assert.deepEqual([b.report.filename, b.report.scope, b.report.title, b.report.tenant_id], [b.filename, 'platform', 'Portfolio summary (Weekly Summary)', null])
+    const mine = (await json(await w.call('GET', '/list', { headers: w.saHeaders }))).reports.find((r: any) => r.filename === b.filename)
+    assert.deepEqual([mine.scope, mine.tenant_id, mine.title, mine.report_type, mine.status], ['platform', null, 'Portfolio summary (Weekly Summary)', 'weekly', 'completed'])
+    assert.equal((await json(await w.call('GET', '/list'))).total, 0, 'an organisation never sees it, whatever tenant_id was sent')
+    // only the superadmin; a type that is not a report and an empty file are refused
+    assert.equal((await platformUpload(w, w.headers, { report_type: 'weekly' })).status, 403)
+    assert.equal((await platformUpload(w, w.saHeaders, { report_type: 'daily' })).status, 400)
+    const long = await json(await platformUpload(w, w.saHeaders, { report_type: 'monthly', title: 'x'.repeat(500) }))
+    const listed = (await json(await w.call('GET', '/list', { headers: w.saHeaders }))).reports.find((r: any) => r.filename === long.filename)
+    assert.equal(listed.title.length, 120, 'a title is cut to 120 characters')
+  } finally { w.t.close() }
+})
+
+test('the superadmin deletes its own reports only; an organisation\'s report stays', async () => {
+  const w = await world()
+  try {
+    const own = await json(await platformUpload(w, w.saHeaders, { report_type: 'executive', title: 'Executive Briefing - lh network' }))
+    const theirs = await json(await upload(w, w.headers, { report_type: 'weekly' }))
+    // an all-organisations report stored under global before the superadmin became read-only counts as its own
+    await (w.env as any).KV_CACHE.put('report:report_monthly_1.pdf', JSON.stringify({
+      filename: 'report_monthly_1.pdf', report_type: 'monthly', created_at: '2026-12-01T00:00:00.000Z', r2_key: 'reports/global/report_monthly_1.pdf', tenant_id: null, status: 'completed' }))
+    assert.equal((await w.call('DELETE', `/platform/${theirs.filename}`, { headers: w.saHeaders })).status, 404)
+    assert.equal((await w.call('DELETE', `/delete/${theirs.filename}`, { headers: w.saHeaders })).status, 403, 'read-only inside organisations')
+    assert.equal((await w.call('DELETE', `/platform/${own.filename}`)).status, 403, 'an organisation admin')
+    assert.equal((await w.call('DELETE', `/platform/${own.filename}`, { headers: w.saHeaders })).status, 200)
+    assert.equal((await w.call('DELETE', '/platform/report_monthly_1.pdf', { headers: w.saHeaders })).status, 200)
+    assert.equal((await w.call('DELETE', '/platform/no-such.pdf', { headers: w.saHeaders })).status, 404)
+    const left = (await json(await w.call('GET', '/list', { headers: w.saHeaders }))).reports.map((r: any) => r.filename)
+    assert.deepEqual(left, [theirs.filename])
+    assert.equal((await w.call('GET', `/download/${theirs.filename}`, { headers: w.saHeaders })).status, 200, 'and can still download it')
+  } finally { w.t.close() }
+})
+
 test('a superadmin cannot store a report (read-only), sees every organisation\'s and the all-organisations ones; others see their own', async () => {
   const w = await world()
   try {
@@ -176,13 +233,17 @@ test('a superadmin cannot store a report (read-only), sees every organisation\'s
     // an organisation admin's tenant_id is ignored: always their own
     const mine = await upload(w, w.headers, { report_type: 'weekly', tenant_id: w.other })
     assert.equal(mine.status, 201)
-    assert.ok((await json(mine)).r2_key.startsWith(`reports/${w.tenantId}/`))
+    const kept = await json(mine)
+    assert.ok(kept.r2_key.startsWith(`reports/${w.tenantId}/`))
+    assert.deepEqual([kept.report.filename, kept.report.tenant_id, kept.report.status], [kept.filename, w.tenantId, 'completed'])
+    assert.equal((await json(await upload(w, w.headers, { report_type: 'monthly', language: 'ms' }))).report.language, 'ms')
+    assert.equal((await upload(w, w.headers, { report_type: 'monthly', language: 'fr' })).status, 400)
     // an all-organisations report (stored under global before the superadmin became read-only)
     await (w.env as any).KV_CACHE.put('report:report_monthly_1.pdf', JSON.stringify({
       filename: 'report_monthly_1.pdf', report_type: 'monthly', created_at: '2026-12-01T00:00:00.000Z', r2_key: 'reports/global/report_monthly_1.pdf', tenant_id: null, status: 'completed' }))
-    assert.deepEqual((await json(await w.call('GET', '/list'))).reports.map((r: any) => r.tenant_id), [w.tenantId])
+    assert.deepEqual((await json(await w.call('GET', '/list'))).reports.map((r: any) => r.tenant_id), [w.tenantId, w.tenantId])
     assert.equal((await json(await w.call('GET', '/list', { headers: w.otherHeaders }))).total, 0)
-    assert.deepEqual((await json(await w.call('GET', '/list', { headers: w.saHeaders }))).reports.map((r: any) => r.tenant_id), [w.tenantId, null])
+    assert.deepEqual((await json(await w.call('GET', '/list', { headers: w.saHeaders }))).reports.map((r: any) => r.tenant_id), [w.tenantId, w.tenantId, null])
     // a type that is not a report is refused
     assert.equal((await upload(w, w.headers, { report_type: 'daily' })).status, 400)
   } finally { w.t.close() }

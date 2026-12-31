@@ -14,7 +14,17 @@ export interface ReportMeta {
   r2_key: string
   tenant_id: string | null
   status: string
+  /** 'platform': a report the platform superadmin made and kept (routes/reports.ts /platform), in no organisation */
+  scope?: 'platform'
+  /** what it covers, as the superadmin's list shows it ("Portfolio summary (Weekly Summary)") */
+  title?: string
+  requested_by?: string
+  /** the report's language (en, ms); absent on records kept from before it was recorded */
+  language?: string
 }
+
+/** The platform superadmin's own report: of no organisation (made by it, or an all-organisations one from before). */
+export const isPlatformReport = (m: Pick<ReportMeta, 'tenant_id'>) => m.tenant_id == null
 
 export const REPORT_RETENTION_DAYS = 395
 

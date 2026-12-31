@@ -9,7 +9,7 @@ import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
 import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, tenants, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
-import { listReportMetas, putReportMeta } from '../services/reportStore'
+import { isPlatformReport, listReportMetas, putReportMeta, type ReportMeta } from '../services/reportStore'
 import { isReportType } from '../lib/reportPeriod'
 import { LANGUAGES, langOf } from '../lib/language'
 import { postureOf } from '../services/postureScore'
@@ -87,6 +87,13 @@ app.post('/generate', authMiddleware, requireAction('report.generate'), zValidat
   }
 })
 
+/** The form's report language: undefined when not sent, null when it is not one of ours (refused). */
+function formLanguage(formData: FormData): string | undefined | null {
+  const v = formData.get('language')
+  if (v == null || v === '') return undefined
+  return (LANGUAGES as readonly string[]).includes(String(v)) ? String(v) : null
+}
+
 // ── POST /upload — receive PDF blob from browser, store in R2 ────
 app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) => {
   try {
@@ -99,6 +106,8 @@ app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) 
       return c.json({ detail: 'No PDF file provided' }, 400)
     }
     if (!isReportType(reportType)) return c.json({ detail: 'Unknown report type' }, 400)
+    const language = formLanguage(formData)
+    if (language === null) return c.json({ detail: 'Unknown report language' }, 400)
 
     // Stored under the uploader's organisation. The platform superadmin is read-only inside organisations (lib/actions.ts
     // decide), so it never reaches here: it builds and downloads a report without storing it (design §13.4, ruling 31 Dec).
@@ -120,13 +129,65 @@ app.post('/upload', authMiddleware, requireAction('report.generate'), async (c) 
       tenant_id: tenantId,
       requested_by: user.userId,
       status: 'completed',
+      language,
     }
     await putReportMeta(c.env.KV_CACHE, meta)   // kept 13 months (services/reportStore.ts)
 
-    return c.json({ filename, r2_key: r2Key }, 201)
+    // the record itself: the page lists it at once (KV's list takes a few seconds to show a new key)
+    return c.json({ filename, r2_key: r2Key, report: meta }, 201)
   } catch (err) {
     console.error('reports POST /upload error:', err)
     return c.json({ detail: 'Failed to upload report' }, 500)
+  }
+})
+
+// ── The platform superadmin's own reports (Reports page, 1. My reports) ──
+// What the superadmin downloads (the portfolio summary, or one organisation's report) is kept in the platform area,
+// reports/platform/, with no organisation: no organisation lists it, and the superadmin may delete it. Inside the
+// organisations the superadmin stays read-only (lib/actions.ts decide): it cannot store or delete their reports.
+app.post('/platform/upload', authMiddleware, requireAction('report.view'), async (c) => {
+  try {
+    const user = c.get('user')
+    if (user.role !== 'superadmin') return c.json({ detail: 'Only the platform superadmin keeps reports here' }, 403)
+    const formData = await c.req.formData()
+    const file = formData.get('pdf') as File | null
+    const reportType = (formData.get('report_type') as string | null) ?? 'executive'
+    if (!file || file.size === 0) return c.json({ detail: 'No PDF file provided' }, 400)
+    if (!isReportType(reportType)) return c.json({ detail: 'Unknown report type' }, 400)
+    const language = formLanguage(formData)
+    if (language === null) return c.json({ detail: 'Unknown report language' }, 400)
+    const title = String(formData.get('title') ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+
+    const filename = `platform_${reportType}_${Date.now()}.pdf`
+    const r2Key = `reports/platform/${filename}`
+    await c.env.REPORTS_BUCKET.put(r2Key, await file.arrayBuffer(), { httpMetadata: { contentType: 'application/pdf' } })
+    const report: ReportMeta = {
+      filename, report_type: reportType, created_at: new Date().toISOString(), r2_key: r2Key,
+      tenant_id: null, scope: 'platform', title: title || undefined, requested_by: user.userId, status: 'completed', language,
+    }
+    await putReportMeta(c.env.KV_CACHE, report)
+    // the record itself: the page lists it at once (KV's list takes a few seconds to show a new key)
+    return c.json({ filename, r2_key: r2Key, report }, 201)
+  } catch (err) {
+    console.error('reports POST /platform/upload error:', err)
+    return c.json({ detail: 'Failed to keep the report' }, 500)
+  }
+})
+
+app.delete('/platform/:filename', authMiddleware, requireAction('report.view'), async (c) => {
+  try {
+    const user = c.get('user')
+    if (user.role !== 'superadmin') return c.json({ detail: 'Only the platform superadmin deletes reports here' }, 403)
+    const { filename } = c.req.param()
+    const raw = await c.env.KV_CACHE.get(`report:${filename}`)
+    const meta = raw ? JSON.parse(raw) as ReportMeta : null
+    // an organisation's report is not the superadmin's to delete: as if it were not here
+    if (!meta || !isPlatformReport(meta)) return c.json({ detail: 'Report not found' }, 404)
+    await Promise.all([c.env.REPORTS_BUCKET.delete(meta.r2_key), c.env.KV_CACHE.delete(`report:${filename}`)])
+    return c.json({ message: 'Report deleted' })
+  } catch (err) {
+    console.error('reports DELETE /platform error:', err)
+    return c.json({ detail: 'Failed to delete report' }, 500)
   }
 })
 

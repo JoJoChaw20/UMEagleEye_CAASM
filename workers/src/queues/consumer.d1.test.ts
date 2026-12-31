@@ -25,7 +25,7 @@ test('a queued report is built from D1 data, stored in R2 and listed in KV as co
     const errs: string[] = []
     const orig = console.error
     console.error = (...a: unknown[]) => { errs.push(a.map(String).join(' ')) }
-    const m = msg({ type: 'report', reportType: 'monthly', filename: 'r.pdf', r2Key: 'reports/x/r.pdf', requestedBy: 'u', tenantId, language: 'en' })
+    const m = msg({ type: 'report', reportType: 'monthly', filename: 'r.pdf', r2Key: 'reports/x/r.pdf', requestedBy: 'u', tenantId, language: 'ms' })
     t.stats.statements = 0
     try { await handleQueue(batch(m), env) } finally { console.error = orig }
     assert.deepEqual(errs, [])
@@ -33,7 +33,8 @@ test('a queued report is built from D1 data, stored in R2 and listed in KV as co
     assert.deepEqual(puts.map((p) => p.key), ['reports/x/r.pdf'])
     assert.ok(puts[0]!.bytes > 1000)
     const meta = JSON.parse((await (env.KV_CACHE as any).get('report:r.pdf')) as string)
-    assert.deepEqual([meta.status, meta.tenant_id, meta.report_type], ['completed', tenantId, 'monthly'])
+    // the report's language is kept, so the Reports page can filter by it
+    assert.deepEqual([meta.status, meta.tenant_id, meta.report_type, meta.language], ['completed', tenantId, 'monthly', 'ms'])
     assert.match(meta.created_at, /^\d{4}-\d{2}-\d{2}T/)
     assert.ok(t.stats.statements < 120, `a report job is ${t.stats.statements} statements`)
   } finally { t.close() }

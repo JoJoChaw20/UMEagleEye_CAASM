@@ -149,6 +149,7 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
             r2_key:      r2Key,
             tenant_id:   job.tenantId ?? null,
             status:      'completed',
+            language:    langOf(job.language),
           }
           await putReportMeta(env.KV_CACHE, meta)   // kept 13 months (services/reportStore.ts)
         } catch (pdfErr) {
