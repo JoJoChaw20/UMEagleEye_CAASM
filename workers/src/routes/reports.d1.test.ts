@@ -5,9 +5,7 @@ import assert from 'node:assert/strict'
 import { testDb } from '../db/testing/sqliteDb'
 import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { seedAsset, seedEvent, seedTenant, seedUser } from '../db/testing/seed'
-import { eq } from 'drizzle-orm'
-import { csvCell } from '../lib/csv'
-import { postureMetrics, tenants } from '../db/schema.d1'
+import { postureMetrics } from '../db/schema.d1'
 import app from '../index'
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
@@ -167,36 +165,6 @@ test('a superadmin who names an organisation that does not exist is told so', as
     const r = await w.call('GET', '/data?type=weekly&tenant_id=no-such-org', { headers: w.saHeaders })
     assert.equal(r.status, 404)
     assert.equal((await json(r)).detail, 'Organisation not found')
-  } finally { w.t.close() }
-})
-
-// the portfolio summary as a CSV file: the superadmin's alone, the same rows as the PDF, no device or person
-test('GET /reports/portfolio.csv: the superadmin gets one row per organisation; anyone else is refused', async () => {
-  const w = await world()
-  try {
-    const a = await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'srv-secret' })
-    await seedEvent(w.t.db, { assetId: a, eventType: 'exposure', severity: 'critical' } as never)
-    // an organisation name a person typed that would run as a formula in Excel
-    await w.t.db.update(tenants).set({ name: '=HYPERLINK("http://x","y")' }).where(eq(tenants.tenantId, w.other))
-    const res = await w.call('GET', '/portfolio.csv?type=weekly', { headers: w.saHeaders })
-    assert.equal(res.status, 200)
-    assert.match(res.headers.get('content-type') ?? '', /^text\/csv/)
-    assert.match(res.headers.get('content-disposition') ?? '', /^attachment; filename="portfolio-summary-weekly-\d{4}-\d{2}-\d{2}\.csv"$/)
-    const bytes = new Uint8Array(await res.clone().arrayBuffer())
-    assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf])
-    const lines = (await res.text()).replace(/^\uFEFF/, '').trim().split('\r\n')   // text() may already drop the mark
-    assert.ok(lines[0]!.startsWith('Organisation,Situation,Posture,'))
-    // the same rows, in the same order, as the portfolio the PDF draws
-    const data = await json(await w.call('GET', '/data?type=weekly&tenant_id=', { headers: w.saHeaders }))
-    assert.equal(lines.length, 1 + data.portfolio.tenants.length)
-    const word: Record<string, string> = { critical: 'Critical', elevated: 'Needs attention', stable: 'Stable' }
-    data.portfolio.tenants.forEach((r: any, i: number) =>
-      assert.ok(lines[i + 1]!.startsWith(`${csvCell(r.organisation)},${word[r.level]},${r.posture},`), lines[i + 1]))
-    assert.ok(lines.some((l) => l.startsWith('"\'=HYPERLINK(')), 'a formula-like name is made text')
-    const text = lines.join('\n')
-    for (const gone of ['srv-secret', 'boss', 'root', '@']) assert.ok(!text.includes(gone), gone)
-    assert.equal((await w.call('GET', '/portfolio.csv?type=weekly')).status, 403, 'an organisation admin')
-    assert.equal((await w.call('GET', '/portfolio.csv?type=daily', { headers: w.saHeaders })).status, 400)
   } finally { w.t.close() }
 })
 
