@@ -104,6 +104,7 @@ export const REPORT_TEXT = {
       needAttention: 'Need attention', partial: 'Partial evidence', ok: 'No open issues', empty: 'No requirement needs attention.',
       evidence: (exec) => `Evidence from live data for the organisation's own assessment, not a compliance rating: there is no overall score. ${exec ? 'The full list is in the Monthly report and on the Compliance page. ' : ''}`,
       rowsInEnglish: '',
+      onTimeNote: 'Where a row gives a share fixed on time, it counts every alert closed in the last 30 days, changes to review included, as on the Compliance page. The scorecard\'s fixes done on time counts fixes (P1 to P3) closed in the month.',
       rmitHeading: 'BNM RMiT at organisation level: what UMEagleEye shows for each requirement',
       rmitOutside: 'Outside UMEagleEye (governance, backup, third parties, incident drills, audits, training and others) is not shown.',
       pdpaHeading: 'PDPA 2010: what UMEagleEye shows for its security, breach and retention duties',
@@ -246,6 +247,7 @@ export const REPORT_TEXT = {
       needAttention: 'Perlu perhatian', partial: 'Bukti separa', ok: 'Tiada isu terbuka', empty: 'Tiada keperluan yang memerlukan perhatian.',
       evidence: (exec) => `Bukti daripada data langsung untuk penilaian organisasi sendiri, bukan penarafan pematuhan: tiada skor keseluruhan. ${exec ? 'Senarai penuh terdapat dalam Laporan Bulanan dan di halaman Compliance. ' : ''}`,
       rowsInEnglish: 'Butiran setiap keperluan dalam bahasa Inggeris. ',
+      onTimeNote: 'Jika sesuatu baris memberi bahagian yang dibetulkan tepat masa, ia mengira setiap amaran yang ditutup dalam 30 hari lalu, termasuk semakan perubahan, seperti di halaman Compliance. Pembetulan tepat masa dalam kad skor mengira pembetulan (P1 hingga P3) yang ditutup dalam bulan ini.',
       rmitHeading: 'BNM RMiT di peringkat organisasi: apa yang ditunjukkan UMEagleEye bagi setiap keperluan',
       rmitOutside: 'Perkara di luar UMEagleEye (tadbir urus, sandaran, pihak ketiga, latihan insiden, audit, latihan kakitangan dan lain-lain) tidak ditunjukkan.',
       pdpaHeading: 'PDPA 2010: apa yang ditunjukkan UMEagleEye bagi kewajipan keselamatan, pelanggaran dan penyimpanan',
@@ -286,6 +288,22 @@ function dayRange(start, end, months, to) {
 const monthOf = (start, months) => { const a = myt(start); return `${months[a.getUTCMonth()]} ${a.getUTCFullYear()}` }
 const weekNo = (p) => Number(String(p.isoWeek ?? '').split('-W')[1] ?? 0)
 const signed = (n) => `${n > 0 ? '+' : ''}${n}`
+// how the closed ones closed: fixed, or set aside as a false alarm or an accepted risk
+const closedHow = (closed, fixed) => (fixed == null || closed === 0 ? '' : fixed === closed ? ', all fixed'
+  : ` (${fixed} fixed, ${closed - fixed} set aside as ${closed - fixed === 1 ? 'a false alarm or an accepted risk' : 'false alarms or accepted risks'})`)
+const closedHowMs = (closed, fixed) => (fixed == null || closed === 0 ? '' : fixed === closed ? ', semuanya dibetulkan'
+  : ` (${fixed} dibetulkan, ${closed - fixed} diketepikan sebagai penggera palsu atau risiko yang diterima)`)
+// hours as hours or whole days; a range across organisations as "a to b"
+const hoursText = (h, lang) => (h >= 48 && h % 24 === 0 ? (lang === 'ms' ? `${h / 24} hari` : pl(h / 24, 'day')) : (lang === 'ms' ? `${h} jam` : pl(h, 'hour')))
+const span = (pair, lang) => {
+  const [a, b] = Array.isArray(pair) ? pair : [pair, pair]
+  const [ta, tb] = [hoursText(a, lang), hoursText(b, lang)]
+  if (a === b) return ta
+  const [na, ...ua] = ta.split(' ')
+  const to = lang === 'ms' ? 'hingga' : 'to'
+  // "3 to 15 days", or "24 hours to 3 days" when the units differ
+  return ua.join(' ').replace(/s$/, '') === tb.split(' ').slice(1).join(' ').replace(/s$/, '') ? `${na} ${to} ${tb}` : `${ta} ${to} ${tb}`
+}
 
 const EN_R = {
   typeHelp: {
@@ -358,6 +376,8 @@ const EN_R = {
   guideNote: 'Guide targets are fixed values, the same for every organisation. They are a yardstick, not your agreed targets.',
   now: 'now',
   unassigned: 'no one yet',
+  // a deactivated handler keeps the alerts and cannot act on them
+  handlerName: (r) => (r.handler == null ? 'no one yet' : r.handler_inactive ? `${r.handler} (inactive)` : r.handler),
   noneOpen: 'None open.',
   outOf100: (n) => `${n} out of 100`,
   pctOf: (n) => `${n}%`,
@@ -421,9 +441,10 @@ const EN_R = {
       coverage: '100 means every device can be checked and was seen lately.',
     },
     noCoverage: 'Not measured yet.',
-    backlog: (days, opened, fixed) => {
-      const net = opened - fixed
-      return `In ${days} days, ${opened} new ${opened === 1 ? 'problem was' : 'problems were'} found and ${fixed} ${fixed === 1 ? 'was' : 'were'} fixed, ${net > 0 ? `so the backlog grew by ${net}` : net < 0 ? `so the backlog shrank by ${-net}` : 'so the backlog stayed the same'}.`
+    // the backlog is opened against closed; the fixes are said apart from those set aside
+    backlog: (days, opened, closed, fixed) => {
+      const net = opened - closed
+      return `In ${days} days, ${opened} new ${opened === 1 ? 'problem was' : 'problems were'} found and ${closed} ${closed === 1 ? 'was' : 'were'} closed${closedHow(closed, fixed)}, ${net > 0 ? `so the backlog grew by ${net}` : net < 0 ? `so the backlog shrank by ${-net}` : 'so the backlog stayed the same'}.`
     },
     scoreLine: (now, then) => (then == null ? `The score is ${now} out of 100.` : `The score went from ${then} to ${now} out of 100 (${signed(now - then)}).`),
   },
@@ -441,9 +462,9 @@ const EN_R = {
     newExploited: (n) => `New flaws attackers are using: ${n}.`,
     newIntel: (n) => `New warning signs on our devices: ${n}.`,
     mycert: (n) => `MyCERT warnings that concern us: ${n}.`,
-    backlog: (opened, closed) => {
+    backlog: (opened, closed, fixed) => {
       const net = opened - closed
-      return `The backlog: ${opened} new, ${closed} closed, ${net > 0 ? `so it grew by ${net}` : net < 0 ? `so it shrank by ${-net}` : 'so it stayed the same'}.`
+      return `The backlog: ${opened} new, ${closed} closed${closedHow(closed, fixed)}, ${net > 0 ? `so it grew by ${net}` : net < 0 ? `so it shrank by ${-net}` : 'so it stayed the same'}.`
     },
     noWeekTable: 'A report for every organisation has no week table: weeks are recorded for each organisation.',
     actNowMore: (shown, total) => `This list shows the first ${shown} of ${total} open P1 and P2 alerts; the Alerts page lists them all.`,
@@ -475,7 +496,9 @@ const EN_R = {
     trendsTiers: 'Open problems by priority at the end of each week',
     noWeeks: 'A report for every organisation has no weekly trend: weeks are recorded for each organisation.',
     exploitedHead: 'Flaws attackers are using, by kind',
-    devicesLine: (n, added) => `Devices in use: ${n} (${added} added this month).`,
+    devicesLine: (n, added, removed) => `Devices in use: ${n} (${added} added and ${removed} removed this month).`,
+    // the fix deadlines in force: [strictest, loosest] hours per kind (one organisation's are equal)
+    slaLine: (h) => `Fix deadlines in force: P1 ${span(h.compromise, 'en')}. P2 ${span(h.kev_exposed, 'en')} on a device reachable from the internet, ${span(h.kev, 'en')} elsewhere. P3 by severity: critical ${span(h.critical, 'en')}, high ${span(h.high, 'en')}, medium ${span(h.medium, 'en')}, low ${span(h.low, 'en')}. P4 ${span(h.review, 'en')}.`,
     confirmedLine: (a, b) => `Confirmed as ours by two or more sources: ${a} of ${b}.`,
     typedLine: (a, b) => `With a device type: ${a} of ${b}.`,
     seenLine: (a, b) => `Seen in the last 7 days: ${a} of ${b}.`,
@@ -492,7 +515,7 @@ const EN_R = {
     handlers: (n, u) => (n === 0 ? 'no one yet' : `${pl(n, 'handler')}${u > 0 ? `, ${u} with no one` : ''}`),
     appendix: [
       'The posture score is 100 less what it loses for open risk (open problems weighed by how serious they are, per 100 devices), for late fixes, and for what we cannot see. 80 or more is good.',
-      'A fix deadline (SLA) starts when a problem is first seen, or again when it reopens. P1 has the shortest deadline and P4 the longest; the deadlines in force are on the SLA policy page.',
+      'A fix deadline (SLA) starts when a problem is first seen, or again when it reopens. P1 has the shortest deadline and P4 the longest; the deadlines in force are the last point below.',
       'SLA attainment counts the problems whose deadline fell in the month: those fixed by it, against all of them, still-open late ones included.',
       'Technical names: a CVE id names one known flaw; CVSS (severity rating) scores how bad a flaw is, 0 to 10; EPSS (chance of attack) is the chance it is used in the next 30 days.',
     ],
@@ -503,7 +526,7 @@ const EN_R = {
     computers: 'Computers', priority: 'Priority', fellDue: 'Fell due', met: 'Met', shareMet: 'Share met', lateNow: 'Late now',
     d0_30: 'Up to 30 days', d31_90: '31 to 90 days', d90p: 'Over 90 days', criticalThreats: 'Critical threats', fixes: 'Fixes',
     internet: 'Internet', handlers: 'Handlers', kind: 'Kind', count: 'Count', thisMonth: 'This month', lastMonth: 'Last month', guide: 'Guide',
-    weekStart: 'Week of',
+    weekStart: 'Week',
   },
 }
 
@@ -577,6 +600,7 @@ const MS_R = {
   guideNote: 'Sasaran panduan ialah nilai tetap, sama bagi setiap organisasi. Ia ukuran perbandingan, bukan sasaran yang dipersetujui organisasi anda.',
   now: 'sekarang',
   unassigned: 'belum ada sesiapa',
+  handlerName: (r) => (r.handler == null ? 'belum ada sesiapa' : r.handler_inactive ? `${r.handler} (tidak aktif)` : r.handler),
   noneOpen: 'Tiada yang terbuka.',
   outOf100: (n) => `${n} daripada 100`,
   pctOf: (n) => `${n}%`,
@@ -640,9 +664,9 @@ const MS_R = {
       coverage: '100 bermakna setiap peranti dapat disemak dan dilihat baru-baru ini.',
     },
     noCoverage: 'Belum diukur.',
-    backlog: (days, opened, fixed) => {
-      const net = opened - fixed
-      return `Dalam ${days} hari, ${opened} masalah baharu ditemui dan ${fixed} dibetulkan, ${net > 0 ? `jadi tunggakan bertambah sebanyak ${net}` : net < 0 ? `jadi tunggakan berkurang sebanyak ${-net}` : 'jadi tunggakan tidak berubah'}.`
+    backlog: (days, opened, closed, fixed) => {
+      const net = opened - closed
+      return `Dalam ${days} hari, ${opened} masalah baharu ditemui dan ${closed} ditutup${closedHowMs(closed, fixed)}, ${net > 0 ? `jadi tunggakan bertambah sebanyak ${net}` : net < 0 ? `jadi tunggakan berkurang sebanyak ${-net}` : 'jadi tunggakan tidak berubah'}.`
     },
     scoreLine: (now, then) => (then == null ? `Skor ialah ${now} daripada 100.` : `Skor berubah daripada ${then} kepada ${now} daripada 100 (${signed(now - then)}).`),
   },
@@ -660,9 +684,9 @@ const MS_R = {
     newExploited: (n) => `Kelemahan baharu yang digunakan penyerang: ${n}.`,
     newIntel: (n) => `Tanda amaran baharu pada peranti kita: ${n}.`,
     mycert: (n) => `Amaran MyCERT yang berkaitan dengan kita: ${n}.`,
-    backlog: (opened, closed) => {
+    backlog: (opened, closed, fixed) => {
       const net = opened - closed
-      return `Tunggakan: ${opened} baharu, ${closed} ditutup, ${net > 0 ? `jadi ia bertambah sebanyak ${net}` : net < 0 ? `jadi ia berkurang sebanyak ${-net}` : 'jadi ia tidak berubah'}.`
+      return `Tunggakan: ${opened} baharu, ${closed} ditutup${closedHowMs(closed, fixed)}, ${net > 0 ? `jadi ia bertambah sebanyak ${net}` : net < 0 ? `jadi ia berkurang sebanyak ${-net}` : 'jadi ia tidak berubah'}.`
     },
     noWeekTable: 'Laporan bagi semua organisasi tiada jadual mingguan: minggu direkodkan bagi setiap organisasi.',
     actNowMore: (shown, total) => `Senarai ini menunjukkan ${shown} daripada ${total} amaran P1 dan P2 yang terbuka; halaman Alerts menyenaraikan kesemuanya.`,
@@ -694,7 +718,8 @@ const MS_R = {
     trendsTiers: 'Masalah terbuka mengikut keutamaan pada akhir setiap minggu',
     noWeeks: 'Laporan bagi semua organisasi tiada trend mingguan: minggu direkodkan bagi setiap organisasi.',
     exploitedHead: 'Kelemahan yang digunakan penyerang, mengikut jenis',
-    devicesLine: (n, added) => `Peranti yang digunakan: ${n} (${added} ditambah bulan ini).`,
+    devicesLine: (n, added, removed) => `Peranti yang digunakan: ${n} (${added} ditambah dan ${removed} dikeluarkan bulan ini).`,
+    slaLine: (h) => `Tarikh akhir pembetulan yang berkuat kuasa: P1 ${span(h.compromise, 'ms')}. P2 ${span(h.kev_exposed, 'ms')} pada peranti yang boleh dicapai dari internet, ${span(h.kev, 'ms')} di tempat lain. P3 mengikut keterukan: kritikal ${span(h.critical, 'ms')}, tinggi ${span(h.high, 'ms')}, sederhana ${span(h.medium, 'ms')}, rendah ${span(h.low, 'ms')}. P4 ${span(h.review, 'ms')}.`,
     confirmedLine: (a, b) => `Disahkan milik kita oleh dua sumber atau lebih: ${a} daripada ${b}.`,
     typedLine: (a, b) => `Dengan jenis peranti: ${a} daripada ${b}.`,
     seenLine: (a, b) => `Dilihat dalam 7 hari yang lalu: ${a} daripada ${b}.`,
@@ -710,7 +735,7 @@ const MS_R = {
     handlers: (n, u) => (n === 0 ? 'belum ada sesiapa' : `${n} pengendali${u > 0 ? `, ${u} tanpa sesiapa` : ''}`),
     appendix: [
       'Skor postur ialah 100 tolak apa yang hilang kerana risiko terbuka (masalah terbuka ditimbang mengikut keseriusan, bagi setiap 100 peranti), pembetulan yang lewat, dan apa yang tidak dapat kita lihat. 80 ke atas adalah baik.',
-      'Tarikh akhir pembetulan (SLA) bermula apabila masalah mula-mula dilihat, atau semula apabila ia dibuka semula. P1 mempunyai tarikh akhir paling singkat dan P4 paling panjang; tarikh akhir yang berkuat kuasa terdapat di halaman SLA policy.',
+      'Tarikh akhir pembetulan (SLA) bermula apabila masalah mula-mula dilihat, atau semula apabila ia dibuka semula. P1 mempunyai tarikh akhir paling singkat dan P4 paling panjang; tarikh akhir yang berkuat kuasa ialah perkara terakhir di bawah.',
       'Pencapaian SLA mengira masalah yang tarikh akhirnya jatuh dalam bulan ini: yang dibetulkan menjelang tarikh itu, berbanding kesemuanya, termasuk yang masih terbuka dan lewat.',
       'Nama teknikal: ID CVE menamakan satu kelemahan yang diketahui; CVSS (penarafan keterukan) menilai tahap keterukan kelemahan, 0 hingga 10; EPSS (peluang diserang) ialah peluang ia digunakan dalam 30 hari akan datang.',
     ],
@@ -721,7 +746,7 @@ const MS_R = {
     computers: 'Komputer', priority: 'Keutamaan', fellDue: 'Tiba tarikh akhir', met: 'Dicapai', shareMet: 'Bahagian dicapai', lateNow: 'Lewat sekarang',
     d0_30: 'Hingga 30 hari', d31_90: '31 hingga 90 hari', d90p: 'Lebih 90 hari', criticalThreats: 'Ancaman kritikal', fixes: 'Pembetulan',
     internet: 'Internet', handlers: 'Pengendali', kind: 'Jenis', count: 'Bilangan', thisMonth: 'Bulan ini', lastMonth: 'Bulan lalu', guide: 'Panduan',
-    weekStart: 'Minggu bermula',
+    weekStart: 'Minggu',
   },
 }
 

@@ -29,7 +29,9 @@ test('the report PDF text: Malay has every English key, with the same kind of va
 const SAMPLE_STATE = { by_tier: { 1: 1, 2: 2, 3: 3, 4: 1 }, by_tier_unassigned: { 1: 1, 2: 0, 3: 2, 4: 1 }, critical_threats: 3, most_urgent: 2,
   fixes_past_sla: 12, fixes_past_sla_unassigned: 5, reviews_past_sla: 1, open_total: 7 }
 const SAMPLE_PERIOD = { type: 'weekly', start: '2026-12-20T16:00:00.000Z', end: '2026-12-27T16:00:00.000Z', isoWeek: '2026-W52', month: '2026-11', days: 7 }
-const ARG_SETS: unknown[][] = [[1, 2, 3], [2, 5, 9], [{ n: 2, weeks: 3 }], [SAMPLE_PERIOD, '2026-12-31T01:00:00.000Z'], [SAMPLE_STATE], [{ source: 'MyCERT', ok: true, last_ok_at: '2026-12-30T22:00:00.000Z' }], [{ evidenced: 14, total: 93, partial_only: 6 }]]
+const SAMPLE_SLA = { compromise: [24, 24], kev_exposed: [168, 168], kev: [336, 336], critical: [72, 360], high: [720, 720], medium: [2160, 2160], low: [4320, 4320], review: [168, 168] }
+const ARG_SETS: unknown[][] = [[1, 2, 3], [2, 5, 9], [{ n: 2, weeks: 3 }], [SAMPLE_PERIOD, '2026-12-31T01:00:00.000Z'], [SAMPLE_STATE], [{ source: 'MyCERT', ok: true, last_ok_at: '2026-12-30T22:00:00.000Z' }], [{ evidenced: 14, total: 93, partial_only: 6 }],
+  [{ handler: 'alice', handler_inactive: true }], [SAMPLE_SLA]]
 const BROKEN = /undefined|NaN|\[object/
 function call(fn: (...a: unknown[]) => unknown): string[] {
   const out: string[] = []
@@ -176,6 +178,26 @@ test('the Weekly tells now from the closed week, and all priorities from fixes',
   assert.equal(ms.week.measures.on_time_pct, 'Dibetulkan menjelang tarikh akhir, semua keutamaan (%)')
   assert.equal(en.week.actNowMore(15, 52), 'This list shows the first 15 of 52 open P1 and P2 alerts; the Alerts page lists them all.')
   assert.match(ms.week.actNowMore(15, 52), /15 daripada 52/)
+})
+
+// Deferred minors: the backlog is opened against closed in every report, with the fixes apart; a deactivated handler
+// is marked; the devices line has the removed ones; the Monthly prints the fix deadlines in force; the Compliance rows
+// say their on-time figure counts every alert, unlike the scorecard's fixes
+test('the backlog, the handler, the devices line, the deadlines and the Compliance on-time note', () => {
+  const { en, ms } = REPORT_TEXT as any
+  assert.equal(en.better.backlog(30, 120, 98, 90), 'In 30 days, 120 new problems were found and 98 were closed (90 fixed, 8 set aside as false alarms or accepted risks), so the backlog grew by 22.')
+  assert.equal(en.better.backlog(30, 10, 12, 12), 'In 30 days, 10 new problems were found and 12 were closed, all fixed, so the backlog shrank by 2.')
+  assert.equal(en.week.backlog(40, 31, 29), 'The backlog: 40 new, 31 closed (29 fixed, 2 set aside as false alarms or accepted risks), so it grew by 9.')
+  assert.match(ms.better.backlog(30, 120, 98, 90), /98 ditutup \(90 dibetulkan, 8 /)
+  assert.equal(en.handlerName({ handler: 'alice', handler_inactive: true }), 'alice (inactive)')
+  assert.equal(en.handlerName({ handler: 'alice', handler_inactive: false }), 'alice')
+  assert.equal(en.handlerName({ handler: null }), 'no one yet')
+  assert.equal(ms.handlerName({ handler: 'alice', handler_inactive: true }), 'alice (tidak aktif)')
+  assert.equal(en.month.devicesLine(20, 3, 1), 'Devices in use: 20 (3 added and 1 removed this month).')
+  assert.equal(en.month.slaLine(SAMPLE_SLA), 'Fix deadlines in force: P1 24 hours. P2 7 days on a device reachable from the internet, 14 days elsewhere. P3 by severity: critical 3 to 15 days, high 30 days, medium 90 days, low 180 days. P4 7 days.')
+  assert.match(ms.month.slaLine(SAMPLE_SLA), /^Tarikh akhir pembetulan yang berkuat kuasa: P1 24 jam\./)
+  assert.match(en.fw.onTimeNote, /every alert closed in the last 30 days/)
+  assert.ok(ms.fw.onTimeNote.length > 20)
 })
 
 // Final review: the MyCERT warnings that concern us are not a subset of those published this month

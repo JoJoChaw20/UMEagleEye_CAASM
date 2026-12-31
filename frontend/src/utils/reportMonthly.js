@@ -39,7 +39,9 @@ export function buildMonthly(kit, data, t) {
   })
   if (!mo.trends.weeks) kit.paragraph(t.month.noWeeks, 9, C.muted)
   else {
-    const weekLabel = (w) => reportDate(`${w.week_start}T00:00:00+08:00`, kit.lang).replace(/\s\d{4}$/, '')
+    // each span's first and last day: 1-7 Nov (the spans stay inside the month)
+    const day = (d) => reportDate(`${d}T00:00:00+08:00`, kit.lang).replace(/\s\d{4}$/, '')
+    const weekLabel = (w) => (w.week_end && w.week_end !== w.week_start ? `${day(w.week_start).split(' ')[0]}-${day(w.week_end)}` : day(w.week_start))
     kit.subheading(t.month.trendsWeeks)
     kit.pairedBars(mo.trends.weeks.map((w) => ({ label: weekLabel(w), a: w.opened, b: w.resolved })), { aLabel: t.label.newProblems, bLabel: t.label.fixedProblems })
     kit.subheading(t.month.trendsTiers)
@@ -80,7 +82,7 @@ export function buildMonthly(kit, data, t) {
   const cv = mo.coverage
   kit.section(4, t.section.devices)
   kit.bullets([
-    t.month.devicesLine(cv.devices, cv.added),
+    t.month.devicesLine(cv.devices, cv.added, cv.removed ?? 0),
     t.month.confirmedLine(cv.confirmed.count, cv.confirmed.total),
     t.month.typedLine(cv.typed.count, cv.typed.total),
     t.month.seenLine(cv.seen_7d.count, cv.seen_7d.total),
@@ -116,6 +118,8 @@ export function buildMonthly(kit, data, t) {
   frameworkSection(kit, t, fw.rmit, t.fw.rmitHeading, t.fw.rmitOutside)
   frameworkSection(kit, t, fw.pdpa, t.fw.pdpaHeading, t.fw.pdpaOutside)
   frameworkSection(kit, t, fw.iso, t.fw.isoHeading, fw.iso?.coverage ? t.fw.isoOutside(fw.iso.coverage) : '')
+  // the rows keep the Compliance page's on-time measure (every alert), unlike the scorecard's fixes
+  kit.paragraph(t.fw.onTimeNote, 7.5, C.muted)
 
   // 8. The 10 longest-late fixes
   kit.section(8, t.section.longest10)
@@ -124,7 +128,7 @@ export function buildMonthly(kit, data, t) {
 
   // Appendix
   kit.section('', t.section.appendix)
-  kit.bullets(t.month.appendix, 8)
+  kit.bullets([...t.month.appendix, ...(mo.sla_hours ? [t.month.slaLine(mo.sla_hours)] : [])], 8)
 }
 
 function change(kit, r) {

@@ -158,6 +158,16 @@ test('a superadmin who picks an organisation gets that organisation\'s report da
   } finally { w.t.close() }
 })
 
+// an organisation id that names no organisation must not give an empty report titled "every organisation"
+test('a superadmin who names an organisation that does not exist is told so', async () => {
+  const w = await world()
+  try {
+    const r = await w.call('GET', '/data?type=weekly&tenant_id=no-such-org', { headers: w.saHeaders })
+    assert.equal(r.status, 404)
+    assert.equal((await json(r)).detail, 'Organisation not found')
+  } finally { w.t.close() }
+})
+
 test('a superadmin cannot store a report (read-only), sees every organisation\'s and the all-organisations ones; others see their own', async () => {
   const w = await world()
   try {

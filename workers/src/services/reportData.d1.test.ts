@@ -3,8 +3,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { testDb } from '../db/testing/sqliteDb'
-import { seedTenant } from '../db/testing/seed'
-import { DEVICE_OWNER, seedReportWorld } from '../db/testing/reportWorld'
+import { seedAsset, seedEvent, seedTenant } from '../db/testing/seed'
+import { DAY, DEVICE_OWNER, ago, seedReportWorld } from '../db/testing/reportWorld'
 import { postureMetrics } from '../db/schema.d1'
 import { GUIDE_TARGETS } from '../lib/reportRules'
 import { buildReportData } from './reportData'
@@ -87,6 +87,72 @@ test('a manual monthly made mid-month covers the month before, with open work as
   } finally { w.t.close() }
 })
 
+test('the urgent change decision stays when a P1 sits on a retired device', async () => {
+  const w = await seedReportWorld()
+  try {
+    const old = await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'old-01', lifecycle: 'retired' } as never)
+    await seedEvent(w.t.db, { assetId: old, eventType: 'cti_match', severity: 'high', details: { match_kind: 'ioc' } } as never)
+    await seedEvent(w.t.db, { assetId: w.srv, eventType: 'cve_detected', severity: 'high', details: { shape: 'package', package_name: 'zlib', kev: true, kev_count: 1 } } as never)
+    const d: any = await buildReportData(w.t.db, w.tenantId, 'executive', null, 'en')
+    assert.deepEqual(d.executive.decisions.find((x: any) => x.code === 'urgent_change'), { code: 'urgent_change', n: 1 })
+  } finally { w.t.close() }
+})
+
+// The backlog is opened against closed (fixed, or set aside as a false alarm or an accepted risk), in the Executive as
+// in the Weekly; the Executive still says how many were fixed
+test('the Executive backlog counts every closure, with the fixes apart', async () => {
+  const w = await seedReportWorld()
+  try {
+    await seedEvent(w.t.db, { assetId: w.pc, eventType: 'exposure', severity: 'low', details: {}, status: 'false_positive', firstSeen: ago(9 * DAY), resolvedAt: ago(2 * DAY) } as never)
+    const d: any = await buildReportData(w.t.db, w.tenantId, 'executive', null, 'en')
+    assert.deepEqual([d.executive.fixed_30d, d.executive.closed_30d], [2, 3])
+    const wk: any = await buildReportData(w.t.db, w.tenantId, 'weekly', null, 'en')
+    assert.equal(wk.weekly.changes.fixed, wk.weekly.tiles.resolved.now)
+  } finally { w.t.close() }
+})
+
+// November 2026 starts on a Sunday: Monday weeks would reach back into October and on into December. The trend's weeks
+// are 7-day spans from the 1st, the last one shorter, all inside the month (Malaysia time).
+test('the Monthly trend weeks stay inside the month', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const a = await seedAsset(t.db, { tenantId, hostname: 'pc' })
+    for (const at of ['2026-10-30T10:00:00Z', '2026-10-31T17:00:00Z', '2026-11-30T15:00:00Z', '2026-11-30T17:00:00Z']) {
+      await seedEvent(t.db, { assetId: a, eventType: 'exposure', severity: 'low', details: {}, firstSeen: new Date(at) } as never)
+    }
+    const d: any = await buildReportData(t.db, tenantId, 'monthly', null, 'en', new Date('2026-12-15T04:00:00Z'))
+    const weeks = d.monthly.trends.weeks
+    assert.deepEqual(weeks.map((x: any) => [x.week_start, x.week_end]), [
+      ['2026-11-01', '2026-11-07'], ['2026-11-08', '2026-11-14'], ['2026-11-15', '2026-11-21'], ['2026-11-22', '2026-11-28'], ['2026-11-29', '2026-11-30']])
+    // 1 Nov 01:00 and 30 Nov 23:00 Malaysia time are in; 30 Oct and 1 Dec are not
+    assert.equal(weeks.reduce((n: number, x: any) => n + x.opened, 0), 2)
+    assert.deepEqual([weeks[0].opened, weeks[4].opened], [1, 1])
+  } finally { t.close() }
+})
+
+test('the Monthly devices line counts those added and removed in the month, and the fix deadlines in force', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db, { slaPolicy: { critical: 72 } } as never)
+    await seedAsset(t.db, { tenantId, hostname: 'kept', createdAt: new Date('2026-06-01T00:00:00Z') } as never)
+    await seedAsset(t.db, { tenantId, hostname: 'new', createdAt: new Date('2026-11-10T00:00:00Z') } as never)
+    // added and retired in the month: counted as both
+    await seedAsset(t.db, { tenantId, hostname: 'brief', createdAt: new Date('2026-11-03T00:00:00Z'), lifecycle: 'retired', lifecycleAt: new Date('2026-11-20T00:00:00Z') } as never)
+    await seedAsset(t.db, { tenantId, hostname: 'gone-before', createdAt: new Date('2026-01-01T00:00:00Z'), lifecycle: 'disposed', lifecycleAt: new Date('2026-10-05T00:00:00Z') } as never)
+    await seedAsset(t.db, { tenantId, hostname: 'lost', createdAt: new Date('2026-01-01T00:00:00Z'), lifecycle: 'lost', lifecycleAt: new Date('2026-11-25T00:00:00Z') } as never)
+    const d: any = await buildReportData(t.db, tenantId, 'monthly', null, 'en', new Date('2026-12-15T04:00:00Z'))
+    assert.deepEqual([d.monthly.coverage.devices, d.monthly.coverage.added, d.monthly.coverage.removed], [2, 2, 2])
+    assert.deepEqual(d.monthly.sla_hours.critical, [72, 72])
+    assert.deepEqual(d.monthly.sla_hours.compromise, [24, 24])
+    assert.deepEqual(Object.keys(d.monthly.sla_hours), ['compromise', 'kev_exposed', 'kev', 'critical', 'high', 'medium', 'low', 'review'])
+    // every organisation: the strictest and the loosest
+    await seedTenant(t.db, { slaPolicy: { critical: 480 } } as never)
+    const all: any = await buildReportData(t.db, undefined, 'monthly', null, 'en', new Date('2026-12-15T04:00:00Z'))
+    assert.deepEqual(all.monthly.sla_hours.critical, [72, 480])
+  } finally { t.close() }
+})
+
 test('an organisation with nothing yet gets a stable report of every type', async () => {
   const t = testDb()
   try {
@@ -120,6 +186,9 @@ test('a report for a large tenant stays within D1 limits (3000 assets, 6000 aler
       const d: any = await buildReportData(t.db, tenantId, type, null, 'en')
       assert.equal(d.state.open_total, 6000)
       assert.ok(t.stats.statements < 120, `a ${type} report is ${t.stats.statements} statements`)
+      // the Weekly lists the top 5 upgrades, the Monthly the top 10 (design §9.2, §9.3)
+      if (type === 'weekly') assert.equal(d.weekly.sbom.top_upgrades.length, 5)
+      if (type === 'monthly') assert.equal(d.monthly.vulnerabilities.top_upgrades.length, 10)
     }
   } finally { t.close() }
 })

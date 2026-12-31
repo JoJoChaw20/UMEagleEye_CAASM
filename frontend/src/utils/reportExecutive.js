@@ -6,7 +6,7 @@ import { reportDate } from './reportText.js'
 export function buildExecutive(kit, data, t) {
   const st = data.state, ex = data.executive, term = kit.term
   const score = st.posture?.score ?? 0
-  const handler = (r) => r.handler ?? t.unassigned
+  const handler = (r) => t.handlerName(r)
 
   kit.tiles([
     { value: String(score), label: term('posture'), why: t.tile.posture,
@@ -36,7 +36,8 @@ export function buildExecutive(kit, data, t) {
   kit.section(2, t.section.decisions)
   kit.numbered(ex.decisions.length ? ex.decisions.map((d) => t.decision[d.code](d)) : [t.noDecision])
 
-  kit.section(3, t.section.better)
+  // the score line and the chart (lineChart needs its height + 10) stay with the title
+  kit.section(3, t.section.better, 42)
   const hist = ex.posture_history ?? []
   kit.paragraph(t.better.scoreLine(score, ex.posture_then), 9)
   kit.lineChart(hist.map((h) => ({ value: h.score })), {
@@ -45,7 +46,7 @@ export function buildExecutive(kit, data, t) {
   kit.hbar(term('exposure'), st.posture?.exposure ?? null, t.better.parts.exposure)
   kit.hbar(term('onTime'), st.posture?.on_time ?? null, t.better.parts.onTime)
   kit.hbar(term('coverage'), st.posture?.coverage ?? null, st.posture?.coverage == null ? t.better.noCoverage : t.better.parts.coverage)
-  kit.paragraph(t.better.backlog(data.period.days, ex.opened_30d, ex.fixed_30d), 9)
+  kit.paragraph(t.better.backlog(data.period.days, ex.opened_30d, ex.closed_30d ?? ex.fixed_30d, ex.fixed_30d), 9)
 
   kit.section(4, t.section.compliance)
   kit.bullets(ex.compliance.map((c) => ({ text: t.compliance.line(t.compliance.names[c.framework], c.attention), sub: c.titles.map((title, i) => t.frameworkRow[c.ids?.[i]] ?? title) })), 8.5)

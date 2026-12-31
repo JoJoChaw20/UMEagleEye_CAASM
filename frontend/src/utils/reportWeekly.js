@@ -5,7 +5,7 @@ import { C, TIER_COLOR } from './reportPdfKit.js'
 
 export function buildWeekly(kit, data, t) {
   const st = data.state, wk = data.weekly, term = kit.term
-  const handler = (r) => r.handler ?? t.unassigned
+  const handler = (r) => t.handlerName(r)
   const dueColor = (r) => (r.due_status === 'overdue' ? C.red : r.due_status === 'due_soon' ? C.amber : C.body)
   const pct = (v) => (v == null ? '-' : `${v}%`)
   const vs = (c) => (c.text ? { ...c, text: `${c.text} ${t.vsPrev.weekly}` } : c)
@@ -69,7 +69,7 @@ export function buildWeekly(kit, data, t) {
   kit.bullets([
     t.week.newDevices(ch.new_devices), t.week.newPorts(ch.new_ports), t.week.identity(ch.identity_changes),
     t.week.newExploited(ch.new_exploited), t.week.newIntel(ch.new_intel), t.week.mycert(ch.mycert_touching),
-    t.week.backlog(ch.opened, ch.closed),
+    t.week.backlog(ch.opened, ch.closed, ch.fixed),
   ])
 
   // 5. This week against last week
@@ -121,7 +121,7 @@ export function lateTable(kit, t, rows) {
     { label: t.col.what, w: 0.42, get: (r) => r.action, bold: true, color: () => C.ink },
     { label: t.col.device, w: 0.22, get: (r) => r.asset },
     { label: t.col.daysLate, w: 0.14, align: 'right', get: (r) => r.days_late ?? '-', bold: true, color: () => C.red },
-    { label: t.col.handledBy, w: 0.22, get: (r) => r.handler ?? t.unassigned, color: (r) => (r.handler ? C.body : C.amber) },
+    { label: t.col.handledBy, w: 0.22, get: (r) => t.handlerName(r), color: (r) => (r.handler ? C.body : C.amber) },
   ], rows)
 }
 

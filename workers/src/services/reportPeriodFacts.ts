@@ -7,9 +7,9 @@
  *                      accepted risk are decisions, not fixes, and are left out (as on the SLA performance page).
  *                      The headline attainment covers fixes (P1-P3); each priority, P4 reviews included, has its own row.
  *   late now           open alerts past their due date today, by how late (lib/reportRules.ts ageBand)
- *   median fix hours   the SLA performance page for the same window (slaPerformanceBetween)
+ *   median fix hours   the SLA performance page's typical time to fix for the same window (resolveMedians)
  *   changes, packages  first seen (or closed) in the window
- * One aggregate statement for the counts, one for MyCERT, plus the SLA performance figures.
+ * Four statements: one aggregate for the counts, one for MyCERT, and the two medians.
  */
 import { and, eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
@@ -21,7 +21,7 @@ import { MYCERT_ORIGIN } from '../lib/mycert'
 import { PACKAGE_SHAPE } from '../lib/packageAlerts'
 import { dueAtExpr, tierExpr } from '../lib/priority'
 import { pct, type AgeBand } from '../lib/reportRules'
-import { slaPerformanceBetween } from './slaPerformance'
+import { resolveMedians } from './slaPerformance'
 
 type Tier = 1 | 2 | 3 | 4
 export interface PriorityFacts {
@@ -63,7 +63,7 @@ export async function periodFacts(db: DB, tenantId: string | undefined, start: s
   const lateNow = sql`(${isOpenEvent()} AND ${NOW_ISO} > ${dueAtExpr})`
   const n = (cond: unknown) => sql<number>`count(*) filter (where ${cond})`
 
-  const [rows, mycert, sla] = await Promise.all([
+  const [rows, mycert, medians] = await Promise.all([
     db.select({
         tier: sql<number>`${tierExpr}`,
         opened: n(firstSeen),
@@ -93,7 +93,7 @@ export async function periodFacts(db: DB, tenantId: string | undefined, start: s
       .innerJoin(sql`ti_events te`, sql`te.ti_event_id = c.ti_event_id AND te.origin = ${MYCERT_ORIGIN}`)
       .where(and(scope, sql`${events.firstSeen} < ${end}`,
         sql`(${events.status} IN ('open', 'in_progress') OR COALESCE(${events.resolvedAt}, ${events.updatedAt}) >= ${end})`)),
-    slaPerformanceBetween(db, tenantId, start, end),
+    resolveMedians(db, tenantId, start, end),
   ])
 
   const byTier = new Map(rows.map(r => [Number(r.tier), r]))
@@ -103,7 +103,7 @@ export async function periodFacts(db: DB, tenantId: string | undefined, start: s
     const fell = Number(r?.fellDue ?? 0), met = Number(r?.met ?? 0)
     return {
       tier, fell_due: fell, met, attainment_pct: pct(met, fell),
-      median_fix_hours: sla.by_priority.find(p => p.tier === tier)?.mttr_hours ?? null,
+      median_fix_hours: medians.by_tier.get(tier) ?? null,
       late_now: { d0_30: Number(r?.late30 ?? 0), d31_90: Number(r?.late90 ?? 0), d90p: Number(r?.lateOver ?? 0) },
     }
   })
@@ -116,7 +116,7 @@ export async function periodFacts(db: DB, tenantId: string | undefined, start: s
     resolved_on_time: onTime, on_time_pct: pct(onTime, sum('resolved', fixes)),
     fixes_opened: sum('opened', fixes), fixes_resolved: sum('resolved', fixes),
     fell_due: fellDueN, met_by_due: metN, attainment_pct: pct(metN, fellDueN),
-    median_fix_hours: sla.totals.mttr_hours,
+    median_fix_hours: medians.all,
     by_priority,
     changes: {
       new_devices: sum('newDevices'), new_ports: sum('newPorts'), identity_changes: sum('identity'),

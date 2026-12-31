@@ -31,10 +31,20 @@ const IN_WEEK = (col: string) => sql.raw(`(${col} >= w.s AND ${col} < w.e)`)
 
 /** Metrics of the given weeks for one tenant, in one statement. `prevTotals` (live records of the week
  *  before) give devices removed. */
-export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[], prevTotals: Map<string, number> = new Map()): Promise<Map<string, WeekMetrics>> {
+export function computeWeeks(db: DB, tenantId: string, weekStarts: string[], prevTotals: Map<string, number> = new Map()): Promise<Map<string, WeekMetrics>> {
+  return computeWindows(db, tenantId, weekStarts.map((w) => {
+    const b = weekBounds(w)
+    return { key: w, s: b.start.toISOString(), e: b.end.toISOString(), prevTotal: prevTotals.get(addWeeks(w, -1)) }
+  }))
+}
+
+/** The same metrics for any windows [s, e), keyed by `key`: the Monthly's 7-day spans clipped to the month
+ *  (services/reportData.ts). prevTotal: the devices at the window before, for devices removed (none: null). */
+export async function computeWindows(db: DB, tenantId: string, windows: Array<{ key: string; s: string; e: string; prevTotal?: number }>): Promise<Map<string, WeekMetrics>> {
   const out = new Map<string, WeekMetrics>()
-  if (!weekStarts.length) return out
-  const weeks = weekStarts.map((w) => { const b = weekBounds(w); return { week_start: w, s: b.start.toISOString(), e: b.end.toISOString() } })
+  if (!windows.length) return out
+  const weeks = windows.map((w) => ({ week_start: w.key, s: w.s, e: w.e }))
+  const prevOf = new Map(windows.map((w) => [w.key, w.prevTotal]))
   // D1 has no percentile_cont: each week returns the one or two resolve times a median needs (ranked in SQL), interpolated below.
   const hours = sql`(unixepoch("events"."resolved_at", 'subsec') - unixepoch(${clockStartExpr}, 'subsec')) / 3600.0`
   const res = await rows<{ week_start: string; ev: Record<string, number | null>; med: Array<[number, number, number]> | null; by_type: Record<string, number>; assets_total: number; assets_added: number; posture_score: number | null; mycert_new: number; mycert_touching: number }>(db, sql`
@@ -99,7 +109,7 @@ export async function computeWeeks(db: DB, tenantId: string, weekStarts: string[
     const sevObj = (typeof sevRaw === 'string' ? JSON.parse(sevRaw) : sevRaw ?? {}) as Record<string, number>
     const sev = (k: string) => Number(sevObj[k] ?? 0)
     const resolved = n('resolved')
-    const prev = prevTotals.get(addWeeks(r.week_start, -1))
+    const prev = prevOf.get(r.week_start)
     const at = new Map((r.med ?? []).map(([rank, h]) => [Number(rank) - 1, Number(h)]))
     const nMed = r.med?.length ? Number(r.med[0]![2]) : 0
     const mid = percentileAt(nMed, 0.5, (i) => at.get(i)!)

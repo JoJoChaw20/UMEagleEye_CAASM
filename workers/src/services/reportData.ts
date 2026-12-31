@@ -14,7 +14,8 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import { assets, events, tenants } from '../db/schema.d1'
-import { inService } from '../lib/assetLifecycle'
+import { inService, lastSeenExpr } from '../lib/assetLifecycle'
+import { slaPolicy, slaPolicyAcross, type ResolutionKey } from '../lib/alertRank'
 import { isOpenEvent } from '../lib/eventStatus'
 import { evaluateFramework } from '../lib/frameworks/measures'
 import { ISO27001 } from '../lib/frameworks/iso27001'
@@ -34,15 +35,37 @@ import { intelInWindow, sbomSummary, threatIntelSummary } from './reportDomains'
 import { periodFacts, type PeriodFacts } from './reportPeriodFacts'
 import { reportState, type ReportState } from './reportState'
 import { baselineSummary } from './securityBaseline'
-import { computeWeeks } from './weekly'
+import { computeWeeks, computeWindows } from './weekly'
 
 const DAY = 86_400_000
 const MYT_OFFSET_MS = 8 * 3_600_000
 type Pair = { now: number | null; then: number | null }
 const FRAMEWORKS = [['rmit', RMIT_ORG], ['pdpa', PDPA], ['iso', ISO27001]] as const
 
-/** The recorded-week date whose week ends at `at` (computeWeeks reads [s, s + 7 days)): open work at that instant. */
-const weekEndingAt = (at: string) => new Date(Date.parse(at) + MYT_OFFSET_MS - 7 * DAY).toISOString().slice(0, 10)
+/** The Malaysia date of an instant. */
+const mytDate = (ms: number) => new Date(ms + MYT_OFFSET_MS).toISOString().slice(0, 10)
+const RESOLUTION_KEYS: ResolutionKey[] = ['compromise', 'kev_exposed', 'kev', 'critical', 'high', 'medium', 'low', 'review']
+
+/** The month's trend spans: 7 days from the 1st, the last one shorter, none outside the month (Monday weeks would reach
+ *  into the months either side). */
+function monthSpans(p: ReportPeriod) {
+  const out: Array<{ key: string; s: string; e: string }> = []
+  const end = Date.parse(p.end)
+  for (let s = Date.parse(p.start); s < end; s += 7 * DAY) {
+    const e = Math.min(s + 7 * DAY, end)
+    out.push({ key: mytDate(s), s: new Date(s).toISOString(), e: new Date(e).toISOString() })
+  }
+  return out
+}
+
+/** The fix deadlines in force, in hours, as [strictest, loosest]: one organisation's own (the two equal), or across
+ *  every organisation (lib/alertRank.ts slaPolicyAcross). */
+async function slaHours(db: DB, tenantId: string | undefined) {
+  const rows = await db.select({ policy: tenants.slaPolicy }).from(tenants).where(tenantId ? eq(tenants.tenantId, tenantId) : undefined)
+  const across = tenantId ? null : slaPolicyAcross(rows.map((r) => r.policy))
+  const own = tenantId ? slaPolicy(rows[0]?.policy) : null
+  return Object.fromEntries(RESOLUTION_KEYS.map((k) => [k, own ? [own[k], own[k]] : [across!.sla_policy[k], across!.sla_policy_max[k]]])) as Record<ResolutionKey, [number, number]>
+}
 
 /** Daily v2 scores from `from` to now, oldest first. A day is the runtime's (UTC) day; a period boundary at 00:00 Malaysia
  *  time (16:00 UTC) takes the UTC day it falls in, so "the score at" an instant is the last day ending before it + 8 hours. */
@@ -90,8 +113,9 @@ async function executivePart(db: DB, tenantId: string | undefined, kv: KVNamespa
   }))
   const asks: Decision[] = decisions({
     unassignedThreats: state.by_tier_unassigned[1] + state.by_tier_unassigned[2],
-    // most urgent = every P1 plus the P2s on an internet-facing device: the urgent change window is for those P2s
-    mostUrgentInternet: Math.max(0, state.most_urgent - state.by_tier[1]),
+    // the urgent change window is for the P2s on an internet-facing device (counted: most urgent less every P1 lost
+    // them when a P1 sat on a retired device, which the Alerts cards count and the posture card does not)
+    mostUrgentInternet: state.urgent_internet,
     fixesPastSla: state.fixes_past_sla,
     fixedPerWeek: facts.fixes_resolved / (p.days / 7),
     openedPerWeek: facts.fixes_opened / (p.days / 7),
@@ -103,7 +127,8 @@ async function executivePart(db: DB, tenantId: string | undefined, kv: KVNamespa
     top_risks: risks, decisions: asks,
     posture_then: scores[0]?.parts.score ?? null,
     posture_history: scores.slice(1).map((h) => ({ at: h.at.toISOString(), score: h.parts.score })),
-    opened_30d: facts.opened, fixed_30d: facts.resolved,
+    // the backlog: opened against closed (fixed, or set aside as a false alarm or an accepted risk), as the Weekly
+    opened_30d: facts.opened, fixed_30d: facts.resolved, closed_30d: facts.resolved + facts.closed_other,
     on_time_pct: facts.on_time_pct, on_time_then: prev.on_time_pct,
     compliance,
   }
@@ -140,7 +165,7 @@ async function weeklyPart(db: DB, tenantId: string | undefined, kv: KVNamespace 
       new: pair(facts.opened, prev.opened), resolved: pair(facts.resolved, prev.resolved), on_time_pct: pair(facts.on_time_pct, prev.on_time_pct),
     },
     act_now: actNow, late_by_owner: byOwner, longest_late: longest, due_soon: soon,
-    changes: { ...facts.changes, opened: facts.opened, closed: facts.resolved + facts.closed_other },
+    changes: { ...facts.changes, opened: facts.opened, closed: facts.resolved + facts.closed_other, fixed: facts.resolved },
     week_vs_week: weekVsWeek,
     sbom, threat_intel: intel,
     reviews_by_kind: Object.fromEntries(reviews.filter((r) => r.late > 0).map((r) => [r.kind, r.late])) as Record<string, number>,
@@ -148,31 +173,38 @@ async function weeklyPart(db: DB, tenantId: string | undefined, kv: KVNamespace 
 }
 
 async function monthlyPart(db: DB, tenantId: string | undefined, kv: KVNamespace | null, lang: Lang, p: ReportPeriod, state: ReportState, now: Date) {
-  // the weeks that overlap the month, and the week ending at its start (open work then, for the scorecard's last month)
-  const monthWeeks: string[] = []
-  for (let w = weekStartOf(new Date(p.start)); weekBounds(w).start.toISOString() < p.end; w = addWeeks(w, 1)) monthWeeks.push(w)
-  const atStart = weekEndingAt(p.start)
+  // the month's 7-day spans, and the 7 days ending at its start (open work then, for the scorecard's last month)
+  const spans = monthSpans(p)
+  const atStart = { key: 'start', s: new Date(Date.parse(p.start) - 7 * DAY).toISOString(), e: p.start }
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
-  const [facts, prev, scores, weeks, spots, longest, sbom, intel, intelMonth, coverage, baseline, devices, byKind, fw] = await Promise.all([
+  const inMonth = (col: unknown) => sql`(${col} >= ${p.start} and ${col} < ${p.end})`
+  // out of service in the month: retired, lost or disposed then, or archived then and not seen since (services/weekly.ts)
+  const removedInMonth = sql`((${assets.lifecycle} IN ('retired', 'lost', 'disposed') AND ${inMonth(sql`COALESCE(${assets.lifecycleAt}, ${assets.updatedAt})`)})
+    OR (${inMonth(assets.archivedAt)} AND COALESCE(${lastSeenExpr()}, '') <= ${assets.archivedAt}))`
+  const [facts, prev, scores, weeks, spots, longest, sbom, intel, intelMonth, coverage, baseline, devices, byKind, fw, sla] = await Promise.all([
     periodFacts(db, tenantId, p.start, p.end),
     periodFacts(db, tenantId, p.prevStart, p.prevEnd),
     dailyScores(db, tenantId, p.prevEnd, now),
-    tenantId ? computeWeeks(db, tenantId, [...monthWeeks, atStart]) : Promise.resolve(null),
+    tenantId ? computeWindows(db, tenantId, [...spans, atStart]) : Promise.resolve(null),
     hotspots(db, tenantId, 10),
     longestLate(db, tenantId, lang, 10),
-    sbomSummary(db, tenantId),
+    sbomSummary(db, tenantId, 10),
     threatIntelSummary(db, kv, tenantId),
     intelInWindow(db, tenantId, p.start, p.end),
     coverageFindings(db, tenantId, now),
     baselineSummary(db, tenantId),
-    db.select({ inUse: sql<number>`count(*)`, added: sql<number>`count(*) filter (where ${assets.createdAt} >= ${p.start} and ${assets.createdAt} < ${p.end})` })
-      .from(assets).where(and(scope, inService())),
+    db.select({
+        inUse: sql<number>`count(*) filter (where ${inService()})`,
+        added: sql<number>`count(*) filter (where ${inMonth(assets.createdAt)})`,
+        removed: sql<number>`count(*) filter (where ${removedInMonth})`,
+      }).from(assets).where(scope),
     // flaws attackers are using (P2), by kind of alert
     db.select({ kind: events.eventType, n: sql<number>`count(*)` }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(scope, isOpenEvent(), sql`${tierExpr} = 2`)).groupBy(events.eventType),
     frameworkResults(kv, db, tenantId, now),
+    slaHours(db, tenantId),
   ])
-  const then = weeks?.get(atStart) ?? null
+  const then = weeks?.get(atStart.key) ?? null
   const cov = state.posture.coverage_parts
   return {
     scorecard: [
@@ -185,15 +217,16 @@ async function monthlyPart(db: DB, tenantId: string | undefined, kv: KVNamespace
     ] as Array<{ key: 'posture' | 'critical_threats' | 'fixes_past_sla' | 'sla_attainment' | 'on_time' | 'median_fix'; now: number | null; then: number | null; guide: number | null }>,
     trends: {
       posture_daily: scores.filter((s) => Date.parse(s.at) >= Date.parse(p.start) && Date.parse(s.at) < Date.parse(p.end) + MYT_OFFSET_MS),
-      weeks: weeks ? monthWeeks.map((w) => {
-        const m = weeks.get(w)!
-        return { week_start: w, opened: m.new, resolved: m.resolved, open_by_tier: m.open_by_tier }
+      // week_start and week_end: the span's first and last day, Malaysia time
+      weeks: weeks ? spans.map((w) => {
+        const m = weeks.get(w.key)!
+        return { week_start: w.key, week_end: mytDate(Date.parse(w.e) - 1), opened: m.new, resolved: m.resolved, open_by_tier: m.open_by_tier }
       }) : null,
     },
     by_priority: facts.by_priority,
     hotspots: spots,
     coverage: {
-      devices: Number(devices[0]?.inUse ?? 0), added: Number(devices[0]?.added ?? 0),
+      devices: Number(devices[0]?.inUse ?? 0), added: Number(devices[0]?.added ?? 0), removed: Number(devices[0]?.removed ?? 0),
       confirmed: coverage.confirmed, typed: cov.typed, seen_7d: cov.seen_7d, agents: cov.agents,
       software_checked: sbom.coverage,
       no_owner: coverage.counts.no_owner ?? 0, not_seen_30d: coverage.counts.not_seen ?? 0,
@@ -208,6 +241,7 @@ async function monthlyPart(db: DB, tenantId: string | undefined, kv: KVNamespace
     threat_intel: { ...intel, ...intelMonth, mycert_touching: facts.changes.mycert_touching, new: facts.changes.new_intel },
     frameworks: fw,
     longest_late: longest,
+    sla_hours: sla,
   }
 }
 

@@ -98,6 +98,55 @@ test('a term is explained once, never inside its own explanation', async () => {
   } finally { w.t.close() }
 })
 
+// Deferred minors in the PDFs: an inactive handler is marked, the Monthly prints the deadlines in force, the removed
+// devices, and says what the Compliance rows' on-time figure counts
+test('the PDFs mark an inactive handler, and the Monthly prints deadlines, removed devices and the Compliance note', async () => {
+  const w = await seedReportWorld()
+  try {
+    w.t.raw.exec(`UPDATE users SET is_active = 0 WHERE user_id = '${w.alice}'`)
+    const runs = (doc: { output(): string }) => [...doc.output().matchAll(/\((.*?)\) Tj/g)].map((m) => m[1]!).join(' ').replace(/\\([()])/g, '$1')
+    for (const type of ['weekly', 'monthly'] as const) {
+      assert.match(runs(pdf(await buildReportData(w.t.db, w.tenantId, type, null, 'en'), type, 'en')), /alice \(inactive\)/, type)
+    }
+    const month = runs(pdf(await buildReportData(w.t.db, w.tenantId, 'monthly', null, 'en'), 'monthly', 'en'))
+    assert.match(month, /Fix deadlines in force: P1 24 hours/)
+    assert.match(month, /added and 0 removed this month/)
+    assert.match(month, /every alert closed in the last 30 days/)
+    const exec = runs(pdf(await buildReportData(w.t.db, w.tenantId, 'executive', null, 'en'), 'executive', 'en'))
+    assert.match(exec, /were closed/)
+  } finally { w.t.close() }
+})
+
+// A blank line before each section (after the cards, between numbered sections), none at the top of a page
+test('each section starts after a blank line, except at the top of a page', async () => {
+  const { createKit } = await import('../../../frontend/src/utils/reportPdfKit.js')
+  // a page that draws nothing: only where the kit puts things is measured
+  const page = new Proxy({}, { get: (_, k) => (k === 'splitTextToSize' ? (s: string) => [s] : () => undefined) })
+  const used = (start: number) => {
+    const kit = createKit(page, REPORT_TEXT.en, 'en', 'x') as any
+    kit.y = start
+    kit.section(1, ['Top 3 risks', ''])
+    return kit.y - start
+  }
+  assert.equal(used(100) - used(18), 5)
+})
+
+// A heading moves to the next page with its first block (the Executive's "Is it getting better?" and its chart) when
+// both do not fit at the bottom of a page; with room, it stays
+test('a section heading keeps its first block on the same page', async () => {
+  const { createKit } = await import('../../../frontend/src/utils/reportPdfKit.js')
+  const page = new Proxy({}, { get: (_, k) => (k === 'splitTextToSize' ? (s: string) => [s] : () => undefined) })
+  const after = (start: number, keep?: number) => {
+    const kit = createKit(page, REPORT_TEXT.en, 'en', 'x') as any
+    kit.y = start
+    kit.section(3, ['Is it getting better?', ''], keep)
+    return kit.y
+  }
+  assert.ok(after(240) > 240)                // no block to keep: stays at the bottom
+  assert.ok(after(240, 45) < 60)              // heading and a 45 mm block: both on the next page
+  assert.ok(after(100, 45) > 100)             // room for both: stays
+})
+
 // Final review: the Weekly's state tiles say "now"; an Act now list shorter than the critical threats says so
 test('the Weekly marks now figures and a shortened Act now list', async () => {
   const w = await seedReportWorld()

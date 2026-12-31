@@ -108,6 +108,16 @@ async function medianAll(db: DB, scope: SQL | undefined, where: SQL, hours: SQL<
   return percentileAt(Number(rows[0]!.n), 0.5, (i) => at.get(i)!)
 }
 
+/** Only the page's typical time to fix for [start, end), per priority and in all (2 statements): what the reports need
+ *  (services/reportPeriodFacts.ts), with the same alerts and hours as slaPerformanceBetween's mttr_hours. */
+export async function resolveMedians(db: DB, tenantId: string | undefined, start: string, end: string): Promise<{ by_tier: Map<number, number | null>; all: number | null }> {
+  const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
+  const where = and(eq(events.status, 'resolved'), gte(events.resolvedAt, new Date(start)), sql`${events.resolvedAt} < ${end}`, sql`${events.resolvedAt} >= ${clockStartExpr}`)!
+  const hours = hoursBetween(clockStartExpr, sql`${events.resolvedAt}`)
+  const [byTier, all] = await Promise.all([mediansByTier(db, scope, where, hours), medianAll(db, scope, where, hours)])
+  return { by_tier: new Map([...byTier].map(([t, h]) => [t, round1(h)])), all: round1(all) }
+}
+
 /** The SLA performance page: the last 30 or 90 days. */
 export async function slaPerformance(db: DB, tenantId: string | undefined, days: SlaPeriod): Promise<SlaPerformance> {
   return { days, ...(await slaPerformanceBetween(db, tenantId, new Date(Date.now() - days * 86_400_000).toISOString())) }

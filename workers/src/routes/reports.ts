@@ -7,7 +7,7 @@ import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { isOpenEvent } from '../lib/eventStatus'
-import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, users } from '../db/schema.d1'
+import { assets, events, postureMetrics, advisories, ctiIndicators, scanResults, sboms, tenants, users } from '../db/schema.d1'
 import { buildReportData } from '../services/reportData'
 import { isReportType } from '../lib/reportPeriod'
 import { LANGUAGES, langOf } from '../lib/language'
@@ -26,6 +26,11 @@ app.get('/data', authMiddleware, requireAction('report.view'), async (c) => {
     const tenantId = user.role === 'superadmin' ? (c.req.query('tenant_id') || undefined) : (user.tenantId ?? undefined)
     const type = c.req.query('type') ?? 'executive'
     if (!isReportType(type)) return c.json({ detail: 'Unknown report type' }, 400)
+    // an id that names no organisation would give an empty report titled "every organisation"
+    if (user.role === 'superadmin' && tenantId) {
+      const [org] = await db.select({ id: tenants.tenantId }).from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+      if (!org) return c.json({ detail: 'Organisation not found' }, 404)
+    }
     return c.json(await buildReportData(db, tenantId, type, c.env.KV_CACHE, langOf(c.req.query('lang'))))
   } catch (err) {
     console.error('reports GET /data error:', err)

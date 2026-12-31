@@ -7,7 +7,9 @@
  *   due soon              the Alerts "SLA due in 7 days" view
  *   hotspots              the devices with the most critical threats and fixes
  * A handler is the owner rule's user (lib/eventStatus.ts ownerExpr: the alert's assignee, else its advisory's), shown by
- * username only: never the device owner (assets.owner) and never an email (design §13.7).
+ * username only: never the device owner (assets.owner) and never an email (design §13.7). A deactivated handler keeps the
+ * alerts and cannot act on them: handler_inactive marks it. A deleted user's alerts lose their assignee (the foreign key
+ * sets it to null), so they are no one's.
  */
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
@@ -30,10 +32,12 @@ export interface ReportRow {
   due_status: string | null
   days_late: number | null
   handler: string | null
+  handler_inactive: boolean
 }
 
 const DAY = 86_400_000
 const handlerExpr = sql<string | null>`(SELECT u.username FROM users u WHERE u.user_id = ${ownerExpr})`
+const handlerInactiveExpr = sql<number | null>`(SELECT NOT u.is_active FROM users u WHERE u.user_id = ${ownerExpr})`
 const lateCond = sql`${NOW_ISO} > ${dueAtExpr}`
 const scopeOf = (tenantId: string | undefined) => (tenantId ? eq(assets.tenantId, tenantId) : undefined)
 const daysSince = (at: string | Date | null, now = Date.now()) => (at ? Math.max(1, Math.floor((now - new Date(at).getTime()) / DAY)) : null)
@@ -42,7 +46,7 @@ const rowFields = {
   type: events.eventType, severity: events.severity, details: events.details,
   assetId: assets.assetId, hostname: assets.hostname, ipAddress: assets.ipAddress,
   isInternetFacing: assets.isInternetFacing, criticalityScore: assets.criticalityScore,
-  dueAt: dueAtExpr, dueStatus: dueStatusExpr, tier: tierExpr, handler: handlerExpr,
+  dueAt: dueAtExpr, dueStatus: dueStatusExpr, tier: tierExpr, handler: handlerExpr, handlerInactive: handlerInactiveExpr,
 }
 
 function openRows(db: DB, tenantId: string | undefined, cond: SQL | undefined, order: SQL[], limit: number) {
@@ -61,6 +65,7 @@ function toRow(r: Raw, lang: Lang, action?: string): ReportRow {
     tier: tier as ReportRow['tier'], why, due, due_status,
     days_late: due_status === 'overdue' ? daysSince(r.dueAt) : null,
     handler: r.handler ?? null,
+    handler_inactive: !!r.handlerInactive,
   }
 }
 
@@ -105,6 +110,7 @@ export function topRisks(db: DB, tenantId: string | undefined, lang: Lang, n = 3
 export async function pastSlaByOwner(db: DB, tenantId: string | undefined) {
   const rows = await db.select({
       handler: handlerExpr,
+      inactive: sql<number | null>`max(${handlerInactiveExpr})`,
       late: sql<number>`count(*)`,
       p1: sql<number>`count(*) filter (where ${tierExpr} = 1)`,
       p2: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
@@ -115,7 +121,7 @@ export async function pastSlaByOwner(db: DB, tenantId: string | undefined) {
     .groupBy(sql`1`)
   const now = Date.now()
   return rows
-    .map(r => ({ handler: r.handler ?? null, late: Number(r.late), p1: Number(r.p1), p2: Number(r.p2), p3: Number(r.p3), oldest_days: daysSince(r.oldestDue, now) ?? 0 }))
+    .map(r => ({ handler: r.handler ?? null, handler_inactive: !!r.inactive, late: Number(r.late), p1: Number(r.p1), p2: Number(r.p2), p3: Number(r.p3), oldest_days: daysSince(r.oldestDue, now) ?? 0 }))
     .sort((a, b) => (a.handler === null ? -1 : b.handler === null ? 1 : b.late - a.late || a.handler.localeCompare(b.handler)))
 }
 

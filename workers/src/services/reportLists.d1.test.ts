@@ -35,6 +35,20 @@ test('late by owner adds up to the fixes past SLA, unassigned first', async () =
   } finally { w.t.close() }
 })
 
+// A deleted user's alerts lose their assignee (the foreign key sets it to null): they are no one's, and the "no one yet"
+// row is right. A deactivated user keeps them and cannot act on them: the lists mark that handler as inactive.
+test('a deactivated handler is marked inactive in every list that names handlers', async () => {
+  const w = await seedReportWorld()
+  try {
+    w.t.raw.exec(`UPDATE users SET is_active = 0 WHERE user_id = '${w.alice}'`)
+    const act = await actNowList(w.t.db, w.tenantId, 'en')
+    assert.deepEqual(act.map(r => [r.handler, r.handler_inactive]), [[null, false], ['alice', true]])
+    const owners = await pastSlaByOwner(w.t.db, w.tenantId)
+    assert.deepEqual(owners.map(r => [r.handler, r.handler_inactive]), [[null, false], ['alice', true]])
+    assert.ok((await longestLate(w.t.db, w.tenantId, 'en')).some(r => r.handler === 'alice' && r.handler_inactive))
+  } finally { w.t.close() }
+})
+
 test('handlers are usernames, never the device owner or an email', async () => {
   const w = await seedReportWorld()
   try {

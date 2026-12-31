@@ -29,6 +29,22 @@ test('report state equals the Alerts stats, the Dashboard and the posture card',
   } finally { w.t.close() }
 })
 
+// The urgent change window is for attacked flaws (P2) on devices reachable from the internet. Counted directly: most
+// urgent less every P1 lost them when a P1 sat on a retired device (the Alerts cards count it, the posture card does not).
+test('urgent on the internet counts P2s on internet-facing devices in service, whatever the P1s', async () => {
+  const w = await seedReportWorld()
+  try {
+    const { seedAsset, seedEvent } = await import('../db/testing/seed')
+    const old = await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'old-01', isInternetFacing: true, lifecycle: 'retired' } as never)
+    await seedEvent(w.t.db, { assetId: old, eventType: 'cti_match', severity: 'high', details: { match_kind: 'ioc' } } as never)
+    await seedEvent(w.t.db, { assetId: old, eventType: 'cve_detected', severity: 'high', details: { shape: 'package', package_name: 'x', kev: true, kev_count: 1 } } as never)
+    await seedEvent(w.t.db, { assetId: w.srv, eventType: 'cve_detected', severity: 'high', details: { shape: 'package', package_name: 'zlib', kev: true, kev_count: 1 } } as never)
+    const s = await reportState(w.t.db, w.tenantId)
+    assert.equal(s.urgent_internet, 1)
+    assert.equal(s.most_urgent - s.by_tier['1'], 0)          // the old subtraction lost it
+  } finally { w.t.close() }
+})
+
 test('report state of every organisation counts the other organisation too', async () => {
   const w = await seedReportWorld()
   try {

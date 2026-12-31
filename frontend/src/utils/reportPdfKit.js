@@ -96,9 +96,12 @@ export function createKit(doc, t, lang, runningText) {
     y += 2
   }
 
-  /** A numbered section title and its one-line lead-in. */
-  const section = (num, [title, lead]) => {
-    ensure(18)
+  /** A numbered section title and its one-line lead-in, after a blank line (none at the top of a page). keep: the mm
+   *  its first block needs, so the title moves to the next page with it rather than sit alone at the bottom. */
+  const SECTION_GAP = 5
+  const section = (num, [title, lead], keep = 0) => {
+    ensure(SECTION_GAP + 18 + keep)
+    if (y > 18) y += SECTION_GAP
     font(12, 'bold', C.ink); doc.text(safe(num ? `${num}. ${title}` : title), M, y)
     y += 2
     stroke(C.eagle); doc.setLineWidth(0.5); doc.line(M, y, M + 18, y)

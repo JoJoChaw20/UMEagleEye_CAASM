@@ -74,6 +74,16 @@ test('median time to fix equals the SLA performance window', async () => {
   } finally { w.t.close() }
 })
 
+// The report needs only the SLA performance page's medians: the counts, MyCERT and two medians, not the page's 8 statements
+test('the period facts run 4 statements, not the whole SLA performance page', async () => {
+  const w = await world()
+  try {
+    w.t.stats.statements = 0
+    await periodFacts(w.t.db, w.tenantId, w.start, w.end)
+    assert.equal(w.t.stats.statements, 4)
+  } finally { w.t.close() }
+})
+
 // "Fixes done on time" is about fixes (P1 to P3), as the tile says: a change review closed late (P4) is counted as
 // fixed in the window, but neither lowers nor raises the on-time share. On staging, 870 late new-device reviews
 // pulled it to 1%.

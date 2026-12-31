@@ -33,11 +33,12 @@ export async function feedHealth(kv: KVNamespace | null): Promise<FeedState[]> {
   return feedStates(kv ? await kv.get<LastIngest>(LAST_INGEST_KEY, 'json').catch(() => null) : null)
 }
 
-export async function sbomSummary(db: DB, tenantId: string | undefined) {
+/** upgrades: how many of the upgrades that clear the most computers (the Weekly 5, the Monthly 10) */
+export async function sbomSummary(db: DB, tenantId: string | undefined, upgrades = 5) {
   const scope = tenantId ? eq(assets.tenantId, tenantId) : undefined
   const inTenant = tenantId ? sql`a.tenant_id = ${tenantId}` : sql`true`
   const pkgAlert = and(scope, eq(events.eventType, 'cve_detected'), isOpenEvent())
-  const [work, upgrades, cover] = await Promise.all([
+  const [work, top, cover] = await Promise.all([
     db.select({
         exploited: sql<number>`count(*) filter (where ${tierExpr} = 2)`,
         overdue: sql<number>`count(*) filter (where ${tierExpr} <= 3 and ${NOW_ISO} > ${dueAtExpr})`,
@@ -50,7 +51,7 @@ export async function sbomSummary(db: DB, tenantId: string | undefined) {
       }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
       .where(and(pkgAlert, sql`${events.details}->>'shape' = ${PACKAGE_SHAPE}`))
       .groupBy(sql`1`, sql`2`)
-      .orderBy(sql`3 DESC`, sql`1`).limit(5),
+      .orderBy(sql`3 DESC`, sql`1`).limit(upgrades),
     // the computers the SBOM page lists: a host agent, an SBOM, or an open package alert
     sqlRows<{ computers: number; checked: number }>(db, sql`
       WITH comp AS (
@@ -69,7 +70,7 @@ export async function sbomSummary(db: DB, tenantId: string | undefined) {
   const w = work[0]
   return {
     exploited: Number(w?.exploited ?? 0), overdue: Number(w?.overdue ?? 0), vulnerable: Number(w?.open ?? 0),
-    top_upgrades: upgrades.map((u) => ({ package: u.pkg, fix_to: u.to || null, computers: Number(u.computers) })),
+    top_upgrades: top.map((u) => ({ package: u.pkg, fix_to: u.to || null, computers: Number(u.computers) })),
     coverage: { checked: Number(cover[0]?.checked ?? 0), computers: Number(cover[0]?.computers ?? 0) },
   }
 }
