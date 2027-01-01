@@ -63,27 +63,29 @@ export function words(text: string): string[] {
   return [...new Set(out)]
 }
 
-const INDEX = KNOWLEDGE.map(e => ({
+const indexOf = (e: KbEntry) => ({
   entry: e,
   tags: new Set(e.tags.map(t => t.toLowerCase())),
   title: new Set(words(e.title)),
   body: new Set(words(e.guidance)),
-}))
+})
+const INDEX = KNOWLEDGE.map(indexOf)
 
 /**
  * The best entries for a query: a tag match scores 3, a title word 2, a guidance word 1, and each
  * requested tag the entry carries adds 5. Ties keep the knowledge-base order, so it is deterministic.
+ * `learned` are the approved entries (knowledge/learned.ts), searched after the curated ones.
  */
-export function searchKnowledge(query: string, tags: string[] = [], limit = 5): KbEntry[] {
-  return scoredKnowledge(query, tags, limit).map(r => r.entry)
+export function searchKnowledge(query: string, tags: string[] = [], limit = 5, learned: readonly KbEntry[] = []): KbEntry[] {
+  return scoredKnowledge(query, tags, limit, learned).map(r => r.entry)
 }
 
 /** searchKnowledge with each entry's score, for a caller that only wants strong matches. Same order and limit. */
-export function scoredKnowledge(query: string, tags: string[] = [], limit = 5): { entry: KbEntry; score: number }[] {
+export function scoredKnowledge(query: string, tags: string[] = [], limit = 5, learned: readonly KbEntry[] = []): { entry: KbEntry; score: number }[] {
   const q = words(query.slice(0, 300))
   const wanted = tags.slice(0, 10).map(t => t.toLowerCase())
   const n = Math.max(1, Math.min(SEARCH_MAX, Math.floor(limit)))
-  return INDEX
+  return (learned.length ? [...INDEX, ...learned.map(indexOf)] : INDEX)
     .map((x, i) => {
       let score = 0
       for (const w of q) score += (x.tags.has(w) ? 3 : 0) + (x.title.has(w) ? 2 : 0) + (x.body.has(w) ? 1 : 0)
@@ -98,7 +100,7 @@ export function scoredKnowledge(query: string, tags: string[] = [], limit = 5): 
 
 /** Why an entry breaks the knowledge-base rules, or null. Used by the schema test. */
 export function entryProblems(e: KbEntry): string | null {
-  if (!/^kb-\d{3}$/.test(e.id)) return `${e.id}: bad id`
+  if (!/^(kb-\d{3}|kl-\d+)$/.test(e.id)) return `${e.id}: bad id`
   if (!e.title || e.title.length > 120) return `${e.id}: bad title`
   if (!Array.isArray(e.tags) || e.tags.length === 0 || e.tags.some(t => !/^[a-z0-9.+-]+$/.test(t))) return `${e.id}: bad tags`
   if (!e.guidance || e.guidance.length > GUIDANCE_MAX) return `${e.id}: guidance empty or over ${GUIDANCE_MAX} characters`

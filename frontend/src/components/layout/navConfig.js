@@ -60,6 +60,8 @@ export function buildNavSections(can, role) {
 
   const admin = [
     ...(role === 'superadmin' ? [{ to: '/tenants', icon: Building2, label: 'Tenants', keywords: 'organisations contract extension renewal deactivate delete' }] : []),
+    // Plan B: drafts from official pages wait here; the chatbot uses one only once it is approved
+    ...(role === 'superadmin' ? [{ to: '/knowledge', icon: BookOpen, label: 'Knowledge review', keywords: 'knowledge base drafts gaps learned chatbot feedback thumbs attack cwe release' }] : []),
     ...(role === 'tenant_superadmin' ? [{ to: '/users', icon: Users, label: 'Users', keywords: 'tenant invite roles access actions contract extension renewal' }] : []),
     // Other tools' inventories (Azure, Snipe-IT): connected by the Tenant Superadmin only
     ...(role === 'tenant_superadmin' ? [{ to: '/integrations', icon: Plug, label: 'Integrations', keywords: 'azure cloud snipe-it asset register connect import sync sources' }] : []),

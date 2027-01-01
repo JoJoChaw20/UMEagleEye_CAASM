@@ -11,6 +11,9 @@ import { loadAdvisoryContext } from '../kg/advisoryContext'
 import { coverageRunner, intelRunner, overviewRunner } from '../kg/intelRunner'
 import { contractRunner } from '../kg/contract'
 import { playbookResultsRunner } from '../playbooks/stats'
+import { chatGapNoter, recordFeedback } from '../knowledge/gaps'
+import { researchRunner } from '../knowledge/research'
+import { learnedEntries } from '../knowledge/learned'
 import { frameworksRunner, sectionsRunner } from '../kg/sections'
 import { integrationRunnerFor } from '../kg/integrationLookup'
 import { integrationListRunnerFor } from '../kg/integrationList'
@@ -53,6 +56,19 @@ app.post(
 )
 
 // ── GET /models — the chatbot's model picker: free models only, with today's availability ──
+// ── POST /feedback — thumbs up or down on an answer (Plan B, knowledge/gaps.ts): no question or answer text ──
+const feedbackSchema = z.object({
+  answer_key: z.string().min(1).max(40),
+  rating: z.enum(['up', 'down']),
+  tools: z.array(z.string().max(40)).max(20).default([]),
+  sources: z.array(z.object({ type: z.string().max(30), key: z.string().max(80) }).strict()).max(20).default([]),
+}).strict()
+app.post('/feedback', authMiddleware, requireAction('chatbot.use'), zValidator('json', feedbackSchema), async (c) => {
+  const user = c.get('user')
+  await recordFeedback(getDb(c.env), { userId: user.userId, tenantId: user.tenantId ?? null }, c.req.valid('json'))
+  return c.body(null, 204)
+})
+
 app.get('/models', authMiddleware, requireAction('chatbot.use'), async (c) => {
   return c.json({ models: modelList(c.env, await Meter.load(c.env.KV_CACHE, c.env)) })
 })
@@ -104,6 +120,9 @@ app.post(
 
     try {
       const chatUser = { userId: user.userId, role: user.role, tenantId: user.tenantId, actions: user.actions }
+      // Plan B: whose device names are scrubbed from noted questions and official lookups (knowledge/gaps.ts)
+      const gapTenant = user.role === 'superadmin' ? tenant_id ?? null : user.tenantId ?? null
+      const gaps = chatGapNoter(getDb(c.env), gapTenant, (p) => c.executionCtx.waitUntil(p))
       // A chat opened from an advisory: only its own tenant, and only for whoever may generate advisories.
       // Anything else is "not found", so the answer does not reveal that the advisory exists.
       const advisoryContext = advisory_id ? await loadAdvisoryContext(getDb(c.env), chatUser, advisory_id) : null
@@ -111,7 +130,7 @@ app.post(
       // The company comes from the signed-in user; accessFor honours tenant_id for a superadmin only.
       // the answer comes in the caller's language (users.language, lib/language.ts)
       const [me] = await getDb(c.env).select({ language: users.language }).from(users).where(eq(users.userId, user.userId)).limit(1)
-      const ctx = { query: kgQuery(c.env), env: c.env, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), coverage: coverageRunner(c.env, chatUser, tenant_id), sections: sectionsRunner(c.env, chatUser, tenant_id), frameworks: frameworksRunner(c.env, chatUser, tenant_id), integration: integrationRunnerFor(c.env, chatUser, tenant_id), integrationList: integrationListRunnerFor(c.env, chatUser, tenant_id), contract: contractRunner(c.env, chatUser), playbookStats: playbookResultsRunner(c.env, chatUser), lang: langOf(me?.language) }
+      const ctx = { query: kgQuery(c.env), env: c.env, user: chatUser, pickedTenant: tenant_id ?? null, advisoryContext, intel: intelRunner(c.env, chatUser, tenant_id), overview: overviewRunner(c.env, chatUser, tenant_id), coverage: coverageRunner(c.env, chatUser, tenant_id), sections: sectionsRunner(c.env, chatUser, tenant_id), frameworks: frameworksRunner(c.env, chatUser, tenant_id), integration: integrationRunnerFor(c.env, chatUser, tenant_id), integrationList: integrationListRunnerFor(c.env, chatUser, tenant_id), contract: contractRunner(c.env, chatUser), playbookStats: playbookResultsRunner(c.env, chatUser), noteGap: (q: string) => gaps.note(q), research: researchRunner(c.env, getDb(c.env), gapTenant, gaps), learned: () => learnedEntries(getDb(c.env)), lang: langOf(me?.language) }
       // The model call goes through the free models (kg/llm/router.ts); none left gives the evidence-only answer.
       const run = { ctx, meter: await Meter.load(c.env.KV_CACHE, c.env), model, waitUntil: (p: Promise<unknown>) => c.executionCtx.waitUntil(p) }
       if (wantStream) return chatStream(run, message, history)!

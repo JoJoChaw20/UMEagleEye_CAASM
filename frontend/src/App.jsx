@@ -19,6 +19,7 @@ import ReportsPage from './pages/ReportsPage'
 import SettingsPage from './pages/SettingsPage'
 import AgentsPage from './pages/AgentsPage'
 import TenantsPage from './pages/TenantsPage'
+import KnowledgeReviewPage from './pages/KnowledgeReviewPage'
 import TenantSettingsPage from './pages/TenantSettingsPage'
 import OwnershipPage from './pages/OwnershipPage'
 import IntegrationsPage from './pages/IntegrationsPage'
@@ -148,6 +149,7 @@ export default function App() {
 
         {/* ADMIN */}
         <Route path="tenants" element={<ProtectedRoute check={isPlatformSuperadmin}><TenantsPage /></ProtectedRoute>} />
+        <Route path="knowledge" element={<ProtectedRoute check={isPlatformSuperadmin}><KnowledgeReviewPage /></ProtectedRoute>} />
         <Route path="users"   element={<ProtectedRoute check={isTenantSuperadmin}><TenantSettingsPage /></ProtectedRoute>} />
         <Route path="integrations" element={<ProtectedRoute check={isTenantSuperadmin}><IntegrationsPage /></ProtectedRoute>} />
       </Route>

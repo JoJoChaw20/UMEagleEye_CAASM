@@ -32,7 +32,7 @@ import { countNodes, followLinks, getNode, searchGraph, type NodeView } from './
 import { NODE_DECODE, type Q } from './store'
 import type { Decode } from '../db/d1Sql'
 import type { AdvisoryContext } from './advisoryContext'
-import { KNOWLEDGE, scoredKnowledge, searchKnowledge } from './knowledge'
+import { KNOWLEDGE, scoredKnowledge, searchKnowledge, type KbEntry } from './knowledge'
 import { SAFE_REFUSAL, reviewAnswer, safetyCorrection, unsafeMatches } from './safety'
 import { OVERVIEW_SUBREQUESTS } from './overview'
 import { PRODUCT_SOURCE, scoredProductHelp, searchProductHelp } from './productHelp'
@@ -164,6 +164,12 @@ export interface GraphCtx {
   contract?: () => Promise<unknown>
   /** How well the fix checks (verification playbooks) worked, playbooks/stats.ts: the caller's scope, counts only for the Platform Superadmin. */
   playbookStats?: (days: 30 | 90) => Promise<unknown>
+  /** Plan B (knowledge/gaps.ts): a knowledge search that found nothing; general words, fire and forget. */
+  noteGap?: (query: string) => void
+  /** Plan B (knowledge/research.ts): official facts (NVD keyword search, MITRE ATT&CK and CWE names, CISA KEV) for general words. */
+  research?: (query: string) => Promise<unknown>
+  /** Plan B (knowledge/learned.ts): approved entries, searched by search_knowledge beside the curated ones. */
+  learned?: () => Promise<KbEntry[]>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
   /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
@@ -352,7 +358,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList' | 'contract' | 'playbookStats'
+  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList' | 'contract' | 'playbookStats' | 'research'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -396,6 +402,9 @@ const CveArgs = z.object({ cve_id: z.string().trim().max(20).regex(/^CVE-\d{4}-\
 const AttackArgs = z.object({ query: z.string().trim().min(2).max(60) }).strict()
 const IntegrationListArgs = z.object({ integration: z.enum(['azure', 'aws', 'snipeit']), filter: z.enum(['all', 'running', 'stopped', 'public']).optional() }).strict()
 const IntegrationArgs = z.object({ query: z.string().trim().min(1).max(64), integration: z.enum(['azure', 'aws', 'snipeit']).optional() }).strict()
+const ResearchArgs = z.object({ query: z.string().trim().min(2).max(120) }).strict()
+/** What research_official can spend: KV read, NVD fetch, KV write, 1 database read. */
+export const RESEARCH_SUBREQUESTS = 4
 const CweArgs = z.object({ cwe_id: z.string().trim().max(9).regex(/^(CWE-)?\d{1,5}$/i) }).strict()
 
 /** What lookup_cve can spend outside the metered context: NVD+OSV (KV read, 2 fetches, KV write), EPSS (KV read, fetch, KV write), 2 database reads. */
@@ -760,11 +769,15 @@ const TOOLS: ToolSpec[] = [
     args: KnowledgeArgs,
     cost: 0,
     run: async (args: z.infer<typeof KnowledgeArgs>, s) => {
-      const hits = searchKnowledge(args.query, args.tags ?? [], 4)
+      const learned = s.ctx.learned ? await s.ctx.learned().catch(() => []) : []
+      const hits = searchKnowledge(args.query, args.tags ?? [], 4, learned)
       // how UMEagleEye itself behaves: its own list, so a guidance hit never pushes it out or the other way round
       const help = searchProductHelp(args.query, 2)
       const product = help.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge'), title: e.title, guidance: e.guidance, where: e.where, source: PRODUCT_SOURCE }))
-      if (hits.length === 0 && product.length === 0) return { results: [], note: 'No knowledge-base entry matched. Try other general words.' }
+      if (hits.length === 0 && product.length === 0) {
+        s.ctx.noteGap?.(args.query)
+        return { results: [], note: 'No knowledge-base entry matched. Try other general words.' }
+      }
       return {
         results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })),
         ...(product.length ? { product } : {}),
@@ -800,6 +813,24 @@ const TOOLS: ToolSpec[] = [
     live: true,
     needs: 'intel',
     run: async (args: z.infer<typeof CweArgs>, s) => runLive('lookup_cwe', args, s),
+  },
+  {
+    name: 'research_official', title: 'Checking official sources',
+    description: 'When search_knowledge found nothing that answers a security question: looks general words up in official sources only (NVD CVE keyword search, MITRE ATT&CK technique names, MITRE CWE weakness names, CISA KEV). Send general words only, never a host name, address or person. The result is public fact, not yet reviewed by the UMEagleEye team: say so, and cite its L ref under Expert guidance. Empty lists mean the official sources had nothing either: say you do not know.',
+    parameters: { type: 'object', additionalProperties: false, required: ['query'], properties: { query: stringProp('General words, such as "xz utils backdoor" or "process injection".') } },
+    args: ResearchArgs,
+    cost: RESEARCH_SUBREQUESTS,
+    live: true,
+    needs: 'research',
+    run: async (args: z.infer<typeof ResearchArgs>, s) => {
+      if (!s.ctx.research) return { error: 'Official lookups are not available here.' }
+      const result = await s.ctx.research(args.query)
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      const r = result as { cves?: { url: string }[]; techniques?: { url: string }[]; weaknesses?: { url: string }[] }
+      const url = r.cves?.[0]?.url ?? r.techniques?.[0]?.url ?? r.weaknesses?.[0]?.url
+      if (!url) return { ...r, note: 'The official sources had nothing on these words.' }
+      return { ref: s.lbook.add(`official:${url}`, 'Official sources (not yet reviewed)', 'official', url), ...r }
+    },
   },
   {
     name: 'propose_resolve_advisory', title: 'Preparing a proposal',

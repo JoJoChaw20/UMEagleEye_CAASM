@@ -753,6 +753,76 @@ export const contractRequests = sqliteTable('contract_requests', {
     contract_requests_status_check: check('contract_requests_status_check', sql`status IN ('open', 'approved', 'declined', 'withdrawn')`),
 }))
 
+// ── Plan B (knowledge/*): what the chatbot could not answer, ratings, AI drafts, approved entries ──
+/** A knowledge search that found nothing: general words only (knowledge/gaps.ts cleanPhrase), kept 90 days. */
+export const kbGaps = sqliteTable('kb_gaps', {
+  phrase: text('phrase').notNull().primaryKey(),
+  count: integer('count').notNull().default(sql`1`),
+  firstSeen: isoTimestamp('first_seen').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+  lastSeen: isoTimestamp('last_seen').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+  /** an official page the research found for it (knowledge/research.ts), the drafter's first choice */
+  sourceUrl: text('source_url'),
+  sourceName: text('source_name'),
+  /** when the drafter last tried it and failed (knowledge/drafts.ts): it rests 28 days */
+  triedAt: isoTimestamp('tried_at'),
+  tries: integer('tries').notNull().default(sql`0`),
+}, (t) => ({
+    idx_kb_gaps_seen: index('idx_kb_gaps_seen').on(t.lastSeen),
+}))
+
+/** Thumbs up or down on a chat answer: the rating, tools and cited refs only, never the question or answer. */
+export const kbFeedback = sqliteTable('kb_feedback', {
+  feedbackId: text('feedback_id').notNull().default(sql`(lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',1+(abs(random())%4),1)||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))))`).primaryKey(),
+  userId: text('user_id').notNull().references(() => users.userId, { onDelete: 'cascade' }),
+  /** for counting only, never shown */
+  tenantId: text('tenant_id').references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  answerKey: text('answer_key').notNull(),
+  rating: text('rating').notNull(),
+  tools: text('tools', { mode: 'json' }).notNull().default(sql`'[]'`),
+  sources: text('sources', { mode: 'json' }).notNull().default(sql`'[]'`),
+  createdAt: isoTimestamp('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+}, (t) => ({
+    uq_kb_feedback_answer: uniqueIndex('uq_kb_feedback_answer').on(t.userId, t.answerKey),
+    kb_feedback_rating_check: check('kb_feedback_rating_check', sql`rating IN ('up', 'down')`),
+}))
+
+/** An AI-written knowledge entry grounded on a fetched official page, waiting for the platform superadmin. */
+export const kbDrafts = sqliteTable('kb_drafts', {
+  draftId: text('draft_id').notNull().default(sql`(lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',1+(abs(random())%4),1)||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))))`).primaryKey(),
+  phrase: text('phrase').notNull(),
+  title: text('title').notNull(),
+  tags: text('tags', { mode: 'json' }).notNull().default(sql`'[]'`),
+  guidance: text('guidance').notNull(),
+  sourceUrl: text('source_url').notNull(),
+  sourceName: text('source_name').notNull(),
+  /** open | approved | rejected */
+  status: text('status').notNull().default('open'),
+  reason: text('reason'),
+  createdAt: isoTimestamp('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+  decidedBy: text('decided_by').references(() => users.userId, { onDelete: 'set null' }),
+  decidedAt: isoTimestamp('decided_at'),
+}, (t) => ({
+    idx_kb_drafts_phrase: index('idx_kb_drafts_phrase').on(t.phrase, t.status),
+    // one live draft per phrase: two drafting runs at once cannot both write one
+    idx_kb_drafts_live: uniqueIndex('idx_kb_drafts_live').on(t.phrase).where(sql`status IN ('open', 'approved')`),
+    kb_drafts_status_check: check('kb_drafts_status_check', sql`status IN ('open', 'approved', 'rejected')`),
+}))
+
+/** An approved entry: searched by search_knowledge with the curated JSON (knowledge/learned.ts). */
+export const kbLearned = sqliteTable('kb_learned', {
+  entryId: integer('entry_id').primaryKey({ autoIncrement: true }),
+  draftId: text('draft_id').references(() => kbDrafts.draftId, { onDelete: 'set null' }),
+  title: text('title').notNull(),
+  tags: text('tags', { mode: 'json' }).notNull().default(sql`'[]'`),
+  guidance: text('guidance').notNull(),
+  sourceUrl: text('source_url').notNull(),
+  sourceName: text('source_name').notNull(),
+  /** YYYY-MM-DD */
+  reviewed: text('reviewed').notNull(),
+  reviewedBy: text('reviewed_by').references(() => users.userId, { onDelete: 'set null' }),
+  createdAt: isoTimestamp('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+})
+
 export const tenantRecoveryPlans = sqliteTable('tenant_recovery_plans', {
   tenantId: text('tenant_id').notNull().primaryKey().references(() => tenants.tenantId, { onDelete: 'cascade' }),
   successorId: text('successor_id').references(() => users.userId, { onDelete: 'set null' }),

@@ -10,6 +10,8 @@ import { recordJob, refreshPerf, timedJob } from '../kg/perf'
 import { refreshPlatformProblems } from '../kg/problems'
 import { cancelIdleSolveRuns } from '../lib/solveRuns'
 import { queueLearningForAllTenants } from '../playbooks/learn'
+import { callDraftModel, draftFromGaps, withDraftLock } from '../knowledge/drafts'
+import { checkReleases, knowledgeStepsDue } from '../knowledge/releases'
 
 // Maps cron expression to handler name for logging
 function getCronName(cron: string): string {
@@ -38,6 +40,21 @@ async function step(env: Env, name: string, run: () => Promise<string>): Promise
     console.error(`[${name}] failed:`, err)
     await env.KV_CACHE.put(`cron:last:${name}`, JSON.stringify({ ok: false, at, error: String(err).slice(0, 500) }), { expirationTtl: 30 * 86400 }).catch(() => {})
   }
+}
+
+// Plan B (knowledge/), after the feed update is queued: 6 AM Malaysia. Mondays: drafts from the most asked gaps
+// (paid AI, at most 10 calls). The 1st: is a newer MITRE ATT&CK or CWE release out? Both only prepare: the platform
+// superadmin decides on the Knowledge review page.
+async function knowledgeSteps(env: Env, db: ReturnType<typeof getDb>, at: number): Promise<void> {
+  const due = knowledgeStepsDue(at)
+  if (due.draft) await step(env, 'kb-drafts', async () => {
+    const r = await withDraftLock(env.KV_CACHE, () => draftFromGaps(db, { fetch, model: callDraftModel(env) }))
+    return r ? `${r.drafted} draft(s) written, ${r.skipped.length} gap(s) skipped` : 'Drafting already running: skipped'
+  })
+  if (due.releases) await step(env, 'kb-releases', async () => {
+    const r = await checkReleases(fetch, env.KV_CACHE)
+    return `ATT&CK ${r.attack ?? '?'} (bundled ${r.bundled.attack}), CWE ${r.cwe ?? '?'} (bundled ${r.bundled.cwe})`
+  })
 }
 
 export async function handleCron(controller: ScheduledController, env: Env): Promise<void> {
@@ -84,11 +101,13 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
         // started by hand that is still going is not doubled: tonight's run is that one.
         if (await env.KV_CACHE.get(CTI_INGEST_LOCK)) {
           console.log('[cti-ingestion] a feed update is already running: skipped')
+          await knowledgeSteps(env, db, controller.scheduledTime ?? Date.now())
           break
         }
         await env.KV_CACHE.put(CTI_INGEST_LOCK, '1', { expirationTtl: 3600 })
         await env.ADVISORY_QUEUE.send({ type: 'cti_ingest', triggeredBy: 'schedule' })
         console.log('[cti-ingestion] CTI feed ingestion queued')
+        await knowledgeSteps(env, db, controller.scheduledTime ?? Date.now())
         break
       }
 

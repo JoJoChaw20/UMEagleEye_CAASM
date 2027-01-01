@@ -3,7 +3,7 @@ import {
   Bot, Send, User, Loader2, RotateCcw,
   Activity, Server, Bell, Shield, BarChart2, HelpCircle,
   CheckCircle2, Sparkles, ChevronDown, Maximize2, Minimize2, X,
-  Trash2, Plus, MessageCircle, FileSearch, Wrench, XCircle, ShieldAlert, Square,
+  Trash2, Plus, MessageCircle, FileSearch, Wrench, XCircle, ShieldAlert, Square, ThumbsUp, ThumbsDown,
 } from 'lucide-react'
 import client from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
@@ -11,6 +11,7 @@ import { useChatbot, makeWelcome, MAX_MSG } from '../../context/ChatbotContext'
 import { useTheme } from '../../context/ThemeContext'
 import { checkWithOf, confidenceOf, isSafeRefusal, parseCitations, safeSourceUrl, sourcesByRef } from '../../utils/chatAnswer'
 import { inputBoxSize } from '../../utils/chatInput'
+import { canRate, feedbackBody } from '../../utils/knowledgeReview'
 import { readChatStream, titleFor, modelOptionText, CUT_OFF_TEXT, STOPPED_TEXT, TIMEOUT_TEXT, PROPOSAL_EXPIRED_TEXT, proposalExpiresAt } from '../../utils/chatStream'
 
 // Sessions keep their stored emoji for compatibility, but the page draws icons:
@@ -23,7 +24,7 @@ function SessionIcon({ session, className = 'h-4 w-4' }) {
 
 
 // ── Message bubble ────────────────────────────────────────────────
-function Bubble({ msg, onConfirm, canConfirm }) {
+function Bubble({ msg, onConfirm, canConfirm, streaming = false }) {
   const isBot = msg.role === 'bot'
   return (
     <div className={`flex gap-2 ${isBot ? '' : 'flex-row-reverse'}`}>
@@ -38,9 +39,12 @@ function Bubble({ msg, onConfirm, canConfirm }) {
         }`}>
           <BotContent msg={msg} onConfirm={onConfirm} canConfirm={canConfirm} />
         </div>
-        <p className="text-[11px] text-dark-500 mt-1 px-1">
-          {new Date(msg.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-        </p>
+        <div className="mt-1 flex items-center gap-2 px-1">
+          <p className="text-[11px] text-dark-500">
+            {new Date(msg.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </p>
+          {isBot && canRate(msg, streaming) && <Thumbs msg={msg} />}
+        </div>
       </div>
     </div>
   )
@@ -302,6 +306,37 @@ function MarkdownBody({ text, sources }) {
             return <p key={bi}>{inline(b.text, `p${bi}`)}</p>
         }
       })}
+    </div>
+  )
+}
+
+// ── Thumbs up or down on an answer (Plan B) ───────────────────────
+// Sends the rating, the tools used and the refs cited, never the question or the answer. A second press changes it.
+function Thumbs({ msg }) {
+  const [rating, setRating] = useState(null)
+  const [failed, setFailed] = useState(false)
+  const rate = async (r) => {
+    const before = rating
+    setRating(r)
+    setFailed(false)
+    try {
+      await client.post('/chatbot/feedback', feedbackBody(msg, r))
+    } catch {
+      setRating(before)
+      setFailed(true)
+    }
+  }
+  const btn = (r, Icon, label) => (
+    <button type="button" onClick={() => rate(r)} aria-label={label} aria-pressed={rating === r} title={label}
+      className={`rounded p-0.5 transition-colors ${rating === r ? 'text-eagle-400' : 'text-dark-500 hover:text-dark-300'}`}>
+      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  )
+  return (
+    <div className="flex items-center gap-0.5">
+      {btn('up', ThumbsUp, 'Helpful answer')}
+      {btn('down', ThumbsDown, 'Not helpful')}
+      {failed && <span className="text-[10px] text-accent-red">Not saved</span>}
     </div>
   )
 }
@@ -886,7 +921,7 @@ export default function ChatWidget() {
                     </div>
                   )}
                   {messages.map((msg, i) => (
-                    <Bubble key={i} msg={msg} onConfirm={confirmProposal} canConfirm={canConfirm} />
+                    <Bubble key={i} msg={msg} onConfirm={confirmProposal} canConfirm={canConfirm} streaming={loading && i === messages.length - 1} />
                   ))}
                   {loading && <Typing />}
                   <div ref={bottomRef} />

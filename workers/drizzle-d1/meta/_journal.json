@@ -64,6 +64,20 @@
       "when": 1798789201245,
       "tag": "0008_learning_playbooks",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798793529473,
+      "tag": "0009_learning_knowledge",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798795246627,
+      "tag": "0010_kb_draft_guards",
+      "breakpoints": true
     }
   ]
 }
