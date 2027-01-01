@@ -27,6 +27,7 @@ import { refreshRelationships } from '../services/relationshipRefresh'
 import { weekRange } from '../lib/weekly'
 import { isMonthlyReportDay, monthlyReportName } from '../lib/monthlyReport'
 import { recordJob } from '../kg/perf'
+import { applyContracts, nextDueDeletion, purgeTenant } from '../services/tenantLifecycle'
 
 /** One nightly message. `cursor` is where the step is (null = its first unit); `acc` carries the step's small counters. */
 export interface NightlyJob {
@@ -84,6 +85,32 @@ function tenantPlan(tail: boolean) {
 }
 
 const STEPS: Step[] = [
+  {
+    // the contract rule (frontend/src/utils/tenantContract.js): suspends a tenant 30 days past its contract's end and
+    // plans its deletion for day 90; first, so the steps after it skip a tenant it suspended
+    name: 'tenant-contracts',
+    plan: whole,
+    async run({ env, db, scheduledAt }, _t, acc) {
+      const r = await applyContracts(db, scheduledAt, env)
+      acc.suspended = r.suspended; acc.scheduled = r.scheduled
+    },
+    summary: (a) => `Contracts: ${n(a, 'suspended')} tenant(s) suspended, ${n(a, 'scheduled')} deletion(s) planned`,
+  },
+  {
+    // one unit per tenant whose deletion has fallen due (services/tenantLifecycle.ts); a purge too big for one unit
+    // carries on the next night
+    name: 'tenant-deletion',
+    async plan({ db, scheduledAt }, cursor) {
+      const t = await nextDueDeletion(db, scheduledAt, cursor)
+      return { target: t.id, after: t.more ? t.id : null }
+    },
+    async run({ env, db }, target, acc) {
+      const r = await purgeTenant(env, db, target)
+      add(acc, r.done ? 'deleted' : 'partial', 1)
+      add(acc, 'rows', r.rows)
+    },
+    summary: (a) => `Deleted ${n(a, 'deleted')} tenant(s) (${n(a, 'rows')} rows); ${n(a, 'partial')} to carry on`,
+  },
   {
     // the platform-wide snapshot first, then one per tenant (tenant reports read their own trend)
     name: 'posture-snapshot',

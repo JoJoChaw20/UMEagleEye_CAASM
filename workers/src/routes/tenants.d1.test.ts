@@ -40,7 +40,8 @@ test('tenant list sorts like Neon with a NULL in the sort column', async () => {
     assert.deepEqual(out.map((x) => x.slug), ['acme', 'zed', 'beta'])
     assert.equal(typeof out[0]!.is_active, 'boolean')
     assert.match(out[0]!.created_at, ISO)
-    assert.deepEqual(Object.keys(out[0]!).sort(), ['created_at', 'is_active', 'name', 'slug', 'tenant_id'])
+    assert.deepEqual(Object.keys(out[0]!).sort(), ['contract', 'created_at', 'deactivated_at', 'deactivated_long', 'deletion_due_at', 'deletion_reason',
+      'deletion_requested_by', 'is_active', 'name', 'slug', 'suspension_reason', 'tenant_id'])
     assert.equal((await callApi(w.env, 'GET', '/api/v1/tenants', { headers: w.ownerH })).status, 403)
   } finally { w.t.close() }
 })

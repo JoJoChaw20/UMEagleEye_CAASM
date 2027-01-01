@@ -460,7 +460,8 @@ app.get('/tenants', authMiddleware, requireAction('dashboard.view'), async (c) =
     const sevCount = (sev: string) => sql<number>`count(*) filter (where ${events.severity} = ${sev})`
 
     const [tenantRows, assetRows, eventRows, agentRows, scanRowsAll, postureBy] = await Promise.all([
-      db.select({ tenantId: tenants.tenantId, name: tenants.name, isActive: tenants.isActive }).from(tenants),
+      // a deleted tenant (its row kept as the record) is not compared
+      db.select({ tenantId: tenants.tenantId, name: tenants.name, isActive: tenants.isActive }).from(tenants).where(isNull(tenants.deletedAt)),
       db.select({
           tenantId: assets.tenantId,
           total: sql<number>`count(*)`,

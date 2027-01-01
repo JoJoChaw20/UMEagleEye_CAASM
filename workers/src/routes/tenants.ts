@@ -1,14 +1,14 @@
 import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, count, and, sql } from 'drizzle-orm'
+import { eq, count, and, sql, isNull } from 'drizzle-orm'
 import type { Env } from '../types'
 import {
   authMiddleware, hasAction, requireAction, requireOwnTenant, requirePlatformSuperadmin, requireTenantSuperadmin,
 } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
 import { tenants, users, assets, auditLogs } from '../db/schema.d1'
-import { descPg, jsonList, rawStatement, rows } from '../db/d1Sql'
+import { descPg, inJson, jsonList, rawStatement, rows } from '../db/d1Sql'
 import { REPORTABLE as SOLVE_OPEN } from '../lib/solveRuns'
 import { replanAssets } from '../services/packageAlerts'
 import { AGENT_KINDS, DEFAULTS, POLICY_SPECS, ROLE_KEYS, applyChange, kindKeys, tenantDefaultsFor, type PolicyKey, type PolicyValue } from '../lib/agentPolicy'
@@ -38,6 +38,8 @@ import { cleanCommunities, communityCount, MAX_COMMUNITIES, MAX_COMMUNITY_LENGTH
 
 const USERNAME_TAKEN = { detail: 'That username is already taken. Choose another one.' }
 import { networkTargetErrors } from '../services/scanTargets'
+import { BY_CONTRACT } from '../services/tenantLifecycle'
+import { contractStage, deactivatedLong, deletionWaitEnds, isContractDate, malaysiaDate } from '../../../frontend/src/utils/tenantContract.js'
 
 const router = new Hono<{ Bindings: Env }>()
 
@@ -68,9 +70,14 @@ function refusalDetail(r: Refusal, callerIsSuperadmin: boolean, what: string): {
 }
 
 // ── GET / — List all tenants (Platform Superadmin) ────────────────
+// A deleted tenant (deleted_at) is not listed: its row stays only as the record that it existed.
 router.get('/', authMiddleware, requirePlatformSuperadmin, async (c) => {
   const db = getDb(c.env)
-  const rows = await db.select().from(tenants)
+  const rows = await db.select().from(tenants).where(isNull(tenants.deletedAt))
+  // who asked for each deletion: a username, or the contract rule
+  const askers = [...new Set(rows.map((t) => t.deletionRequestedBy).filter((x): x is string => !!x && x !== BY_CONTRACT))]
+  const names = new Map(askers.length ? (await db.select({ id: users.userId, name: users.username }).from(users).where(inJson(users.userId, askers))).map((u) => [u.id, u.name] as const) : [])
+  const today = malaysiaDate()
   return c.json({
     tenants: rows.map((t) => ({
       tenant_id: t.tenantId,
@@ -78,9 +85,23 @@ router.get('/', authMiddleware, requirePlatformSuperadmin, async (c) => {
       slug: t.slug,
       is_active: t.isActive,
       created_at: t.createdAt,
+      ...lifecycleOut(t, today),
+      deletion_requested_by: t.deletionRequestedBy === BY_CONTRACT ? BY_CONTRACT : (t.deletionRequestedBy ? names.get(t.deletionRequestedBy) ?? null : null),
+      deactivated_long: !t.isActive && deactivatedLong(t.deactivatedAt),
     })),
   })
 })
+
+/** A tenant's contract and the end of it, as the pages read them (frontend/src/utils/tenantContract.js). */
+function lifecycleOut(t: typeof tenants.$inferSelect, today: string) {
+  return {
+    contract: { start: t.contractStart, end: t.contractEnd, ...contractStage(t.contractEnd, today) },
+    suspension_reason: t.suspensionReason,
+    deactivated_at: t.deactivatedAt,
+    deletion_due_at: t.deletionDueAt,
+    deletion_reason: t.deletionReason,
+  }
+}
 
 // ── POST / — Create tenant (Platform Superadmin) ──────────────────
 router.post(
@@ -119,7 +140,7 @@ router.get('/:tenantId', authMiddleware, requireAction('settings.view'), require
   const db = getDb(c.env)
   const { tenantId } = c.req.param()
 
-  const [tenant] = await db.select().from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+  const [tenant] = await db.select().from(tenants).where(and(eq(tenants.tenantId, tenantId), isNull(tenants.deletedAt))).limit(1)
   if (!tenant) return c.json({ detail: 'Tenant not found' }, 404)
 
   const [userCountRow] = await db
@@ -146,6 +167,8 @@ router.get('/:tenantId', authMiddleware, requireAction('settings.view'), require
     snmp_communities: await communityCount(tenant.snmpCommunities, c.env.INTEGRATION_KEY),
     user_count: Number(userCountRow?.value ?? 0),
     asset_count: Number(assetCountRow?.value ?? 0),
+    // its contract and what follows from it (the guide on Tenant Management explains the rule)
+    ...lifecycleOut(tenant, malaysiaDate()),
   })
 })
 
@@ -181,12 +204,24 @@ router.patch(
       return c.json(body, status)
     }
 
-    const [existing] = await db.select().from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
+    const [existing] = await db.select().from(tenants).where(and(eq(tenants.tenantId, tenantId), isNull(tenants.deletedAt))).limit(1)
     if (!existing) return c.json({ detail: 'Tenant not found' }, 404)
 
     const updateData: Record<string, unknown> = {}
     if (updates.name !== undefined) updateData.name = updates.name
-    if (updates.is_active !== undefined) updateData.isActive = updates.is_active
+    if (updates.is_active !== undefined && updates.is_active !== existing.isActive) {
+      if (updates.is_active) {
+        // a contract that has run out keeps it suspended: a later end date reactivates it (PUT /:tenantId/contract)
+        const s = contractStage(existing.contractEnd, malaysiaDate())
+        if (s.stage === 'suspended' || s.stage === 'deleting') {
+          return c.json({ detail: `The contract ended on ${s.end}. Set a later contract end date to reactivate this tenant.` }, 409)
+        }
+        // reactivated: any deletion asked for is cancelled
+        Object.assign(updateData, { isActive: true, suspensionReason: null, deactivatedAt: null, deletionDueAt: null, deletionRequestedBy: null, deletionReason: null })
+      } else {
+        Object.assign(updateData, { isActive: false, suspensionReason: null, deactivatedAt: new Date() })
+      }
+    }
     const policy: Record<string, boolean> = {}
     if (updates.auto_investigate_new_devices !== undefined && updates.auto_investigate_new_devices !== existing.autoInvestigateNewDevices) {
       updateData.autoInvestigateNewDevices = policy.auto_investigate_new_devices = updates.auto_investigate_new_devices
@@ -224,6 +259,12 @@ router.patch(
     const updated = updatedRows[0]
     if (!updated) return c.json({ detail: 'Tenant not found' }, 404)
 
+    if (updateData.isActive !== undefined) {
+      await audit(db, c, {
+        userId: user.userId, tenantId, actionType: updateData.isActive ? 'tenant.activate' : 'tenant.deactivate', targetEntity: tenantId,
+        previousState: { is_active: existing.isActive, deletion_due_at: existing.deletionDueAt },
+      })
+    }
     if (Object.keys(policy).length) {
       await db.insert(auditLogs).values({
         userId: user.userId, tenantId, actionType: 'tenant.scan_policy', targetEntity: tenantId,
@@ -580,11 +621,94 @@ router.delete('/:tenantId', authMiddleware, requirePlatformSuperadmin, async (c)
   const [existing] = await db.select().from(tenants).where(eq(tenants.tenantId, tenantId)).limit(1)
   if (!existing) return c.json({ detail: 'Tenant not found' }, 404)
 
-  await db.update(tenants).set({ isActive: false }).where(eq(tenants.tenantId, tenantId))
+  if (existing.isActive) await db.update(tenants).set({ isActive: false, suspensionReason: null, deactivatedAt: new Date() }).where(eq(tenants.tenantId, tenantId))
   await audit(db, c, { userId: c.get('user').userId, tenantId, actionType: 'tenant.deactivate', targetEntity: tenantId, previousState: { is_active: existing.isActive } })
 
   return c.json({ ok: true })
 })
+
+// ── POST /:tenantId/deletion — Ask for a deactivated tenant's deletion (Platform Superadmin) ──
+// Confirmed with the tenant's name typed exactly, the caller's password and MFA code, and a reason. It falls due 30
+// days later (frontend/src/utils/tenantContract.js) and the night after, its data is removed (services/
+// tenantLifecycle.ts purgeTenant). Until then it can be cancelled, and reactivating cancels it. A deletion the
+// contract rule planned can be brought forward this way.
+router.post(
+  '/:tenantId/deletion',
+  authMiddleware,
+  requirePlatformSuperadmin,
+  zValidator('json', z.object({
+    confirm_name: z.string().max(200), password: z.string().optional(), code: z.string().optional(), reason: z.string().max(500),
+  })),
+  async (c) => {
+    const db = getDb(c.env)
+    const { tenantId } = c.req.param()
+    const body = c.req.valid('json')
+    const [t] = await db.select().from(tenants).where(and(eq(tenants.tenantId, tenantId), isNull(tenants.deletedAt))).limit(1)
+    if (!t) return c.json({ detail: 'Tenant not found' }, 404)
+    if (t.isActive) return c.json({ detail: 'Deactivate the tenant first.' }, 409)
+    const due = deletionWaitEnds()
+    if (t.deletionDueAt && !(t.deletionRequestedBy === BY_CONTRACT && t.deletionDueAt > due)) {
+      return c.json({ detail: 'Its deletion is already planned.' }, 409)
+    }
+    if (body.confirm_name !== t.name) return c.json({ detail: 'Type the tenant\'s name exactly as shown to confirm.' }, 400)
+    const reason = body.reason.trim()
+    if (!reason) return c.json({ detail: 'Give a reason for the deletion.' }, 400)
+    const [me] = await db.select().from(users).where(eq(users.userId, c.get('user').userId)).limit(1)
+    if (!me) return c.json({ detail: 'User not found' }, 404)
+    const refused = await stepUp(c, db, me, { password: body.password, code: body.code })
+    if (refused) return refused
+
+    await db.update(tenants).set({ deletionDueAt: due, deletionRequestedBy: me.userId, deletionReason: reason }).where(eq(tenants.tenantId, tenantId))
+    await audit(db, c, { userId: me.userId, tenantId, actionType: 'tenant.deletion_requested', targetEntity: tenantId, newState: { due: due.toISOString(), reason } })
+    return c.json({ deletion_due_at: due })
+  },
+)
+
+// ── DELETE /:tenantId/deletion — Cancel a planned deletion (Platform Superadmin) ──
+// One the contract rule planned is cancelled by a later contract end date instead (PUT /:tenantId/contract).
+router.delete('/:tenantId/deletion', authMiddleware, requirePlatformSuperadmin, async (c) => {
+  const db = getDb(c.env)
+  const { tenantId } = c.req.param()
+  const [t] = await db.select().from(tenants).where(and(eq(tenants.tenantId, tenantId), isNull(tenants.deletedAt))).limit(1)
+  if (!t) return c.json({ detail: 'Tenant not found' }, 404)
+  if (!t.deletionDueAt) return c.json({ detail: 'No deletion is planned.' }, 409)
+  if (t.deletionRequestedBy === BY_CONTRACT) return c.json({ detail: 'The contract rule planned this deletion: set a later contract end date to cancel it.' }, 409)
+  await db.update(tenants).set({ deletionDueAt: null, deletionRequestedBy: null, deletionReason: null }).where(eq(tenants.tenantId, tenantId))
+  await audit(db, c, { userId: c.get('user').userId, tenantId, actionType: 'tenant.deletion_cancelled', targetEntity: tenantId, previousState: { due: t.deletionDueAt, reason: t.deletionReason } })
+  return c.json({ ok: true })
+})
+
+// ── PUT /:tenantId/contract — The contract's first and last day (Platform Superadmin) ──
+// Malaysia dates, YYYY-MM-DD, or null (no end date: nothing happens by itself). A date that puts the tenant back
+// inside its contract or grace undoes what the contract rule did: its suspension and its planned deletion. A
+// deactivation or a deletion the platform superadmin asked for stays.
+router.put(
+  '/:tenantId/contract',
+  authMiddleware,
+  requirePlatformSuperadmin,
+  zValidator('json', z.object({ contract_start: z.string().nullable(), contract_end: z.string().nullable() }).strict()),
+  async (c) => {
+    const db = getDb(c.env)
+    const { tenantId } = c.req.param()
+    const { contract_start: start, contract_end: end } = c.req.valid('json')
+    if ((start !== null && !isContractDate(start)) || (end !== null && !isContractDate(end))) return c.json({ detail: 'Dates are written YYYY-MM-DD.' }, 400)
+    if (start && end && end < start) return c.json({ detail: 'The last day comes after the first.' }, 400)
+    const [t] = await db.select().from(tenants).where(and(eq(tenants.tenantId, tenantId), isNull(tenants.deletedAt))).limit(1)
+    if (!t) return c.json({ detail: 'Tenant not found' }, 404)
+
+    const set: Partial<typeof tenants.$inferInsert> = { contractStart: start, contractEnd: end }
+    const s = contractStage(end, malaysiaDate())
+    const running = s.stage !== 'suspended' && s.stage !== 'deleting'
+    if (running && t.suspensionReason === BY_CONTRACT) Object.assign(set, { isActive: true, suspensionReason: null, deactivatedAt: null })
+    if (running && t.deletionRequestedBy === BY_CONTRACT) Object.assign(set, { deletionDueAt: null, deletionRequestedBy: null, deletionReason: null })
+    const [u] = await db.update(tenants).set(set).where(eq(tenants.tenantId, tenantId)).returning()
+    await audit(db, c, {
+      userId: c.get('user').userId, tenantId, actionType: 'tenant.contract', targetEntity: tenantId,
+      previousState: { start: t.contractStart, end: t.contractEnd }, newState: { start, end, reactivated: set.isActive === true, deletion_cancelled: set.deletionDueAt === null },
+    })
+    return c.json({ contract_start: u!.contractStart, contract_end: u!.contractEnd, is_active: u!.isActive, ...lifecycleOut(u!, malaysiaDate()) })
+  },
+)
 
 // ── GET /:tenantId/users — List users in tenant ───────────────────
 // The tenant's own Tenant Superadmin; the Platform Superadmin reads any tenant's list ("View tenant

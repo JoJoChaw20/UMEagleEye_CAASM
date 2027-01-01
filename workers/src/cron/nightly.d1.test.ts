@@ -122,7 +122,7 @@ test('the 16:00 cron sends one nightly message and runs no step itself', async (
     await seedTenant(t.db)
     t.stats.statements = 0
     const sent = await cronMessage(env, NORMAL_NIGHT)
-    assert.deepEqual(sent, [{ type: 'nightly', step: 'posture-snapshot', cursor: null, scheduledAt: NORMAL_NIGHT, acc: {} }])
+    assert.deepEqual(sent, [{ type: 'nightly', step: 'tenant-contracts', cursor: null, scheduledAt: NORMAL_NIGHT, acc: {} }])
     assert.equal(t.stats.statements, 0, 'no step ran in the cron invocation')
     assert.equal((t.raw.prepare('SELECT count(*) AS n FROM posture_metrics').get() as { n: number }).n, 0)
     assert.equal(await env.KV_CACHE.get('cron:last:posture-snapshot'), null)
@@ -141,7 +141,7 @@ test('the whole night chained: every step for every tenant and connector in orde
     // (a) order and coverage: the steps in the ruled order, one unit per tenant / connector
     const order = steps.map((s) => s.step).filter((s, i, a) => s !== a[i - 1])
     assert.deepEqual(order, NIGHTLY_STEPS.filter((s) => s !== 'monthly-report'), 'the 1st is the only night with a monthly report')
-    assert.deepEqual(NIGHTLY_STEPS, ['posture-snapshot', 'retention', 'alert-hygiene', 'rescore', 'integration-sync', 'asset-archive',
+    assert.deepEqual(NIGHTLY_STEPS, ['tenant-contracts', 'tenant-deletion', 'posture-snapshot', 'retention', 'alert-hygiene', 'rescore', 'integration-sync', 'asset-archive',
       'discovery', 'retired-active', 'security-baseline', 'weekly-history', 'monthly-report', 'relationships'])
     const units = (s: string) => steps.filter((x) => x.step === s).length
     const perTenant = ['retired-active', 'security-baseline', 'relationships']
@@ -334,4 +334,33 @@ test('a suspended organisation is skipped by the night: no per-tenant unit, no s
       } finally { w.t.close() }
     }
   } finally { servers.mock.restore() }
+})
+
+test('the night applies the contract rule, then removes a tenant whose deletion has fallen due', async () => {
+  const t = testDb()
+  const servers = snipeServers()
+  try {
+    const env = testEnv(t, { REPORTS_BUCKET: { delete: async () => {}, list: async () => ({ objects: [], truncated: false }) } as never })
+    const night = new Date(NORMAL_NIGHT)
+    const keep = await seedTenant(t.db, { name: 'Keep' })
+    bulk(t, keep, 5)
+    // its contract ended 31 days before the night (Malaysia date 2026-12-15): suspended, deletion planned for day 90
+    const ended = await seedTenant(t.db, { name: 'Ended', contractEnd: '2026-11-14' } as never)
+    // deactivated and its deletion due a minute before the night
+    const due = await seedTenant(t.db, { name: 'Due', isActive: false, deletionDueAt: new Date(night.getTime() - 60_000), deletionRequestedBy: 'x', deletionReason: 'left' } as never)
+    bulk(t, due, 5)
+    const [first] = await cronMessage(env, NORMAL_NIGHT)
+    const { steps } = await drain(t, env, first)
+    assert.equal(steps.filter((s) => s.step === 'tenant-deletion').length, 1, 'one unit: the due tenant')
+    const row = (id: string) => t.raw.prepare('SELECT is_active, suspension_reason, deletion_due_at, deleted_at FROM tenants WHERE tenant_id = ?').get(id) as Record<string, unknown>
+    assert.equal(row(ended).is_active, 0)
+    assert.equal(row(ended).suspension_reason, 'contract')
+    assert.equal(row(ended).deletion_due_at, '2027-02-11T16:00:00.000Z', 'day 90 after 2026-11-14, Malaysia midnight')
+    assert.equal(row(ended).deleted_at, null, 'not before its day')
+    assert.ok(row(due).deleted_at, 'the due tenant is deleted')
+    const assetsOf = (id: string) => (t.raw.prepare('SELECT count(*) AS n FROM assets WHERE tenant_id = ?').get(id) as { n: number }).n
+    assert.equal(assetsOf(due), 0)
+    assert.equal(assetsOf(keep), 5, 'another tenant untouched')
+    assert.equal(row(keep).is_active, 1)
+  } finally { servers.mock.restore(); t.close() }
 })

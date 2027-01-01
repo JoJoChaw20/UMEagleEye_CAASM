@@ -751,6 +751,22 @@ export const tenants = sqliteTable('tenants', {
   weeklyNetworkScan: integer('weekly_network_scan', { mode: 'boolean' }).notNull().default(sql`1`),
   snmpCommunities: text('snmp_communities'),
   solveEnabled: integer('solve_enabled', { mode: 'boolean' }).notNull().default(sql`0`),
+  // Deletion (services/tenantDeletion.ts): the platform superadmin asks for it on a deactivated tenant; the night
+  // after deletion_due_at (30 days later) its data is removed and deleted_at set. The row stays, with its name, as
+  // the record that it existed (audit logs and reports still name it); cancelling clears the three request columns.
+  deletionDueAt: isoTimestamp('deletion_due_at'),
+  deletionRequestedBy: text('deletion_requested_by'),
+  deletionReason: text('deletion_reason'),
+  deletedAt: isoTimestamp('deleted_at'),
+  // The contract (lib tenantContract.js): the first and last day of service, Malaysia calendar dates (YYYY-MM-DD),
+  // set by the platform superadmin. No end date: nothing happens by itself. 30 days after the end the tenant is
+  // suspended (suspension_reason 'contract'); 90 days after, its deletion falls due. A later end date undoes both.
+  contractStart: text('contract_start'),
+  contractEnd: text('contract_end'),
+  // why it is deactivated: 'contract' when the contract rule did it (renewing reactivates it), null when the
+  // platform superadmin did; and since when (the Tenants page flags one deactivated 90 days or more)
+  suspensionReason: text('suspension_reason'),
+  deactivatedAt: isoTimestamp('deactivated_at'),
 }, (t) => ({
     idx_tenants_slug: uniqueIndex('idx_tenants_slug').on(t.slug),
     tenants_slug_unique: uniqueIndex('tenants_slug_unique').on(t.slug),

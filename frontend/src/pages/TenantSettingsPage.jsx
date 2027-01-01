@@ -12,6 +12,7 @@ import StepUpDialog from '../components/auth/StepUpDialog'
 import { MFA_RESET_GUIDANCE, mfaResetToast } from '../utils/mfa'
 import { canConfirmDelete } from '../utils/users'
 import { accessSummary, actionLabels } from '../utils/actions'
+import { ContractGuide } from '../components/tenants/ContractParts'
 
 // Users page for the Tenant Superadmin: the tenant's name, and who may do what. Each tenant user
 // holds a list of actions, chosen in the ActionPicker (PUT /tenants/:id/users/:userId/actions).
@@ -411,6 +412,9 @@ export default function TenantSettingsPage() {
           )}
         </div>
       )}
+
+      {/* ── Contract and your data: the dates and the contract rule (utils/tenantContract.js) ── */}
+      {isTenantSuperadmin && tenant && <ContractGuide contract={tenant.contract} deletionDueAt={tenant.deletion_due_at} />}
 
       {/* SLA targets moved to Alerts > SLA policy (pages/SlaPolicyPage.jsx) */}
 

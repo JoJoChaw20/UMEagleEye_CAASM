@@ -5,7 +5,8 @@ import type { Env } from '../types'
 import { authMiddleware } from '../middleware/auth'
 import { getDb } from '../db/client'
 import { NOW_ISO, descPg } from '../db/d1Sql'
-import { tenantNotices } from '../db/schema.d1'
+import { tenantNotices, tenants } from '../db/schema.d1'
+import { contractNotice, contractStage, malaysiaDate } from '../../../frontend/src/utils/tenantContract.js'
 import { noticeVisible } from '../lib/notices'
 
 const router = new Hono<{ Bindings: Env }>()
@@ -13,6 +14,8 @@ const router = new Hono<{ Bindings: Env }>()
 // Both routes act only on the caller's own tenant and own notices (listed in SELF_SERVICE, lib/routeGuard.test.ts).
 
 // ── GET / — The caller's unexpired, undismissed notices: tenant-wide ones plus their own ──
+// First, while the tenant's contract is ending or in its grace, a notice made from its end date (not stored, not
+// dismissable: it goes when the contract is renewed; frontend/src/utils/tenantContract.js has the rule).
 router.get('/', authMiddleware, async (c) => {
   try {
     const me = c.get('user')
@@ -26,10 +29,13 @@ router.get('/', authMiddleware, async (c) => {
       ))
       .orderBy(descPg(tenantNotices.createdAt)).limit(100)
     const now = new Date()
-    return c.json(rows.filter((r) => noticeVisible(r, me, now)).map((r) => ({
+    const [t] = await db.select({ end: tenants.contractEnd }).from(tenants).where(eq(tenants.tenantId, me.tenantId)).limit(1)
+    const body = contractNotice(contractStage(t?.end ?? null, malaysiaDate(now)))
+    const contract = body ? [{ notice_id: 'contract', kind: 'contract', body, created_at: null, expires_at: null, personal: false }] : []
+    return c.json([...contract, ...rows.filter((r) => noticeVisible(r, me, now)).map((r) => ({
       notice_id: r.noticeId, kind: r.kind, body: r.body, created_at: r.createdAt,
       expires_at: r.expiresAt, personal: r.userId !== null,
-    })))
+    }))])
   } catch (err) {
     console.error('notices list error:', err)
     return c.json({ detail: 'Failed to load notices' }, 500)

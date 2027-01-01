@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Plus, Users, KeyRound, X, Check, Shield, ToggleLeft, ToggleRight, RefreshCw, Building2, UserPlus } from 'lucide-react'
+import { Plus, Users, KeyRound, X, Check, Shield, ToggleLeft, ToggleRight, RefreshCw, Building2, UserPlus, CalendarDays, Trash2 } from 'lucide-react'
 import client from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { SidePanel, Toast, useToast, Spinner } from '../components/common/PageParts'
@@ -9,6 +9,8 @@ import { stepUpReady } from '../utils/mfa.js'
 import { RESTORE_VERIFICATION, restoreReady, restoreBody } from '../utils/notices'
 import { inviteBody, inviteDoneText, isStrongPassword } from '../utils/password'
 import StartingPasswordFields from '../components/users/StartingPasswordFields'
+import { ContractDialog, ContractGuide, ContractState, DeleteTenantDialog } from '../components/tenants/ContractParts'
+import { deletionText } from '../utils/tenantContract.js'
 
 // ── Status badge ──────────────────────────────────────────────────
 function ActiveBadge({ active }) {
@@ -307,6 +309,8 @@ export default function TenantsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [usersTenant, setUsersTenant] = useState(null)
   const [restoreTenant, setRestoreTenant] = useState(null)
+  const [contractTenant, setContractTenant] = useState(null)
+  const [deleteTenant, setDeleteTenant] = useState(null)
   const { toast, show: showToast } = useToast()
 
   const loadTenants = useCallback(async () => {
@@ -354,13 +358,24 @@ export default function TenantsPage() {
     // what each does (workers services/tenantStatus.ts): the data is kept either way
     const question = currentActive
       ? 'Deactivate this tenant?\n\nIts users are signed out and cannot sign in, its agents are refused, and nightly jobs and scheduled reports stop for it. Its data is kept, and you can activate it again at any time.'
-      : 'Activate this tenant?\n\nIts users can sign in again and its agents reconnect by themselves.'
+      : 'Activate this tenant?\n\nIts users can sign in again and its agents reconnect by themselves. A planned deletion is cancelled.'
     if (!confirm(question)) return
     try {
       await client.patch(`/tenants/${tenantId}`, { is_active: !currentActive })
-      setTenants(prev => prev.map(t => t.tenant_id === tenantId ? { ...t, is_active: !currentActive } : t))
+      await loadTenants()
     } catch (err) {
       alert(err?.response?.data?.detail || 'Failed to update tenant')
+    }
+  }
+
+  const cancelDeletion = async (t) => {
+    if (!confirm(`Cancel the deletion of ${t.name}?\n\nIts data is kept and it stays deactivated.`)) return
+    try {
+      await client.delete(`/tenants/${t.tenant_id}/deletion`)
+      showToast(`The deletion of ${t.name} is cancelled.`)
+      await loadTenants()
+    } catch (err) {
+      alert(err?.response?.data?.detail || 'Could not cancel the deletion')
     }
   }
 
@@ -411,6 +426,7 @@ export default function TenantsPage() {
                 <th>Name</th>
                 <th>Slug</th>
                 <th>Status</th>
+                <th>Contract</th>
                 <th>Users</th>
                 <th>Assets</th>
                 <th>Created</th>
@@ -427,7 +443,25 @@ export default function TenantsPage() {
                       <p className="text-xs text-dark-500 font-mono break-all">{t.tenant_id || '—'}</p>
                     </td>
                     <td className="font-mono text-sm text-accent-cyan">{t.slug}</td>
-                    <td><ActiveBadge active={t.is_active} /></td>
+                    <td>
+                      <ActiveBadge active={t.is_active} />
+                      {t.suspension_reason === 'contract' && <p className="mt-1 text-xs text-dark-400">By the contract</p>}
+                      {t.deletion_due_at ? (
+                        <div className="mt-1 text-xs">
+                          <p className="text-red-400" title={t.deletion_reason || undefined}>{deletionText(t.deletion_due_at)}</p>
+                          <p className="text-dark-500">{t.deletion_requested_by === 'contract' ? 'Planned by the contract' : `Asked for by ${t.deletion_requested_by || 'a former administrator'}`}</p>
+                          {t.deletion_requested_by !== 'contract' && (
+                            <button type="button" onClick={() => cancelDeletion(t)} className="text-eagle-400 hover:underline">Cancel deletion</button>
+                          )}
+                        </div>
+                      ) : t.deactivated_long && (
+                        <p className="mt-1 max-w-[12rem] text-xs text-yellow-400">Deactivated 90+ days: consider deleting it</p>
+                      )}
+                    </td>
+                    <td>
+                      <ContractState contract={t.contract} />
+                      {t.contract?.start && <p className="text-[11px] text-dark-500">from {t.contract.start}</p>}
+                    </td>
                     <td className="text-dark-300 text-sm">{detail?.user_count ?? '—'}</td>
                     <td className="text-dark-300 text-sm">{detail?.asset_count ?? '—'}</td>
                     <td className="text-dark-400 text-xs">
@@ -456,6 +490,22 @@ export default function TenantsPage() {
                         >
                           {t.is_active ? <ToggleRight className="w-4 h-4" /> : <ToggleLeft className="w-4 h-4" />}
                         </button>
+                        <button
+                          onClick={() => setContractTenant(t)}
+                          className="p-1.5 hover:bg-eagle-500/10 rounded text-dark-400 hover:text-eagle-400 transition-colors"
+                          title="Contract dates" aria-label={`Contract dates: ${t.name}`}
+                        >
+                          <CalendarDays className="w-4 h-4" />
+                        </button>
+                        {!t.is_active && (!t.deletion_due_at || t.deletion_requested_by === 'contract') && (
+                          <button
+                            onClick={() => setDeleteTenant(t)}
+                            className="p-1.5 hover:bg-red-500/10 rounded text-dark-400 hover:text-red-400 transition-colors"
+                            title="Delete tenant" aria-label={`Delete tenant: ${t.name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -476,6 +526,9 @@ export default function TenantsPage() {
         )}
       </div>
 
+      {/* The rule every tenant reads on its own Tenant Management page */}
+      <ContractGuide rulesOnly />
+
       {/* Modals */}
       {showCreate && (
         <CreateTenantModal
@@ -492,6 +545,29 @@ export default function TenantsPage() {
           onDone={async (d) => {
             setRestoreTenant(null)
             showToast(`Ownership restored. ${d?.email || 'The new owner'} is the Tenant Superadmin.`)
+            await loadTenants()
+          }}
+        />
+      )}
+
+      {contractTenant && (
+        <ContractDialog
+          tenant={contractTenant}
+          onClose={() => setContractTenant(null)}
+          onSaved={async (d) => {
+            setContractTenant(null)
+            showToast(d?.is_active && !contractTenant.is_active ? `Contract saved. ${contractTenant.name} is active again.` : 'Contract saved.')
+            await loadTenants()
+          }}
+        />
+      )}
+      {deleteTenant && (
+        <DeleteTenantDialog
+          tenant={deleteTenant}
+          onClose={() => setDeleteTenant(null)}
+          onDone={async (d) => {
+            setDeleteTenant(null)
+            showToast(`${deletionText(d?.deletion_due_at) ?? 'Deletion planned'}. You can cancel it until then.`)
             await loadTenants()
           }}
         />
