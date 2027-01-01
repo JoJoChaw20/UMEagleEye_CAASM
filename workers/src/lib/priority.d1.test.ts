@@ -54,6 +54,10 @@ const CASES: Case[] = [
   { name: 'new device', type: 'new_device', severity: 'medium', details: {} },
   { name: 'config change', type: 'config_change', severity: 'high', details: {} },
   { name: 'retired active', type: 'retired_active', severity: 'critical', details: {} },
+  // a fix check (playbooks/learn.ts) found the fix did not work, or the problem came back: +15 within its tier, capped
+  { name: 'fix failed', type: 'exposure', severity: 'medium', details: { fix_failed: true } },
+  { name: 'fix failed, capped', type: 'cve_detected', severity: 'critical', details: { kev: true, shape: 'package', fix_failed: true }, score: '9.80' },
+  { name: 'fix failed false', type: 'exposure', severity: 'medium', details: { fix_failed: false } },
 ]
 
 async function world() {

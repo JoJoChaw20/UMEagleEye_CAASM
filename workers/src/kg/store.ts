@@ -73,7 +73,7 @@ const EMBED_BATCH = 96
 const EMBED_CHARS = 1500
 
 /** Bulk rows (software, packages, addresses) are found by keyword; embedding them adds cost, not recall. */
-export const EMBEDDED_TYPES = ['asset', 'event', 'advisory', 'problem', 'status', 'posture', 'agent', 'scan', 'cve', 'ti_event',
+export const EMBEDDED_TYPES = ['asset', 'event', 'advisory', 'problem', 'status', 'posture', 'agent', 'scan', 'cve', 'ti_event', 'fix_check',
   'doc', 'page', 'route', 'table', 'file', 'chunk', 'technique', 'cwe']
 
 /** Vectors for the texts, or null for the whole batch when the service fails. */

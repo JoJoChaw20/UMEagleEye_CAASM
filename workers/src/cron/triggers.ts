@@ -9,6 +9,7 @@ import { kgQuery } from '../kg/store'
 import { recordJob, refreshPerf, timedJob } from '../kg/perf'
 import { refreshPlatformProblems } from '../kg/problems'
 import { cancelIdleSolveRuns } from '../lib/solveRuns'
+import { queueLearningForAllTenants } from '../playbooks/learn'
 
 // Maps cron expression to handler name for logging
 function getCronName(cron: string): string {
@@ -57,6 +58,9 @@ export async function handleCron(controller: ScheduledController, env: Env): Pro
           // Solve: MCP fix runs idle for 24 hours are cancelled and their grants deleted (lib/solveRuns.ts).
           // Every 6 hours, so a run is cancelled between 24 and 30 hours after its last change.
           await step(env, 'solve-idle', async () => `${await cancelIdleSolveRuns(db, new Date())} idle fix run(s) cancelled`)
+          // Plan A: every active tenant gets a learning pass (playbooks/learn.ts), in case a drain's message was lost.
+          await step(env, 'playbook-learn', async () => env.PLAYBOOK_QUEUE
+            ? `${await queueLearningForAllTenants(db, env.PLAYBOOK_QUEUE)} learning pass(es) queued` : 'No playbook queue')
           // Pulls the speed history into the graph and refreshes the platform problems; isolated like the rest.
           await step(env, 'perf-refresh', async () => {
             const q = kgQuery(env)

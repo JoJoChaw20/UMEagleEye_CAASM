@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  EFFORT_HOURS, SLA_DEFAULTS, cleanSlaPolicy, dueOf, effortKeyOf, priorityOf, rankScore, slaKeyOf, slaPolicy, slaPolicyAcross, tierOf, tierOfPriority, type RankInput,
+  EFFORT_HOURS, FIX_FAILED_BUMP, SLA_DEFAULTS, cleanSlaPolicy, dueOf, effortKeyOf, priorityOf, rankScore, slaKeyOf, slaPolicy, slaPolicyAcross, tierOf, tierOfPriority, type RankInput,
 } from './alertRank'
 
 const alert = (over: Partial<RankInput>): RankInput => ({
@@ -38,6 +38,14 @@ test('scores: comparable across types, the validated CVE score unchanged', () =>
   assert.equal(rankScore(alert({ compositeRiskScore: 95, internetFacing: true })), 100)               // capped
   // a vulnerable service: the composite formula on its worst CVE
   assert.equal(rankScore(alert({ type: 'vulnerable_service', details: { max_cvss: 9.8, kev_count: 1 } })), 56.7) // 39.2+7.5+10
+})
+
+test('a failed fix (the fix check found it again) ranks 15 higher within its tier, capped at 100', () => {
+  assert.equal(FIX_FAILED_BUMP, 15)
+  assert.equal(rankScore(alert({ type: 'exposure', severity: 'medium', details: { fix_failed: true } })), 65)   // 50 + 15
+  assert.equal(tierOf(alert({ type: 'exposure', severity: 'medium', details: { fix_failed: true } })), 3)      // tier unchanged
+  assert.equal(rankScore(alert({ compositeRiskScore: 95, details: { fix_failed: true } })), 100)             // capped
+  assert.equal(rankScore(alert({ type: 'exposure', severity: 'medium', details: { fix_failed: false } })), 50)
 })
 
 test('a MAC change no longer outranks a critical CVE; a test threat event no longer outranks KEV in the same way', () => {

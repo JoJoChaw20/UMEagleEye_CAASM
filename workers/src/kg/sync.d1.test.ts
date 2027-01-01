@@ -40,7 +40,7 @@ test('every source query runs on D1 and its decoded row has the Neon driver\'s J
   const tenantId = await seedTenant(t.db)
   const ids = await seedEverySource(t.db, tenantId)
   const q = kgQuery(testEnv(t))
-  assert.equal(Object.keys(SOURCES).length, 19)
+  assert.equal(Object.keys(SOURCES).length, 20)
   for (const [table, source] of Object.entries(SOURCES)) {
     const rows = await q(source.sql, [[ids[table as keyof typeof ids]]], source.decode)
     assert.equal(rows.length, 1, `${table}: one row`)

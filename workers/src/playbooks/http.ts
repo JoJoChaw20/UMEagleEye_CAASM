@@ -47,6 +47,9 @@ export function toRunView(r: RunIn) {
     current_step: r.current_step,
     steps_total: typeof r.steps_total === 'number' ? r.steps_total : null,
     started_by_name: r.started_by_name,
+    // Plan A (playbooks/learn.ts): started by the learning sweep; when a problem it closed was found again
+    auto_started: Number(r.auto_started ?? 0) === 1,
+    resurfaced_at: typeof r.resurfaced_at === 'string' ? r.resurfaced_at : null,
     started_at: r.started_at,
     completed_at: r.completed_at,
     steps: (r.steps ?? []).map(s => ({

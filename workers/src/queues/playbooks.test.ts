@@ -33,7 +33,7 @@ test('malformed step messages are refused', () => {
 import { testDb } from '../db/testing/sqliteDb'
 import { testEnv } from '../db/testing/appEnv'
 import { seedAsset, seedEvent, seedTenant, seedUser } from '../db/testing/seed'
-import { advisories, playbookRunStepsD1 } from '../db/schema.d1'
+import { advisories, agents, playbookRunStepsD1 } from '../db/schema.d1'
 import { and, eq } from 'drizzle-orm'
 import { startRun } from '../playbooks/engine'
 import { handleQueue } from './consumer'
@@ -90,5 +90,30 @@ test('a non-playbook message on the playbook queue is dropped, and a playbook me
     console.warn = (...a: unknown[]) => { logs.push(a.map(String).join(' ')) }
     try { await handleQueue(batchOf('advisory-queue-staging', step), env) } finally { console.error = oe; console.warn = ow }
     assert.ok(!logs.some((l) => l.includes('[playbook]')), logs.join('|'))
+  } finally { t.close() }
+})
+
+test('a learn message names one tenant; anything else is refused', async () => {
+  const { parseLearnMessage } = await import('./playbooks')
+  assert.deepEqual(parseLearnMessage({ type: 'playbook_learn', tenantId: UUID }), { type: 'playbook_learn', tenantId: UUID })
+  for (const body of [null, {}, { type: 'playbook_learn' }, { type: 'playbook_learn', tenantId: 'x' }, { type: 'playbook_learn', tenantId: UUID, extra: 1 }])
+    assert.equal(parseLearnMessage(body), null, JSON.stringify(body))
+})
+
+test('a learn message on the playbook queue runs the learning sweep for its tenant and is acked', async () => {
+  const t = testDb()
+  try {
+    const tenantId = await seedTenant(t.db)
+    const assetId = await seedAsset(t.db, { tenantId, hostname: 'web-02' })
+    await t.db.insert(agents).values({ tenantId, name: 'agent-web-02', apiKeyHash: 'x', hostAssetId: assetId })   // so the device can be re-checked
+    const eventId = await seedEvent(t.db, { assetId, eventType: 'cve_detected', status: 'resolved' as never, details: { cve_id: 'CVE-2024-2' } })
+    await t.db.insert(advisories).values({ eventId, summary: 's', recommendedAction: 'r' })
+    const sent: unknown[] = []
+    const env = testEnv(t, { PLAYBOOK_QUEUE: { send: async (b: unknown) => { sent.push(b) } } as never })
+    const m = msg({ type: 'playbook_learn', tenantId })
+    await handleQueue(batchOf('playbook-queue-staging', m), env)
+    assert.deepEqual([m.acked, m.retried], [1, 0])
+    assert.equal(sent.length, 1, 'the automatic fix check queued its first step')
+    assert.equal((sent[0] as { type: string }).type, 'playbook_step')
   } finally { t.close() }
 })

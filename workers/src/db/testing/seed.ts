@@ -3,7 +3,7 @@
 import type { DB } from '../client'
 import {
   advisories, agents, assetAddresses, assetDrift, assetIdentifiers, assetRelationships, assetSoftware, assetSources, assets, breachRegister,
-  ctiIndicators, dependencies, discoverySensors, eventCtiIndicators, events, integrations, networkLinks, postureMetrics, sboms, scanResults,
+  ctiIndicators, dependencies, discoverySensors, eventCtiIndicators, events, integrations, networkLinks, playbookRunsD1, postureMetrics, sboms, scanResults,
   tenants, tiEvents, topologyNodes, users,
 } from '../schema.d1'
 import { eq } from 'drizzle-orm'
@@ -70,7 +70,7 @@ export async function freshCode(db: DB, userId: string, secret: string): Promise
 /** The primary key of one seeded row in each table the graph drain reads (kg/sync.ts SOURCES). */
 export type SourceIds = Record<'assets' | 'asset_addresses' | 'asset_software' | 'asset_identifiers' | 'asset_relationships' | 'sboms' | 'dependencies'
   | 'events' | 'advisories' | 'ti_events' | 'agents' | 'topology_nodes' | 'network_links' | 'scan_results' | 'posture_metrics' | 'asset_drift'
-  | 'discovery_sensors' | 'breach_register' | 'asset_identification', string>
+  | 'discovery_sensors' | 'breach_register' | 'asset_identification' | 'playbook_runs', string>
 
 /**
  * One row in each source table with every column the graph reads set (no NULL), so a test can see the JS type of each. The asset
@@ -130,10 +130,17 @@ export async function seedEverySource(db: DB, tenantId: string): Promise<SourceI
     occurredAt: at('2026-12-04T00:00:00.000Z'), dataTypes: 'names', sensitive: true, peopleAffected: 10, recordsAffected: 20, systemInvolved: 'laptop',
     harmCriteria: ['identity_theft'], commissionerNotifiedAt: at('2026-12-06T00:00:00.000Z'), subjectsNotifiedAt: at('2026-12-07T00:00:00.000Z'),
     noNoticeReason: 'low risk' }).returning({ id: breachRegister.breachId }))
+  // a finished fix check on its own alert (with a CVE and a port, so every column the graph reads is set)
+  const checked = await one(db.insert(events).values({ assetId, eventType: 'vulnerable_service', severity: 'high', details: { cve_id: 'CVE-2024-2222', port: 443 },
+    status: 'open' }).returning({ id: events.eventId }))
+  const checkedAdvisory = await one(db.insert(advisories).values({ eventId: checked, summary: 'Patch the web server', recommendedAction: 'Upgrade' }).returning({ id: advisories.advisoryId }))
+  const run = await one(db.insert(playbookRunsD1).values({ tenant_id: tenantId, playbook_id: 'verify-package-cve', playbook_name: 'Verify package CVE fix',
+    target_type: 'advisory', target_id: checkedAdvisory, event_id: checked, asset_id: assetId, status: 'completed', outcome: 'closed', auto_started: 1,
+    started_at: at('2026-12-19T00:00:00.000Z'), completed_at: at('2026-12-20T00:00:00.000Z'), resurfaced_at: at('2027-01-05T00:00:00.000Z') }).returning({ id: playbookRunsD1.run_id }))
   return {
     assets: assetId, asset_addresses: addr, asset_software: software, asset_identifiers: identifier, asset_relationships: relationship, sboms: sbom,
     dependencies: dependency, events: event, advisories: advisory, ti_events: tiEvent, agents: agent, topology_nodes: topology, network_links: link,
-    scan_results: scan, posture_metrics: posture, asset_drift: drift, discovery_sensors: tenantId, breach_register: breach, asset_identification: assetId,
+    scan_results: scan, posture_metrics: posture, asset_drift: drift, discovery_sensors: tenantId, breach_register: breach, asset_identification: assetId, playbook_runs: run,
     peerAssetId, integrationId,
   }
 }

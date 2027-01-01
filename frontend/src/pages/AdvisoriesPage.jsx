@@ -7,6 +7,7 @@ import { useChatbot } from '../context/ChatbotContext'
 import TenantSelector from '../components/common/TenantSelector'
 import AdvisoryBody from '../components/common/AdvisoryBody'
 import PlaybookPanel from '../components/common/PlaybookPanel'
+import FixCheckCard from '../components/common/FixCheckCard'
 import SolvePanel from '../components/common/SolvePanel'
 import { labelTone, chipTitle } from '../utils/advisoryView'
 
@@ -154,6 +155,8 @@ export default function AdvisoriesPage() {
           )}
         </div>
       </div>
+
+      {can('advisory.view') && <FixCheckCard allOrganisations={isPlatformSuperadmin} />}
 
       <div className="glass-card overflow-hidden">
         {loading ? (

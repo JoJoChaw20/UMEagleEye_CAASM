@@ -237,3 +237,14 @@ test('every kg_sync message in a queue batch shares one run', async () => {
   await handleKgSyncMessages(env, [], async () => { log.push('ran') })
   assert.ok(!log.includes('ran'))
 })
+
+test('every drain asks the playbook queue to learn from the scans of each company it touched', async () => {
+  const learn: unknown[] = []
+  const e = { ADVISORY_QUEUE: { send: async () => {} }, PLAYBOOK_QUEUE: { send: async (b: unknown) => { learn.push(b) } } } as unknown as Env
+  const { q } = fake({ claimed: [claim('a1', A), claim('b1', B)], assets: [asset('a1', 'h', A), asset('b1', 'h2', B)] })
+  await runKgSync(q, e, async () => {})
+  assert.deepEqual(learn, [{ type: 'playbook_learn', tenantId: A }, { type: 'playbook_learn', tenantId: B }])
+  // no playbook queue bound: nothing sent, nothing thrown
+  const { q: q2 } = fake({ claimed: [claim('a1', A)], assets: [asset('a1', 'h', A)] })
+  await runKgSync(q2, env, async () => {})
+})

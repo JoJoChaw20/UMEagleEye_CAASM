@@ -57,6 +57,13 @@
       "when": 1798778016390,
       "tag": "0007_contract_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798789201245,
+      "tag": "0008_learning_playbooks",
+      "breakpoints": true
     }
   ]
 }

@@ -367,6 +367,34 @@ export function extractAdvisory(r: Row): GraphDelta {
   }
 }
 
+/** A fix check (verification playbook run, Plan A): the tenant's own fix history, so the chat can say what worked. */
+const FIX_STATUS: Record<string, string> = {
+  running: 'still running', waiting_approval: 'waiting for approval before closing', rejected: 'rejected by a person',
+  cancelled: 'cancelled', failed: 'stopped with an error',
+}
+export function extractFixCheck(r: Row): GraphDelta {
+  if (!r.tenant_id) return EMPTY
+  const key = `fix_check:${r.run_id}`, day = (v: unknown) => iso(v)?.slice(0, 10) ?? null
+  const what = [r.cve_id, r.port != null ? `port ${r.port}` : null].filter(Boolean).join(', ')
+  const ended = r.outcome === 'closed' ? `fixed: the problem was gone and the advisory was closed on ${day(r.completed_at)}`
+    : r.outcome === 'still_detected' ? `the problem was still there: the fix didn't work (${day(r.completed_at)})`
+      : r.outcome === 'nothing_to_close' ? `nothing was left to close (${day(r.completed_at)})`
+        : FIX_STATUS[r.status] ?? r.status
+  const body = `Fix check "${r.playbook_name}" on ${label(r)}${r.ip_address ? ` (${r.ip_address})` : ''} for a ${r.severity ?? ''} ${r.event_type ?? 'alert'}`
+    + `${what ? ` (${clip(what, 120)})` : ''}, started ${day(r.started_at)}${Number(r.auto_started) === 1 ? ', started automatically after a scan no longer found the problem' : ''}: ${ended}.`
+    + `${r.resurfaced_at ? ` The problem came back on ${day(r.resurfaced_at)}: it was found again after the fix.` : ''}`
+  return {
+    nodes: [node(r.tenant_id, key, 'fix_check', `Fix check: ${clip(r.playbook_name, 60)} on ${clip(label(r), 60)}`, body, {
+      runId: r.run_id, playbookId: r.playbook_id, status: r.status, outcome: r.outcome ?? null, autoStarted: Number(r.auto_started) === 1,
+      cameBack: !!r.resurfaced_at, startedAt: iso(r.started_at), completedAt: iso(r.completed_at), assetKey: r.asset_id ? `asset:${r.asset_id}` : null,
+    })],
+    edges: [
+      { from: key, to: `advisory:${r.target_id}`, relation: 'CHECKS', tenantId: r.tenant_id },
+      ...(r.asset_id ? [{ from: key, to: `asset:${r.asset_id}`, relation: 'ON_ASSET', tenantId: r.tenant_id }] : []),
+    ],
+  }
+}
+
 export function extractTiEvent(r: Row): GraphDelta {
   if (!r.tenant_id) return EMPTY
   return {

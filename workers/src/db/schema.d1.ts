@@ -619,6 +619,11 @@ export const playbookRunsD1 = sqliteTable('playbook_runs', {
   started_at: isoTimestamp('started_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
   completed_at: isoTimestamp('completed_at'),
   updated_at: isoTimestamp('updated_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+  // Plan A (playbooks/learn.ts): started by the learning sweep, not a person; when a problem it closed was found again;
+  // when the sweep read the finished run's outcome (so a failed fix is raised and announced once).
+  auto_started: integer('auto_started').notNull().default(sql`0`),
+  resurfaced_at: isoTimestamp('resurfaced_at'),
+  learned_at: isoTimestamp('learned_at'),
 }, (t) => ({
     idx_playbook_runs_event: index('idx_playbook_runs_event').on(t.event_id),
     idx_playbook_runs_tenant_started: index('idx_playbook_runs_tenant_started').on(t.tenant_id, t.started_at),

@@ -163,6 +163,19 @@ const VEC_SQL = [
   `CREATE TRIGGER IF NOT EXISTS kg_nodes_vec_ad AFTER DELETE ON kg_nodes WHEN OLD.embedding IS NOT NULL BEGIN\n${ENQUEUE('OLD')}`,
 ]
 
+// Plan A (2027-01-01): each fix check (verification playbook run) reaches the graph (kg/sync.ts source playbook_runs).
+// D1-only like the vector queue: Neon's catalog has no such trigger. The update fires only when what the node shows changes,
+// not on each step's updated_at. resurfaced_at comes from drizzle-d1/0008, so these run after the migrations.
+const FIX_CHECK_PK = (row: 'NEW' | 'OLD') =>
+  `  INSERT INTO kg_outbox (table_name,row_pk,changed_at,tenant_id) VALUES ('playbook_runs', ${row}.run_id, ${NOW}, ${row}.tenant_id) ${UPSERT};\nEND;`
+const FIX_CHECK_TRIGGERS = ['kg_playbook_runs_ins', 'kg_playbook_runs_upd', 'kg_playbook_runs_del']
+const FIX_CHECK_SQL = [
+  `CREATE TRIGGER IF NOT EXISTS kg_playbook_runs_ins AFTER INSERT ON playbook_runs FOR EACH ROW BEGIN\n${FIX_CHECK_PK('NEW')}`,
+  `CREATE TRIGGER IF NOT EXISTS kg_playbook_runs_upd AFTER UPDATE ON playbook_runs FOR EACH ROW WHEN OLD.status IS NOT NEW.status ` +
+    `OR OLD.outcome IS NOT NEW.outcome OR OLD.resurfaced_at IS NOT NEW.resurfaced_at BEGIN\n${FIX_CHECK_PK('NEW')}`,
+  `CREATE TRIGGER IF NOT EXISTS kg_playbook_runs_del AFTER DELETE ON playbook_runs FOR EACH ROW BEGIN\n${FIX_CHECK_PK('OLD')}`,
+]
+
 function triggers(c: Catalog): { name: string; sql: string }[] {
   const have = new Set((c.triggers ?? []).map((t) => t.name))
   const unknown = [...have].filter((n) => !KG_TRIGGERS.some((k) => k.name === n) && n !== CRITICALITY && n !== REOPEN)
@@ -180,7 +193,7 @@ function triggers(c: Catalog): { name: string; sql: string }[] {
 
 /** The names of every trigger postloadSql(c) creates, FTS sync triggers included. */
 export function postloadTriggerNames(c: Catalog): string[] {
-  return [...triggers(c).map((t) => t.name), ...FTS_TRIGGERS, ...VEC_TRIGGERS]
+  return [...triggers(c).map((t) => t.name), ...FTS_TRIGGERS, ...VEC_TRIGGERS, ...FIX_CHECK_TRIGGERS]
 }
 
 /** Idempotent SQL that creates the triggers and the FTS5 index, then fills the index. */
@@ -190,6 +203,7 @@ export function postloadSql(c: Catalog): string {
     ...triggers(c).map((t) => t.sql),
     ...FTS_SQL,
     ...VEC_SQL,
+    ...FIX_CHECK_SQL,
   ].join('\n') + '\n'
 }
 

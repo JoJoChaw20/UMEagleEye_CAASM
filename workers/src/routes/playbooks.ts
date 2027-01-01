@@ -19,6 +19,7 @@ import { stepUp } from '../services/mfaStepUp'
 import { approveGate, cancelRun, nudgeStalledRuns, rejectGate, startRun, type Caller, type Result } from '../playbooks/engine'
 import { rejectSchema, startRunSchema } from '../playbooks/logic'
 import { approveBodySchema, runsQuerySchema, stepIndexParam, toRunView, type RunIn } from '../playbooks/http'
+import { STATS_DAYS, playbookStats } from '../playbooks/stats'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -38,7 +39,7 @@ function scope(u: AuthUser): SQL | null {
 async function loadRuns(db: DB, filter: SQL, limit: number) {
   const runs = await rows<RunIn>(db, sql`
     SELECT r.run_id, r.playbook_id, r.playbook_name, r.target_id, r.status, r.outcome, r.error, r.current_step,
-           r.started_at, r.completed_at, u.username AS started_by_name,
+           r.started_at, r.completed_at, u.username AS started_by_name, r.auto_started, r.resurfaced_at,
            json_array_length(r.steps_snapshot) AS steps_total
     FROM playbook_runs r LEFT JOIN users u ON u.user_id = r.started_by
     WHERE ${filter}
@@ -80,6 +81,18 @@ app.get('/runs', authMiddleware, requireAction('advisory.view'), zValidator('que
   nudge(c, db, runs)
   // available: verification playbooks can start here (a queue is bound). Lets the panel hide "Verify fix" otherwise.
   return c.json({ runs, available: !!c.env.PLAYBOOK_QUEUE })
+})
+
+// ── GET /stats?days=30|90 ─────────────────────────────────────────
+// How well each fix check worked (playbooks/stats.ts): the caller's organisation; the Platform Superadmin gets totals
+// across organisations, no organisation named.
+const statsQuery = z.object({ days: z.enum(STATS_DAYS.map(String) as [string, ...string[]]).default('30') })
+app.get('/stats', authMiddleware, requireAction('advisory.view'), zValidator('query', statsQuery), async (c) => {
+  const user = c.get('user')
+  if (user.role !== 'superadmin' && !user.tenantId) return c.json({ detail: NO_TENANT }, 403)
+  const days = Number(c.req.valid('query').days) as 30 | 90
+  const playbooks = await playbookStats(getDb(c.env), { tenantId: user.role === 'superadmin' ? null : user.tenantId! }, days)
+  return c.json({ days, playbooks })
 })
 
 // ── GET /runs/:runId ──────────────────────────────────────────────

@@ -162,6 +162,8 @@ export interface GraphCtx {
   /** The caller's own organisation's contract (kg/contract.ts), set by the route: counts only for the Platform
    *  Superadmin. Without it, get_contract is not offered. */
   contract?: () => Promise<unknown>
+  /** How well the fix checks (verification playbooks) worked, playbooks/stats.ts: the caller's scope, counts only for the Platform Superadmin. */
+  playbookStats?: (days: 30 | 90) => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
   /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
@@ -350,7 +352,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList' | 'contract'
+  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList' | 'contract' | 'playbookStats'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -425,7 +427,7 @@ const nodeOf = (r: Row): NodeView => ({ key: r.key, type: r.type, title: r.title
 // A filtered-out type counts as zero, and a zero is a citable "all clear". These say so instead.
 const STATUS_TYPES = new Set(['status', 'posture'])
 const COMPANY_TYPES = new Set(['asset', 'address', 'software', 'identifier', 'relationship', 'sbom', 'dependency', 'event', 'cve', 'indicator',
-  'advisory', 'ti_event', 'agent', 'topology', 'link', 'scan', 'posture', 'status', 'problem', 'drift', 'sensor', 'breach', 'identification'])
+  'advisory', 'ti_event', 'agent', 'topology', 'link', 'scan', 'posture', 'status', 'problem', 'drift', 'sensor', 'breach', 'identification', 'fix_check'])
 
 // Only the UMEagleEye team sees these: speed history, and records built from UMEagleEye's own code.
 const PLATFORM_TYPES = new Set(['performance_window', 'route', 'table', 'queue', 'cron', 'class', 'function'])
@@ -619,6 +621,22 @@ const TOOLS: ToolSpec[] = [
       const result = await s.ctx.contract()
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       return { ref: s.book.add(`contract:${s.countAccess.tenantId ?? 'all'}`, 'Contract (Tenant Management)', 'contract'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'get_playbook_results', title: 'Reading the fix check results',
+    description: 'How well the fix checks (verification playbooks: recheck the device, confirm the problem is gone, approve, close the advisory) worked over the last 30 days (or 90): per playbook, checks run, fixed first time (closed), still there (the fix did not work), came back (closed, then found again within 90 days), started automatically after a scan no longer found the problem, and median days to close. For the Platform Superadmin: totals across organisations. Call it for how fixes or fix checks are going, fix success, failed fixes or problems that came back. Past fix checks on one device or CVE are in search_graph (type fix_check).',
+    parameters: { type: 'object', additionalProperties: false, properties: { days: { type: 'integer', enum: [30, 90], description: 'The window: 30 (default) or 90 days.' } } },
+    args: z.object({ days: z.union([z.literal(30), z.literal(90)]).optional() }).strict(),
+    cost: 2,
+    live: true,
+    needs: 'playbookStats',
+    run: async (args: { days?: 30 | 90 }, s) => {
+      if (!s.ctx.playbookStats) return { error: 'The fix check results are not available here.' }
+      const days = args.days ?? 30
+      const result = await s.ctx.playbookStats(days)
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      return { ref: s.book.add(`fix_checks:${s.countAccess.tenantId ?? 'all'}:${days}`, `Fix check results, last ${days} days (Advisories)`, 'fix_checks'), ...(result as Record<string, unknown>) }
     },
   },
   {

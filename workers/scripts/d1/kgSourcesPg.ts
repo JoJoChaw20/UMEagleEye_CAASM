@@ -82,6 +82,15 @@ export const SOURCES_PG: Record<string, SourcePg> = {
           FROM advisories t JOIN events e ON e.event_id = t.event_id JOIN assets a ON a.asset_id = e.asset_id
           WHERE t.advisory_id = ANY($1::uuid[])`,
   },
+  // Plan A (2027-01-01): added on D1 only; Neon is read-only, so this is the shape it would have had there.
+  playbook_runs: {
+    prefix: 'fix_check', pk: 'run_id',
+    sql: `SELECT t.run_id, t.tenant_id, t.playbook_id, t.playbook_name, t.target_id, t.event_id, t.asset_id, t.status, t.outcome, t.auto_started,
+            t.started_at, t.completed_at, t.resurfaced_at, e.event_type, e.severity, e.details->>'cve_id' AS cve_id, e.details->>'port' AS port,
+            a.hostname, a.ip_address
+          FROM playbook_runs t LEFT JOIN events e ON e.event_id = t.event_id LEFT JOIN assets a ON a.asset_id = t.asset_id
+          WHERE t.target_type = 'advisory' AND t.playbook_id <> 'mcp-fix' AND t.run_id = ANY($1::uuid[])`,
+  },
   ti_events: {
     prefix: 'ti_event', pk: 'ti_event_id',
     sql: `SELECT ti_event_id, tenant_id, title, description, threat_level, status, malware_family FROM ti_events WHERE ti_event_id = ANY($1::uuid[])`,

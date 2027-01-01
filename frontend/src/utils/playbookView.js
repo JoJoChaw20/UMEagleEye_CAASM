@@ -79,3 +79,29 @@ export function stepResult(step) {
   if (typeof o.scan_status === 'string') return `Scan ${o.scan_status} (checked ${o.checks ?? 0} times).`
   return ''
 }
+
+/** Labels for a fix check (Plan A, workers/src/playbooks/learn.ts): how it started and what its result taught. */
+export function runBadges(run) {
+  const out = []
+  if (run?.auto_started) out.push('Started automatically')
+  if (run?.status === 'completed' && run.outcome === 'still_detected') out.push("Fix didn't work")
+  if (run?.resurfaced_at) out.push('Came back')
+  return out
+}
+
+/** Who started the run: a person, or UMEagleEye itself after a scan no longer found the problem. */
+export const runStarter = (run) => (run?.auto_started ? 'UMEagleEye (after a scan)' : run?.started_by_name || 'unknown')
+
+/** The "How the fix checks are doing" rows (GET /playbooks/stats): playbooks that ran at least once. */
+export function fixCheckRows(stats) {
+  return (stats?.playbooks || []).filter(p => p.runs > 0).map(p => ({
+    id: p.playbook_id,
+    name: p.playbook_name,
+    runs: p.runs,
+    fixed: `${p.closed} (${Math.round((p.closed / p.runs) * 100)}%)`,
+    stillThere: p.still_detected,
+    cameBack: p.came_back,
+    auto: p.auto_started,
+    days: p.median_days_to_close == null ? '–' : `${p.median_days_to_close} ${p.median_days_to_close === 1 ? 'day' : 'days'}`,
+  }))
+}

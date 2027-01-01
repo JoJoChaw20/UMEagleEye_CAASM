@@ -15,7 +15,7 @@
  */
 import type { Env } from '../types'
 import {
-  extractAddress, extractAdvisory, extractAgent, extractAsset, extractDependency, extractEvent, extractIdentifier,
+  extractAddress, extractAdvisory, extractAgent, extractAsset, extractDependency, extractEvent, extractFixCheck, extractIdentifier,
   extractLink, extractPosture, extractRelationship, extractSbom, extractScan, extractSoftware, extractTiEvent,
   extractTopology, safeDelta, type GraphDelta, type Row,
 } from './extract'
@@ -108,6 +108,16 @@ const SOURCES: Record<string, Source> = {
             a.tenant_id, a.hostname, a.ip_address
           FROM advisories t JOIN events e ON e.event_id = t.event_id JOIN assets a ON a.asset_id = e.asset_id
           WHERE ${ids('t.advisory_id')}`,
+  },
+  // Plan A: each fix check (verification playbook run) is the tenant's fix history. MCP fix runs are not read.
+  playbook_runs: {
+    prefix: 'fix_check', pk: 'run_id', extract: extractFixCheck,
+    decode: { auto_started: 'int', started_at: 'date', completed_at: 'date', resurfaced_at: 'date' },
+    sql: `SELECT t.run_id, t.tenant_id, t.playbook_id, t.playbook_name, t.target_id, t.event_id, t.asset_id, t.status, t.outcome, t.auto_started,
+            t.started_at, t.completed_at, t.resurfaced_at, e.event_type, e.severity, e.details ->> '$.cve_id' AS cve_id, e.details ->> '$.port' AS port,
+            a.hostname, a.ip_address
+          FROM playbook_runs t LEFT JOIN events e ON e.event_id = t.event_id LEFT JOIN assets a ON a.asset_id = t.asset_id
+          WHERE t.target_type = 'advisory' AND t.playbook_id <> 'mcp-fix' AND ${ids('t.run_id')}`,
   },
   ti_events: {
     prefix: 'ti_event', pk: 'ti_event_id', extract: extractTiEvent, decode: {},
@@ -430,6 +440,14 @@ export async function runKgSync(q: Q, env: Env, refresh: (tenantId: string) => P
   if (r.tenants.length > MAX_REFRESH_PER_JOB) console.warn(`[kg] ${r.tenants.length - MAX_REFRESH_PER_JOB} company(ies) not refreshed this round`)
   for (const t of refreshing) {
     try { await refresh(t) } catch (err) { console.error(`[kg] refresh of ${t} failed:`, err) }
+  }
+  // Each company whose rows changed (a scan, an alert closed or reopened, a fix check finished) gets a learning pass
+  // (playbooks/learn.ts) in its own playbook-queue invocation, within the same cap as the refresh. A failed send is logged:
+  // the 6-hourly cron sends again.
+  if (env.PLAYBOOK_QUEUE) {
+    for (const t of refreshing) {
+      try { await env.PLAYBOOK_QUEUE.send({ type: 'playbook_learn', tenantId: t }) } catch (err) { console.error(`[kg] learning pass for ${t} not queued:`, err instanceof Error ? err.message : err) }
+    }
   }
   const filled = r.remaining === 0 ? await backfillEmbeddings(q, env) : 0
   // The vector index follows kg_nodes.embedding through kg_vector_outbox. A Vectorize error pushes nothing, so an outage is

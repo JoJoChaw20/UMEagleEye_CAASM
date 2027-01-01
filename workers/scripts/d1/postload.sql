@@ -207,3 +207,12 @@ END;
 CREATE TRIGGER IF NOT EXISTS kg_nodes_vec_ad AFTER DELETE ON kg_nodes WHEN OLD.embedding IS NOT NULL BEGIN
   INSERT INTO kg_vector_outbox (key, seq) VALUES (OLD.key, 1) ON CONFLICT(key) DO UPDATE SET seq = kg_vector_outbox.seq + 1;
 END;
+CREATE TRIGGER IF NOT EXISTS kg_playbook_runs_ins AFTER INSERT ON playbook_runs FOR EACH ROW BEGIN
+  INSERT INTO kg_outbox (table_name,row_pk,changed_at,tenant_id) VALUES ('playbook_runs', NEW.run_id, strftime('%Y-%m-%dT%H:%M:%fZ','now'), NEW.tenant_id) ON CONFLICT(table_name,row_pk) DO UPDATE SET changed_at=excluded.changed_at, tenant_id=COALESCE(excluded.tenant_id,kg_outbox.tenant_id), attempts=0, claimed_until=NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS kg_playbook_runs_upd AFTER UPDATE ON playbook_runs FOR EACH ROW WHEN OLD.status IS NOT NEW.status OR OLD.outcome IS NOT NEW.outcome OR OLD.resurfaced_at IS NOT NEW.resurfaced_at BEGIN
+  INSERT INTO kg_outbox (table_name,row_pk,changed_at,tenant_id) VALUES ('playbook_runs', NEW.run_id, strftime('%Y-%m-%dT%H:%M:%fZ','now'), NEW.tenant_id) ON CONFLICT(table_name,row_pk) DO UPDATE SET changed_at=excluded.changed_at, tenant_id=COALESCE(excluded.tenant_id,kg_outbox.tenant_id), attempts=0, claimed_until=NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS kg_playbook_runs_del AFTER DELETE ON playbook_runs FOR EACH ROW BEGIN
+  INSERT INTO kg_outbox (table_name,row_pk,changed_at,tenant_id) VALUES ('playbook_runs', OLD.run_id, strftime('%Y-%m-%dT%H:%M:%fZ','now'), OLD.tenant_id) ON CONFLICT(table_name,row_pk) DO UPDATE SET changed_at=excluded.changed_at, tenant_id=COALESCE(excluded.tenant_id,kg_outbox.tenant_id), attempts=0, claimed_until=NULL;
+END;

@@ -154,9 +154,13 @@ export function baseScore(a: RankInput): number {
   return 0.85 * BASE[a.severity] + 0.15 * crit10(a.criticality)
 }
 
+/** A fix check (playbooks/learn.ts) found the fix did not work, or the problem came back: it ranks higher within its tier. */
+export const FIX_FAILED_BUMP = 15
+
 export function rankScore(a: RankInput): number {
   const exposure = a.internetFacing && !SEVERITY_HAS_EXPOSURE.has(a.type) ? 15 : 0
-  return Math.round(Math.min(100, baseScore(a) + exposure) * 10) / 10
+  const failed = a.details.fix_failed === true ? FIX_FAILED_BUMP : 0
+  return Math.round(Math.min(100, baseScore(a) + exposure + failed) * 10) / 10
 }
 
 /** One number to sort by, higher first: the tier dominates, the score orders within it. */

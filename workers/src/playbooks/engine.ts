@@ -25,6 +25,8 @@ export interface QueueLike {
 }
 
 export interface Caller { userId: string; role: string; tenantId?: string | null }
+/** Who starts a run: a person, or the learning sweep (playbooks/learn.ts) with no user. */
+export type Starter = Omit<Caller, 'userId'> & { userId: string | null }
 
 // eslint-disable-next-line @typescript-eslint/ban-types
 export type Result<T = {}> = ({ ok: true } & T) | { ok: false; status: 400 | 403 | 404 | 409 | 429; error: string; runId?: string }
@@ -41,7 +43,7 @@ const returned = (r: unknown): Record<string, unknown>[] =>
   Array.isArray(r) ? r : ((r as { results?: Record<string, unknown>[] } | null)?.results ?? [])
 
 /** The audit record of a playbook action, written in the same batch as the change it records; `guard` says the change happened. */
-function auditStatement(db: DB, user: Caller, action: string, target: SQL, newState: SQL | null, guard: SQL) {
+function auditStatement(db: DB, user: Starter, action: string, target: SQL, newState: SQL | null, guard: SQL) {
   return rawStatement(db, sql`
     INSERT INTO audit_logs (user_id, tenant_id, action_type, target_entity, previous_state, new_state)
     SELECT ${user.userId}, ${user.tenantId ?? null}, ${action}, ${target}, NULL, ${newState ?? sql`NULL`}
@@ -58,10 +60,11 @@ async function send(queue: QueueLike, runId: string, stepIndex: number, delaySec
  * Starts the verification playbook for an advisory of the caller's tenant. The playbook is chosen
  * from the advisory's alert type; a type a re-scan cannot verify is refused before anything is
  * written. The tenant's active-run cap is checked in the same INSERT that creates the run; the run,
- * its steps and the audit record go in one batch (a transaction on D1).
+ * its steps and the audit record go in one batch (a transaction on D1). `auto`: started by the learning sweep
+ * (no user: started_by NULL, auto_started 1, audited as playbook_run_auto_started); the approval step is the same.
  */
 export async function startRun(
-  db: DB, queue: QueueLike, user: Caller, input: { advisory_id: string; context?: string },
+  db: DB, queue: QueueLike, user: Starter, input: { advisory_id: string; context?: string }, opts: { auto?: boolean } = {},
 ): Promise<Result<{ runId: string }>> {
   if (!user.tenantId) return { ok: false, status: 403, error: 'Playbooks run inside a company account.' }
 
@@ -80,17 +83,17 @@ export async function startRun(
     await db.batch([
       rawStatement(db, sql`
         INSERT INTO playbook_runs (run_id, tenant_id, playbook_id, playbook_name, steps_snapshot, target_type, target_id,
-                                   event_id, asset_id, context, started_by)
+                                   event_id, asset_id, context, started_by, auto_started)
         SELECT ${runId}, ${user.tenantId}, ${playbook.id}, ${playbook.name}, ${stepsJson},
                'advisory', ${input.advisory_id}, ${target.event_id}, ${target.asset_id},
-               ${input.context || null}, ${user.userId}
+               ${input.context || null}, ${opts.auto ? null : user.userId}, ${opts.auto ? 1 : 0}
         WHERE (SELECT count(*) FROM playbook_runs
                WHERE tenant_id = ${user.tenantId} AND playbook_id <> 'mcp-fix' AND status IN ${jsonList(ACTIVE_RUN)}) < ${MAX_ACTIVE_RUNS_PER_TENANT}`),
       rawStatement(db, sql`
         INSERT INTO playbook_run_steps (run_id, step_index, kind, name)
         SELECT ${runId}, CAST(s.key AS INTEGER), json_extract(s.value, '$.kind'), json_extract(s.value, '$.name')
         FROM json_each(${stepsJson}) s WHERE ${created}`),
-      auditStatement(db, user, 'playbook_run_started', sql`${runId}`,
+      auditStatement(db, opts.auto ? { ...user, userId: null } : user, opts.auto ? 'playbook_run_auto_started' : 'playbook_run_started', sql`${runId}`,
         sql`json_object('playbook', ${playbook.id}, 'advisory_id', ${input.advisory_id})`, created),
     ])
   } catch (err) {

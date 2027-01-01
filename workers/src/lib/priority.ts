@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm'
 import { NOW_ISO } from '../db/d1Sql'
 import { events, assets } from '../db/schema.d1'
 import { RISKY_PORTS } from './exposure'
-import { EFFORT_HOURS, SLA_DEFAULTS } from './alertRank'
+import { EFFORT_HOURS, FIX_FAILED_BUMP, SLA_DEFAULTS } from './alertRank'
 
 // Triage order for the Alerts queue, the dashboard, reports and the assistant: the SQL form of
 // lib/alertRank.ts (tier, then a 0-100 score comparable across alert types; read that file for
@@ -55,13 +55,15 @@ const baseScoreExpr = sql`(CASE
     + CASE WHEN ${num('exploited')} > 0 THEN 10 ELSE 0 END
   ELSE 0.85 * ${BASE} + 0.15 * ${CRIT10} END)`
 
-/** 0-100. Internet-facing adds 15 once, for alert types whose severity does not already include it. */
+/** 0-100. Internet-facing adds 15 once, for alert types whose severity does not already include it; a failed fix adds
+ *  FIX_FAILED_BUMP (written into the SQL, not bound: D1 allows 100 parameters). */
 // Postgres rounded an exact numeric half away from zero. A double such as 21.45 sits a hair below it, and SQLite's
 // round(x, 1) works on that binary value (21.4); so the tenths are counted first: round(x * 10) to 6 places, then to a
 // whole number (half away from zero), then divide.
 export const rankScoreExpr = sql<number>`(round(round(min(100, ${baseScoreExpr}
   + CASE WHEN ${assets.isInternetFacing} AND ${events.eventType} NOT IN ('exposure', 'vulnerable_service', 'port_opened', 'new_device', 'config_change')
-         THEN 15 ELSE 0 END) * 10, 6), 0) / 10.0)`
+         THEN 15 ELSE 0 END
+  + CASE WHEN json_type(${events.details}, '$.fix_failed') = 'true' THEN ${sql.raw(String(FIX_FAILED_BUMP))} ELSE 0 END) * 10, 6), 0) / 10.0)`
 
 export const priorityExpr = sql<number>`((5 - ${tierExpr}) * 1000 + ${rankScoreExpr})`
 

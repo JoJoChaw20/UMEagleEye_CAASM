@@ -168,3 +168,17 @@ test('the contract entries state the rule the code holds (frontend/src/utils/ten
   assert.equal(searchProductHelp('when does our contract end and what happens after')[0]?.tags.includes('contract'), true)
   assert.equal(searchProductHelp('how do I request a contract extension')[0]?.tags.includes('contract-extension'), true)
 })
+
+test('the fix check entry states the numbers the learning sweep uses (playbooks/learn.ts, lib/alertRank.ts)', async () => {
+  const { CAME_BACK_DAYS, NOTICE_DAYS } = await import('../playbooks/learn')
+  const { FIX_FAILED_BUMP } = await import('../lib/alertRank')
+  const { MAX_ACTIVE_RUNS_PER_TENANT } = await import('../playbooks/logic')
+  const g = byTag('fix-check').guidance
+  has(g, `${CAME_BACK_DAYS} days`)
+  has(g, `${FIX_FAILED_BUMP} points`)
+  has(g, `${MAX_ACTIVE_RUNS_PER_TENANT} fix checks`)
+  has(g, `${NOTICE_DAYS} days`)
+  assert.match(g, /approv/i, 'a person still approves closing')
+  assert.equal(searchProductHelp('why did a fix check start by itself')[0]?.tags.includes('fix-check'), true)
+  assert.equal(searchProductHelp('the problem came back after the fix')[0]?.tags.includes('fix-check'), true)
+})

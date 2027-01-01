@@ -5,7 +5,7 @@ import { useAuth } from '../../context/AuthContext'
 import { ConfirmDialog } from './PageParts'
 import StepUpDialog from '../auth/StepUpDialog'
 import { errorText } from '../auth/AuthParts'
-import { canStartPlaybook, fixRunLine, gateStep, isLive, playbooksAvailable, runHeadline, stepResult, stepTone, verificationRuns } from '../../utils/playbookView.js'
+import { canStartPlaybook, fixRunLine, gateStep, isLive, playbooksAvailable, runBadges, runHeadline, runStarter, stepResult, stepTone, verificationRuns } from '../../utils/playbookView.js'
 
 const TONE = {
   ok: 'border-green-500/40 text-green-400',
@@ -90,8 +90,15 @@ export default function PlaybookPanel({ advisory, onAdvisoryChanged }) {
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium">{run.playbook_name} · {run.label}</span>
-              <span className="text-xs text-dark-400">Started by {run.started_by_name || 'unknown'} · {when(run.started_at)}</span>
+              <span className="text-xs text-dark-400">Started by {runStarter(run)} · {when(run.started_at)}</span>
             </div>
+            {runBadges(run).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {runBadges(run).map(b => (
+                  <span key={b} className={`rounded border px-1.5 text-xs ${b === 'Started automatically' ? 'border-eagle-500/40 text-eagle-300' : 'border-red-500/40 text-red-400'}`}>{b}</span>
+                ))}
+              </div>
+            )}
             <p className={run.status === 'failed' || run.status === 'rejected' ? 'text-red-400' : 'text-dark-200'}>{runHeadline(run)}</p>
             <ol className="space-y-2">
               {run.steps.map((s) => (

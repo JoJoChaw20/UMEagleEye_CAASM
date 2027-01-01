@@ -121,3 +121,27 @@ test('the runs list carries the planned step total of a run', async () => {
   const list = await json(await w.call('GET', `/runs?advisory_id=${w.advisoryId}`))
   assert.equal(list.runs[0].steps_total, 5)
 })
+
+test('GET /stats: the caller\'s own scores; the platform superadmin totals; a bad window refused; runs show how they started', async () => {
+  const w = await world()
+  try {
+    const started = await w.call('POST', '/runs', { advisory_id: w.advisoryId })
+    const { run_id } = await json(started)
+    await w.t.db.update(playbookRunsD1).set({ status: 'completed', outcome: 'closed', completed_at: new Date(), auto_started: 1, resurfaced_at: new Date() } as never).where(eq(playbookRunsD1.run_id, run_id))
+
+    const mine = await json(await w.call('GET', '/stats?days=30'))
+    assert.equal(mine.days, 30)
+    const pkg = mine.playbooks.find((p: any) => p.playbook_id === 'verify-package-cve')
+    assert.deepEqual([pkg.runs, pkg.closed, pkg.came_back, pkg.auto_started], [1, 1, 1, 1])
+    const theirs = await json(await w.call('GET', '/stats', undefined, w.outsiderHeaders))
+    assert.equal(theirs.days, 30, 'default window')
+    assert.equal(theirs.playbooks.find((p: any) => p.playbook_id === 'verify-package-cve').runs, 0, 'another tenant sees none of it')
+    const all = await json(await w.call('GET', '/stats?days=90', undefined, w.saHeaders))
+    assert.equal(all.playbooks.find((p: any) => p.playbook_id === 'verify-package-cve').runs, 1)
+    assert.equal((await w.call('GET', '/stats?days=7')).status, 400)
+
+    const { runs } = await json(await w.call('GET', `/runs?advisory_id=${w.advisoryId}`))
+    assert.equal(runs[0].auto_started, true)
+    assert.ok(runs[0].resurfaced_at)
+  } finally { w.t.close() }
+})
