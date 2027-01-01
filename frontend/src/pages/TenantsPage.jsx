@@ -485,7 +485,7 @@ export default function TenantsPage() {
                         </button>
                         <button
                           onClick={() => handleDeactivate(t.tenant_id, t.is_active)}
-                          className={`p-1.5 rounded transition-colors ${t.is_active ? 'text-dark-400 hover:text-yellow-400 hover:bg-yellow-500/10' : 'text-dark-400 hover:text-green-400 hover:bg-green-500/10'}`}
+                          className={`p-1.5 rounded transition-colors ${t.is_active ? 'text-dark-400 hover:text-yellow-400 hover:bg-yellow-500/10' : 'text-red-400 hover:text-green-400 hover:bg-green-500/10'}`}
                           title={t.is_active ? 'Deactivate' : 'Activate'}
                         >
                           {t.is_active ? <ToggleRight className="w-4 h-4" /> : <ToggleLeft className="w-4 h-4" />}
