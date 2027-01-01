@@ -53,11 +53,11 @@ test('a tenant member sees its own contract; the Tenant Superadmin also its exte
     // contradiction; a waiting request, an approval that is the current last day and a recent decline stay
     const { eq } = await import('drizzle-orm')
     await t.db.update(contractRequests).set({ status: 'approved', approvedEnd: addDays(today, 200), decidedAt: new Date() }).where(eq(contractRequests.tenantId, a))
-    assert.equal((await loadContract(t.db, { userId: boss, role: 'tenant_superadmin', tenantId: a, actions: [] }) as any).extension_request, null, 'approved, but the last day is another')
+    assert.match((await loadContract(t.db, { userId: boss, role: 'tenant_superadmin', tenantId: a, actions: [] }) as any).extension_request, /^None is waiting; earlier requests were decided/, 'approved, but the last day is another')
     await t.db.update(contractRequests).set({ approvedEnd: addDays(today, 10) }).where(eq(contractRequests.tenantId, a))
     assert.equal((await loadContract(t.db, { userId: boss, role: 'tenant_superadmin', tenantId: a, actions: [] }) as any).extension_request.status, 'approved')
     await t.db.update(contractRequests).set({ status: 'declined', approvedEnd: null, decidedAt: new Date(Date.now() - 40 * 86_400_000) }).where(eq(contractRequests.tenantId, a))
-    assert.equal((await loadContract(t.db, { userId: boss, role: 'tenant_superadmin', tenantId: a, actions: [] }) as any).extension_request, null, 'a decline over 30 days old')
+    assert.match((await loadContract(t.db, { userId: boss, role: 'tenant_superadmin', tenantId: a, actions: [] }) as any).extension_request, /^None is waiting; earlier requests were decided/, 'a decline over 30 days old')
 
     const none = await loadContract(t.db, { userId: 'x', role: 'tenant_user', tenantId: null, actions: [] }) as Record<string, any>
     assert.ok(none.error)
@@ -73,5 +73,6 @@ test('an organisation with no end date: nothing happens by itself', async () => 
     assert.equal(r.stage, 'open')
     assert.equal(r.last_day, null)
     assert.match(r.meaning, /nothing happens/i)
+    assert.equal(r.extension_request, 'None has been made.', 'never asked: not the same as an older, hidden one')
   } finally { t.close() }
 })

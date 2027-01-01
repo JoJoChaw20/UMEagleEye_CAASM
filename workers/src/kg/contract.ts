@@ -1,7 +1,8 @@
 /**
  * contract.ts - the chat's get_contract: the caller's own organisation's contract as its Tenant Management page
  * shows it (first and last day, stage, the suspension and deletion days if it is not renewed, a planned deletion),
- * and to its Tenant Superadmin the latest extension request. The rule itself is in the product help (ph-023,
+ * and to its Tenant Superadmin the latest extension request that still applies (else a sentence: none made, or none
+ * waiting). The rule itself is in the product help (ph-023,
  * ph-024) and frontend/src/utils/tenantContract.js. The Platform Superadmin sees organisations as counts only
  * (COUNTS_ONLY_RULE in agent.ts): how many are in each stage, requests waiting, deletions planned.
  */
@@ -59,7 +60,10 @@ export async function loadContract(db: DB, user: ToolUser): Promise<unknown> {
   }
   if (user.role === 'tenant_superadmin') {
     const [r] = await db.select().from(contractRequests).where(eq(contractRequests.tenantId, t.tenantId)).orderBy(descPg(contractRequests.createdAt)).limit(1)
-    out.extension_request = r && current(r, t.contractEnd) ? { status: r.status, requested_last_day: r.requestedEnd, approved_last_day: r.approvedEnd, note_from_platform: r.decisionNote } : null
+    // none current: say whether one was ever made, so the chat does not claim "none has been made" after an old decision
+    out.extension_request = !r ? 'None has been made.'
+      : current(r, t.contractEnd) ? { status: r.status, requested_last_day: r.requestedEnd, approved_last_day: r.approvedEnd, note_from_platform: r.decisionNote }
+        : 'None is waiting; earlier requests were decided or withdrawn and no longer apply to the current dates.'
     out.how_to_extend = 'Request extension on the Contract and your data card, before the suspension day; the price and terms are agreed with the platform administrator.'
   } else {
     out.how_to_extend = 'The organisation\'s Tenant Superadmin asks for an extension in UMEagleEye; the price and terms are agreed with the platform administrator.'
