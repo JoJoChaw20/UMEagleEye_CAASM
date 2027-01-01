@@ -1,6 +1,7 @@
 // Builds src/data/cwe.json (CWE id -> name) from MITRE's official CWE list
 // (cwe.mitre.org, the full XML catalogue: weaknesses, categories and views, including
-// deprecated and obsolete entries, since NVD still tags older CVEs with them).
+// deprecated and obsolete entries, since NVD still tags older CVEs with them). Since CWE 5.0
+// categories are no longer in that file: ids it drops keep their last name (see retired below).
 //
 // CVE alerts show these names next to the CWE IDs Grype reports. Run again when MITRE
 // publishes a new CWE version (a few times a year), then deploy:
@@ -44,13 +45,27 @@ function firstEntry(buf) {
 const xml = firstEntry(zip).toString('utf8')
 const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
+// From CWE 5.0 the common name ("Cross-site Scripting") is no longer part of a weakness's name: it is the first of its
+// Alternate_Terms. It is added back in brackets, as the names read up to 4.x, so people and searches still find it.
 const names = {}
-for (const m of xml.matchAll(/<(Weakness|Category|View) ID="(\d+)" Name="([^"]*)"/g)) {
-  names[m[2]] = unescape(m[3])
+for (const m of xml.matchAll(/<(Weakness|Category|View) ID="(\d+)" Name="([^"]*)"[^>]*>([\s\S]*?)<\/\1>/g)) {
+  const name = unescape(m[3])
+  const terms = [...(m[4].match(/<Alternate_Terms>[\s\S]*?<\/Alternate_Terms>/)?.[0] ?? '').matchAll(/<Term>([^<]*)<\/Term>/g)].map((t) => unescape(t[1]).trim())
+  const common = terms[0]
+  names[m[2]] = common && !name.toLowerCase().includes(common.toLowerCase()) ? `${name} ('${common}')` : name
 }
 const version = xml.match(/<Weakness_Catalog [^>]*Version="([^"]+)"/)?.[1] ?? '?'
 const date = xml.match(/<Weakness_Catalog [^>]*Date="([^"]+)"/)?.[1] ?? ''
 
+// CWE 5.0 also dropped the categories (CWE-310 "Cryptographic Issues", the OWASP and CERT lists) from this file, yet NVD
+// still tags older CVEs with them. An id the new list no longer has keeps its last published name, listed under retired.
+let carried = {}
+try {
+  const before = JSON.parse(await readFile(OUT, 'utf8'))
+  carried = Object.fromEntries(Object.entries(before.names ?? {}).filter(([id]) => !(id in names)))
+} catch { /* first build */ }
+const retired = Object.keys(carried).sort((a, b) => a - b)
+
 await mkdir(dirname(OUT), { recursive: true })
-await writeFile(OUT, JSON.stringify({ source: 'MITRE CWE', version, date, names }))
-console.log(`CWE v${version} (${date}): ${Object.keys(names).length} entries -> ${OUT}`)
+await writeFile(OUT, JSON.stringify({ source: 'MITRE CWE', version, date, names: { ...carried, ...names }, retired }))
+console.log(`CWE v${version} (${date}): ${Object.keys(names).length} entries, ${retired.length} retired ids kept by their last name -> ${OUT}`)
