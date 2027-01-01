@@ -153,3 +153,18 @@ test('product questions find the right entry', () => {
     assert.ok(searchProductHelp(q).some(e => e.tags.includes(tag)), q)
   assert.deepEqual(searchProductHelp('how do I harden ssh on ubuntu'), [])
 })
+
+test('the contract entries state the rule the code holds (frontend/src/utils/tenantContract.js)', async () => {
+  const { CONTRACT_RULE } = await import('../../../frontend/src/utils/tenantContract.js')
+  const rule = byTag('contract').guidance
+  has(rule, `${CONTRACT_RULE.noticeDays} days before`)
+  has(rule, `${CONTRACT_RULE.graceDays} days after`)
+  has(rule, `${CONTRACT_RULE.deleteAfterDays} days after`)
+  assert.match(rule, /no end date/i)
+  const ext = byTag('contract-extension').guidance
+  assert.match(ext, /Request extension/)
+  assert.match(ext, /no payment|takes no payment/i)
+  has(ext, `${CONTRACT_RULE.deletionWaitDays} days`)
+  assert.equal(searchProductHelp('when does our contract end and what happens after')[0]?.tags.includes('contract'), true)
+  assert.equal(searchProductHelp('how do I request a contract extension')[0]?.tags.includes('contract-extension'), true)
+})

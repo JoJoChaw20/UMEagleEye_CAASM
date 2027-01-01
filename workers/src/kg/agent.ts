@@ -159,6 +159,9 @@ export interface GraphCtx {
   /** The first page of the tenant's own Azure VMs, EC2 instances or Snipe-IT assets, read live (kg/integrationList.ts),
    *  set by the route. Tenant Superadmin only, checked in the runner. Without it, list_integration is not offered. */
   integrationList?: (args: ListArgs) => Promise<unknown>
+  /** The caller's own organisation's contract (kg/contract.ts), set by the route: counts only for the Platform
+   *  Superadmin. Without it, get_contract is not offered. */
+  contract?: () => Promise<unknown>
   /** The clock for the answer's time limit (tests). Defaults to Date.now. */
   now?: () => number
   /** The whole answer's time limit, when the route sets one (CHAT_DEADLINE_MS). Defaults to ANSWER_DEADLINE_MS. */
@@ -347,7 +350,7 @@ interface ToolSpec {
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
   /** The route-provided runner it needs; without it the tool is not offered. */
-  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList'
+  needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList' | 'contract'
 }
 
 const withRef = (s: RunState, n: NodeView) => ({ ref: s.book.add(n.key, n.title, n.type), ...n })
@@ -601,6 +604,21 @@ const TOOLS: ToolSpec[] = [
       const result = await s.ctx.overview()
       if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
       return { ref: s.book.add(`overview:${s.countAccess.tenantId ?? 'all'}`, 'Overall status (dashboard)', 'overview'), ...(result as Record<string, unknown>) }
+    },
+  },
+  {
+    name: 'get_contract', title: 'Reading the contract',
+    description: 'This organisation\'s contract as its Tenant Management page shows it: first and last day, stage (open, active, ending, grace, suspended, deleting), days left, the suspension and deletion days if it is not renewed, a planned deletion, and for the Tenant Superadmin the latest extension request. For the Platform Superadmin: counts of organisations per stage, extension requests waiting and deletions planned. Call it for the contract, its end or expiry date, renewal or extension, or when the organisation will be suspended or deleted. For how the contract rule works, also call search_knowledge.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    args: z.object({}).strict(),
+    cost: 3,
+    live: true,
+    needs: 'contract',
+    run: async (_args: Record<string, never>, s) => {
+      if (!s.ctx.contract) return { error: 'The contract is not available here.' }
+      const result = await s.ctx.contract()
+      if (!result || typeof result !== 'object' || 'error' in result) return result ?? { error: 'No result.' }
+      return { ref: s.book.add(`contract:${s.countAccess.tenantId ?? 'all'}`, 'Contract (Tenant Management)', 'contract'), ...(result as Record<string, unknown>) }
     },
   },
   {
@@ -1052,6 +1070,15 @@ export function asksMycert(question: string): boolean {
   if (/\bMA-\d+/i.test(question)) return true
   if (!/\bmycert\b/i.test(question)) return false
   return !/^\s*(?:what\s+(?:is|does)|explain|who\s+is)\b/i.test(question)
+}
+
+/** Whether the question is about the organisation's contract with UMEagleEye (get_contract): its end, renewal or
+ *  extension ("when does our contract end?", "bila kontrak kami tamat?"). A smart contract, or renewing a TLS
+ *  certificate, is not. */
+export function asksContract(question: string): boolean {
+  if (/\bsmart\s+contracts?\b/i.test(question)) return false
+  if (/\b(?:contracts?|kontrak|subscriptions?|langganan)\b/i.test(question)) return true
+  return /\b(?:renew(?:al|ing)?|extend|extension|expir(?:e|es|y|ing))\b[^?]{0,40}\b(?:umeagleeye|service|account|organi[sz]ation|tenant)\b/i.test(question)
 }
 
 /** Whether the question asks about licences in the company's own software ("do we have GPL packages"), which
@@ -1594,6 +1621,9 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // And "how compliant am I with RMiT", when the company's framework figures can be read, or a question that
     // names one of the company's devices or addresses (staging, 9 Dec 2026: both got general guidance).
     if (kind === 'general' && ((ctx.frameworks && asksOwnFramework(question)) || namesOwnAsset(question))) kind = 'system'
+    // The organisation's contract is its account with UMEagleEye, answered from get_contract (staging, 1 Jan 2027:
+    // "when does our contract end?" was sorted neither and refused).
+    if ((kind === 'general' || kind === 'neither') && ctx.contract && asksContract(question)) kind = 'system'
     // "How are we doing / what should we fix first" is answered from the dashboard's numbers, not as a fix answer.
     const overviewQuestion = !ctx.advisoryContext && isOverviewQuestion(question)
     if (overviewQuestion && kind !== 'neither') kind = 'system'

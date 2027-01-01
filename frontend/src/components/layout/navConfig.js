@@ -59,8 +59,8 @@ export function buildNavSections(can, role) {
   ]
 
   const admin = [
-    ...(role === 'superadmin' ? [{ to: '/tenants', icon: Building2, label: 'Tenants', keywords: 'organisations' }] : []),
-    ...(role === 'tenant_superadmin' ? [{ to: '/users', icon: Users, label: 'Users', keywords: 'tenant invite roles access actions' }] : []),
+    ...(role === 'superadmin' ? [{ to: '/tenants', icon: Building2, label: 'Tenants', keywords: 'organisations contract extension renewal deactivate delete' }] : []),
+    ...(role === 'tenant_superadmin' ? [{ to: '/users', icon: Users, label: 'Users', keywords: 'tenant invite roles access actions contract extension renewal' }] : []),
     // Other tools' inventories (Azure, Snipe-IT): connected by the Tenant Superadmin only
     ...(role === 'tenant_superadmin' ? [{ to: '/integrations', icon: Plug, label: 'Integrations', keywords: 'azure cloud snipe-it asset register connect import sync sources' }] : []),
   ]
