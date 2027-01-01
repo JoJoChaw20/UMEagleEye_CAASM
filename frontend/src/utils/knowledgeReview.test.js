@@ -1,7 +1,7 @@
-// Plan B: thumbs on a chatbot answer and the Knowledge review page's edits (knowledgeReview.js).
+// Plan B: thumbs on a chatbot answer (knowledgeReview.js).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canRate, draftEdits, feedbackBody, parseTags } from './knowledgeReview.js'
+import { canRate, feedbackBody } from './knowledgeReview.js'
 
 const answer = {
   role: 'bot', type: 'ai', ts: 1735689600000, content: 'Restrict SSH [K1].',
@@ -22,11 +22,4 @@ test('canRate: only a finished AI answer without an error', () => {
   assert.equal(canRate({ ...answer, error: 'Cut off' }, false), false)
   assert.equal(canRate({ ...answer, type: 'text' }, false), false, 'welcome and notices')
   assert.equal(canRate({ ...answer, content: '' }, false), false)
-})
-
-test('the review form sends only what changed, with tags split into words', () => {
-  const draft = { title: 'Detect Kerberoasting', tags: ['kerberos', 'active-directory'], guidance: 'Alert on 4769.' }
-  assert.deepEqual(parseTags(' Kerberos, active-directory ,, ad '), ['kerberos', 'active-directory', 'ad'])
-  assert.deepEqual(draftEdits(draft, { title: 'Detect Kerberoasting', tags: 'kerberos, active-directory', guidance: 'Alert on 4769.' }), {})
-  assert.deepEqual(draftEdits(draft, { title: ' Detect Kerberoasting attacks ', tags: 'kerberos', guidance: 'Alert on 4769.' }), { title: 'Detect Kerberoasting attacks', tags: ['kerberos'] })
 })

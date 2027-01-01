@@ -402,6 +402,7 @@ const CveArgs = z.object({ cve_id: z.string().trim().max(20).regex(/^CVE-\d{4}-\
 const AttackArgs = z.object({ query: z.string().trim().min(2).max(60) }).strict()
 const IntegrationListArgs = z.object({ integration: z.enum(['azure', 'aws', 'snipeit']), filter: z.enum(['all', 'running', 'stopped', 'public']).optional() }).strict()
 const IntegrationArgs = z.object({ query: z.string().trim().min(1).max(64), integration: z.enum(['azure', 'aws', 'snipeit']).optional() }).strict()
+const LEARNED_NOTE = 'Quoted word for word from the official page and saved automatically; not checked by a person.'
 const ResearchArgs = z.object({ query: z.string().trim().min(2).max(120) }).strict()
 /** What research_official can spend: KV read, NVD fetch, KV write, 1 database read. */
 export const RESEARCH_SUBREQUESTS = 4
@@ -779,7 +780,9 @@ const TOOLS: ToolSpec[] = [
         return { results: [], note: 'No knowledge-base entry matched. Try other general words.' }
       }
       return {
-        results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name })),
+        results: hits.map(e => ({ ref: s.kbook.add(e.id, e.title, 'knowledge', e.source.url), title: e.title, guidance: e.guidance, source: e.source.name,
+          // learned by itself (knowledge/autoLearn.ts): the page's own words, not reviewed
+          ...(e.id.startsWith('kl-') ? { note: LEARNED_NOTE } : {}) })),
         ...(product.length ? { product } : {}),
       }
     },

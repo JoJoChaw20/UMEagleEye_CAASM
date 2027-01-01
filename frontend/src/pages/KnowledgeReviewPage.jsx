@@ -1,68 +1,56 @@
 // Knowledge review (Plan B, docs/superpowers/specs/2027-01-01-learning-knowledge-design.md), for the platform
-// superadmin: drafts written from official pages wait here, and reach the chatbot only when approved. Also what the
-// chatbot could not answer, the thumbs up and down, and whether newer MITRE ATT&CK or CWE releases are out.
+// superadmin: what the knowledge base learned by itself (official pages' own words, used at once), with Remove. Also
+// what the chatbot could not answer, the thumbs up and down, and whether newer MITRE ATT&CK or CWE releases are out.
 import { useCallback, useEffect, useState } from 'react'
-import { BookOpen, Check, ExternalLink, RefreshCw, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
+import { BookOpen, ExternalLink, RefreshCw, Sparkles, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react'
 import client from '../api/client'
 import { Spinner, Toast, useToast } from '../components/common/PageParts'
 import { safeSourceUrl } from '../utils/chatAnswer'
-import { draftEdits } from '../utils/knowledgeReview'
 
 const errText = (err, fallback) => err?.response?.data?.detail ?? (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null) ?? fallback
 
-function DraftCard({ draft, onDone, show }) {
-  const [form, setForm] = useState({ title: draft.title, tags: (draft.tags ?? []).join(', '), guidance: draft.guidance })
-  const [rejecting, setRejecting] = useState(false)
-  const [reason, setReason] = useState('')
+function LearnedCard({ entry, onDone, show }) {
+  const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
-  const url = safeSourceUrl(draft.source_url)
-  const act = async (path, body, done) => {
+  const url = safeSourceUrl(entry.source_url)
+  const remove = async () => {
     setBusy(true)
     try {
-      await client.post(`/knowledge/drafts/${encodeURIComponent(draft.draft_id)}/${path}`, body)
-      show(done)
+      await client.delete(`/knowledge/learned/${encodeURIComponent(entry.entry_id)}`)
+      show('Removed: the chatbot no longer uses it.')
       onDone()
     } catch (err) {
       show(errText(err, 'That did not work.'), 'error')
-    } finally {
       setBusy(false)
     }
   }
   return (
-    <li className="glass-card p-4 space-y-3">
-      <p className="text-xs text-dark-400">
-        Asked as: <span className="text-dark-200">“{draft.phrase}”</span> · from{' '}
-        {url
-          ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-eagle-400 hover:underline inline-flex items-center gap-1">{draft.source_name}<ExternalLink className="w-3 h-3" aria-hidden="true" /></a>
-          : draft.source_name}
-      </p>
-      <label className="block text-xs text-dark-400">Title
-        <input className="input-field w-full text-sm mt-1" value={form.title} maxLength={120} onChange={(e) => setForm({ ...form, title: e.target.value })} />
-      </label>
-      <label className="block text-xs text-dark-400">Tags (comma separated)
-        <input className="input-field w-full text-sm mt-1" value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} />
-      </label>
-      <label className="block text-xs text-dark-400">Guidance ({form.guidance.length}/900)
-        <textarea className="input-field w-full text-sm mt-1 min-h-[7rem]" value={form.guidance} onChange={(e) => setForm({ ...form, guidance: e.target.value })} />
-      </label>
-      {rejecting
-        ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <input className="input-field flex-1 min-w-[12rem] text-sm" placeholder="Why is it rejected?" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} autoFocus />
-            <button type="button" disabled={busy || reason.trim().length < 3} onClick={() => act('reject', { reason: reason.trim() }, 'Draft rejected.')} className="btn-secondary text-xs py-1.5">Reject</button>
-            <button type="button" disabled={busy} onClick={() => setRejecting(false)} className="btn-secondary text-xs py-1.5">Cancel</button>
-          </div>
-        )
-        : (
-          <div className="flex gap-2">
-            <button type="button" disabled={busy} onClick={() => act('approve', draftEdits(draft, form), 'Approved: the chatbot now uses it.')} className="btn-primary flex items-center gap-1 text-xs py-1.5">
-              <Check className="w-3.5 h-3.5" aria-hidden="true" />Approve
+    <li className="glass-card p-4 space-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-dark-100">{entry.title}</p>
+          <p className="text-xs text-dark-400">
+            {entry.phrase && <>Asked as: <span className="text-dark-200">“{entry.phrase}”</span> · </>}from{' '}
+            {url
+              ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-eagle-400 hover:underline inline-flex items-center gap-1">{entry.source_name}<ExternalLink className="w-3 h-3" aria-hidden="true" /></a>
+              : entry.source_name}
+            {' '}· {entry.id} · learned {new Date(entry.created_at).toLocaleDateString()}
+          </p>
+        </div>
+        {confirming
+          ? (
+            <div className="flex gap-2">
+              <button type="button" disabled={busy} onClick={remove} className="btn-secondary text-xs py-1.5 !text-red-400">Yes, remove</button>
+              <button type="button" disabled={busy} onClick={() => setConfirming(false)} className="btn-secondary text-xs py-1.5">Cancel</button>
+            </div>
+          )
+          : (
+            <button type="button" onClick={() => setConfirming(true)} className="btn-secondary flex items-center gap-1 text-xs py-1.5">
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />Remove
             </button>
-            <button type="button" disabled={busy} onClick={() => setRejecting(true)} className="btn-secondary flex items-center gap-1 text-xs py-1.5">
-              <X className="w-3.5 h-3.5" aria-hidden="true" />Reject
-            </button>
-          </div>
-        )}
+          )}
+      </div>
+      <blockquote className="border-l-2 border-dark-600 pl-3 text-sm text-dark-300 whitespace-pre-line">{entry.guidance}</blockquote>
     </li>
   )
 }
@@ -95,7 +83,7 @@ function Releases({ releases, onCheck, checking }) {
 export default function KnowledgeReviewPage() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
-  const [drafting, setDrafting] = useState(false)
+  const [learning, setLearning] = useState(false)
   const [checking, setChecking] = useState(false)
   const { toast, show } = useToast()
 
@@ -111,16 +99,16 @@ export default function KnowledgeReviewPage() {
   }, [show])
   useEffect(() => { load() }, [load])
 
-  const draftNow = async () => {
-    setDrafting(true)
+  const learnNow = async () => {
+    setLearning(true)
     try {
-      const r = (await client.post('/knowledge/drafts/generate')).data
-      show(`${r.drafted} draft(s) written${r.skipped?.length ? `, ${r.skipped.length} skipped` : ''}.`, r.drafted ? 'success' : 'info')
+      const r = (await client.post('/knowledge/learn')).data
+      show(`${r.learned} new entr${r.learned === 1 ? 'y' : 'ies'} learned${r.skipped?.length ? `, ${r.skipped.length} question(s) had no usable official page` : ''}.`, r.learned ? 'success' : 'info')
       await load()
     } catch (err) {
-      show(errText(err, 'Drafting failed.'), 'error')
+      show(errText(err, 'Learning failed.'), 'error')
     } finally {
-      setDrafting(false)
+      setLearning(false)
     }
   }
   const checkReleases = async () => {
@@ -140,14 +128,14 @@ export default function KnowledgeReviewPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="page-title flex items-center gap-2"><BookOpen className="w-6 h-6" aria-hidden="true" />Knowledge review</h1>
-          <p className="text-dark-400 text-sm mt-1">Drafts written from official pages. The chatbot uses one only after you approve it.</p>
+          <p className="text-dark-400 text-sm mt-1">The knowledge base learns by itself: it saves an official page's own words for questions it could not answer, and the chatbot uses them at once. Remove any entry that is not useful.</p>
         </div>
         <div className="flex gap-2">
           <button type="button" onClick={load} disabled={loading} className="btn-secondary flex items-center gap-2 text-sm">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />Refresh
           </button>
-          <button type="button" onClick={draftNow} disabled={drafting} className="btn-primary flex items-center gap-2 text-sm">
-            <Sparkles className="w-4 h-4" aria-hidden="true" />{drafting ? 'Drafting…' : 'Draft from gaps now'}
+          <button type="button" onClick={learnNow} disabled={learning} className="btn-primary flex items-center gap-2 text-sm">
+            <Sparkles className="w-4 h-4" aria-hidden="true" />{learning ? 'Learning…' : 'Learn from gaps now'}
           </button>
         </div>
       </div>
@@ -155,10 +143,10 @@ export default function KnowledgeReviewPage() {
       {loading && !data ? <Spinner /> : data && (
         <>
           <section className="space-y-3">
-            <h2 className="text-sm font-semibold text-dark-100">Drafts waiting ({data.drafts.length})</h2>
-            {data.drafts.length === 0
-              ? <p className="text-sm text-dark-500">No drafts waiting. Drafts are written on Mondays from the questions below, or when you press “Draft from gaps now”.</p>
-              : <ul className="space-y-3">{data.drafts.map((d) => <DraftCard key={d.draft_id} draft={d} onDone={load} show={show} />)}</ul>}
+            <h2 className="text-sm font-semibold text-dark-100">Learned from official pages ({data.learned.length})</h2>
+            {data.learned.length === 0
+              ? <p className="text-sm text-dark-500">Nothing learned yet. Every Monday the most asked questions below are looked up on official sites, or when you press “Learn from gaps now”.</p>
+              : <ul className="space-y-3">{data.learned.map((e) => <LearnedCard key={e.entry_id} entry={e} onDone={load} show={show} />)}</ul>}
           </section>
 
           <div className="grid gap-4 lg:grid-cols-2">

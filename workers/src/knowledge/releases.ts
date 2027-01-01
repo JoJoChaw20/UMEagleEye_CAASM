@@ -76,7 +76,7 @@ export async function readReleases(kv: ReleasesKv): Promise<Releases | { bundled
   return { bundled: BUNDLED }
 }
 
-/** PURE. Which knowledge steps the daily 6 AM Malaysia run (22:00 UTC) does: drafting on Mondays, the release check on the 1st. */
+/** PURE. Which knowledge steps the daily 6 AM Malaysia run (22:00 UTC) does: learning on Mondays, the release check on the 1st. */
 export function knowledgeStepsDue(scheduledMs: number): { draft: boolean; releases: boolean } {
   const myt = new Date(scheduledMs + 8 * 3600_000)
   return { draft: myt.getUTCDay() === 1, releases: myt.getUTCDate() === 1 }

@@ -10,7 +10,7 @@ import { recordJob, refreshPerf, timedJob } from '../kg/perf'
 import { refreshPlatformProblems } from '../kg/problems'
 import { cancelIdleSolveRuns } from '../lib/solveRuns'
 import { queueLearningForAllTenants } from '../playbooks/learn'
-import { callDraftModel, draftFromGaps, withDraftLock } from '../knowledge/drafts'
+import { callLearnModel, learnFromGaps, withLearnLock } from '../knowledge/autoLearn'
 import { checkReleases, knowledgeStepsDue } from '../knowledge/releases'
 
 // Maps cron expression to handler name for logging
@@ -42,14 +42,14 @@ async function step(env: Env, name: string, run: () => Promise<string>): Promise
   }
 }
 
-// Plan B (knowledge/), after the feed update is queued: 6 AM Malaysia. Mondays: drafts from the most asked gaps
-// (paid AI, at most 10 calls). The 1st: is a newer MITRE ATT&CK or CWE release out? Both only prepare: the platform
-// superadmin decides on the Knowledge review page.
+// Plan B (knowledge/), after the feed update is queued: 6 AM Malaysia. Mondays: the knowledge base learns from the most
+// asked gaps (official pages' own text, live at once; at most 5 model calls, only to name a page). The 1st: is a newer
+// MITRE ATT&CK or CWE release out?
 async function knowledgeSteps(env: Env, db: ReturnType<typeof getDb>, at: number): Promise<void> {
   const due = knowledgeStepsDue(at)
-  if (due.draft) await step(env, 'kb-drafts', async () => {
-    const r = await withDraftLock(env.KV_CACHE, () => draftFromGaps(db, { fetch, model: callDraftModel(env) }))
-    return r ? `${r.drafted} draft(s) written, ${r.skipped.length} gap(s) skipped` : 'Drafting already running: skipped'
+  if (due.draft) await step(env, 'kb-learn', async () => {
+    const r = await withLearnLock(env.KV_CACHE, () => learnFromGaps(db, { fetch, model: callLearnModel(env) }))
+    return r ? `${r.learned} entr(ies) learned, ${r.skipped.length} gap(s) skipped` : 'Learning already running: skipped'
   })
   if (due.releases) await step(env, 'kb-releases', async () => {
     const r = await checkReleases(fetch, env.KV_CACHE)

@@ -75,3 +75,19 @@ answer. `lookup_cve` already fetches live facts for one CVE id (NVD, OSV, CISA K
 ## Left to the builder
 
 Phrase normalisation details, page text extraction, review page layout, exact notice wording.
+
+## Change, 2 January 2027: learns by itself, no review
+
+The user asked that new knowledge should not wait for a person. The drafter no longer rewrites a page with AI.
+For each of the most asked gaps (at most 5 each Monday, or "Learn from gaps now") it reads one page on an allowed
+official site and saves that page's own paragraphs about the question, word for word (at most 900 characters), with
+the link. The entry is searched at once. search_knowledge marks it "quoted word for word from the official page and
+saved automatically; not checked by a person". Text that suggests switching a safeguard off (kg/safety.ts) is never
+saved. A model call is made only to name a page for a gap that has no link, so at most 5 calls a week.
+
+The Knowledge review page lists what was learned, with Remove. A removed entry's phrase is not learned again for 90
+days. Approve, edit and reject are gone. Code: workers/src/knowledge/autoLearn.ts (replaces drafts.ts).
+
+Also on 2 January 2027: the bundled MITRE ATT&CK copy went to 20.2 and CWE to 5.1. CWE 5.x moved each weakness's
+common name into its alternate terms and dropped the categories from the catalogue file; scripts/cwe/build-cwe.mjs
+adds the common name back in brackets and keeps retired ids under their last name (listed as retired).
