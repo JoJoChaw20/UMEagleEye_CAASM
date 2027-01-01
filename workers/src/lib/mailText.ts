@@ -20,6 +20,14 @@ export const MAIL_MS = {
     subject: 'Permintaan pemindahan pemilikan',
     text: `Anda diminta mengambil alih peranan Tenant Superadmin bagi organisasi anda di UMEagleEye. Log masuk untuk menerima atau menolak dalam masa 72 jam. ${DETAILS}`,
   }),
+  extensionApproved: (end: string): MsMail => ({
+    subject: 'Permohonan lanjutan kontrak diluluskan',
+    text: `Permohonan anda untuk melanjutkan kontrak organisasi anda di UMEagleEye telah diluluskan. Hari terakhir kontrak kini ${end}. ${DETAILS}`,
+  }),
+  extensionDeclined: (): MsMail => ({
+    subject: 'Permohonan lanjutan kontrak ditolak',
+    text: `Permohonan anda untuk melanjutkan kontrak organisasi anda di UMEagleEye telah ditolak. Sila hubungi pentadbir platform. ${DETAILS}`,
+  }),
   ownershipChanged: (): MsMail => ({
     subject: 'Pemilikan organisasi telah berubah',
     text: `Peranan Tenant Superadmin bagi organisasi anda di UMEagleEye telah berpindah kepada pengguna lain. ${DETAILS}`,

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CONTRACT_RULE, CONTRACT_GUIDE, addDays, contractLabel, contractNotice, contractStage, deletionText, deletionWaitEnds, deactivatedLong,
+  CONTRACT_RULE, CONTRACT_GUIDE, addDays, canRequestExtension, contractLabel, extensionStatusText, nextYear, contractNotice, contractStage, deletionText, deletionWaitEnds, deactivatedLong,
   isContractDate, malaysiaDate, malaysiaMidnightIso,
 } from './tenantContract.js'
 
@@ -77,4 +77,19 @@ test('the Tenants page names each stage in a few words', () => {
   assert.equal(deletionText('2027-01-30T16:00:00.000Z'), 'Deletes on 31 Jan 2027')
   assert.equal(deletionText(null), null)
   assert.equal(deletionText('nonsense'), null)
+})
+
+test('an extension can be asked for while the contract runs or is in its grace; a year later by default', () => {
+  const end = '2027-06-30'
+  assert.equal(canRequestExtension(contractStage(end, '2027-01-01')), true)
+  assert.equal(canRequestExtension(contractStage(end, '2027-06-20')), true)
+  assert.equal(canRequestExtension(contractStage(end, '2027-07-10')), true, 'grace')
+  assert.equal(canRequestExtension(contractStage(end, '2027-07-30')), false, 'suspended: nobody can sign in')
+  assert.equal(canRequestExtension(contractStage(null, '2027-01-01')), false, 'no end date')
+  assert.equal(nextYear('2027-06-30'), '2028-06-30')
+  assert.equal(nextYear('2028-02-29'), '2029-02-28')
+  assert.equal(extensionStatusText({ status: 'open', requested_end: '2028-06-30' }), 'Waiting for the platform administrator: asked for 30 Jun 2028')
+  assert.equal(extensionStatusText({ status: 'approved', requested_end: '2028-06-30', approved_end: '2027-12-31' }), 'Approved: the last day is now 31 Dec 2027')
+  assert.equal(extensionStatusText({ status: 'declined' }), 'Declined')
+  assert.equal(extensionStatusText(null), null)
 })

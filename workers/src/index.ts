@@ -20,6 +20,7 @@ import networkRoutes from './routes/network'
 import enrolmentRoutes from './routes/enrolment'
 import tenantRoutes from './routes/tenants'
 import ownershipRoutes from './routes/ownership'
+import contractRequestRoutes from './routes/contractRequests'
 import noticeRoutes from './routes/notices'
 import notificationRoutes from './routes/notifications'
 import chatbotRoutes from './routes/chatbot'
@@ -119,6 +120,7 @@ api.route('/network', networkRoutes)
 api.route('/enrolment', enrolmentRoutes)
 api.route('/tenants', tenantRoutes)
 api.route('/tenants', ownershipRoutes)
+api.route('/tenants', contractRequestRoutes)
 api.route('/notices', noticeRoutes)
 api.route('/notifications', notificationRoutes)
 api.route('/chatbot', chatbotRoutes)

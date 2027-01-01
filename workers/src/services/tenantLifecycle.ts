@@ -149,3 +149,19 @@ export async function applyContracts(db: DB, now: Date, env?: Env): Promise<{ su
   }
   return { suspended, scheduled }
 }
+
+/**
+ * The change new contract dates make to a tenant: the dates, and, when the new end puts it back inside its contract
+ * or grace, undoing what the contract rule did (its suspension, its planned deletion). A deactivation or a deletion
+ * the platform superadmin asked for stays. `reactivated` / `deletionCancelled` say what it undid.
+ */
+export function contractChange(t: typeof tenants.$inferSelect, start: string | null, end: string | null, now = new Date()) {
+  const set: Partial<typeof tenants.$inferInsert> = { contractStart: start, contractEnd: end }
+  const s = contractStage(end, malaysiaDate(now))
+  const running = s.stage !== 'suspended' && s.stage !== 'deleting'
+  const reactivated = running && t.suspensionReason === BY_CONTRACT
+  const deletionCancelled = running && t.deletionRequestedBy === BY_CONTRACT
+  if (reactivated) Object.assign(set, { isActive: true, suspensionReason: null, deactivatedAt: null })
+  if (deletionCancelled) Object.assign(set, { deletionDueAt: null, deletionRequestedBy: null, deletionReason: null })
+  return { set, reactivated, deletionCancelled }
+}

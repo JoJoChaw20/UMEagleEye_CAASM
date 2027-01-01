@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ChevronDown, FileText } from 'lucide-react'
 import client from '../../api/client'
 import StepUpDialog from '../auth/StepUpDialog'
 import { ConfirmDialog } from '../common/PageParts'
 import { stepUpReady } from '../../utils/mfa.js'
-import { CONTRACT_GUIDE, contractDateText, contractLabel, deletionText, isContractDate } from '../../utils/tenantContract.js'
+import {
+  CONTRACT_GUIDE, addDays, canRequestExtension, contractDateText, contractLabel, deletionText, extensionStatusText, isContractDate, malaysiaDate, nextYear,
+} from '../../utils/tenantContract.js'
 
 const TONES = {
   ok: 'text-green-400',
@@ -24,7 +26,7 @@ export function ContractState({ contract, className = '' }) {
  * tenant knows what happens when it ends. `contract` is GET /tenants/:id's contract; `deletionDueAt` a planned deletion.
  * `rulesOnly`: the rule alone (the platform superadmin's Tenants page: what every tenant reads).
  */
-export function ContractGuide({ contract, deletionDueAt, defaultOpen = false, rulesOnly = false }) {
+export function ContractGuide({ contract, deletionDueAt, defaultOpen = false, rulesOnly = false, tenantId = null }) {
   const [open, setOpen] = useState(defaultOpen)
   const start = contract?.start ? contractDateText(contract.start) : null
   const end = contract?.end ? contractDateText(contract.end) : null
@@ -45,6 +47,7 @@ export function ContractGuide({ contract, deletionDueAt, defaultOpen = false, ru
           </dl>
           {deletion && <p className="mt-2 text-sm text-red-400">{deletion}. Contact the platform administrator to stop it.</p>}
           {!end && <p className="mt-2 text-xs text-dark-400">With no end date, nothing happens to your organisation by itself.</p>}
+          {tenantId && <ExtensionRequest tenantId={tenantId} contract={contract} />}
           </>)}
           <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls="contract-guide-rules"
             className="mt-3 flex items-center gap-1 text-sm text-eagle-400 hover:text-eagle-300">
@@ -147,5 +150,167 @@ export function DeleteTenantDialog({ tenant, onClose, onDone }) {
         </div>
       </div>
     </StepUpDialog>
+  )
+}
+
+const errorOf = (err, fallback) => {
+  const d = err?.response?.data?.detail
+  return typeof d === 'string' && d ? d : fallback
+}
+
+/**
+ * The tenant superadmin's contract extension request (routes/contractRequests.ts): the latest one's state, and a
+ * button to ask (while the contract runs or is in its grace) or to withdraw a waiting one.
+ */
+function ExtensionRequest({ tenantId, contract }) {
+  const [latest, setLatest] = useState(null)
+  const [asking, setAsking] = useState(false)
+  const [error, setError] = useState('')
+  const load = useCallback(() => client.get(`/tenants/${tenantId}/contract-requests`)
+    .then((res) => setLatest(res.data.requests?.[0] ?? null)).catch(() => {}), [tenantId])
+  useEffect(() => { load() }, [load])
+
+  const withdraw = async () => {
+    if (!confirm('Withdraw your extension request?')) return
+    setError('')
+    try {
+      await client.post(`/tenants/${tenantId}/contract-requests/${latest.request_id}/withdraw`)
+      await load()
+    } catch (err) { setError(errorOf(err, 'Could not withdraw the request.')) }
+  }
+
+  const open = latest?.status === 'open'
+  const status = extensionStatusText(latest)
+  return (
+    <div className="mt-3 rounded-lg border border-dark-700/60 bg-dark-800/40 p-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 text-sm">
+          <p className="font-medium text-dark-100">Contract extension</p>
+          {status ? (
+            <p className={`text-xs ${latest.status === 'declined' ? 'text-red-400' : open ? 'text-yellow-400' : 'text-dark-400'}`}>
+              {status}{latest.decision_note ? `. ${latest.decision_note}` : ''}
+            </p>
+          ) : (
+            <p className="text-xs text-dark-400">Ask the platform administrator for a later last day. The price and terms are agreed with them directly.</p>
+          )}
+        </div>
+        {open ? (
+          <button type="button" onClick={withdraw} className="btn-secondary shrink-0 text-xs py-1.5">Withdraw request</button>
+        ) : canRequestExtension(contract) ? (
+          <button type="button" onClick={() => setAsking(true)} className="btn-primary shrink-0 text-xs py-1.5">Request extension</button>
+        ) : null}
+      </div>
+      {error && <p role="alert" className="mt-2 text-xs text-red-400">{error}</p>}
+      {asking && <RequestExtensionDialog tenantId={tenantId} contract={contract} onClose={() => setAsking(false)}
+        onDone={async () => { setAsking(false); await load() }} />}
+    </div>
+  )
+}
+
+function RequestExtensionDialog({ tenantId, contract, onClose, onDone }) {
+  const [end, setEnd] = useState(nextYear(contract.end))
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const min = addDays(contract.end, 1)
+  const bad = !isContractDate(end) || end < min
+  const send = async () => {
+    if (bad || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await client.post(`/tenants/${tenantId}/contract-requests`, { requested_end: end, ...(message.trim() ? { message: message.trim() } : {}) })
+      await onDone()
+    } catch (err) {
+      setError(errorOf(err, 'Could not send the request.'))
+      setBusy(false)
+    }
+  }
+  return (
+    <ConfirmDialog title="Request a contract extension" confirmLabel={busy ? 'Sending…' : 'Send request'} confirmDisabled={busy || bad}
+      onConfirm={send} onCancel={() => { if (!busy) onClose() }}>
+      <p className="text-sm text-dark-300">
+        The platform administrator is emailed and will contact you about the price and terms. Once they approve, the
+        new last day is set here. Nothing changes until then; your current last day is {contractDateText(contract.end)}.
+      </p>
+      <div className="mt-4 space-y-3">
+        <div>
+          <label htmlFor="extension-end" className="mb-1.5 block text-sm font-medium text-dark-200">New last day</label>
+          <input id="extension-end" type="date" value={end} min={min} onChange={(e) => setEnd(e.target.value)} className="input-field w-full" />
+        </div>
+        <div>
+          <label htmlFor="extension-message" className="mb-1.5 block text-sm font-medium text-dark-200">Message (optional)</label>
+          <input id="extension-message" type="text" value={message} maxLength={1000} onChange={(e) => setMessage(e.target.value)}
+            placeholder="e.g. Renewing for one year; purchase order to follow" className="input-field w-full" autoComplete="off" />
+        </div>
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-400">{error}</p>}
+    </ConfirmDialog>
+  )
+}
+
+/**
+ * The platform superadmin answers a tenant's extension request: approve (the last day asked for, or another agreed
+ * one) or decline with a note. The tenant's requester is emailed either way.
+ */
+export function ReviewExtensionDialog({ tenant, onClose, onDone }) {
+  const r = tenant.extension_request
+  const [decision, setDecision] = useState('approve')
+  const [end, setEnd] = useState(r.requested_end)
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const today = malaysiaDate()
+  const bad = decision === 'approve' ? (!isContractDate(end) || end < today) : !note.trim()
+  const send = async () => {
+    if (bad || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const base = `/tenants/${tenant.tenant_id}/contract-requests/${r.request_id}`
+      const res = decision === 'approve'
+        ? await client.post(`${base}/approve`, { contract_end: end, ...(note.trim() ? { note: note.trim() } : {}) })
+        : await client.post(`${base}/decline`, { note: note.trim() })
+      await onDone(decision, res.data)
+    } catch (err) {
+      setError(errorOf(err, 'Could not save the decision.'))
+      setBusy(false)
+    }
+  }
+  return (
+    <ConfirmDialog title={`Contract extension: ${tenant.name}`} confirmLabel={busy ? 'Saving…' : decision === 'approve' ? 'Approve' : 'Decline'}
+      danger={decision === 'decline'} confirmDisabled={busy || bad} onConfirm={send} onCancel={() => { if (!busy) onClose() }}>
+      <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+        <div><dt className="text-xs text-dark-500">Asked by</dt><dd className="text-dark-100">{r.requested_by ?? 'A former user'}</dd></div>
+        <div><dt className="text-xs text-dark-500">Asked on</dt><dd className="text-dark-100">{r.created_at ? contractDateText(malaysiaDate(new Date(r.created_at))) : '—'}</dd></div>
+        <div><dt className="text-xs text-dark-500">Current last day</dt><dd className="text-dark-100">{r.current_end ? contractDateText(r.current_end) : '—'}</dd></div>
+        <div><dt className="text-xs text-dark-500">Asked for</dt><dd className="text-dark-100">{contractDateText(r.requested_end)}</dd></div>
+      </dl>
+      {r.message && <p className="mt-3 rounded-lg border border-dark-700/60 bg-dark-800/40 p-2 text-sm text-dark-200">{r.message}</p>}
+      <p className="mt-3 text-xs text-dark-400">Agree the price and terms with the tenant first; the system takes no payment.</p>
+      <div className="mt-4 flex gap-1 rounded-lg border border-dark-700/50 bg-dark-800/60 p-1" role="radiogroup" aria-label="Decision">
+        {[['approve', 'Approve'], ['decline', 'Decline']].map(([k, label]) => (
+          <button key={k} type="button" role="radio" aria-checked={decision === k} onClick={() => { setDecision(k); setError('') }}
+            className={`flex-1 rounded-md py-1.5 text-xs transition-colors ${decision === k ? 'bg-eagle-500/20 text-eagle-400' : 'text-dark-400 hover:text-dark-50'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 space-y-3">
+        {decision === 'approve' && (
+          <div>
+            <label htmlFor="review-end" className="mb-1.5 block text-sm font-medium text-dark-200">New last day</label>
+            <input id="review-end" type="date" value={end} min={today} onChange={(e) => setEnd(e.target.value)} className="input-field w-full" />
+          </div>
+        )}
+        <div>
+          <label htmlFor="review-note" className="mb-1.5 block text-sm font-medium text-dark-200">
+            {decision === 'approve' ? 'Note to the tenant (optional)' : 'Why (sent to the tenant)'}
+          </label>
+          <input id="review-note" type="text" value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} className="input-field w-full" autoComplete="off" />
+        </div>
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-400">{error}</p>}
+    </ConfirmDialog>
   )
 }

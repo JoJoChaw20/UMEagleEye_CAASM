@@ -38,7 +38,8 @@ import { cleanCommunities, communityCount, MAX_COMMUNITIES, MAX_COMMUNITY_LENGTH
 
 const USERNAME_TAKEN = { detail: 'That username is already taken. Choose another one.' }
 import { networkTargetErrors } from '../services/scanTargets'
-import { BY_CONTRACT } from '../services/tenantLifecycle'
+import { BY_CONTRACT, contractChange } from '../services/tenantLifecycle'
+import { openRequests } from './contractRequests'
 import { contractStage, deactivatedLong, deletionWaitEnds, isContractDate, malaysiaDate } from '../../../frontend/src/utils/tenantContract.js'
 
 const router = new Hono<{ Bindings: Env }>()
@@ -78,6 +79,7 @@ router.get('/', authMiddleware, requirePlatformSuperadmin, async (c) => {
   const askers = [...new Set(rows.map((t) => t.deletionRequestedBy).filter((x): x is string => !!x && x !== BY_CONTRACT))]
   const names = new Map(askers.length ? (await db.select({ id: users.userId, name: users.username }).from(users).where(inJson(users.userId, askers))).map((u) => [u.id, u.name] as const) : [])
   const today = malaysiaDate()
+  const requests = await openRequests(db)
   return c.json({
     tenants: rows.map((t) => ({
       tenant_id: t.tenantId,
@@ -88,6 +90,8 @@ router.get('/', authMiddleware, requirePlatformSuperadmin, async (c) => {
       ...lifecycleOut(t, today),
       deletion_requested_by: t.deletionRequestedBy === BY_CONTRACT ? BY_CONTRACT : (t.deletionRequestedBy ? names.get(t.deletionRequestedBy) ?? null : null),
       deactivated_long: !t.isActive && deactivatedLong(t.deactivatedAt),
+      // a contract extension the tenant superadmin asked for, waiting for a decision (routes/contractRequests.ts)
+      extension_request: requests.get(t.tenantId) ?? null,
     })),
   })
 })
@@ -696,15 +700,11 @@ router.put(
     const [t] = await db.select().from(tenants).where(and(eq(tenants.tenantId, tenantId), isNull(tenants.deletedAt))).limit(1)
     if (!t) return c.json({ detail: 'Tenant not found' }, 404)
 
-    const set: Partial<typeof tenants.$inferInsert> = { contractStart: start, contractEnd: end }
-    const s = contractStage(end, malaysiaDate())
-    const running = s.stage !== 'suspended' && s.stage !== 'deleting'
-    if (running && t.suspensionReason === BY_CONTRACT) Object.assign(set, { isActive: true, suspensionReason: null, deactivatedAt: null })
-    if (running && t.deletionRequestedBy === BY_CONTRACT) Object.assign(set, { deletionDueAt: null, deletionRequestedBy: null, deletionReason: null })
-    const [u] = await db.update(tenants).set(set).where(eq(tenants.tenantId, tenantId)).returning()
+    const ch = contractChange(t, start, end)
+    const [u] = await db.update(tenants).set(ch.set).where(eq(tenants.tenantId, tenantId)).returning()
     await audit(db, c, {
       userId: c.get('user').userId, tenantId, actionType: 'tenant.contract', targetEntity: tenantId,
-      previousState: { start: t.contractStart, end: t.contractEnd }, newState: { start, end, reactivated: set.isActive === true, deletion_cancelled: set.deletionDueAt === null },
+      previousState: { start: t.contractStart, end: t.contractEnd }, newState: { start, end, reactivated: ch.reactivated, deletion_cancelled: ch.deletionCancelled },
     })
     return c.json({ contract_start: u!.contractStart, contract_end: u!.contractEnd, is_active: u!.isActive, ...lifecycleOut(u!, malaysiaDate()) })
   },

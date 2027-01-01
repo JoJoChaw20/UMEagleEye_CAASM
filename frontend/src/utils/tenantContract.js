@@ -104,6 +104,28 @@ export function deletionText(dueAt) {
   return Number.isNaN(d.getTime()) ? null : `Deletes on ${contractDateText(malaysiaDate(d))}`
 }
 
+/** The tenant superadmin can ask for an extension while the contract runs or is in its grace (not once suspended:
+ * nobody in the tenant can sign in then). */
+export function canRequestExtension(contract) {
+  return !!contract?.end && ['active', 'ending', 'grace'].includes(contract.stage)
+}
+
+/** The last day an extension asks for by default: the same day a year later (28 Feb for 29 Feb). */
+export function nextYear(end) {
+  const [y, m, d] = end.split('-')
+  const same = `${Number(y) + 1}-${m}-${d}`
+  return isContractDate(same) ? same : `${Number(y) + 1}-${m}-28`
+}
+
+/** An extension request's state in a line. */
+export function extensionStatusText(r) {
+  if (!r) return null
+  if (r.status === 'open') return `Waiting for the platform administrator: asked for ${contractDateText(r.requested_end)}`
+  if (r.status === 'approved') return `Approved: the last day is now ${contractDateText(r.approved_end ?? r.requested_end)}`
+  if (r.status === 'declined') return 'Declined'
+  return 'Withdrawn'
+}
+
 /** The guide each tenant reads (Tenant Management): its contract, and what happens to its data. */
 export const CONTRACT_GUIDE = [
   {
@@ -128,7 +150,7 @@ export const CONTRACT_GUIDE = [
   },
   {
     title: 'Renewing',
-    body: 'A renewal (a later end date) undoes a suspension or a planned deletion at once, as long as it comes before the deletion day.',
+    body: 'Ask for an extension on this page (Request extension) before the suspension day, or contact the platform administrator. The price and terms are agreed with them directly; once they approve, the new last day is set here. A later end date undoes a suspension or a planned deletion at once, as long as it comes before the deletion day.',
   },
   {
     title: 'Deletion on request',

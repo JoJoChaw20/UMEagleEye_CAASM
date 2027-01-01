@@ -414,7 +414,7 @@ export default function TenantSettingsPage() {
       )}
 
       {/* ── Contract and your data: the dates and the contract rule (utils/tenantContract.js) ── */}
-      {isTenantSuperadmin && tenant && <ContractGuide contract={tenant.contract} deletionDueAt={tenant.deletion_due_at} />}
+      {isTenantSuperadmin && tenant && <ContractGuide contract={tenant.contract} deletionDueAt={tenant.deletion_due_at} tenantId={tenantId} />}
 
       {/* SLA targets moved to Alerts > SLA policy (pages/SlaPolicyPage.jsx) */}
 

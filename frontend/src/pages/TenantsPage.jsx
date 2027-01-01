@@ -9,8 +9,8 @@ import { stepUpReady } from '../utils/mfa.js'
 import { RESTORE_VERIFICATION, restoreReady, restoreBody } from '../utils/notices'
 import { inviteBody, inviteDoneText, isStrongPassword } from '../utils/password'
 import StartingPasswordFields from '../components/users/StartingPasswordFields'
-import { ContractDialog, ContractGuide, ContractState, DeleteTenantDialog } from '../components/tenants/ContractParts'
-import { deletionText } from '../utils/tenantContract.js'
+import { ContractDialog, ContractGuide, ContractState, DeleteTenantDialog, ReviewExtensionDialog } from '../components/tenants/ContractParts'
+import { contractDateText, deletionText } from '../utils/tenantContract.js'
 
 // ── Status badge ──────────────────────────────────────────────────
 function ActiveBadge({ active }) {
@@ -311,6 +311,7 @@ export default function TenantsPage() {
   const [restoreTenant, setRestoreTenant] = useState(null)
   const [contractTenant, setContractTenant] = useState(null)
   const [deleteTenant, setDeleteTenant] = useState(null)
+  const [reviewTenant, setReviewTenant] = useState(null)
   const { toast, show: showToast } = useToast()
 
   const loadTenants = useCallback(async () => {
@@ -461,6 +462,12 @@ export default function TenantsPage() {
                     <td>
                       <ContractState contract={t.contract} />
                       {t.contract?.start && <p className="text-[11px] text-dark-500">from {t.contract.start}</p>}
+                      {t.extension_request && (
+                        <button type="button" onClick={() => setReviewTenant(t)}
+                          className="mt-1 block rounded-md border border-yellow-500/30 bg-yellow-500/10 px-2 py-0.5 text-left text-xs text-yellow-400 hover:bg-yellow-500/20">
+                          Extension asked to {contractDateText(t.extension_request.requested_end)}: review
+                        </button>
+                      )}
                     </td>
                     <td className="text-dark-300 text-sm">{detail?.user_count ?? '—'}</td>
                     <td className="text-dark-300 text-sm">{detail?.asset_count ?? '—'}</td>
@@ -557,6 +564,19 @@ export default function TenantsPage() {
           onSaved={async (d) => {
             setContractTenant(null)
             showToast(d?.is_active && !contractTenant.is_active ? `Contract saved. ${contractTenant.name} is active again.` : 'Contract saved.')
+            await loadTenants()
+          }}
+        />
+      )}
+      {reviewTenant && (
+        <ReviewExtensionDialog
+          tenant={reviewTenant}
+          onClose={() => setReviewTenant(null)}
+          onDone={async (decision, d) => {
+            setReviewTenant(null)
+            showToast(decision === 'approve'
+              ? `Extension approved: ${reviewTenant.name}'s last day is now ${contractDateText(d.contract_end)}${d.reactivated ? ', and it is active again' : ''}.`
+              : `Extension declined. ${reviewTenant.name} has been told.`)
             await loadTenants()
           }}
         />

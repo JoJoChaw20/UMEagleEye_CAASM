@@ -722,6 +722,32 @@ export const tenantNotices = sqliteTable('tenant_notices', {
   dismissedAt: isoTimestamp('dismissed_at'),
 })
 
+// A tenant superadmin's request to extend the contract (routes/contractRequests.ts). It records the ask only: the
+// price and the paperwork are agreed outside the system, and the platform superadmin approves (setting the new
+// last day) or declines with a note. One open request per tenant; removed with the tenant.
+export const contractRequests = sqliteTable('contract_requests', {
+  requestId: text('request_id').notNull().default(sql`(lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',1+(abs(random())%4),1)||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))))`).primaryKey(),
+  tenantId: text('tenant_id').notNull().references(() => tenants.tenantId, { onDelete: 'cascade' }),
+  requestedBy: text('requested_by').references(() => users.userId, { onDelete: 'set null' }),
+  /** The last day asked for, YYYY-MM-DD (Malaysia) */
+  requestedEnd: text('requested_end').notNull(),
+  /** The contract's last day when it was asked */
+  currentEnd: text('current_end'),
+  message: text('message'),
+  /** open | approved | declined | withdrawn */
+  status: text('status').notNull().default('open'),
+  createdAt: isoTimestamp('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+  decidedBy: text('decided_by').references(() => users.userId, { onDelete: 'set null' }),
+  decidedAt: isoTimestamp('decided_at'),
+  /** The last day set on approval (may differ from the one asked for) */
+  approvedEnd: text('approved_end'),
+  decisionNote: text('decision_note'),
+}, (t) => ({
+    idx_contract_requests_tenant: index('idx_contract_requests_tenant').on(t.tenantId, t.createdAt),
+    idx_contract_requests_open: uniqueIndex('idx_contract_requests_open').on(t.tenantId).where(sql`status = 'open'`),
+    contract_requests_status_check: check('contract_requests_status_check', sql`status IN ('open', 'approved', 'declined', 'withdrawn')`),
+}))
+
 export const tenantRecoveryPlans = sqliteTable('tenant_recovery_plans', {
   tenantId: text('tenant_id').notNull().primaryKey().references(() => tenants.tenantId, { onDelete: 'cascade' }),
   successorId: text('successor_id').references(() => users.userId, { onDelete: 'set null' }),
