@@ -5,6 +5,7 @@
  * (vectorFilter) admits exactly the nodes accessSql admits.
  */
 import type { Access } from './access'
+import { TENANT_TYPES } from './typeAccess'
 import type { Q } from './store'
 
 export const VECTOR_DIMS = 768
@@ -36,12 +37,16 @@ export function vectorFilter(a: Access, types?: string[]): VectorizeVectorMetada
   const filter: VectorizeVectorMetadataFilter = {
     scope: { $in: ['all_staff', ...(a.platform ? ['platform'] : []), ...(a.tenantId ? [a.tenantId] : [])] },
   }
-  if (!a.analyst) filter.role_group = 'all'
+  // The company types this role may not read (kg/typeAccess.ts) are left out. $nin, not $in, so shared nodes of any
+  // type stay in (they are not a closed list). An unknown company type passes here; the SQL re-check hides it.
+  const denied = [...TENANT_TYPES.filter(t => !a.types?.includes(t)), ...(a.breach === true ? [] : ['breach'])]
+  const unique = [...new Set(denied)]
   if (types) {
-    const allowed = types.filter(t => t !== 'breach' || a.breach === true)
-    if (allowed.length === 0) return null
-    filter.type = { $in: allowed }
-  } else if (a.breach !== true) filter.type = { $ne: 'breach' }
+    const kept = types.filter(t => !unique.includes(t))
+    if (kept.length === 0) return null
+    filter.type = { $in: kept }
+  } else if (unique.length === 1) filter.type = { $ne: unique[0]! }
+  else if (unique.length) filter.type = { $nin: unique }
   return filter
 }
 

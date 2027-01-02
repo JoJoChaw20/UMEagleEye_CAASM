@@ -1,7 +1,7 @@
-// Plan B: thumbs on a chatbot answer (knowledgeReview.js).
+// Thumbs on a chatbot answer (chatFeedback.js).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canRate, feedbackBody } from './knowledgeReview.js'
+import { canRate, feedbackBody } from './chatFeedback.js'
 
 const answer = {
   role: 'bot', type: 'ai', ts: 1735689600000, content: 'Restrict SSH [K1].',

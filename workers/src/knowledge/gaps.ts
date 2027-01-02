@@ -1,8 +1,8 @@
 /**
  * knowledge/gaps.ts: Plan B (docs/superpowers/specs/2027-01-01-learning-knowledge-design.md). What the chatbot's
  * knowledge search could not answer, as general words only, counted and kept 90 days; and thumbs up or down on an
- * answer (the rating, tools used and refs cited, never the question or the answer). The platform superadmin sees them
- * on the Knowledge review page (routes/knowledge.ts); the drafter (knowledge/drafts.ts) works from the gaps.
+ * answer (the rating, tools used and refs cited, never the question or the answer). The gaps feed learning
+ * (knowledge/autoLearn.ts) and the ratings feed self-correction (knowledge/selfCorrect.ts); no page shows them.
  */
 import { sql } from 'drizzle-orm'
 import type { DB } from '../db/client'

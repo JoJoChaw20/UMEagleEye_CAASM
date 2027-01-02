@@ -45,6 +45,8 @@ export type SearchBranchStatus = 'ok' | 'empty' | 'unavailable' | 'timeout' | 's
 export interface SearchGraphOptions {
   types?: string[]
   limit?: number
+  /** Only alert and advisory nodes of this priority (kg/priorityFacts.ts props.priority). */
+  priority?: 'P1' | 'P2' | 'P3' | 'P4'
   /** The strict evidence-only path needs no AI service, including embeddings. */
   mode?: 'hybrid' | 'keyword'
   timeoutMs?: number
@@ -111,9 +113,16 @@ export function fuseRrf(branches: Row[][], limit: number): Row[] {
 export async function searchGraphDetailed(q: Q, env: Env, a: Access, text: string, opts: SearchGraphOptions = {}): Promise<SearchGraphResult> {
   const limit = resultLimit(opts.limit)
   const typeFilter = (params: unknown[]) => {
-    if (!opts.types?.length) return ''
-    params.push(opts.types)
-    return ` AND ${inList('n.type', params.length)}`
+    let out = ''
+    if (opts.types?.length) {
+      params.push(opts.types)
+      out += ` AND ${inList('n.type', params.length)}`
+    }
+    if (opts.priority) {
+      params.push(opts.priority)
+      out += ` AND json_extract(n.props, '$.priority') = ?${params.length}`
+    }
+    return out
   }
   const tsq = ftsQuery(text)
   const keyword = async (): Promise<Row[]> => {

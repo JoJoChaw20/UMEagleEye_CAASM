@@ -1,4 +1,4 @@
-// Plan B (docs/superpowers/specs/2027-01-01-learning-knowledge-design.md): thumbs on a chatbot answer. PURE.
+// Thumbs on a chatbot answer. PURE.
 
 /** What a thumbs press sends: the rating, the tools used and the refs cited. Never the question or the answer. */
 export function feedbackBody(msg, rating) {

@@ -11,7 +11,8 @@ import { pushVectors } from './vectors'
 import { kgQuery } from './store'
 import type { Access } from './access'
 import { accessSql } from './access'
-import { countNodes, followLinks, ftsQuery, getNode, keywordWords, lookupGraphIdentity, searchGraphDetailed } from './retrieve'
+import { TENANT_RULES, TENANT_TYPES } from './typeAccess'
+import { countNodes, followLinks, ftsQuery, getNode, keywordWords, lookupGraphIdentity, searchGraphDetailed, type CountResult } from './retrieve'
 import type { Env } from '../types'
 
 type T = ReturnType<typeof testDb>
@@ -20,7 +21,7 @@ const node = (t: T, n: N) => t.raw.prepare(`INSERT INTO kg_nodes (key, tenant_id
   .run(n.key, n.tenant, n.vis ?? (n.tenant ? 'company' : 'all_staff'), n.role ?? 'analyst', n.type ?? 'asset', n.title ?? n.key, n.body ?? '', JSON.stringify(n.props ?? {}))
 const edge = (t: T, from: string, to: string, tenant: string | null, relation = 'REL') =>
   t.raw.prepare(`INSERT INTO kg_edges (from_key, to_key, relation, tenant_id) VALUES (?, ?, ?, ?)`).run(from, to, relation, tenant)
-const access = (tenantId: string | null, extra: Partial<Access> = {}): Access => ({ tenantId, platform: false, analyst: true, none: false, ...extra })
+const access = (tenantId: string | null, extra: Partial<Access> = {}): Access => ({ tenantId, platform: false, analyst: true, none: false, types: TENANT_TYPES, rules: TENANT_RULES, ...extra })
 const noAi = {} as Env
 const kw = async (t: T, a: Access, text: string, types?: string[]) =>
   (await searchGraphDetailed(kgQuery(testEnv(t)), noAi, a, text, { mode: 'keyword', types })).results.map(r => r.key).sort()
@@ -42,7 +43,7 @@ test('keyword search finds a node by a body word within the caller\'s company an
   node(t, { key: 'breach:a1', tenant: A, type: 'breach', body: 'zebra breach' })
   assert.deepEqual(await kw(t, access(A), 'zebra'), ['asset:a-owner', 'asset:a1', 'doc:shared'])
   assert.deepEqual(await kw(t, access(B), 'zebra'), ['asset:b1', 'doc:shared'])
-  assert.deepEqual(await kw(t, access(A, { analyst: false }), 'zebra'), ['asset:a-owner'], 'role group all only: the owner node; the all_staff doc is analyst-grade')
+  assert.deepEqual(await kw(t, access(A, { types: ['posture', 'status'] }), 'zebra'), ['doc:shared'], 'a status-only role: no asset, whatever its role group; the shared doc is for everyone')
   assert.deepEqual(await kw(t, access(null, { platform: true }), 'zebra'), ['doc:platform', 'doc:shared'])
   assert.deepEqual(await kw(t, access(A, { breach: true }), 'zebra'), ['asset:a-owner', 'asset:a1', 'breach:a1', 'doc:shared'])
   assert.deepEqual(await kw(t, access(A), 'zebra', ['doc']), ['doc:shared'], 'type filter')
@@ -72,7 +73,7 @@ test('an IP, a URL path and a CVE id match as whole phrases', async () => {
   const { t, A } = await world()
   node(t, { key: 'asset:ip1', tenant: A, body: 'address 10.0.0.1 lan' })
   node(t, { key: 'asset:ip10', tenant: A, body: 'address 10.0.0.10 lan' })
-  node(t, { key: 'route:assets', tenant: A, type: 'route', title: 'GET /api/v1/assets', body: 'lists assets' })
+  node(t, { key: 'route:assets', tenant: A, type: 'advisory', title: 'GET /api/v1/assets', body: 'lists assets' })
   node(t, { key: 'route:other', tenant: A, type: 'route', title: 'GET /api/v1/events', body: 'lists events' })
   node(t, { key: 'cve:1', tenant: A, type: 'cve', title: 'CVE-2024-1234', body: 'bug' })
   node(t, { key: 'cve:2', tenant: A, type: 'cve', title: 'CVE-2024-12345', body: 'other bug' })
@@ -219,9 +220,9 @@ test('countNodes on D1 equals the hand count', async () => {
 
 test('accessSql keeps its parameter order and gives ?N without a cast', () => {
   const p: unknown[] = ['x']
-  const sql = accessSql(access('aaaaaaaa-1111-4111-8111-111111111111', { analyst: false, breach: true }), 'n', p)
-  assert.deepEqual(p, ['x', 'aaaaaaaa-1111-4111-8111-111111111111'])
-  assert.equal(sql, "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR n.tenant_id = ?2) AND n.role_group = 'all')")
+  const sql = accessSql(access('aaaaaaaa-1111-4111-8111-111111111111', { types: ['asset'], rules: [], breach: true }), 'n', p)
+  assert.deepEqual(p, ['x', 'aaaaaaaa-1111-4111-8111-111111111111', '["asset"]', '[]'])
+  assert.equal(sql, "(((n.tenant_id IS NULL AND n.visibility = 'all_staff') OR (n.tenant_id = ?2 AND n.type IN (SELECT value FROM json_each(?3)) AND (n.type <> 'problem' OR json_extract(n.props,'$.rule') IN (SELECT value FROM json_each(?4))))))")
 })
 
 // ---- Semantic search: Vectorize finds the nearest vectors, one D1 read re-checks access and returns the rows ----
@@ -248,7 +249,7 @@ const search = (q: ReturnType<typeof kgQuery>, env: Env, a: Access, text = EMBED
 test('semantic search returns the nearest visible nodes in Vectorize order', async () => {
   const { t, A } = await world()
   const vecs = Array.from({ length: 30 }, unitVec)
-  vecs.forEach((v, i) => withEmbedding(t, { key: `doc:n${i}`, tenant: A, type: 'doc' }, v))
+  vecs.forEach((v, i) => withEmbedding(t, { key: `doc:n${i}`, tenant: A, type: 'advisory' }, v))
   const target = vecs[7]!
   const s = semEnv(t, target)
   await pushVectors(kgQuery(s.env), s.env)
@@ -312,7 +313,7 @@ test('a semantic search costs one AI call, one Vectorize query and one D1 statem
 test("topK 40 with metadata stays within Vectorize's 50 limit", async () => {
   const { t, A } = await world()
   const vecs = Array.from({ length: 60 }, unitVec)
-  vecs.forEach((v, i) => withEmbedding(t, { key: `doc:k${i}`, tenant: A, type: 'doc' }, v))
+  vecs.forEach((v, i) => withEmbedding(t, { key: `doc:k${i}`, tenant: A, type: 'advisory' }, v))
   const s = semEnv(t, vecs[0]!)
   await pushVectors(kgQuery(s.env), s.env)
   const seen: Array<VectorizeQueryOptions | undefined> = []
@@ -326,10 +327,10 @@ test("topK 40 with metadata stays within Vectorize's 50 limit", async () => {
   t.close()
 })
 
-test('semantic search respects the type filter, the role group and the breach flag', async () => {
+test('semantic search respects the type filter, the role\'s types and the breach flag', async () => {
   const { t, A } = await world()
   const v = unitVec()
-  withEmbedding(t, { key: 'doc:d', tenant: A, type: 'doc' }, v)
+  withEmbedding(t, { key: 'doc:d', tenant: A, type: 'advisory' }, v)
   withEmbedding(t, { key: 'breach:b', tenant: A, type: 'breach' }, v)
   withEmbedding(t, { key: 'asset:analyst', tenant: A, role: 'analyst' }, v)
   const s = semEnv(t, v)
@@ -337,20 +338,59 @@ test('semantic search respects the type filter, the role group and the breach fl
   const keys = async (a: Access, types?: string[]) => (await search(s.q, s.env, a, EMBED_STOP_ONLY, { types })).results.map(x => x.key).sort()
   assert.deepEqual(await keys(access(A)), ['asset:analyst', 'doc:d'])
   assert.deepEqual(await keys(access(A, { breach: true })), ['asset:analyst', 'breach:b', 'doc:d'])
-  assert.deepEqual(await keys(access(A), ['doc']), ['doc:d'])
+  assert.deepEqual(await keys(access(A), ['advisory']), ['doc:d'])
   assert.deepEqual(await keys(access(A), ['breach']), [])
-  assert.deepEqual(await keys(access(A, { analyst: false })), [])
+  assert.deepEqual(await keys(access(A, { types: [] })), [])
+  assert.deepEqual(await keys(access(A, { types: ['asset'] })), ['asset:analyst'])
   t.close()
 })
 
 test('an empty type list means no type filter in semantic search, as in the Neon era', async () => {
   const { t, A } = await world()
   const v = unitVec()
-  withEmbedding(t, { key: 'doc:d', tenant: A, type: 'doc' }, v)
+  withEmbedding(t, { key: 'doc:d', tenant: A, type: 'advisory' }, v)
   withEmbedding(t, { key: 'asset:a', tenant: A, type: 'asset' }, v)
   const s = semEnv(t, v)
   await pushVectors(kgQuery(s.env), s.env)
   const r = await search(s.q, s.env, access(A), EMBED_STOP_ONLY, { types: [] })
   assert.deepEqual(r.results.map(x => x.key).sort(), ['asset:a', 'doc:d'])
+  t.close()
+})
+
+async function priorityWorld() {
+  const w = await world()
+  node(w.t, { key: 'event:p1a', tenant: w.A, type: 'event', title: 'alert one', body: 'alert on web', props: { open: true, priority: 'P1' } })
+  node(w.t, { key: 'event:p1b', tenant: w.A, type: 'event', title: 'alert two', body: 'alert on db', props: { open: true, priority: 'P1' } })
+  node(w.t, { key: 'event:p1c', tenant: w.A, type: 'event', title: 'alert three', body: 'alert closed', props: { open: false, priority: 'P1' } })
+  node(w.t, { key: 'event:p2', tenant: w.A, type: 'event', title: 'alert four', body: 'alert on mail', props: { open: true, priority: 'P2' } })
+  node(w.t, { key: 'event:p1x', tenant: w.B, type: 'event', title: 'alert other', body: 'alert other company', props: { open: true, priority: 'P1' } })
+  return w
+}
+
+test('count_nodes counts open events by priority', async () => {
+  const { t, A } = await priorityWorld()
+  const r = await countNodes(kgQuery(testEnv(t)), access(A), { type: 'event', where: { open: true, priority: 'P1' } })
+  assert.equal((r as CountResult).total, 2)
+  t.close()
+})
+
+test('search_graph with priority P1 returns only P1 events of the caller\'s company', async () => {
+  const { t, A } = await priorityWorld()
+  const r = await searchGraphDetailed(kgQuery(testEnv(t)), noAi, access(A), 'alert', { types: ['event'], priority: 'P1', mode: 'keyword' })
+  assert.deepEqual(r.results.map((n) => n.key).sort(), ['event:p1a', 'event:p1b', 'event:p1c'])
+  assert.ok(r.results.every((n) => (n.props as Record<string, unknown>).priority === 'P1'))
+  t.close()
+})
+
+test('semantic search re-checks the priority filter in D1', async () => {
+  const { t, A } = await world()
+  const v = unitVec()
+  withEmbedding(t, { key: 'event:s1', tenant: A, type: 'event', props: { priority: 'P1' } }, v)
+  withEmbedding(t, { key: 'event:s2', tenant: A, type: 'event', props: { priority: 'P2' } }, v)
+  const s = semEnv(t, v)
+  await pushVectors(kgQuery(s.env), s.env)
+  const r = await search(s.q, s.env, access(A), EMBED_STOP_ONLY, { types: ['event'], priority: 'P1' })
+  assert.equal(r.branches.semantic, 'ok')
+  assert.deepEqual(r.results.map((n) => n.key), ['event:s1'])
   t.close()
 })

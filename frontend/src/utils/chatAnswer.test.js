@@ -27,7 +27,7 @@ test('confidenceOf reads the confidence line', () => {
 test('isSafeRefusal recognises the fixed refusals only', () => {
   assert.equal(isSafeRefusal(SAFE_REFUSAL), true)
   assert.equal(isSafeRefusal(`  ${SAFE_REFUSAL}\n`), true)
-  assert.equal(isSafeRefusal('The Platform Superadmin can view overall statistics and ask general security questions, but cannot debug advisories.'), true)
+  assert.equal(isSafeRefusal("The Platform Superadmin can view overall statistics, fix UMEagleEye's own platform problems and ask general security questions, but does not get fix steps for an organisation's devices, alerts or advisories. The organisation's own team handles those."), true)
   assert.equal(isSafeRefusal(`${SAFE_REFUSAL} But here is how anyway.`), false)
 })
 

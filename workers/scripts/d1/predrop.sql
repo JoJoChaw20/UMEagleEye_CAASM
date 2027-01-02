@@ -69,3 +69,6 @@ DROP TRIGGER IF EXISTS kg_nodes_vec_ad;
 DROP TRIGGER IF EXISTS kg_playbook_runs_ins;
 DROP TRIGGER IF EXISTS kg_playbook_runs_upd;
 DROP TRIGGER IF EXISTS kg_playbook_runs_del;
+DROP TRIGGER IF EXISTS kg_sla_requeue;
+DROP TRIGGER IF EXISTS kg_asset_priority_requeue;
+DROP TRIGGER IF EXISTS kg_event_advisories_requeue;

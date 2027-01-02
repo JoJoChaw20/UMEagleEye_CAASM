@@ -17,8 +17,15 @@ test('coverageRunner: the user\'s own company, never a picked one; analysts see 
   assert.equal(r.networks.length, 1)
 })
 
-test('coverageRunner: a role without analyst access gets the counts only', async () => {
-  const r = await coverageRunner({} as Env, viewer as any, null, async () => RESULT as any)() as Record<string, unknown>
+test('coverageRunner: asset.view gives the networks; without it, a plain refusal naming View assets', async () => {
+  const r = await coverageRunner({} as Env, viewer as any, null, async () => RESULT as any)() as typeof RESULT
+  assert.equal(r.networks.length, 1)
+  const no = await coverageRunner({} as Env, { ...viewer, actions: ['chatbot.use'] } as any, null, async () => RESULT as any)() as { error: string }
+  assert.match(String(no.error), /View assets/)
+})
+
+test('coverageRunner: the Platform Superadmin keeps counts only', async () => {
+  const r = await coverageRunner({} as Env, { userId: 'u', role: 'superadmin', tenantId: null, actions: [] } as any, A, async () => RESULT as any)() as Record<string, unknown>
   assert.equal('networks' in r, false)
   assert.deepEqual(r.counts, { no_owner: 3 })
 })

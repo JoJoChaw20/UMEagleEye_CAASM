@@ -12,7 +12,7 @@ const U = creds.users
 const tok = {}
 const tokenFor = (k) => (tok[k] ??= login(U[k].username, U[k].password, U[k].totpSecret))
 
-const SUPER_REFUSAL = 'cannot debug advisories'
+const SUPER_REFUSAL = 'does not get fix steps'
 const short = seed.advisories.alpha.fixTest.slice(0, 8)
 
 // [name, user, question, expected source keys (any one), opts]

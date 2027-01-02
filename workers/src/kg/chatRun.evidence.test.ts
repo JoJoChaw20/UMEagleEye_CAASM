@@ -73,3 +73,44 @@ test('evidence-only: the Platform Superadmin still gets the other evidence of th
   const search = r.seen.filter(t => /SELECT n\.key, n\.type/.test(t))
   assert.ok(search.length > 0)
 })
+
+// Final review (2 Jan 2027): with no model left, the Platform Superadmin must get counts-only evidence, never a picked
+// company's records; and a fixed refusal (off topic) stays the refusal, not a search of the company's data.
+function tenantQ() {
+  const params: unknown[][] = []
+  // only record searches are kept: the Platform Superadmin may still count a picked company's records
+  const q = (async (text: string, p: unknown[] = []) => {
+    if (!/SELECT n\.key, n\.type/.test(text)) return []
+    params.push(p)
+    return JSON.stringify(p).includes(TENANT_A) ? [ASSET] : []
+  }) as unknown as GraphCtx['query']
+  return { q, params }
+}
+
+async function noModelJson(user: GraphCtx['user'], pickedTenant: string | null, question: string) {
+  const e = env()
+  const { q, params } = tenantQ()
+  const run: ChatRun = {
+    ctx: { query: q, env: e, user, pickedTenant } as Omit<GraphCtx, 'ai'>,
+    meter: await Meter.load(e.KV_CACHE, e),
+    call: (async () => QUOTA) as unknown as ChatRun['call'],
+  }
+  const r = await chatJson(run, question, [])
+  assert.ok(r)
+  return { body: r.body, params }
+}
+
+test('evidence-only: the Platform Superadmin with a company picked is shown none of its records', async () => {
+  const { body, params } = await noModelJson(PLATFORM, TENANT_A, "what's wrong with web-01's advisory?")
+  assert.ok(!String(body.content).includes('web-01 web server') && !String(body.content).includes('Ubuntu 22.04'), String(body.content))
+  assert.ok(params.length > 0, 'the evidence search ran')
+  assert.ok(!JSON.stringify(params).includes(TENANT_A), 'no record search in the picked company')
+})
+
+test('evidence-only: an off-topic question still gets the fixed refusal, not a data search', async () => {
+  const user: GraphCtx['user'] = { userId: 'u1', role: 'tenant_user', tenantId: TENANT_A, actions: ANALYST }
+  const { body, params } = await noModelJson(user, null, 'where is the nearest ayam gepuk near me')
+  assert.equal(body.content, "I can only help with UMEagleEye, your company's environment, and general security questions.")
+  assert.notEqual(body.evidence_only, true)
+  assert.ok(!params.some((p) => JSON.stringify(p).includes(TENANT_A)), 'no company search')
+})

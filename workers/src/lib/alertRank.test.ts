@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   EFFORT_HOURS, FIX_FAILED_BUMP, SLA_DEFAULTS, cleanSlaPolicy, dueOf, effortKeyOf, priorityOf, rankScore, slaKeyOf, slaPolicy, slaPolicyAcross, tierOf, tierOfPriority, type RankInput,
+ tierReason, priorityReasons,
 } from './alertRank'
 
 const alert = (over: Partial<RankInput>): RankInput => ({
@@ -107,4 +108,43 @@ test('slaPolicyAcross: the strictest target per key and the loosest; no tenant g
   assert.deepEqual([r.sla_policy.high, r.sla_policy_max.high], [240, SLA_DEFAULTS.high])
   assert.deepEqual([r.sla_policy.kev, r.sla_policy_max.kev], [SLA_DEFAULTS.kev, SLA_DEFAULTS.kev])
   assert.deepEqual(slaPolicyAcross([]), { sla_policy: SLA_DEFAULTS, sla_policy_max: SLA_DEFAULTS })
+})
+
+test('tierReason agrees with tierOf for every tier rule', () => {
+  const cases: RankInput[] = [
+    alert({ type: 'cti_match', severity: 'critical', details: { match_kind: 'sighting' } }),
+    alert({ type: 'cti_match', severity: 'medium', details: { match_kind: 'ioc' } }),
+    alert({ type: 'cti_match', severity: 'high', details: { match_kind: 'watchlist' } }),
+    alert({ type: 'cti_match', severity: 'high', details: { rule: 'R12', exploited: true } }),
+    alert({ type: 'cti_match', severity: 'high', details: { rule: 'R12', exploited: false } }),
+    alert({ details: { kev: true } }), alert({ type: 'vulnerable_service', details: { kev_count: 1 } }),
+    alert({ details: { malware: true, malware_scope: 'version' } }), alert({ details: { malware: true, malware_scope: 'name' } }),
+    alert({ type: 'os_patch_missing', details: { exploited: 2 } }), alert({ type: 'os_patch_missing', details: { exploited: 0 } }),
+    alert({ details: { ai_triage: { exploitability: 'unlikely_on_this_host' } } }),
+    alert({ type: 'exposure' }), alert({ type: 'security_baseline' }),
+    alert({ type: 'port_opened', details: { port: 3389 } }), alert({ type: 'port_opened', details: { port: 8080 } }),
+    alert({ type: 'new_device' }), alert({ type: 'config_change', severity: 'critical' }),
+  ]
+  for (const a of cases) {
+    const r = tierReason(a)
+    assert.equal(r.tier, tierOf(a), JSON.stringify(a))
+    const p = /\((P\d) rule\)$|\(lowered to (P\d)\)$/.exec(r.text)
+    assert.equal(p?.[1] ?? p?.[2], `P${tierOf(a)}`, r.text)
+    assert.equal(priorityReasons(a)[0], r.text)
+  }
+})
+
+test('priorityReasons: the spec examples, one line per score rule that fired', () => {
+  assert.deepEqual(priorityReasons(alert({ type: 'cti_match', severity: 'critical', details: { match_kind: 'sighting' }, internetFacing: true, criticality: 9 })),
+    ['Threat intelligence matched on this device (P1 rule)', 'Device is internet-facing (+15)', 'Asset criticality 9/10'])
+  assert.equal(priorityReasons(alert({ details: { kev: true } }))[0], "CVE is on CISA's Known Exploited list (P2 rule)")
+  assert.equal(priorityReasons(alert({ details: { ai_triage: { exploitability: 'unlikely_on_this_host' } } }))[0], 'AI triage: unlikely exploitable on this host (lowered to P4)')
+  assert.ok(priorityReasons(alert({ type: 'exposure', details: { fix_failed: true } })).includes('A fix check failed before (+15)'))
+  assert.equal(priorityReasons(alert({ type: 'port_opened', details: { port: 3389 } }))[0], 'Risky port 3389 open (P3 rule)')
+  assert.ok(priorityReasons(alert({ type: 'exposure', internetFacing: true })).includes('Device is internet-facing (already in its severity)'))
+  assert.ok(priorityReasons(alert({ compositeRiskScore: 60, details: { shape: 'package', fixable_count: 0 } })).includes('No fixed version yet (score halved)'))
+  assert.equal(priorityReasons(alert({ criticality: 7 })).some((l) => l.startsWith('Asset criticality')), false)
+  assert.ok(priorityReasons(alert({ compositeRiskScore: 40, details: { ai_triage: { exploitability: 'likely', confidence: 'high' } } })).includes('AI triage: likely exploitable on this host (score at least 85)'))
+  // the AI floor only applies where baseScore uses it: a package alert with a composite score
+  assert.equal(priorityReasons(alert({ type: 'exposure', details: { ai_triage: { exploitability: 'likely', confidence: 'high' } } })).some((l) => l.startsWith('AI triage: likely')), false)
 })

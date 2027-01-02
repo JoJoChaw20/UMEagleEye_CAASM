@@ -63,7 +63,16 @@ test('every source query runs on D1 and its decoded row has the Neon driver\'s J
   const ev = (await q(SOURCES.events!.sql, [[ids.events]], SOURCES.events!.decode))[0]!
   assert.equal(ev.composite_risk_score, '7.50')
   assert.equal(ev.indicators.length, 2)
-  assert.deepEqual(Object.keys(ev.indicators[0]).sort(), ['indicator_id', 'indicator_type', 'malware_family', 'source', 'value'])
+  assert.deepEqual(Object.keys(ev.indicators[0]).sort(), ['attack_software', 'attack_techniques', 'indicator_id', 'indicator_type', 'malware_family', 'source', 'value'])
+  assert.equal(typeof ev.internet_facing, 'boolean')
+  assert.ok(ev.clock_start instanceof Date)
+  assert.equal(typeof ev.sla_policy, 'object')
+  assert.equal(typeof ev.criticality_score, 'number')
+  const adv = (await q(SOURCES.advisories!.sql, [[ids.advisories]], SOURCES.advisories!.decode))[0]!
+  assert.equal(typeof adv.internet_facing, 'boolean')
+  assert.ok(adv.clock_start instanceof Date)
+  assert.equal(typeof adv.sla_policy, 'object')
+  assert.equal(typeof adv.details, 'object')
   const sensors = (await q(SOURCES.discovery_sensors!.sql, [[tenantId]], SOURCES.discovery_sensors!.decode))[0]!
   assert.deepEqual(sensors.sensors.map((s: Record<string, unknown>) => ({ ...s, agent_id: 'x' })), [{ network: '10.0.0.0/24', agent_id: 'x', agent_name: 'agent-1', manual: true }])
   const breach = (await q(SOURCES.breach_register!.sql, [[ids.breach_register]], SOURCES.breach_register!.decode))[0]!

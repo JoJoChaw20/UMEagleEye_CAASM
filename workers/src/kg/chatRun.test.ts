@@ -197,3 +197,14 @@ test('nameSession: no model left: named from the summary, no error', async () =>
   const { call } = fakeCall([QUOTA])
   assert.deepEqual(await nameSession(e, 'Critical CVE-2026-1234 in OpenSSL', 'Upgrade', call), { name: 'CVE-2026-1234', category: 'CVE Vulnerability', emoji: '🔴' })
 })
+
+test('chat stream: with no model left, an off-topic question still gets the fixed refusal, not the evidence answer', async () => {
+  const e = env()
+  const { call } = fakeCall([QUOTA])
+  const { q, seen } = fakeQ([{ key: 'asset:web-01', type: 'asset', title: 'web-01', body: 'Ubuntu 22.04', props: {}, source_ref: null }])
+  const ev = (await events(chatStream(await runOf(e, call, {}, q), 'where is the nearest ayam gepuk near me', []))).filter((x) => x !== '[DONE]') as Record<string, unknown>[]
+  const tokens = ev.filter((x) => 'token' in x).map((x) => String(x.token))
+  assert.deepEqual(tokens, ["I can only help with UMEagleEye, your company's environment, and general security questions."])
+  assert.ok(!ev.some((x) => x.evidence_only === true))
+  assert.ok(!seen.some((s) => /SELECT n\.key, n\.type/.test(s.text)), 'no record search')
+})

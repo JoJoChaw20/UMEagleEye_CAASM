@@ -67,8 +67,9 @@ function osLabel(asset: AdvisoryRows['asset']): string | null {
   return ver ? `${name} ${ver}` : name
 }
 
-/** PURE. The advisory, its alert, the device, its CVE findings and each step, as sources in that order. */
-export function buildAdvisorySources(rows: AdvisoryRows): AdvisorySource[] {
+/** PURE. The advisory, its alert, the device, its CVE findings and each step, as sources in that order.
+ *  show.agent: whether the caller holds agent.view; without it the device's Endpoint agent line is left out. */
+export function buildAdvisorySources(rows: AdvisoryRows, show: { agent: boolean }): AdvisorySource[] {
   const { advisory: a, event: e, asset: d } = rows
   const { content } = advisoryView({ content: a.content }, rows.device)
   const id8 = a.advisoryId.slice(0, 8)
@@ -104,7 +105,7 @@ export function buildAdvisorySources(rows: AdvisoryRows): AdvisorySource[] {
       line('Device', clean(d.hostname || d.ipAddress, 80)), line('IP address', clean(d.ipAddress, 45)),
       line('Device type', d.deviceType), line('Operating system', osLabel(d) ?? 'unknown'),
       line('Internet-facing', internetFacing ? 'yes' : 'no'), line('Criticality', d.criticalityScore),
-      line('Endpoint agent', rows.device.hasAgent ? 'installed' : 'not installed'),
+      show.agent ? line('Endpoint agent', rows.device.hasAgent ? 'installed' : 'not installed') : null,
     ),
   })
 
@@ -199,5 +200,5 @@ export async function loadAdvisoryContext(
   if (!decide(user, 'advisory.generate').ok) return null
   const rows = await fetchRows(db, advisoryId)
   if (!rows || !rows.tenantId || rows.tenantId !== user.tenantId) return null
-  return { advisoryId: rows.advisory.advisoryId, sources: buildAdvisorySources(rows) }
+  return { advisoryId: rows.advisory.advisoryId, sources: buildAdvisorySources(rows, { agent: decide(user, 'agent.view').ok }) }
 }

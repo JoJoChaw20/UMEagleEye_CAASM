@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm'
 import { testDb } from '../db/testing/sqliteDb'
 import { kbDrafts, kbLearned } from '../db/schema.d1'
 import { searchKnowledge } from '../kg/knowledge'
-import { learnFromGaps, pageParts, pickExcerpt, type LearnDeps } from './autoLearn'
+import { NEVER_AGAIN_AT, OFF_TOPIC, learnFromGaps, pageParts, pickExcerpt, type LearnDeps } from './autoLearn'
 import { clearLearnedCache, learnedEntries, removeLearned } from './learned'
 
 const DESC = 'Adversaries may abuse a valid Kerberos ticket-granting ticket (TGT) or sniff network traffic to obtain a ticket-granting service (TGS) ticket that may be vulnerable to Brute Force. This is known as Kerberoasting.'
@@ -24,6 +24,7 @@ async function gap(t: ReturnType<typeof testDb>, phrase: string, count: number, 
 function deps(pages: Record<string, { status: number; body: string }>, replies: string[] = []) {
   const fetched: string[] = []
   const asked: string[] = []
+  const system: string[] = []
   const d: LearnDeps = {
     // like the Workers runtime: fetch called as a method of another object throws
     fetch: (async function (this: unknown, url: string) {
@@ -33,9 +34,9 @@ function deps(pages: Record<string, { status: number; body: string }>, replies: 
       if (p.status >= 300 && p.status < 400) return new Response(null, { status: p.status, headers: { location: p.body } })
       return new Response(p.body, { status: p.status, headers: { 'content-type': 'text/html; charset=utf-8' } })
     }) as unknown as typeof fetch,
-    model: async (messages) => { asked.push(String(messages[messages.length - 1]!.content)); return replies.shift() ?? '{}' },
+    model: async (messages) => { system.push(String(messages[0]!.content)); asked.push(String(messages[messages.length - 1]!.content)); return replies.shift() ?? '{}' },
   }
-  return { d, fetched, asked }
+  return { d, fetched, asked, system }
 }
 
 test('pageParts: the main part\'s paragraphs and list items, without menus or scripts; the title without the site name', () => {
@@ -130,11 +131,37 @@ test('removing an entry takes it out of search at once and keeps the phrase from
     await learnFromGaps(t.db, d)
     const [row] = await t.db.select().from(kbLearned)
     await learnedEntries(t.db)
-    assert.deepEqual(await removeLearned(t.db, row!.entryId, null), { ok: true })
+    assert.deepEqual(await removeLearned(t.db, row!.entryId, 'feedback'), { ok: true })
     assert.equal((await learnedEntries(t.db)).length, 0)
     assert.equal((await t.db.select().from(kbDrafts))[0]!.status, 'rejected')
     await t.db.run(sql`UPDATE kb_gaps SET tried_at = NULL`)
     assert.equal((await learnFromGaps(t.db, d)).learned, 0, 'not learned again')
-    assert.deepEqual(await removeLearned(t.db, 999, null), { ok: false, status: 404, detail: 'Entry not found' })
+    assert.deepEqual(await removeLearned(t.db, 999, 'feedback'), { ok: false, status: 404, detail: 'Entry not found' })
+  } finally { t.close() }
+})
+
+test('a gap that is not about security is answered NONE, never fetched, and never tried again', async () => {
+  const t = testDb()
+  try {
+    await gap(t, 'nearest ayam gepuk', 9)
+    const { d, fetched, system } = deps({}, ['{"url": "NONE"}'])
+    const run = await learnFromGaps(t.db, d)
+    assert.deepEqual(run.skipped, [{ phrase: 'nearest ayam gepuk', why: OFF_TOPIC }])
+    assert.deepEqual(fetched, [])
+    assert.ok(system[0]!.includes('{"url": "NONE"}'))
+    assert.equal((t.raw.prepare('SELECT tried_at FROM kb_gaps').get() as { tried_at: string }).tried_at, NEVER_AGAIN_AT)
+    const again = deps({}, ['{"url": "https://attack.mitre.org/"}'])
+    assert.deepEqual(await learnFromGaps(t.db, again.d), { learned: 0, skipped: [] }) // not picked again
+    assert.deepEqual(again.asked, [])
+  } finally { t.close() }
+})
+
+test('a bare NONE reply, in any case, is off topic too', async () => {
+  const t = testDb()
+  try {
+    await gap(t, 'best nasi lemak', 4)
+    const { d, fetched } = deps({}, ['  none '])
+    assert.deepEqual((await learnFromGaps(t.db, d)).skipped, [{ phrase: 'best nasi lemak', why: OFF_TOPIC }])
+    assert.deepEqual(fetched, [])
   } finally { t.close() }
 })

@@ -68,3 +68,18 @@ test('an unknown job type is acknowledged', async () => {
     assert.equal(m.acked, 1)
   } finally { t.close() }
 })
+
+test('a kb_learn_data message is handled and acknowledged, with no graph sync signal', async () => {
+  const t = testDb()
+  const origFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = (async () => { calls++; throw new Error('no network in tests') }) as typeof fetch
+  try {
+    const env = testEnv(t)
+    const m = msg({ type: 'kb_learn_data' })
+    await handleQueue(batch(m), env)
+    assert.deepEqual([m.acked, m.retried], [1, 0])
+    assert.equal(calls, 0)
+    assert.ok(!env.ADVISORY_QUEUE.sent.some((b) => (b as { type?: string }).type === 'kg_sync'))
+  } finally { globalThis.fetch = origFetch; t.close() }
+})

@@ -81,7 +81,7 @@ function bestNames(words: string[], names: [string, string][]): [string, string]
     .map((x) => [x.id, x.name])
 }
 
-const techniqueUrl = (id: string) => `https://attack.mitre.org/techniques/${id.replace('.', '/')}/`
+export const techniqueUrl = (id: string) => `https://attack.mitre.org/techniques/${id.replace('.', '/')}/`
 
 function localMatches(query: string): Pick<ResearchResult, 'techniques' | 'weaknesses'> {
   const words = wordsOf(query)

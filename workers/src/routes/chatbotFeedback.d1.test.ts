@@ -24,3 +24,15 @@ test('a rating is stored once per answer; a bad rating is refused; it needs a si
     assert.equal((await callApi(env, 'POST', '/api/v1/chatbot/feedback', { body })).status, 401)
   } finally { t.close() }
 })
+
+test('the Knowledge review API is gone for everyone, the platform superadmin included', async () => {
+  const t = testDb()
+  try {
+    const env = testEnv(t)
+    const sa = await seedUser(t.db, { tenantId: null, role: 'superadmin', username: 'root' })
+    const headers = await authHeaders(env, { userId: sa, role: 'superadmin', tenantId: null, username: 'root' })
+    assert.equal((await callApi(env, 'GET', '/api/v1/knowledge/review', { headers })).status, 404)
+    assert.equal((await callApi(env, 'DELETE', '/api/v1/knowledge/learned/1', { headers })).status, 404)
+    assert.equal((await callApi(env, 'POST', '/api/v1/knowledge/learn', { headers })).status, 404)
+  } finally { t.close() }
+})

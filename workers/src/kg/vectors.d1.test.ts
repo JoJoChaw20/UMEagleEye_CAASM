@@ -8,6 +8,7 @@ import { seedAsset, seedTenant } from '../db/testing/seed'
 import { fakeVectorize } from '../db/testing/fakeVectorize'
 import { kgQuery, type Q } from './store'
 import { accessSql, type Access } from './access'
+import { TENANT_RULES, TENANT_TYPES } from './typeAccess'
 import { runKgSync } from './sync'
 import { refreshProblems } from './problems'
 import { VECTOR_DIMS, pushVectors, vectorFilter, vectorId, vectorMeta } from './vectors'
@@ -31,7 +32,8 @@ test('vectorFilter admits exactly the nodes accessSql admits', async () => {
   const f = fakeVectorize({ dims: 3 })
   const vecs: Array<{ id: string; values: number[]; metadata: Record<string, string> }> = []
   let n = 0
-  for (const [sn, s] of scopes) for (const rg of ['all', 'analyst']) for (const type of ['asset', 'breach']) {
+  // company scopes hold company types; shared scopes hold shared types (docs, ATT&CK techniques), as in production
+  for (const [sn, s] of scopes) for (const rg of ['all', 'analyst']) for (const type of (s.tenant ? ['asset', 'breach'] : ['doc', 'technique'])) {
     const key = `${sn}:${rg}:${type}`
     addNode(t, key, { ...s, rg, type, emb: null })
     vecs.push({ id: await vectorId(key), values: unit(n++), metadata: vectorMeta({ key, tenant_id: s.tenant, visibility: s.vis, role_group: rg, type }) })
@@ -39,16 +41,18 @@ test('vectorFilter admits exactly the nodes accessSql admits', async () => {
   await f.upsert(vecs)
   const keyOf = new Map<string, string>()
   for (const v of vecs) keyOf.set(v.id, v.metadata.key!)
+  const FULL = { types: TENANT_TYPES, rules: TENANT_RULES }
   const accesses: Access[] = [
     { tenantId: null, platform: false, analyst: false, none: true },
-    ...[true, false].flatMap(analyst => [true, false].flatMap(breach => [
-      { tenantId: null, platform: true, analyst, none: false, breach },
-      { tenantId: A, platform: true, analyst, none: false, breach },
-      { tenantId: A, platform: false, analyst, none: false, breach }])),
-    { tenantId: A, platform: false, analyst: true, none: false }, // breach flag missing: fails closed
+    ...[FULL, { types: ['posture', 'status'], rules: [] }, { types: ['asset'], rules: [] }, {}].flatMap(role => [true, false].flatMap(breach => [
+      { tenantId: null, platform: true, analyst: true, none: false, breach, ...role },
+      { tenantId: A, platform: true, analyst: true, none: false, breach, ...role },
+      { tenantId: A, platform: false, analyst: true, none: false, breach, ...role }])),
+    { tenantId: A, platform: false, analyst: true, none: false, ...FULL }, // breach flag missing: fails closed
   ]
   let cells = 0
-  for (const a of accesses) for (const types of [undefined, ['asset'], ['breach'], ['asset', 'breach']]) {
+  const TYPE_SETS = [undefined, ['asset'], ['breach'], ['asset', 'breach'], ['doc'], ['technique', 'asset']]
+  for (const a of accesses) for (const types of TYPE_SETS) {
     const params: unknown[] = []
     const where = accessSql(a, 'n', params)
     const sql = ((await t.d1.prepare(`SELECT key, type FROM kg_nodes n WHERE ${where}`).bind(...params).all()).results as Array<Record<string, unknown>>)
@@ -58,7 +62,7 @@ test('vectorFilter admits exactly the nodes accessSql admits', async () => {
     assert.deepEqual(got, sql, `access ${JSON.stringify(a)} types ${JSON.stringify(types)}`)
     cells++
   }
-  assert.equal(cells, 14 * 4)
+  assert.equal(cells, accesses.length * TYPE_SETS.length)
   assert.equal(vectorFilter({ tenantId: null, platform: false, analyst: false, none: true }), null)
   assert.equal(vectorFilter({ tenantId: A, platform: false, analyst: true, none: false, breach: false }, ['breach']), null)
   assert.ok(JSON.stringify(vectorFilter({ tenantId: A, platform: true, analyst: true, none: false, breach: true }, ['asset', 'breach'])).length < 2048)

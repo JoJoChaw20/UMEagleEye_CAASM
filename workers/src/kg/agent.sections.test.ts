@@ -188,10 +188,18 @@ test('R1: a threat-feed question is told to read get_section threat_feed', async
 })
 
 test('R1: count_nodes on indicators sends a threat-feed question to get_section threat_feed', async () => {
-  const f = feedRun(FEED_QUESTION, [call('count_nodes', '{"type":"indicator"}'), text('There are 0 indicators in the feed [S1].')])
+  // indicators need cti.view and alert.view (kg/typeAccess.ts); without cti.view the count is refused, naming it
+  const f = feedRun(FEED_QUESTION, [call('count_nodes', '{"type":"indicator"}'), text('There are 0 indicators in the feed [S1].')], { user: { ...user, actions: [...user.actions, 'cti.view'] } } as Partial<GraphCtx>)
   const r = await f.run()
   assert.match(f.toolMessages[0] ?? '', /get_section/)
   assert.match(f.toolMessages[0] ?? '', /threat_feed/)
+  assert.doesNotMatch(r.content, /0 indicators/)
+})
+
+test('R1: without cti.view, count_nodes on indicators is refused, naming View threat intelligence', async () => {
+  const f = feedRun(FEED_QUESTION, [call('count_nodes', '{"type":"indicator"}'), text('There are 0 indicators in the feed [S1].')])
+  const r = await f.run()
+  assert.match(f.toolMessages[0] ?? '', /View threat intelligence/)
   assert.doesNotMatch(r.content, /0 indicators/)
 })
 

@@ -1,0 +1,1 @@
+ALTER TABLE `kb_learned` ADD `checked_at` text;

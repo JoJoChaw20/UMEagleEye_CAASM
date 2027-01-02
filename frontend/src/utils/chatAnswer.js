@@ -2,7 +2,7 @@
 // the safe refusal. Model text is only ever split into strings here; it is never turned into HTML.
 
 export const SAFE_REFUSAL = "I can't recommend a safe way to do that from here. Please involve the system owner or the vendor before changing anything."
-export const SUPERADMIN_ADVISORY_REFUSAL = 'The Platform Superadmin can view overall statistics and ask general security questions, but cannot debug advisories.'
+export const SUPERADMIN_ADVISORY_REFUSAL = "The Platform Superadmin can view overall statistics, fix UMEagleEye's own platform problems and ask general security questions, but does not get fix steps for an organisation's devices, alerts or advisories. The organisation's own team handles those."
 
 const CITATION = /\[\s*([SKL]\d+(?:\s*,\s*[SKL]\d+)*)\s*\]/gi
 

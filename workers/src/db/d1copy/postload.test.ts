@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Catalog } from './catalog'
-import { KG_TRIGGERS, migrationRebuilds, postloadSql, postloadTriggerNames, preloadDropSql } from './postload'
+import { KG_TRIGGERS, PRIORITY_SQL, migrationRebuilds, postloadSql, postloadTriggerNames, preloadDropSql } from './postload'
 
 const WORKERS = process.cwd()
 const catalog = JSON.parse(readFileSync(path.join(WORKERS, 'scripts/d1/catalog.staging.json'), 'utf8')) as Catalog
@@ -227,4 +227,12 @@ test('postload creates kg_vector_outbox and its three triggers idempotently, and
   db.exec(preloadDropSql(catalog))
   assert.deepEqual(vec(), [])
   assert.equal(table(), 1, 'the queue table stays; only the triggers go')
+})
+
+// Final review (2 Jan 2027): `wrangler d1 migrations apply` never runs postload, so the priority re-queue triggers also ship
+// in migration 0012, word for word (CREATE TRIGGER IF NOT EXISTS: the copy tooling's postload then changes nothing).
+test('migration 0012 creates every priority re-queue trigger, exactly as postload does', () => {
+  const m = readFileSync(path.join(process.cwd(), 'drizzle-d1', '0012_knowledge_grows_with_data.sql'), 'utf8').replace(/\r\n/g, '\n')
+  assert.equal(PRIORITY_SQL.length, 3)
+  for (const s of PRIORITY_SQL) assert.ok(m.includes(s), s.slice(0, 80))
 })

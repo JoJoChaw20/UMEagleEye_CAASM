@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { extractAdvisory, extractAgent, extractAsset, extractEvent, extractScan, safeDelta } from './extract'
 import { containsSecret } from './redact'
+import { SLA_DEFAULTS, rankScore } from '../lib/alertRank'
 
 const T = '11111111-1111-1111-1111-111111111111'
 
@@ -74,4 +75,68 @@ test('secret patterns catch literals, not references', () => {
   assert.ok(containsSecret('sk-abcdefghijklmnopqrstuvwxyz123456'))
   assert.ok(!containsSecret('apiKey = env.DEEPSEEK_API_KEY'))
   assert.ok(!containsSecret('Device web-01, IP 10.0.0.1'))
+})
+
+// ── Priority facts (docs/superpowers/specs/2027-01-02-knowledge-grows-with-data-design.md) ──
+const ev = (over: Record<string, unknown> = {}) => ({
+  event_id: 'e1', tenant_id: T, asset_id: 'x', event_type: 'cve_detected', severity: 'high', status: 'open', ip_address: '10.0.0.1',
+  timestamp: '2026-12-01T00:00:00Z', details: {}, composite_risk_score: null, internet_facing: false, criticality_score: 5,
+  clock_start: new Date('2026-12-01T00:00:00Z'), sla_policy: {}, ...over,
+})
+const adv = (over: Record<string, unknown> = {}) => ({
+  advisory_id: 'abcdef1234', tenant_id: T, event_id: 'e1', asset_id: 'x', summary: 's', recommended_action: 'r', status: 'open', severity: 'high',
+  event_type: 'cve_detected', hostname: 'h', ip_address: '10.0.0.1', details: {}, composite_risk_score: null, internet_facing: false, criticality_score: 5,
+  clock_start: new Date('2026-12-01T00:00:00Z'), sla_policy: {}, ...over,
+})
+
+test('an alert node carries its priority, score, due date and reasons, as the Alerts page ranks it', () => {
+  const n = extractEvent(ev({ event_type: 'cti_match', severity: 'critical', status: 'open', details: { match_kind: 'sighting' }, internet_facing: true, criticality_score: 9 })).nodes[0]!
+  assert.deepEqual([n.props.priority, n.props.tier, n.props.due], ['P1', 'Compromise', '2026-12-02T00:00:00.000Z'])
+  assert.equal(n.props.priorityScore, rankScore({ type: 'cti_match', severity: 'critical', details: { match_kind: 'sighting' }, compositeRiskScore: null, internetFacing: true, criticality: 9 }))
+  assert.deepEqual(n.props.why, ['Threat intelligence matched on this device (P1 rule)', 'Device is internet-facing (+15)', 'Asset criticality 9/10'])
+  assert.match(n.body, /Priority P1 \(Compromise\), score [\d.]+ of 100, due 2026-12-02T00:00:00.000Z\. Why: Threat intelligence matched/)
+})
+
+test('the tenant SLA policy sets the due date', () => {
+  const n = extractEvent(ev({ event_type: 'exposure', severity: 'critical', status: 'open', sla_policy: { critical: 48 } })).nodes[0]!
+  assert.equal(n.props.due, '2026-12-03T00:00:00.000Z')
+})
+
+test('bad SLA values and a missing criticality fall back to the defaults', () => {
+  const n = extractEvent(ev({ event_type: 'exposure', severity: 'critical', status: 'open', sla_policy: { critical: 0, bogus: 5 }, criticality_score: null })).nodes[0]!
+  assert.equal(n.props.due, new Date(Date.parse('2026-12-01T00:00:00Z') + SLA_DEFAULTS.critical * 3_600_000).toISOString())
+  assert.equal(n.props.priorityScore, rankScore({ type: 'exposure', severity: 'critical', details: {}, compositeRiskScore: null, internetFacing: false, criticality: 5 }))
+})
+
+test('a closed alert keeps its priority but has no due date', () => {
+  const n = extractEvent(ev({ status: 'resolved', details: { kev: true } })).nodes[0]!
+  assert.deepEqual([n.props.priority, n.props.due], ['P2', null])
+  assert.doesNotMatch(n.body, /due /)
+})
+
+test('an alert row without the priority columns still gets a priority, with no due date', () => {
+  const n = extractEvent({ event_id: 'e', tenant_id: T, asset_id: 'x', event_type: 'exposure', severity: 'high', status: 'open', ip_address: '10.0.0.1', timestamp: '2026-01-01T00:00:00Z', details: {} }).nodes[0]!
+  assert.deepEqual([n.props.priority, n.props.due], ['P3', null])
+})
+
+test('an alert node lists its CWE and ATT&CK technique ids', () => {
+  const n = extractEvent(ev({ details: { cwe_ids: ['CWE-79', 'NVD-CWE-Other', 'x'], attack_techniques: ['T1190', 'T9999'] },
+    indicators: [{ indicator_id: 'i', indicator_type: 'ip', value: '1.2.3.4', source: 'otx', attack_software: null, attack_techniques: ['T1071'] }] })).nodes[0]!
+  assert.deepEqual(n.props.cwes, ['CWE-79'])
+  assert.deepEqual([...(n.props.techniques as string[])].sort(), ['T1071', 'T1190'])
+  assert.match(n.body, /Weaknesses: CWE-79\./)
+  assert.match(n.body, /ATT&CK techniques: /)
+})
+
+test('an exposure alert lists the techniques of its exposure mapping', () => {
+  const n = extractEvent(ev({ event_type: 'vulnerable_service', details: { cve_count: 2 }, internet_facing: true })).nodes[0]!
+  assert.ok((n.props.techniques as string[]).includes('T1190'))
+})
+
+test('an advisory node carries its alert\'s priority; an inactive advisory has no due date', () => {
+  const a = extractAdvisory(adv({ status: 'open', event_type: 'cve_detected', severity: 'high', details: { kev: true } })).nodes[0]!
+  assert.deepEqual([a.props.priority, a.props.tier], ['P2', 'Exploited'])
+  assert.ok(a.props.due)
+  assert.match(a.body, /Priority P2 \(Exploited\)/)
+  assert.equal(extractAdvisory(adv({ status: 'resolved', details: { kev: true } })).nodes[0]!.props.due, null)
 })

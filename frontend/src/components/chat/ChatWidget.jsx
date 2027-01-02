@@ -11,7 +11,8 @@ import { useChatbot, makeWelcome, MAX_MSG } from '../../context/ChatbotContext'
 import { useTheme } from '../../context/ThemeContext'
 import { checkWithOf, confidenceOf, isSafeRefusal, parseCitations, safeSourceUrl, sourcesByRef } from '../../utils/chatAnswer'
 import { inputBoxSize } from '../../utils/chatInput'
-import { canRate, feedbackBody } from '../../utils/knowledgeReview'
+import { visibleQuick as quickFor } from '../../utils/chatQuick'
+import { canRate, feedbackBody } from '../../utils/chatFeedback'
 import { readChatStream, titleFor, modelOptionText, CUT_OFF_TEXT, STOPPED_TEXT, TIMEOUT_TEXT, PROPOSAL_EXPIRED_TEXT, proposalExpiresAt } from '../../utils/chatStream'
 
 // Sessions keep their stored emoji for compatibility, but the page draws icons:
@@ -460,12 +461,12 @@ function ProposalCard({ proposal, messageTs, onConfirm, canConfirm }) {
 
 // ── Quick buttons: ordinary questions, answered from the knowledge graph ──
 const QUICK = [
-  { label: 'Status',      icon: Activity,   q: 'What is the overall security status of my environment?', action: null },
-  { label: 'Posture',     icon: BarChart2,  q: 'What is my security posture score and what drives it?', action: null },
+  { label: 'Status',      icon: Activity,   q: 'What is the overall security status of my environment?', action: 'dashboard.view' },
+  { label: 'Posture',     icon: BarChart2,  q: 'What is my security posture score and what drives it?', action: 'dashboard.view' },
   { label: 'Assets',      icon: Server,     q: 'Which of my assets are the most critical?', action: 'asset.view' },
   { label: 'Alerts',      icon: Bell,       q: 'Which critical and high severity alerts are open?', action: 'alert.view' },
   { label: 'Advisories',  icon: Shield,     q: 'Which advisories are still open?', action: 'advisory.view' },
-  { label: 'Fix first',   icon: HelpCircle, q: 'What should I fix first?', action: null },
+  { label: 'Fix first',   icon: HelpCircle, q: 'What should I fix first?', action: null, noPlatformSuperadmin: true },
 ]
 
 // The browser waits a little longer than the server's own answer limit (180 s), so a slow answer is
@@ -813,7 +814,7 @@ export default function ChatWidget() {
 
   const selectSession = (id) => { setActiveId(id); setShowSessions(false) }
 
-  const visibleQuick = QUICK.filter(q => !q.action || can(q.action))
+  const visibleQuick = quickFor(QUICK, { can, isPlatformSuperadmin: isSuperadmin })
   const messages = activeSession.messages ?? []
   const sessionCount = Object.keys(sessions).length
   const title = activeSession.id === 'general' ? 'Security assistant' : activeSession.name

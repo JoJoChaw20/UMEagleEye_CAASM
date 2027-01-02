@@ -766,6 +766,10 @@ export const kbGaps = sqliteTable('kb_gaps', {
   /** when the drafter last tried it and failed (knowledge/drafts.ts): it rests 28 days */
   triedAt: isoTimestamp('tried_at'),
   tries: integer('tries').notNull().default(sql`0`),
+  /** 'question': a chat search found nothing; 'data': a CVE, CWE or ATT&CK id seen in an alert (knowledge/dataGaps.ts) */
+  source: text('source').notNull().default('question'),
+  /** for a data gap: the most urgent tier (1-4) of the alerts the id was seen in, so P1 ids are learned first */
+  tier: integer('tier'),
 }, (t) => ({
     idx_kb_gaps_seen: index('idx_kb_gaps_seen').on(t.lastSeen),
 }))
@@ -821,6 +825,8 @@ export const kbLearned = sqliteTable('kb_learned', {
   reviewed: text('reviewed').notNull(),
   reviewedBy: text('reviewed_by').references(() => users.userId, { onDelete: 'set null' }),
   createdAt: isoTimestamp('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+  /** when the source recheck last found the page unchanged (knowledge/selfCorrect.ts); NULL: never, counts from created_at */
+  checkedAt: isoTimestamp('checked_at'),
 })
 
 export const tenantRecoveryPlans = sqliteTable('tenant_recovery_plans', {

@@ -10,6 +10,10 @@ import {
   clockStartExpr, dueAtExpr, dueStatusExpr, effortHoursExpr, effortKeyExpr, priorityExpr, rankScoreExpr, slaHoursExpr, slaKeyExpr, tierExpr,
 } from './priority'
 import { EFFORT_HOURS, SLA_DEFAULTS, dueOf, effortKeyOf, priorityOf, rankScore, slaKeyOf, tierOf, type RankInput } from './alertRank'
+import { testEnv } from '../db/testing/appEnv'
+import { kgQuery } from '../kg/store'
+import { SOURCES_FOR_TEST as SOURCES } from '../kg/sync'
+import { extractEvent } from '../kg/extract'
 
 const HOUR = 3_600_000
 type Case = { name: string; type: RankInput['type']; severity: RankInput['severity']; details: Record<string, unknown>; score?: string }
@@ -169,5 +173,37 @@ test('the tenant fix-time policy overrides the default; a key it lacks falls bac
     const e = await seedEvent(t.db, { assetId: noTenant, eventType: 'exposure', severity: 'low', details: {} })
     const [er] = await t.db.select({ hours: slaHoursExpr }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId)).where(eq(events.eventId, e))
     assert.equal(Number(er!.hours), SLA_DEFAULTS.low)
+  } finally { t.close() }
+})
+
+test('the graph\'s alert facts equal the SQL tier, score and due for every case', async () => {
+  const { t, plain, custom } = await world()
+  try {
+    const ids: { id: string; label: string }[] = []
+    for (const tenant of [plain, custom]) {
+      for (const [crit, net] of [[3, false], [8, true]] as const) {
+        const assetId = await seedAsset(t.db, { tenantId: tenant, hostname: `g-${crit}-${net}`, criticalityScore: crit, isInternetFacing: net })
+        for (const c of CASES) {
+          const id = await seedEvent(t.db, { assetId, eventType: c.type, severity: c.severity, details: c.details, compositeRiskScore: c.score })
+          ids.push({ id, label: `${c.name} crit=${crit} net=${net} tenant=${tenant === plain ? 'plain' : 'custom'}` })
+        }
+      }
+    }
+    const sqlRows = await t.db.select({ id: events.eventId, tier: tierExpr, rank: rankScoreExpr, due: dueAtExpr })
+      .from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
+    const byId = new Map(sqlRows.map((r) => [r.id, r]))
+    const q = kgQuery(testEnv(t))
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50)
+      const rows = await q(SOURCES.events!.sql, [chunk.map((x) => x.id)], SOURCES.events!.decode)
+      for (const row of rows) {
+        const label = chunk.find((x) => x.id === row.event_id)!.label
+        const node = extractEvent(row).nodes[0]!
+        const r = byId.get(String(row.event_id))!
+        assert.equal(node.props.priority, `P${Number(r.tier)}`, label)
+        assert.equal(node.props.priorityScore, Number(r.rank), label)
+        assert.equal(node.props.due, r.due, label)
+      }
+    }
   } finally { t.close() }
 })

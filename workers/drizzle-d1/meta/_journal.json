@@ -78,6 +78,20 @@
       "when": 1798795246627,
       "tag": "0010_kb_draft_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798869063709,
+      "tag": "0011_kb_learned_checked",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798872437217,
+      "tag": "0012_knowledge_grows_with_data",
+      "breakpoints": true
     }
   ]
 }

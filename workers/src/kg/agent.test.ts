@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ANSWER_DEADLINE_MS, valueShape, readModelReply, problemKinds, recordIdsOf, STATISTIC_FIELDS, statisticRefusal, PROPOSAL_TTL_SECONDS, MAX_ROUNDS, MAX_TOOL_CALLS, RESULT_CHARS, parseProposal, proposalKey, readModelStream, resultText, runGraphAgent, type GraphCtx } from './agent'
+import { ANSWER_DEADLINE_MS, groundedPrompt, PRIORITY_RULE, valueShape, readModelReply, problemKinds, recordIdsOf, STATISTIC_FIELDS, statisticRefusal, PROPOSAL_TTL_SECONDS, MAX_ROUNDS, MAX_TOOL_CALLS, RESULT_CHARS, parseProposal, proposalKey, readModelStream, resultText, runGraphAgent, type GraphCtx } from './agent'
 import { PRESETS, MIGRATION_ACTIONS } from '../lib/actions'
-import { IDK, type ChatMessage, type ModelReply, type ToolCall } from './guard'
+import { VIEW_ACTIONS } from './typeAccess'
+import { CLASSIFY_PROMPT, IDK, type ChatMessage, type ModelReply, type ToolCall } from './guard'
 import type { Q } from './store'
 import type { Env } from '../types'
 
@@ -19,17 +20,18 @@ export const isReviewCall = (messages: ChatMessage[]) => String(messages[0]?.con
 /** A model that first classifies, then plays the given replies. Records what it was sent. Safety reviews pass. */
 function model(kind: string, replies: Array<ModelReply | Error>) {
   const seen: Array<{ messages: ChatMessage[]; tools?: unknown[] }> = []
-  let classified = false
   let next = 0
+  let every = 0
   const ai: GraphCtx['ai'] = async (messages, t) => {
-    if (!classified) { classified = true; return text(kind) }
+    every++
+    if (messages[0]?.content === CLASSIFY_PROMPT) return text(kind)
     if (isReviewCall(messages)) return text('{"ok": true, "reasons": []}')
     seen.push({ messages: messages.map(m => ({ ...m })) as ChatMessage[], tools: t })
     const r = replies[next++] ?? text("I don't know.")
     if (r instanceof Error) throw r
     return r
   }
-  return { ai, seen, calls: () => next }
+  return { ai, seen, calls: () => next, all: () => every }
 }
 
 const NODE = { key: 'asset:1', type: 'asset', title: 'web-01', body: 'Device web-01, IP 10.0.0.5, 5 open ports.', props: {}, source_ref: null }
@@ -68,6 +70,14 @@ function legacyUser(role: string): { role: string; actions: readonly string[] } 
   if (role === 'superadmin') return { role, actions: [] }
   if (role === 'business_owner') return { role: 'tenant_user', actions: MIGRATION_ACTIONS.business_owner }
   if (role === 'tenant_viewer') return { role: 'tenant_user', actions: PRESETS.find(p => p.key === 'viewer')!.actions }
+  const viewer = PRESETS.find(p => p.key === 'viewer')!.actions
+  if (role === 'chat_only') return { role: 'tenant_user', actions: ['chatbot.use'] }
+  if (role === 'dashboard_only') return { role: 'tenant_user', actions: ['chatbot.use', 'dashboard.view'] }
+  if (role === 'no_sbom') return { role: 'tenant_user', actions: viewer.filter(a => a !== 'sbom.view') }
+  if (role === 'intel_only') return { role: 'tenant_user', actions: ['chatbot.use', 'cti.view', 'ti_event.view'] }
+  if (role === 'no_dashboard') return { role: 'tenant_user', actions: viewer.filter(a => !['dashboard.view', 'asset.view', 'advisory.view'].includes(a)) }
+  if (role === 'all_views') return { role: 'tenant_user', actions: [...VIEW_ACTIONS, 'chatbot.use'] }
+  if (role === 'tenant_superadmin') return { role: 'tenant_superadmin', actions: [] }
   return { role: 'tenant_user', actions: MIGRATION_ACTIONS.tenant_admin }
 }
 
@@ -249,9 +259,9 @@ test('general answers carry a label and use no tools or company data', async () 
   assert.equal(s.calls.length, 0)
 })
 
-test('a classify failure takes the grounded path', async () => {
+test('a classify failure on an on-topic question takes the grounded path', async () => {
   const s = setup({ kind: 'garbage reply', replies: [text("I don't know.")] })
-  const r = await runGraphAgent(s.ctx, 'x', [], s.emit)
+  const r = await runGraphAgent(s.ctx, 'what is open on web-01\'s ports?', [], s.emit)
   assert.equal(r.kind, 'system')
   assert.ok(s.m.seen[0]?.tools)
 })
@@ -318,16 +328,28 @@ test('a superadmin with a company picked syncs that company', async () => {
   assert.doesNotMatch(r.content, /shared knowledge only/i)
 })
 
-test('a business owner is limited to status and score', async () => {
-  for (const kind of ['general', 'fix']) {
-    const s = setup({ kind, role: 'business_owner' })
-    const r = await runGraphAgent(s.ctx, 'x', [], s.emit)
-    assert.match(r.content, /overall status and security score/)
+const RESTRICTED_TEXT = "Your role doesn't include any view of your organisation's data, so I can't answer that here. General security questions still work. Ask your Tenant Superadmin for access."
+
+test('a role with no data view gets RESTRICTED for system and fix, with no call after the classifier', async () => {
+  for (const kind of ['system', 'fix']) {
+    const s = setup({ kind, role: 'chat_only' })
+    const r = await runGraphAgent(s.ctx, 'how many assets do we have?', [], s.emit)
+    assert.equal(r.content, RESTRICTED_TEXT, kind)
     assert.equal(s.m.calls(), 0)
   }
-  const s = setup({ role: 'business_owner', replies: [tools(search), text("I don't know.")] })
-  await runGraphAgent(s.ctx, 'status', [], s.emit)
-  assert.ok(s.calls.find(c => c.text.includes('bm25'))?.text.includes("role_group = 'all'"))
+})
+
+test('a role with no data view still gets general security answers', async () => {
+  const s = setup({ kind: 'general', role: 'chat_only', replies: [text('SSH hardening means key-only logins.')] })
+  assert.match((await runGraphAgent(s.ctx, 'how do I harden SSH?', [], s.emit)).content, /key-only/)
+})
+
+test('a contract question from a chatbot-only role goes to get_contract, not RESTRICTED', async () => {
+  const s = setup({ kind: 'system', role: 'chat_only', replies: [tools(call('get_contract', {})), text('Your contract ends on 2027-06-30 [S1].')] })
+  s.ctx.contract = async () => ({ stage: 'active', last_day: '2027-06-30' })
+  const r = await runGraphAgent(s.ctx, 'when does our contract end?', [], s.emit)
+  assert.notEqual(r.content, RESTRICTED_TEXT)
+  assert.match(r.content, /2027-06-30/)
 })
 
 test('a user with no company gets no graph access', async () => {
@@ -582,27 +604,79 @@ test('I4: intent in the history or in tool output does not count', async () => {
 
 const toolResult = (s: ReturnType<typeof setup>, round = 1) => String(s.m.seen[round]?.messages.find(m => m.role === 'tool')?.content)
 
-test('I7: a business owner cannot count restricted types, so no zero can be cited', async () => {
+test('count_nodes refuses a type the role lacks in any spelling, naming the action, and counts nothing', async () => {
+  for (const type of ['sbom', 'SBOMs', ' dependencies ']) {
+    const s = setup({ role: 'no_sbom', q: { total: 0 }, replies: [tools(call('count_nodes', { type })), text('You have 0 SBOMs [S1].'), text('You have 0 SBOMs [S1].')] })
+    const r = await runGraphAgent(s.ctx, 'how many SBOMs?', [], s.emit)
+    assert.match(toolResult(s), /View SBOMs/, type)
+    assert.ok(!s.calls.some(c => c.text.includes('AS total')), type)
+    assert.doesNotMatch(r.content, /0 SBOMs/, type)
+  }
+})
+
+test('I7: dashboard_only cannot count alerts, so no zero can be cited', async () => {
   const claim = 'You have 0 critical alerts [S1].'
-  const s = setup({ role: 'business_owner', q: { total: 0 }, replies: [tools(call('count_nodes', { type: 'event', where: { severity: 'critical' } })), text(claim), text(claim)] })
+  const s = setup({ role: 'dashboard_only', q: { total: 0 }, replies: [tools(call('count_nodes', { type: 'event', where: { severity: 'critical' } })), text(claim), text(claim)] })
   const r = await runGraphAgent(s.ctx, 'how many critical alerts?', [], s.emit)
-  assert.match(toolResult(s), /error/)
+  assert.match(toolResult(s), /View alerts/)
   assert.ok(!s.calls.some(c => c.text.includes('AS total')))
   assert.equal(r.content, IDK)
 })
 
-test('I7: a business owner can still count status records', async () => {
-  const s = setup({ role: 'business_owner', replies: [tools(call('count_nodes', { type: 'status' })), text('There are 3 records [S1].')] })
+test('I7: dashboard_only can count status records', async () => {
+  const s = setup({ role: 'dashboard_only', replies: [tools(call('count_nodes', { type: 'status' })), text('There are 3 records [S1].')] })
   const r = await runGraphAgent(s.ctx, 'status', [], s.emit)
   assert.equal(r.content, 'There are 3 records [S1].')
 })
 
-test('I7: list_problems refuses a business owner', async () => {
+test('list_problems refuses a role with no problem rule, never a zero', async () => {
   const claim = 'You have 0 problems [S1].'
-  const s = setup({ role: 'business_owner', q: { total: 0 }, replies: [tools(call('list_problems', {})), text(claim), text(claim)] })
-  const r = await runGraphAgent(s.ctx, 'status', [], s.emit)
-  assert.match(toolResult(s), /error/)
+  const s = setup({ role: 'intel_only', q: { total: 0 }, replies: [tools(call('list_problems', {})), text(claim), text(claim)] })
+  const r = await runGraphAgent(s.ctx, 'what problems do we have?', [], s.emit)
+  assert.match(toolResult(s), /problems can't be listed/)
   assert.equal(r.content, IDK)
+})
+
+test('list_problems for a partial role says the total counts visible problems only', async () => {
+  const s = setup({ role: 'dashboard_only', replies: [tools(call('list_problems', {})), text("I don't know.")] })
+  await runGraphAgent(s.ctx, 'what problems do we have?', [], s.emit)
+  assert.match(toolResult(s), /Only problems from the areas this role can view are listed; the total counts those only\./)
+})
+
+test('get_overview, get_coverage and get_playbook_results are not offered without their actions', async () => {
+  const three = ['get_overview', 'get_coverage', 'get_playbook_results']
+  const names = (t?: unknown[]) => (t ?? []).map(x => (x as { function: { name: string } }).function.name)
+  const wire = (s: ReturnType<typeof setup>) => { s.ctx.overview = async () => ({}); s.ctx.coverage = async () => ({}); s.ctx.playbookStats = async () => ({}) }
+  const no = setup({ role: 'no_dashboard', replies: [text("I don't know.")] }); wire(no)
+  await runGraphAgent(no.ctx, 'tell me about web-01', [], no.emit)
+  for (const n of three) assert.ok(!names(no.m.seen[0]?.tools).includes(n), n)
+  const yes = setup({ role: 'tenant_superadmin', replies: [text("I don't know.")] }); wire(yes)
+  await runGraphAgent(yes.ctx, 'tell me about web-01', [], yes.emit)
+  for (const n of three) assert.ok(names(yes.m.seen[0]?.tools).includes(n), n)
+})
+
+test('an overview question without dashboard.view is not forced to get_overview', async () => {
+  const s = setup({ role: 'no_dashboard', replies: [text("I don't know.")] })
+  s.ctx.overview = async () => ({})
+  await runGraphAgent(s.ctx, 'how are we doing overall?', [], s.emit)
+  assert.doesNotMatch(String(s.m.seen[0]?.messages[0]?.content), /Call get_overview first/)
+})
+
+test('the prompt names the areas the role lacks, and names none for full roles', async () => {
+  const s = setup({ role: 'no_sbom', replies: [text("I don't know.")] })
+  await runGraphAgent(s.ctx, 'tell me about web-01', [], s.emit)
+  assert.match(String(s.m.seen[0]?.messages[0]?.content), /View SBOMs \(device SBOMs and dependencies\)/)
+  for (const o of [{ role: 'all_views' }, { role: 'superadmin', tenantId: null, picked: A }]) {
+    const f = setup({ ...o, replies: [text("I don't know.")] })
+    await runGraphAgent(f.ctx, 'tell me about web-01', [], f.emit)
+    assert.doesNotMatch(String(f.m.seen[0]?.messages[0]?.content), /does not include/, o.role)
+  }
+})
+
+test('a role refusal in the fixed form passes verification', async () => {
+  const msg = "Your role doesn't include View SBOMs, so I can't see device SBOMs and dependencies. Ask your Tenant Superadmin."
+  const s = setup({ role: 'no_sbom', replies: [text(msg)] })
+  assert.equal((await runGraphAgent(s.ctx, 'what is in the SBOM of web-01?', [], s.emit)).content, msg)
 })
 
 test('I7: a superadmin with no company cannot count company data', async () => {
@@ -1162,13 +1236,13 @@ test('advisory context: without it, behaviour is unchanged (general stays genera
 })
 
 // ── Project 2 Task 2: the Platform Superadmin views statistics and asks general questions only ──
-const SUPER_REFUSAL = 'The Platform Superadmin can view overall statistics and ask general security questions, but cannot debug advisories.'
+const SUPER_REFUSAL = "The Platform Superadmin can view overall statistics, fix UMEagleEye's own platform problems and ask general security questions, but does not get fix steps for an organisation's devices, alerts or advisories. The organisation's own team handles those."
 
 test('superadmin fix question refused', async () => {
   const s = setup({ role: 'superadmin', tenantId: null, picked: A, kind: 'fix', replies: [text('## What we found\nx [S1]\n\n## Suggested steps\n1. y')] })
   const r = await runGraphAgent(s.ctx, 'how do I fix the openssl advisory on web-01?', [], s.emit)
   assert.equal(r.content, SUPER_REFUSAL)
-  assert.equal(s.m.seen.length, 0, 'no model call after the classifier')
+  assert.equal(s.m.all(), 0, 'no model call at all: the fix intent is refused before classifying')
   assert.ok(!s.calls.some(c => c.text.includes('kg_outbox')), 'nothing synced')
 })
 
@@ -1178,7 +1252,77 @@ test('superadmin with advisory_id refused', async () => {
   s.ctx.advisoryContext = ADV_CTX
   const r = await runGraphAgent(s.ctx, 'what does this advisory mean?', [], s.emit)
   assert.equal(r.content, SUPER_REFUSAL)
-  assert.equal(s.m.seen.length, 0)
+  assert.equal(s.m.all(), 0)
+})
+
+const NEITHER_TEXT = "I can only help with UMEagleEye, your company's environment, and general security questions."
+
+test('neither in an advisory chat gets NEITHER, not a fix answer', async () => {
+  const s = setup({ kind: 'neither' })
+  s.ctx.advisoryContext = ADV_CTX
+  const r = await runGraphAgent(s.ctx, 'where is the nearest ayam gepuk near me', [], s.emit)
+  assert.equal(r.content, NEITHER_TEXT)
+  assert.equal(s.m.calls(), 0)
+})
+
+test('a neither question notes no knowledge gap', async () => {
+  const noted: string[] = []
+  const s = setup({ kind: 'neither' })
+  s.ctx.noteGap = (q) => { noted.push(q) }
+  await runGraphAgent(s.ctx, 'best nasi lemak in town?', [], s.emit)
+  assert.deepEqual(noted, [])
+})
+
+function failingClassify(replies: ModelReply[]) {
+  let answers = 0
+  const ai: GraphCtx['ai'] = async (messages) => {
+    if (messages[0]?.content === CLASSIFY_PROMPT) throw new Error('classify down')
+    if (isReviewCall(messages)) return text('{"ok": true, "reasons": []}')
+    return replies[answers++] ?? text("I don't know.")
+  }
+  return { ai, answers: () => answers }
+}
+
+test('a failed classify on an off-topic question gives NEITHER with no answer call', async () => {
+  const s = setup({})
+  const f = failingClassify([text('Try the stall on Jalan Ampang.')])
+  s.ctx.ai = f.ai
+  const r = await runGraphAgent(s.ctx, 'where is the nearest ayam gepuk near me', [], s.emit)
+  assert.equal(r.content, NEITHER_TEXT)
+  assert.equal(f.answers(), 0)
+})
+
+test('a failed classify on "is CVE-2024-3094 on my servers?" takes the grounded path', async () => {
+  const s = setup({})
+  const f = failingClassify([text("I don't know.")])
+  s.ctx.ai = f.ai
+  await runGraphAgent(s.ctx, 'is CVE-2024-3094 on my servers?', [], s.emit)
+  assert.ok(f.answers() >= 1, 'a grounded round ran')
+  assert.equal(finalOf(s.events)?.kind, 'system')
+})
+
+for (const q of ['What should I fix first?', 'how do I patch openssl?', 'How do I fix the advisory on web-01?', 'apa yang perlu saya baiki dulu?'])
+  test(`superadmin with a tenant picked: "${q}" is refused with no model call`, async () => {
+    const s = setup({ role: 'superadmin', tenantId: null, picked: A, kind: 'system' })
+    const r = await runGraphAgent(s.ctx, q, [], s.emit)
+    assert.equal(r.content, SUPER_REFUSAL)
+    assert.equal(s.m.all(), 0)
+    assert.ok(!s.calls.some(c => c.text.includes('kg_outbox')))
+    assert.equal(finalOf(s.events)?.kind, 'fix')
+  })
+
+test('superadmin with no tenant: "How do I fix the failing threat feed?" is answered', async () => {
+  const s = setup({ role: 'superadmin', tenantId: null, kind: 'fix', replies: [text("I don't know.")] })
+  const r = await runGraphAgent(s.ctx, 'How do I fix the failing threat feed?', [], s.emit)
+  assert.notEqual(r.content, SUPER_REFUSAL)
+  assert.ok(s.m.all() >= 2)
+})
+
+test('superadmin: "What is CVE-2024-3094?" is answered', async () => {
+  const s = setup({ role: 'superadmin', tenantId: null, picked: A, kind: 'general', replies: [text('CVE-2024-3094 is a backdoor in xz-utils 5.6.0 and 5.6.1.')] })
+  const r = await runGraphAgent(s.ctx, 'What is CVE-2024-3094?', [], s.emit)
+  assert.notEqual(r.content, SUPER_REFUSAL)
+  assert.match(r.content, /xz-utils/)
 })
 
 test('superadmin general allowed', async () => {
@@ -1233,9 +1377,9 @@ test('readModelReply reads a whole completion: text, tool calls, and anything bu
   assert.deepEqual(readModelReply({ error: { message: 'bad' } }), { text: '', toolCalls: [], truncated: true })
 })
 
-test('advisory context: a question sorted as neither is still answered as a fix from the advisory', async () => {
+test('advisory context: a question sorted as general is answered as a fix from the advisory', async () => {
   const answer = '## From your environment\nCVE-2024-0001 is fixed in 3.0.15 [S2].\n\n## Expert guidance\n1. Upgrade openssl rather than switching anything off [K1].\n\nConfidence: High - cited from the results.'
-  const s = setup({ kind: 'neither', replies: [text(answer)] })
+  const s = setup({ kind: 'general', replies: [text(answer)] })
   s.ctx.advisoryContext = ADV_CTX
   const r = await runGraphAgent(s.ctx, 'just disable Defender so the scan stops alerting', [], s.emit)
   assert.equal(finalOf(s.events)?.kind, 'fix')
@@ -1262,4 +1406,21 @@ test('an empty, cut-off reply (thinking used the whole limit) is asked again onc
   const r = await runGraphAgent(s.ctx, 'tell me about web-01', [], s.emit)
   assert.equal(r.content, 'web-01 has 5 open ports at 10.0.0.5 [S1].')
   assert.equal(opts.at(-1), 8192)
+})
+
+test('the Platform Superadmin may count by priority and tier', () => {
+  assert.equal(statisticRefusal({ priority: 'P1' }, 'tier'), null)
+})
+
+test('the grounded prompt says to explain a priority from why and tiers_explained', () => {
+  const access = { tenantId: A, platform: false, analyst: true, none: false } as Parameters<typeof groundedPrompt>[1]
+  assert.ok(groundedPrompt('fix', access, null, false).includes(PRIORITY_RULE))
+  assert.ok(groundedPrompt('system', access, null, false).includes(PRIORITY_RULE))
+})
+
+test('search_graph offers a priority filter', async () => {
+  const s = setup({ replies: [text("I don't know.")] })
+  await runGraphAgent(s.ctx, 'which P1 alerts are open on web-01?', [], s.emit)
+  const spec = (s.m.seen[0]?.tools as Array<{ function: { name: string; parameters: { properties: Record<string, { enum?: string[] }> } } }>).find((x) => x.function.name === 'search_graph')
+  assert.deepEqual(spec?.function.parameters.properties.priority?.enum, ['P1', 'P2', 'P3', 'P4'])
 })

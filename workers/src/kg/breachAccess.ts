@@ -1,7 +1,7 @@
 /**
- * kg/breachAccess.ts — the PDPA breach register in the graph. Breach nodes are for users who have analyst
- * access and hold breach.view (stricter than routes/breaches.ts, which needs breach.view only); accessSql
- * hides them from everyone else, and a count of them is refused rather than answered with 0.
+ * kg/breachAccess.ts — the PDPA breach register in the graph. Breach nodes are for users who hold breach.view,
+ * as routes/breaches.ts needs; accessSql hides them from everyone else, and a count of them is refused rather
+ * than answered with 0.
  */
 import type { Access } from './access'
 
@@ -21,12 +21,12 @@ export function countTypeOf(type: string): string {
 }
 
 /**
- * The refusal for a count of breach nodes by a user without breach access (analyst access and breach.view);
+ * The refusal for a count of breach nodes by a user without breach access (breach.view);
  * null otherwise. It says nothing about whether any breaches exist.
  */
 export function breachCountRefusal(type: string, access: Access): string | null {
   if (isBreachType(type) && !access.breach) {
-    return 'This user cannot see the breach register here: breach records need analyst access and breach.view. Breaches cannot be counted.'
+    return 'This user cannot see the breach register here: breach records need breach.view. Breaches cannot be counted.'
   }
   return null
 }

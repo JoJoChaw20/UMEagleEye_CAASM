@@ -1,22 +1,30 @@
 /**
  * knowledge/autoLearn.ts: Plan B (docs/superpowers/specs/2027-01-01-learning-knowledge-design.md, changed 2 Jan 2027).
  * For the most asked gaps, the knowledge base learns by itself: it reads one page on an allowed official site and
- * saves that page's own paragraphs about the question, word for word, with the link. Nothing is rewritten by AI, so
- * nothing waits for a person: an entry is searched at once, and the platform superadmin can remove one
- * (knowledge/learned.ts). A model call is made only to name a page for a gap that has no link (at most one a gap).
+ * saves that page's own paragraphs about the question, word for word, with the link. Nothing is rewritten by AI and
+ * no person reviews entries: an entry is searched at once, and a wrong one removes itself (knowledge/selfCorrect.ts,
+ * docs/superpowers/specs/2027-01-02-knowledge-no-review-design.md). A model call is made only to name a page for a
+ * gap that has no link (at most one a gap).
  * At most LEARN_LIMIT gaps a run; a gap that fails rests REST_DAYS; a removed entry's phrase is not learned for 90 days.
+ * A gap that is not about security (the model names no page: "NONE") is skipped for good, so the knowledge base
+ * stays on security and UMEagleEye (docs/superpowers/specs/2027-01-02-chatbot-rbac-scope-design.md section 6).
  */
 import { sql } from 'drizzle-orm'
 import type { DB } from '../db/client'
 import { NOW_ISO, isoShift, newId, rawStatement, rows } from '../db/d1Sql'
 import type { Env } from '../types'
-import { ALLOWED_SOURCE_HOSTS, GUIDANCE_MAX, entryProblems } from '../kg/knowledge'
+import { ALLOWED_SOURCE_HOSTS, GUIDANCE_MAX, entryProblems, type KbEntry } from '../kg/knowledge'
 import { unsafeMatches } from '../kg/safety'
 import { GAP_DAYS } from './gaps'
 import { clearLearnedCache } from './learned'
+import { learnDataGap } from './dataGaps'
 
 export const LEARN_LIMIT = 5
 export const REMOVED_DAYS = 90
+/** The skip reason for a gap that is not about security. */
+export const OFF_TOPIC = 'the topic is not about security'
+/** tried_at for an off-topic gap: later than any rest window, so the gap is never picked again. */
+export const NEVER_AGAIN_AT = '9999-12-31T00:00:00.000Z'
 export const REST_DAYS = 28
 export const PAGE_TIMEOUT_MS = 10_000
 export const MODEL_TIMEOUT_MS = 45_000
@@ -30,6 +38,8 @@ export interface LearnDeps {
   fetch: typeof fetch
   /** One model call: the reply's text. Used only to name a page for a gap without a link. */
   model: (messages: LearnMessage[]) => Promise<string>
+  /** NVD's API key, for the CVE descriptions of data gaps (knowledge/dataGaps.ts); without it NVD's lower rate applies */
+  nvdKey?: string
 }
 export interface LearnRun { learned: number; skipped: { phrase: string; why: string }[] }
 
@@ -103,14 +113,15 @@ function jsonIn(reply: string): Record<string, unknown> | null {
   } catch { return null }
 }
 
-const allowedUrl = (raw: unknown): URL | null => {
+/** PURE. The link as a URL when it is https on an allowed official site, else null. */
+export function allowedUrl(raw: unknown): URL | null {
   try {
     const u = new URL(String(raw))
     return u.protocol === 'https:' && ALLOWED_SOURCE_HOSTS.includes(u.hostname) ? u : null
   } catch { return null }
 }
 
-const PICK_PROMPT = `You name one page on an official security source that explains a topic. Allowed sites only: ${ALLOWED_SOURCE_HOSTS.join(', ')}. Reply with JSON only: {"url": "https://..."}. If you know no such page, reply {"url": null}.`
+const PICK_PROMPT = `You name one page on an official security source that explains a topic. Allowed sites only: ${ALLOWED_SOURCE_HOSTS.join(', ')}. Reply with JSON only: {"url": "https://..."}. If you know no such page, reply {"url": null}. If the topic is not about cybersecurity, threat intelligence, vulnerabilities, attacks, asset management or security compliance, reply {"url": "NONE"}.`
 
 /** The first PAGE_BYTES of a body, without reading the rest. */
 async function readCapped(res: Response): Promise<string> {
@@ -131,38 +142,52 @@ async function readCapped(res: Response): Promise<string> {
   return new TextDecoder().decode(all.slice(0, PAGE_BYTES))
 }
 
+/**
+ * What reading a page gave. outcome says what the source recheck (knowledge/selfCorrect.ts) does with a failure:
+ * gone (404, 410) and off_list remove the entry; retry (5xx, 429, a network error or timeout) tries next week; other
+ * (any other status, a page that is not text, too many redirects) keeps the entry.
+ */
+export type PageRead = { ok: true; html: string; url: URL } | { ok: false; why: string; outcome: 'gone' | 'off_list' | 'retry' | 'other' }
+
 // Each redirect is checked before it is followed, so no request ever goes to a site off the allowed list.
-async function readPage(start: URL, deps: LearnDeps): Promise<{ html: string; url: URL } | { why: string }> {
-  // called on its own, never as deps.fetch(): the Workers runtime refuses fetch with another `this`
-  const doFetch = deps.fetch
+export async function readPage(start: URL, doFetch: typeof fetch): Promise<PageRead> {
   try {
     let url = start
     for (let hop = 0; ; hop++) {
+      // called on its own, never as deps.fetch(): the Workers runtime refuses fetch with another `this`
       const res = await doFetch(url.toString(), { signal: AbortSignal.timeout(PAGE_TIMEOUT_MS), redirect: 'manual', headers: { accept: 'text/html,text/plain' } })
       if (res.status >= 300 && res.status < 400) {
         const next = allowedUrl(new URL(res.headers.get('location') ?? '', url).toString())
-        if (!next) return { why: 'the page moved off the allowed sources' }
-        if (hop + 1 >= MAX_HOPS) return { why: 'the page redirected too many times' }
+        if (!next) return { ok: false, why: 'the page moved off the allowed sources', outcome: 'off_list' }
+        if (hop + 1 >= MAX_HOPS) return { ok: false, why: 'the page redirected too many times', outcome: 'other' }
         url = next
         continue
       }
-      if (res.status !== 200) return { why: `the page answered ${res.status}` }
+      if (res.status !== 200) {
+        const outcome = res.status === 404 || res.status === 410 ? 'gone' : res.status >= 500 || res.status === 429 ? 'retry' : 'other'
+        return { ok: false, why: `the page answered ${res.status}`, outcome }
+      }
       const type = res.headers.get('content-type') ?? ''
-      if (type && !/text\/(html|plain)/i.test(type)) return { why: `the page is not text (${type.slice(0, 40)})` }
-      return { html: await readCapped(res), url: start }
+      if (type && !/text\/(html|plain)/i.test(type)) return { ok: false, why: `the page is not text (${type.slice(0, 40)})`, outcome: 'other' }
+      return { ok: true, html: await readCapped(res), url: start }
     }
   } catch (err) {
-    return { why: `the page could not be read (${err instanceof Error ? err.message.slice(0, 60) : 'error'})` }
+    return { ok: false, why: `the page could not be read (${err instanceof Error ? err.message.slice(0, 60) : 'error'})`, outcome: 'retry' }
   }
 }
 
 async function learnOne(db: DB, deps: LearnDeps, gap: { phrase: string; source_url: string | null; source_name: string | null }): Promise<string | null> {
   let link = gap.source_url
-  if (!link) link = String(jsonIn(await deps.model([{ role: 'system', content: PICK_PROMPT }, { role: 'user', content: `Topic: ${gap.phrase}` }]))?.url ?? '')
+  if (!link) {
+    const reply = await deps.model([{ role: 'system', content: PICK_PROMPT }, { role: 'user', content: `Topic: ${gap.phrase}` }])
+    const named = jsonIn(reply)?.url
+    if (reply.trim().toUpperCase() === 'NONE' || (typeof named === 'string' && named.trim().toUpperCase() === 'NONE')) return OFF_TOPIC
+    link = String(named ?? '')
+  }
   const url = allowedUrl(link)
   if (!url) return `the source ${link ? link.slice(0, 80) : '(none named)'} is not an allowed source`
-  const page = await readPage(url, deps)
-  if ('why' in page) return page.why
+  const page = await readPage(url, deps.fetch)
+  if (!page.ok) return page.why
   const words = topicWords(gap.phrase)
   const { title, passages } = pageParts(page.html)
   const excerpt = words.length ? pickExcerpt(passages, words) : null
@@ -180,37 +205,49 @@ async function learnOne(db: DB, deps: LearnDeps, gap: { phrase: string; source_u
   }
   const problem = entryProblems(entry)
   if (problem) return `the entry broke a rule (${problem.replace(/^kl-1: /, '')})`
-  // One batch: the record of what was learned (one live per phrase, so two runs at once learn it once), then the entry.
+  await saveLearned(db, gap.phrase, entry)
+  return null
+}
+
+/** Saves a checked entry. One batch: the record of what was learned (one live per phrase, so two runs at once learn it
+ *  once), then the entry, searched at once. */
+export async function saveLearned(db: DB, phrase: string, entry: KbEntry): Promise<void> {
   const draftId = newId()
   const tags = JSON.stringify(entry.tags)
   await db.batch([
     rawStatement(db, sql`INSERT INTO kb_drafts (draft_id, phrase, title, tags, guidance, source_url, source_name, status, decided_at)
-      VALUES (${draftId}, ${gap.phrase}, ${entry.title}, ${tags}, ${entry.guidance}, ${entry.source.url}, ${entry.source.name}, 'approved', ${NOW_ISO})
+      VALUES (${draftId}, ${phrase}, ${entry.title}, ${tags}, ${entry.guidance}, ${entry.source.url}, ${entry.source.name}, 'approved', ${NOW_ISO})
       ON CONFLICT DO NOTHING`),
     rawStatement(db, sql`INSERT INTO kb_learned (draft_id, title, tags, guidance, source_url, source_name, reviewed, reviewed_by)
       SELECT draft_id, title, tags, guidance, source_url, source_name, ${entry.reviewed}, NULL FROM kb_drafts WHERE draft_id = ${draftId}`),
   ])
-  return null
 }
 
-/** Learns from the most asked gaps (see the header). One gap failing never stops the others. */
-export async function learnFromGaps(db: DB, deps: LearnDeps, limit = LEARN_LIMIT): Promise<LearnRun> {
+/**
+ * Learns from the most asked gaps (see the header). One gap failing never stops the others. source 'question' (the
+ * default, the weekly run): what the chat could not answer, most asked first. 'data': the public ids seen in alerts
+ * (knowledge/dataGaps.ts), the most urgent tier first, learned from their official pages with no model call.
+ */
+export async function learnFromGaps(db: DB, deps: LearnDeps, limit = LEARN_LIMIT, opts: { source?: 'question' | 'data' } = {}): Promise<LearnRun> {
+  const source = opts.source ?? 'question'
+  const order = source === 'data' ? sql`COALESCE(g.tier, 4), g.count DESC, g.last_seen DESC` : sql`g.count DESC, g.last_seen DESC`
   const gaps = await rows<{ phrase: string; source_url: string | null; source_name: string | null }>(db, sql`
     SELECT g.phrase, g.source_url, g.source_name FROM kb_gaps g
-    WHERE g.last_seen >= ${isoShift(`-${GAP_DAYS} days`)}
+    WHERE g.source = ${source} AND g.last_seen >= ${isoShift(`-${GAP_DAYS} days`)}
       AND (g.tried_at IS NULL OR g.tried_at < ${isoShift(`-${REST_DAYS} days`)})
       AND NOT EXISTS (SELECT 1 FROM kb_drafts d WHERE d.phrase = g.phrase
         AND (d.status IN ('open', 'approved') OR (d.status = 'rejected' AND d.decided_at >= ${isoShift(`-${REMOVED_DAYS} days`)})))
-    ORDER BY g.count DESC, g.last_seen DESC
+    ORDER BY ${order}
     LIMIT ${Math.max(1, Math.min(LEARN_LIMIT, Math.floor(limit)))}`)
   const out: LearnRun = { learned: 0, skipped: [] }
   for (const gap of gaps) {
     let why: string | null
-    try { why = await learnOne(db, deps, gap) } catch (err) { why = `failed: ${err instanceof Error ? err.message.slice(0, 80) : 'error'}` }
+    try { why = source === 'data' ? await learnDataGap(db, deps, gap) : await learnOne(db, deps, gap) } catch (err) { why = `failed: ${err instanceof Error ? err.message.slice(0, 80) : 'error'}` }
     if (why) {
       out.skipped.push({ phrase: gap.phrase, why })
-      // it rests REST_DAYS, so one that keeps failing does not spend a model call every week
-      await db.run(sql`UPDATE kb_gaps SET tried_at = ${NOW_ISO}, tries = tries + 1 WHERE phrase = ${gap.phrase}`).catch(() => {})
+      // it rests REST_DAYS, so one that keeps failing does not spend a model call every week; an off-topic one, for good
+      const at = why === OFF_TOPIC ? sql`${NEVER_AGAIN_AT}` : NOW_ISO
+      await db.run(sql`UPDATE kb_gaps SET tried_at = ${at}, tries = tries + 1 WHERE phrase = ${gap.phrase}`).catch(() => {})
     } else out.learned++
   }
   if (out.learned) clearLearnedCache()
@@ -234,7 +271,7 @@ export function callLearnModel(env: Env, fetchFn: typeof fetch = fetch): LearnDe
 }
 
 /**
- * Runs the learning unless a run is already going (the Monday run, or "Learn from gaps now" in another tab): null then.
+ * Runs the learning unless a run is already going (the Monday run, or another cron run still going): null then.
  * A soft lock in KV, 15 minutes at most, like the feed update's.
  */
 export async function withLearnLock<T>(kv: { get(k: string): Promise<string | null>; put(k: string, v: string, o?: { expirationTtl?: number }): Promise<void>; delete(k: string): Promise<void> }, run: () => Promise<T>): Promise<T | null> {

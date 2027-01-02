@@ -27,6 +27,7 @@ import { inList } from './kgSql'
 import { pushVectors } from './vectors'
 import type { Decode } from '../db/d1Sql'
 import { recordJob } from './perf'
+import { dataGapStatement, dataIdsOf, signalKbLearnDataSafe, type DataIdRef } from '../knowledge/dataGaps'
 
 interface Source { prefix: string; pk: string; sql: string; decode: Decode<Row>; extract: (r: Row) => GraphDelta }
 
@@ -94,18 +95,29 @@ const SOURCES: Record<string, Source> = {
   events: {
     prefix: 'event', pk: 'event_id', extract: extractEvent,
     // details in Neon's jsonb key order: extract.ts takes the first 8 evidence scalars, so the order decides which.
-    decode: { details: 'jsonb', composite_risk_score: ['decimal', 2], timestamp: 'date', occurrences: 'int', indicators: 'json' },
+    decode: { details: 'jsonb', composite_risk_score: ['decimal', 2], timestamp: 'date', occurrences: 'int', indicators: 'json',
+      internet_facing: 'bool', criticality_score: 'int', clock_start: 'date', sla_policy: 'json' },
     // indicators is NULL, not [], for an event with no CTI indicators.
+    // the priority inputs are lib/priority.ts's: is_internet_facing (not the override), criticality 5 when unset,
+    // the clock from reopened_at or first_seen, and the tenant's fix-time policy (kg/priorityFacts.ts)
     sql: `SELECT t.event_id, t.asset_id, t.event_type, t.severity, t.details, t.composite_risk_score, t.timestamp, t.status, t.occurrences,
             a.tenant_id, a.hostname, a.ip_address,
-            (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE json_group_array(json_object('indicator_id', c.indicator_id, 'indicator_type', c.indicator_type, 'value', c.value, 'source', c.source, 'malware_family', c.malware_family)) END
+            a.is_internet_facing AS internet_facing, COALESCE(a.criticality_score, 5) AS criticality_score,
+            COALESCE(t.reopened_at, t.first_seen) AS clock_start,
+            COALESCE((SELECT tn.sla_policy FROM tenants tn WHERE tn.tenant_id = a.tenant_id), '{}') AS sla_policy,
+            (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE json_group_array(json_object('indicator_id', c.indicator_id, 'indicator_type', c.indicator_type, 'value', c.value, 'source', c.source, 'malware_family', c.malware_family, 'attack_software', c.attack_software, 'attack_techniques', json(c.attack_techniques))) END
              FROM event_cti_indicators j JOIN cti_indicators c ON c.indicator_id = j.indicator_id WHERE j.event_id = t.event_id) AS indicators
           FROM events t ${ASSET_JOIN} WHERE ${ids('t.event_id')}`,
   },
   advisories: {
-    prefix: 'advisory', pk: 'advisory_id', extract: extractAdvisory, decode: { created_at: 'date' },
+    prefix: 'advisory', pk: 'advisory_id', extract: extractAdvisory,
+    decode: { created_at: 'date', details: 'jsonb', composite_risk_score: ['decimal', 2], internet_facing: 'bool', criticality_score: 'int', clock_start: 'date', sla_policy: 'json' },
     sql: `SELECT t.advisory_id, t.event_id, t.summary, t.recommended_action, t.status, t.created_at, e.severity, e.event_type, e.asset_id,
-            a.tenant_id, a.hostname, a.ip_address
+            e.details, e.composite_risk_score,
+            a.tenant_id, a.hostname, a.ip_address,
+            a.is_internet_facing AS internet_facing, COALESCE(a.criticality_score, 5) AS criticality_score,
+            COALESCE(e.reopened_at, e.first_seen) AS clock_start,
+            COALESCE((SELECT tn.sla_policy FROM tenants tn WHERE tn.tenant_id = a.tenant_id), '{}') AS sla_policy
           FROM advisories t JOIN events e ON e.event_id = t.event_id JOIN assets a ON a.asset_id = e.asset_id
           WHERE ${ids('t.advisory_id')}`,
   },
@@ -186,7 +198,8 @@ const SOURCES: Record<string, Source> = {
 
 export const SOURCES_FOR_TEST = SOURCES
 
-export interface DrainResult { processed: number; remaining: number; blocked: number; quarantined: number; tenants: string[] }
+/** dataIds: how many public ids (CVE, CWE, ATT&CK) the finish batch noted as data gaps (knowledge/dataGaps.ts). */
+export interface DrainResult { processed: number; remaining: number; blocked: number; quarantined: number; tenants: string[]; dataIds: number }
 
 /** A row that failed this many claims is set aside (excluded from claims) until a new change resets it. */
 export const MAX_ATTEMPTS = 5
@@ -339,6 +352,7 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
   const tenants = new Set<string>()
   let blocked = 0
   const run: DrainRun = { failed: new Set(), left: new Set(), splits: Math.max(0, requests - DRAIN_BASE_REQUESTS) }
+  let dataRefs: DataIdRef[] = []
   if (claimed.length > 0) {
     const byTable = new Map<string, string[]>()
     for (const c of claimed) {
@@ -357,6 +371,7 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
     }
     const nodes = deltas.flatMap(d => d.nodes)
     await writeDeltas(q, deltas, await embedChanged(q, env, nodes), run)
+    dataRefs = dataIdsOf(nodes)
   }
 
   // Only entries unchanged since the claim: a newer change stays queued. A failed row stays too,
@@ -383,6 +398,9 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
       params: [claimedRows(waiting)],
     })
   }
+  // the public ids of these alerts become data gaps, in this same batch (no extra request); the count stays last
+  let gapStmt = dataGapStatement(dataRefs)
+  if (gapStmt) finish.push(gapStmt)
   finish.push({
     text: `
     SELECT count(*) FILTER (WHERE (claimed_until IS NULL OR claimed_until < ${NOW_ISO}) AND attempts < ${MAX_ATTEMPTS}) AS n,
@@ -390,11 +408,22 @@ export async function drainOutbox(q: Q, env: Env, limit = 500, tenantId?: string
     FROM kg_outbox WHERE ?1 IS NULL OR tenant_id = ?1 OR tenant_id IS NULL`,
     params: [scope],
   })
-  const finished = await runBatch(q, finish)
+  let finished: Row[][]
+  try {
+    finished = await runBatch(q, finish)
+  } catch (err) {
+    // The batch is all or nothing, so nothing of it was kept. A failing data-gap note (a D1 without migration 0012, say)
+    // must never hold the graph back: the batch runs once more without it. A subrequest limit is not retried.
+    if (!gapStmt || isSubrequestLimit(err)) throw err
+    console.error('[kg] data-gap note failed; the drain finishes without it:', err instanceof Error ? err.message : err)
+    finish.splice(finish.indexOf(gapStmt), 1)
+    gapStmt = null
+    finished = await runBatch(q, finish)
+  }
   const left = finished[finished.length - 1]?.[0]
   const quarantined = Number(left?.quarantined ?? 0)
   if (quarantined > 0) console.warn(`[kg] ${quarantined} outbox row(s) set aside after ${MAX_ATTEMPTS} failed attempts`)
-  return { processed: done.length, remaining: Number(left?.n ?? 0), blocked, quarantined, tenants: [...tenants] }
+  return { processed: done.length, remaining: Number(left?.n ?? 0), blocked, quarantined, tenants: [...tenants], dataIds: gapStmt ? dataRefs.length : 0 }
 }
 
 // A refresh is about four requests; a drain about ten; the vector push up to 34 more (see DRAIN_REQUESTS); the free plan
@@ -433,6 +462,8 @@ export function kgSyncFlags(bodies: unknown[]): KgSyncFlags {
 export async function runKgSync(q: Q, env: Env, refresh: (tenantId: string) => Promise<void>, flags: KgSyncFlags = {}): Promise<void> {
   const r = await drainOutbox(q, env)
   if (r.blocked) console.warn(`[kg] ${r.blocked} node(s) blocked by the secret check`)
+  // new public ids in the alerts: one learning run within KB_LEARN_DATA_DELAY (the chat's own drain asks for none)
+  if (r.dataIds > 0) await signalKbLearnDataSafe(env)
   // Every drain refreshes the companies it touched, up to what one Worker run can afford. A company
   // past the cap is recovered the next time its chat runs (refreshIfStale). The cron cannot recover
   // it, because the company's rows have already left the outbox.

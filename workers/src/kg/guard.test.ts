@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { citationProblems, classify, isTypedConfirmation, onlyAsksToClose, stripFormatEcho, closureClaimProblems, generalAnswerProblems, labelSuggestedSteps, parseKind, refersToOwnOrganisation, structureProblems, superadminRefusal, SUPERADMIN_ADVISORY_REFUSAL, toolMarkupProblems, pruneGuidance, verifyAnswer, wantsAdvisoryClosed, wrapUntrusted, type ModelCall } from './guard'
+import { isPlainRefusal, citationProblems, classify, isTypedConfirmation, onlyAsksToClose, stripFormatEcho, closureClaimProblems, generalAnswerProblems, labelSuggestedSteps, parseKind, refersToOwnOrganisation, structureProblems, superadminRefusal, asksForFix, isPlatformTopic, SUPERADMIN_ADVISORY_REFUSAL, toolMarkupProblems, pruneGuidance, verifyAnswer, wantsAdvisoryClosed, wrapUntrusted, type ModelCall } from './guard'
 
 const EVIDENCE = [
   'Device `web-01` (10.0.0.5), MAC aa:bb:cc:dd:ee:ff, 5 open critical alerts, 1,234 packages, score 72.0, port 8080.',
@@ -181,11 +181,11 @@ test('classify returns what the model says, with no tools offered', async () => 
   assert.equal(toolsSeen, undefined)
 })
 
-test('classify treats a model failure or garbage as system, the strictest path', async () => {
+test('classify treats a model failure or garbage on a question with no security word as neither (fails closed)', async () => {
   const boom: ModelCall = async () => { throw new Error('API down') }
-  assert.equal(await classify(boom, 'x'), 'system')
+  assert.equal(await classify(boom, 'x'), 'neither')
   const garbage: ModelCall = async () => ({ text: 'banana', toolCalls: [], truncated: false })
-  assert.equal(await classify(garbage, 'x'), 'system')
+  assert.equal(await classify(garbage, 'x'), 'neither')
 })
 
 test('classify gives the question to the model as marked data', async () => {
@@ -536,13 +536,32 @@ test('a message that also asks something else is not only a close request', () =
     assert.equal(onlyAsksToClose(q), false, q)
 })
 
-test('superadminRefusal: fix or an advisory is refused in fixed words; general and system are not', () => {
-  assert.equal(SUPERADMIN_ADVISORY_REFUSAL, 'The Platform Superadmin can view overall statistics and ask general security questions, but cannot debug advisories.')
-  assert.equal(superadminRefusal('fix', false), SUPERADMIN_ADVISORY_REFUSAL)
-  assert.equal(superadminRefusal('general', true), SUPERADMIN_ADVISORY_REFUSAL)
-  assert.equal(superadminRefusal('system', true), SUPERADMIN_ADVISORY_REFUSAL)
-  assert.equal(superadminRefusal('general', false), null)
-  assert.equal(superadminRefusal('system', false), null)
+test('asksForFix: fix intent in English and Malay, not explanations', () => {
+  for (const q of ['What should I fix first?', 'how do I patch openssl?', 'How do I fix the advisory on web-01?', 'give me the fix steps', 'how can we remediate this?', 'apa yang perlu saya baiki dulu?', 'macam mana nak betulkan server ni?'])
+    assert.equal(asksForFix(q), true, q)
+  for (const q of ['What is CVE-2024-3094?', 'explain this alert', 'what is the overall status?', 'how many assets do we have?'])
+    assert.equal(asksForFix(q), false, q)
+})
+
+test('isPlatformTopic: UMEagleEye\'s own workings, not a device', () => {
+  for (const q of ['How do I fix the failing threat feed?', 'the graph sync backlog keeps growing', 'why is the platform slow?', 'queue errors in the worker'])
+    assert.equal(isPlatformTopic(q), true, q)
+  for (const q of ['web-01 is broken', 'how do I patch openssl?'])
+    assert.equal(isPlatformTopic(q), false, q)
+})
+
+test('superadminRefusal: organisation fixes refused; platform fixes with no tenant picked allowed', () => {
+  assert.equal(SUPERADMIN_ADVISORY_REFUSAL, "The Platform Superadmin can view overall statistics, fix UMEagleEye's own platform problems and ask general security questions, but does not get fix steps for an organisation's devices, alerts or advisories. The organisation's own team handles those.")
+  assert.equal(superadminRefusal(null, false, 'What should I fix first?', true), SUPERADMIN_ADVISORY_REFUSAL)
+  assert.equal(superadminRefusal(null, false, 'What should I fix first?', false), SUPERADMIN_ADVISORY_REFUSAL) // not a platform topic
+  assert.equal(superadminRefusal(null, false, 'how do I patch openssl?', false), SUPERADMIN_ADVISORY_REFUSAL)
+  assert.equal(superadminRefusal(null, false, 'How do I fix the failing threat feed?', false), null)
+  assert.equal(superadminRefusal(null, false, 'How do I fix the failing threat feed?', true), SUPERADMIN_ADVISORY_REFUSAL)
+  assert.equal(superadminRefusal('fix', false, 'the graph sync backlog keeps growing', false), null)
+  assert.equal(superadminRefusal('fix', false, 'web-01 is broken', false), SUPERADMIN_ADVISORY_REFUSAL)
+  assert.equal(superadminRefusal('general', true, 'what does this mean?', false), SUPERADMIN_ADVISORY_REFUSAL)
+  assert.equal(superadminRefusal('general', false, 'What is CVE-2024-3094?', true), null)
+  assert.equal(superadminRefusal('system', false, 'how many assets are there?', true), null)
 })
 
 // Eval v7 (21 Nov): correct answers ended as "I don't know" because the fact check rejected these.
@@ -643,4 +662,9 @@ test('an address the user gave may be used in the suggested commands, never stat
   // the user's address stated as a fact about the environment is still refused
   const fact = '## From your environment\nThe admin network is 10.88.0.0/24 [S1].\n\n## Expert guidance\n1. Restrict SSH [K1].\n\nConfidence: High - cited.'
   assert.ok(verifyAnswer(fact, ev, 'fix', q).includes('10.88.0.0'))
+})
+
+test('isPlainRefusal accepts the fixed role refusal and nothing that adds facts', () => {
+  assert.equal(isPlainRefusal("Your role doesn't include View SBOMs, so I can't see device SBOMs and dependencies. Ask your Tenant Superadmin."), true)
+  assert.equal(isPlainRefusal("Your role doesn't include View SBOMs. web-01 has 3 packages."), false)
 })

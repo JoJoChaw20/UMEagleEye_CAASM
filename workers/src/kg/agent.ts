@@ -19,11 +19,12 @@ import { readModelReply } from './llm/providers'
 import { z } from 'zod'
 import type { Env } from '../types'
 import { ACTIVE_ADVISORY_STATUSES, advisoryIdPrefix } from '../lib/advisoryScope'
-import { decide, refusalMessage } from '../lib/actions'
-import { accessFor, accessSql, analystAccess, type Access } from './access'
+import { decide, refusalMessage, type ActionKey } from '../lib/actions'
+import { accessFor, accessSql, type Access } from './access'
+import { TENANT_RULES, TENANT_TYPES, missingAreasLine, problemRefusal, tenantTypeOf, typeRefusal } from './typeAccess'
 import { breachCountRefusal, countTypeOf } from './breachAccess'
 import { clip, type Row } from './extract'
-import { FOUND_HINT, GUIDANCE_PRUNED_NOTE, IDK, STEPS_HINT, citationProblems, citedRefs, classify, closureClaimProblems, generalAnswerProblems, isTypedConfirmation, labelSuggestedSteps, onlyAsksToClose, refersToOwnOrganisation, stripFormatEcho, structureProblems, isOverviewQuestion, isPlainRefusal, superadminRefusal, toolMarkupProblems, citedRefsOf, confidenceProblems, expertCitationProblems, pruneGuidance, pruneGuidanceContaining, verifyAnswer, wantsAdvisoryClosed, wrapUntrusted, type ChatMessage, type Kind, type ModelCall, type ModelOptions, type ModelReply, type ToolCall } from './guard'
+import { FOUND_HINT, GUIDANCE_PRUNED_NOTE, IDK, STEPS_HINT, citationProblems, citedRefs, classify, closureClaimProblems, generalAnswerProblems, isTypedConfirmation, labelSuggestedSteps, onlyAsksToClose, refersToOwnOrganisation, stripFormatEcho, structureProblems, isOverviewQuestion, isPlainRefusal, superadminRefusal, SUPERADMIN_ADVISORY_REFUSAL, toolMarkupProblems, citedRefsOf, confidenceProblems, expertCitationProblems, pruneGuidance, pruneGuidanceContaining, verifyAnswer, wantsAdvisoryClosed, wrapUntrusted, type ChatMessage, type Kind, type ModelCall, type ModelOptions, type ModelReply, type ToolCall } from './guard'
 import { refreshIfStale, refreshPlatformProblems } from './problems'
 import { lastSbomColumn, sameProblemOpen, stillDetectedMessage } from './detection'
 import { PERF_LIMITS_NOTE, askedTimeNote, gapRanges, refreshPerf } from './perf'
@@ -195,7 +196,18 @@ export interface GraphResult {
 
 const FAILED = 'The assistant failed. Please try again.'
 const NEITHER = 'I can only help with UMEagleEye, your company\'s environment, and general security questions.'
-const RESTRICTED = 'Your role only has access to overall status and security score.'
+const RESTRICTED = 'Your role doesn\'t include any view of your organisation\'s data, so I can\'t answer that here. General security questions still work. Ask your Tenant Superadmin for access.'
+
+/**
+ * True when the answer is one of the fixed refusals (off topic, no data access, the Platform Superadmin and an
+ * organisation's fix), notes above it aside. With no model left, chatRun keeps such an answer as it is instead of
+ * searching records for an evidence-only answer: a refusal never turns into a look at the data.
+ */
+export function isFixedRefusal(text: string): boolean {
+  const body = text.split('\n\n').filter(p => !p.startsWith('> ')).join('\n\n')
+  return [NEITHER, RESTRICTED, SUPERADMIN_ADVISORY_REFUSAL].some(r => plainCharacters(r) === body)
+}
+const PARTIAL_PROBLEMS = 'Only problems from the areas this role can view are listed; the total counts those only.'
 const NO_COMPANY = 'Your account is not linked to a company, so there is no company data to answer from.'
 const GENERAL_LABEL = '**General security guidance, not specific to your environment.**'
 const CATCHING_UP = 'Still catching up: some recent changes have not reached the chatbot yet, so this answer may be missing the newest data.'
@@ -226,6 +238,9 @@ const GROUNDED = [
   'For how to fix, harden, patch, restrict or roll back something, use search_knowledge and put that advice under "## Expert guidance", each paragraph citing its [K#] or [L#] ref. Search it with general words only, never with this company\'s names or addresses.',
 ]
 
+/** How to explain a priority (docs/superpowers/specs/2027-01-02-knowledge-grows-with-data-design.md). */
+export const PRIORITY_RULE = 'For why an alert or advisory has its priority, or what to do first, use its priority, tier, due and why facts (from its record or from top_priorities) and tiers_explained, and cite the record. An item is overdue when its due date is before today\'s date.'
+
 const PROPOSE_RULE = 'The user asked to close an advisory: call propose_resolve_advisory. It only proposes: tell the user to press Confirm. If it answers that the problem is still detected, nothing was proposed: tell the user that, with the device and last scan time it gives, and do not mention Confirm.'
 
 // The headings and what goes under them are on separate lines: with "## What we found: <instruction>"
@@ -242,13 +257,14 @@ const GENERAL_PROMPT = [
   'Answer this general security question from your own knowledge. You have no company data, so never state or imply anything about this company, its assets or its settings.',
 ].join('\n')
 
-function groundedPrompt(kind: Kind, access: Access, restricted: boolean, canPropose: boolean, countsOnly = false): string {
-  const lines = [...SAFETY, ...GROUNDED]
+export function groundedPrompt(kind: Kind, access: Access, missing: string | null, canPropose: boolean, countsOnly = false): string {
+  const lines = [...SAFETY, ...GROUNDED, PRIORITY_RULE]
   if (countsOnly) lines.push(COUNTS_ONLY_RULE)
   if (canPropose) lines.push(PROPOSE_RULE)
   if (kind === 'fix') lines.push(...FIX_FORMAT)
   if (!access.tenantId) lines.push('No company is selected, so only shared knowledge is visible. If the question needs company data, say a company must be picked.')
-  if (restricted) lines.push('This user may only see overall status and security score. Decline anything else.')
+  // the areas this role lacks, with the fixed reply (kg/typeAccess.ts); the server already hides their data
+  if (missing) lines.push(missing)
   return lines.join('\n')
 }
 
@@ -357,6 +373,8 @@ interface ToolSpec {
   costOf?: (rawArgs: string) => number
   /** Runs outside the metered context, so its cost is taken before it runs. */
   live?: boolean
+  /** The page action it needs (decide); without it the tool is not offered, and a call is refused. */
+  action?: ActionKey
   /** The route-provided runner it needs; without it the tool is not offered. */
   needs?: 'intel' | 'overview' | 'coverage' | 'sections' | 'frameworks' | 'integration' | 'integrationList' | 'contract' | 'playbookStats' | 'research'
 }
@@ -395,7 +413,7 @@ export function feedValueOf(question: string): string | null {
 
 const stringProp = (description: string) => ({ type: 'string', description })
 
-const SearchArgs = z.object({ query: z.string().min(1).max(500), types: z.array(z.string().max(40)).max(10).optional(), limit: z.number().int().min(1).max(25).optional() }).strict()
+const SearchArgs = z.object({ query: z.string().min(1).max(500), types: z.array(z.string().max(40)).max(10).optional(), limit: z.number().int().min(1).max(25).optional(), priority: z.enum(['P1', 'P2', 'P3', 'P4']).optional() }).strict()
 const KeyArgs = z.object({ key: z.string().min(1).max(200) }).strict()
 const KnowledgeArgs = z.object({ query: z.string().min(1).max(300), tags: z.array(z.string().max(30)).max(5).optional() }).strict()
 const CveArgs = z.object({ cve_id: z.string().trim().max(20).regex(/^CVE-\d{4}-\d{4,}$/i) }).strict()
@@ -435,9 +453,7 @@ const ProposeArgs = z.object({ advisory_id: z.string().min(4).max(36) }).strict(
 const nodeOf = (r: Row): NodeView => ({ key: r.key, type: r.type, title: r.title, body: clip(r.body, 700), props: r.props, source: r.source_ref ?? null })
 
 // A filtered-out type counts as zero, and a zero is a citable "all clear". These say so instead.
-const STATUS_TYPES = new Set(['status', 'posture'])
-const COMPANY_TYPES = new Set(['asset', 'address', 'software', 'identifier', 'relationship', 'sbom', 'dependency', 'event', 'cve', 'indicator',
-  'advisory', 'ti_event', 'agent', 'topology', 'link', 'scan', 'posture', 'status', 'problem', 'drift', 'sensor', 'breach', 'identification', 'fix_check'])
+const COMPANY_TYPES = new Set(TENANT_TYPES)
 
 // Only the UMEagleEye team sees these: speed history, and records built from UMEagleEye's own code.
 const PLATFORM_TYPES = new Set(['performance_window', 'route', 'table', 'queue', 'cron', 'class', 'function'])
@@ -448,6 +464,7 @@ const isPlatformProblem = (where: Record<string, unknown> = {}): boolean =>
 /** The fields the Platform Superadmin may filter or group a count by: categories, never names or addresses. */
 export const STATISTIC_FIELDS: ReadonlySet<string> = new Set([
   'severity', 'status', 'deviceType', 'eventType', 'internetFacing', 'inMyAssets', 'criticality', 'active', 'open', 'kind', 'retired', 'scanType',
+  'priority', 'tier',
 ])
 
 /** PURE. Why a superadmin count may not use these filters or this grouping, or null. */
@@ -458,7 +475,8 @@ export function statisticRefusal(where?: Record<string, unknown>, groupBy?: stri
 
 function countRefusal(type: string, access: Access, where?: Record<string, unknown>): string | null {
   const breach = breachCountRefusal(type, access); if (breach) return breach
-  if (!access.analyst && !STATUS_TYPES.has(type)) return 'This user\'s role only covers overall status and security score, so that cannot be counted.'
+  // a company type the role lacks (any spelling): refused, naming the action, never a citable 0
+  const role = typeRefusal(type, access.types); if (role) return role
   if (!access.platform && (PLATFORM_TYPES.has(type) || (type === 'problem' && isPlatformProblem(where)))) {
     return 'Only the UMEagleEye team can see these records, so they cannot be counted for this user.'
   }
@@ -467,7 +485,8 @@ function countRefusal(type: string, access: Access, where?: Record<string, unkno
 }
 
 async function listProblems(args: z.infer<typeof ProblemArgs>, s: RunState): Promise<unknown> {
-  if (!s.access.analyst) return { error: 'This user\'s role only covers overall status and security score, so problems cannot be listed.' }
+  if (!s.access.platform && !(s.access.rules?.length)) return { error: problemRefusal('listed') }
+  const partial = !s.access.platform && (s.access.rules?.length ?? 0) < TENANT_RULES.length
   const params: unknown[] = []
   const where = accessSql(s.access, 'n', params)
   let filter = ''
@@ -482,7 +501,7 @@ async function listProblems(args: z.infer<typeof ProblemArgs>, s: RunState): Pro
   const limit = args.limit ?? PROBLEM_LIST_MAX
   const rows = await s.ctx.query(`SELECT n.key, n.type, n.title, n.body, n.props, n.source_ref FROM kg_nodes n WHERE ${condition}
     ORDER BY CAST(n.props ->> 'rank' AS REAL) DESC NULLS LAST, n.title LIMIT ${limit}`, params, NODE_DECODE)
-  return { total: Number(totalRow?.total ?? 0), shown: rows.length, problems: rows.map(r => withRef(s, nodeOf(r))) }
+  return { total: Number(totalRow?.total ?? 0), shown: rows.length, problems: rows.map(r => withRef(s, nodeOf(r))), ...(partial ? { note: PARTIAL_PROBLEMS } : {}) }
 }
 
 /** The JS types the Neon driver gave: the scan times as Dates, the check as a boolean. */
@@ -538,9 +557,10 @@ const TOOLS: ToolSpec[] = [
       query: stringProp('What to look for.'),
       types: { type: 'array', items: { type: 'string' }, description: 'Only these node types: asset, address, software, identifier, relationship, sbom, dependency, event (an alert), cve, indicator, advisory, ti_event, agent, topology, link, scan, posture, status, problem, drift (a recorded device change), sensor (the discovery sensors of a company), breach (a PDPA breach register entry; only for roles that may view the breach register), identification (how a device was identified, with the evidence), doc, page, route, table, file.' },
       limit: { type: 'integer', minimum: 1, maximum: 25 },
+      priority: { type: 'string', enum: ['P1', 'P2', 'P3', 'P4'], description: 'Only alerts (event) and advisories of this priority.' },
     } },
     args: SearchArgs,
-    run: async (args: z.infer<typeof SearchArgs>, s) => ({ results: (await searchGraph(s.ctx.query, s.ctx.env, s.access, args.query, { types: args.types, limit: args.limit })).map(n => withRef(s, n)) }),
+    run: async (args: z.infer<typeof SearchArgs>, s) => ({ results: (await searchGraph(s.ctx.query, s.ctx.env, s.access, args.query, { types: args.types, limit: args.limit, priority: args.priority })).map(n => withRef(s, n)) }),
   },
   {
     name: 'get_node', title: 'Reading a record',
@@ -573,7 +593,7 @@ const TOOLS: ToolSpec[] = [
     description: 'The exact number of records of one type, with exact-match property filters, optionally grouped by a property, or listed. For open alerts use type event with {"open":true}; closed alerts also count unless you filter. For open advisories use type advisory with {"active":true}.',
     parameters: { type: 'object', additionalProperties: false, required: ['type'], properties: {
       type: stringProp('The node type, such as asset, event, advisory, drift (a recorded device change), sensor (the discovery sensors of a company), breach (a PDPA breach register entry; only for roles that may view the breach register) or identification (how a device was identified, with the evidence). indicator counts only the indicators matched to an alert; the threat feed itself (its total and sources) is get_section threat_feed.'),
-      where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve. advisory: active (boolean), status, severity. asset: deviceType, internetFacing, inMyAssets, criticality, inService (assets are counted in service only, as on the dashboard; inService false counts retired, lost, disposed or archived ones). agent: status, retired, kind. scan: status, scanType.' },
+      where: { type: 'object', description: 'Exact property matches. event (alert): open (boolean), severity, status, eventType, cve, priority (P1, P2, P3 or P4), tier (Compromise, Exploited, Fix, Review). advisory: active (boolean), status, severity, priority (P1, P2, P3 or P4), tier (Compromise, Exploited, Fix, Review). asset: deviceType, internetFacing, inMyAssets, criticality, inService (assets are counted in service only, as on the dashboard; inService false counts retired, lost, disposed or archived ones). agent: status, retired, kind. scan: status, scanType.' },
       group_by: stringProp('A property name to group the count by, one of the where properties. Alerts per device: type event, group_by assetKey.'),
     } },
     args: CountArgs,
@@ -581,7 +601,9 @@ const TOOLS: ToolSpec[] = [
       // Round 3, M-A: "which asset has the most open alerts" needs alerts per device; counted without a grouping, the
       // per-device numbers had to be tallied from titles, and a tallied number fails verification.
       // Any spelling of breach ("Breaches") is the breach type: refused without access, counted with it (not a wrong 0).
-      const typed = countTypeOf(rawArgs.type) === rawArgs.type ? rawArgs : { ...rawArgs, type: countTypeOf(rawArgs.type) }
+      // Any spelling of a company type ("SBOMs", " Agent ", "alerts") is that type: refused without its action, counted with it.
+      const normal = tenantTypeOf(rawArgs.type) ?? countTypeOf(rawArgs.type)
+      const typed = normal === rawArgs.type ? rawArgs : { ...rawArgs, type: normal }
       const args = typed.type === 'event' && !typed.group_by && !s.countsOnly && asksAssetRanking(s.question ?? '') ? { ...typed, group_by: 'assetKey' } : typed
       const refusal = countRefusal(args.type, s.countAccess, args.where) ?? (s.countsOnly ? statisticRefusal(args.where, args.group_by) : null)
       if (refusal) return { error: refusal }
@@ -610,6 +632,7 @@ const TOOLS: ToolSpec[] = [
     args: z.object({}).strict(),
     cost: OVERVIEW_SUBREQUESTS,
     live: true,
+    action: 'dashboard.view',
     needs: 'overview',
     run: async (_args: Record<string, never>, s) => {
       if (!s.ctx.overview) return { error: 'The overview is not available here.' }
@@ -640,6 +663,7 @@ const TOOLS: ToolSpec[] = [
     args: z.object({ days: z.union([z.literal(30), z.literal(90)]).optional() }).strict(),
     cost: 2,
     live: true,
+    action: 'advisory.view',
     needs: 'playbookStats',
     run: async (args: { days?: 30 | 90 }, s) => {
       if (!s.ctx.playbookStats) return { error: 'The fix check results are not available here.' }
@@ -656,6 +680,7 @@ const TOOLS: ToolSpec[] = [
     args: z.object({}).strict(),
     cost: COVERAGE_SUBREQUESTS,
     live: true,
+    action: 'asset.view',
     needs: 'coverage',
     run: async (_args: Record<string, never>, s) => {
       if (!s.ctx.coverage) return { error: 'Coverage is not available here.' }
@@ -849,18 +874,25 @@ const TOOLS: ToolSpec[] = [
 const BY_NAME = new Map(TOOLS.map(t => [t.name, t]))
 const OPENAI_TOOLS = TOOLS.map(t => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.parameters } }))
 const NEEDS = new Map(TOOLS.filter(t => t.needs).map(t => [t.name, t.needs!]))
+const ACTION_OF = new Map(TOOLS.filter(t => t.action).map(t => [t.name, t.action!]))
 
 /** The tools offered this round: the close tool only when a close may be proposed, route-backed tools only when wired. */
 function offeredTools(s: RunState) {
   return OPENAI_TOOLS.filter(t => {
     if (t.function.name === 'propose_resolve_advisory' && !s.canPropose) return false
     if (t.function.name === 'search_knowledge' && s.overview) return false
+    const action = ACTION_OF.get(t.function.name)
+    if (action && !decide(s.ctx.user, action).ok) return false
     const needs = NEEDS.get(t.function.name)
     return !needs || Boolean(s.ctx[needs])
   })
 }
 
 async function executeTool(spec: ToolSpec, rawArgs: string, s: RunState): Promise<unknown> {
+  if (spec.action) {
+    const d = decide(s.ctx.user, spec.action)
+    if (!d.ok) return { error: refusalMessage(d.reason, spec.action) }
+  }
   let parsed: unknown
   try { parsed = JSON.parse(rawArgs || '{}') } catch { return { error: 'Arguments were not valid JSON.' } }
   const valid = spec.args.safeParse(parsed)
@@ -1664,6 +1696,14 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     const roleCanClose = decide(ctx.user, 'advisory.close_via_chat').ok
     if (!roleCanClose && onlyAsksToClose(question)) return await release(cannotClose(ctx.user))
 
+    // The Platform Superadmin gets fix steps for UMEagleEye's own platform only: a fix request inside an
+    // organisation, or from an advisory, is refused before any model call.
+    const superPicked = ctx.user.role === 'superadmin' && accessFor(ctx.user, ctx.pickedTenant).tenantId !== null
+    if (ctx.user.role === 'superadmin') {
+      const early = superadminRefusal(null, Boolean(ctx.advisoryContext), question, superPicked)
+      if (early) { result.kind = 'fix'; return await release(early) }
+    }
+
     let kind = await classify(ctx.ai, question)
     // The user's own words decide this, not the model: a question about "our servers" needs company
     // data, so it takes the grounded path, where an invented count cannot pass verification.
@@ -1681,14 +1721,13 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     if (overviewQuestion && kind !== 'neither') kind = 'system'
     // A question asked from an advisory is about fixing that advisory, so it is answered from its facts.
     const advisory = ctx.advisoryContext ?? null
-    if (advisory && (kind === 'general' || kind === 'neither')) kind = 'fix'
+    // An off-topic question stays neither, even from an advisory.
+    if (advisory && kind === 'general') kind = 'fix'
     result.kind = kind
-    // The Platform Superadmin views statistics and asks general questions; it never debugs an advisory.
-    const superRefusal = ctx.user.role === 'superadmin' ? superadminRefusal(kind, Boolean(advisory)) : null
+    // The Platform Superadmin views statistics and asks general questions; it gets fix steps for platform problems only.
+    const superRefusal = ctx.user.role === 'superadmin' ? superadminRefusal(kind, Boolean(advisory), question, superPicked) : null
     if (superRefusal) return await release(superRefusal)
     if (kind === 'neither') return await release(NEITHER)
-    // The route already checked advisory.generate (which needs advisory.view and alert.view) for this advisory.
-    if (!analystAccess(ctx.user) && kind !== 'system' && !advisory) return await release(RESTRICTED)
     // A fix answer is always safety-reviewed, so its review is held back from the lookups, as is one continuation.
     budget.holdBack(ANSWER_SUBREQUESTS + CONTINUE_SUBREQUESTS + (kind === 'fix' ? REVIEW_SUBREQUESTS : 0))
     const finish = (msgs: ChatMessage[], r: ModelReply, reserve: number) => finishAnswer(ctx.ai, budget, emit, msgs, r, reserve)
@@ -1725,6 +1764,11 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
 
     const access = accessFor(ctx.user, ctx.pickedTenant)
     if (access.none) return await release(NO_COMPANY)
+    // A role with no view of the organisation's data: nothing to answer from, except the contract, which every member
+    // sees. The route already checked advisory.generate for an advisory. General questions were answered above.
+    if (!access.platform && (access.types ?? []).length === 0 && !advisory && !(ctx.contract && asksContract(question))) return await release(RESTRICTED)
+    // Without dashboard.view an overview question is answered from the graph, not the dashboard's numbers.
+    const canOverview = Boolean(ctx.overview) && decide(ctx.user, 'dashboard.view').ok
 
     if (access.tenantId) result.catchingUp = await syncCompany(ctx, access.tenantId, result.tools, emit, question)
     const notes: string[] = []
@@ -1742,7 +1786,7 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     if (asksToClose && !roleCanClose) notes.push(cannotClose(ctx.user))
     const canPropose = asksToClose && roleCanClose
     const countsOnly = ctx.user.role === 'superadmin'
-    const s: RunState = { ctx, access: countsOnly ? { ...access, tenantId: null } : access, countAccess: access, countsOnly, book: new SourceBook('S'), kbook: new SourceBook('K'), lbook: new SourceBook('L'), calls: 0, evidence: [], proposal: null, canPropose, budget, dropProposal, closeRefusal: null, overview: overviewQuestion && Boolean(ctx.overview), question }
+    const s: RunState = { ctx, access: countsOnly ? { ...access, tenantId: null } : access, countAccess: access, countsOnly, book: new SourceBook('S'), kbook: new SourceBook('K'), lbook: new SourceBook('L'), calls: 0, evidence: [], proposal: null, canPropose, budget, dropProposal, closeRefusal: null, overview: overviewQuestion && canOverview, question }
     state = s
     // Values the server computed (current UTC time, recorded range, gaps, the time asked in UTC+8 and UTC) may be
     // cited. Nothing the user or the model wrote goes in: the asked-time line holds only the parsed time.
@@ -1750,9 +1794,9 @@ export async function runGraphAgent(unmetered: GraphCtx, question: string, histo
     // Not for a role limited to the overall status. An overview gets entries only for incident wording, and then its
     // rule asks for Expert guidance from them. Computed before the prompt, which depends on it; it never runs with
     // advisoryMessage or knowledgeMessage (those need fix or an advisory), so the K and evidence order is unchanged.
-    const sysKb = kind === 'system' && !advisory && analystAccess(ctx.user) ? systemKnowledgeMessage(s, question) : []
+    const sysKb = kind === 'system' && !advisory && access.analyst ? systemKnowledgeMessage(s, question) : []
     const messages: ChatMessage[] = [
-      { role: 'system', content: groundedPrompt(kind, access, !analystAccess(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && ctx.overview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (ctx.sections && asksMycert(question) ? `\n${MYCERT_RULE}` : '') + (ctx.sections && asksLicences(question) ? `\n${LICENCES_RULE}` : '') + (ctx.sections && asksAlertFacts(question) ? `\n${ALERT_FACTS_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
+      { role: 'system', content: groundedPrompt(kind, access, missingAreasLine(ctx.user), canPropose, countsOnly) + (perf ? ['', PERF_RULE, ...perfFacts].join('\n') : '') + (overviewQuestion && canOverview ? `\n${sysKb.length && s.overview ? OVERVIEW_INCIDENT_RULE : OVERVIEW_RULE}` : '') + (ctx.sections && asksThreatFeed(question) ? `\n${THREAT_FEED_RULE}` : '') + (ctx.sections && asksSlaPerformance(question) ? `\n${SLA_PERFORMANCE_RULE}` : '') + (ctx.sections && asksMycert(question) ? `\n${MYCERT_RULE}` : '') + (ctx.sections && asksLicences(question) ? `\n${LICENCES_RULE}` : '') + (ctx.sections && asksAlertFacts(question) ? `\n${ALERT_FACTS_RULE}` : '') + (asksAssetRanking(question) && !countsOnly ? `\n${RANKING_RULE}` : '') + (ctx.sections || ctx.frameworks || ctx.integration ? `\n${OUTCOME_RULE}` : '') + `\n${answerLanguage(questionLanguage(question, ctx.lang ?? 'en'))} Citations such as [S1] stay as they are.` },
       ...(advisory ? [advisoryMessage(s, advisory)] : []),
       ...(kind === 'fix' || advisory ? knowledgeMessage(s, question, advisory) : []),
       ...sysKb,

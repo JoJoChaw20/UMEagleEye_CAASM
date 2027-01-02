@@ -1,0 +1,7 @@
+// Test fixtures for knowledge/dataGaps.ts: short HTML and JSON cut from the live pages (markers checked on 2 Jan 2027).
+export const CWE_HTML = `<html><body><div id="Description"><div class="heading" id="79_Description"><span class="toggle">-</span> Description</div>
+<div class="expandblock"><div class="detail"><div class="indent"><table><tr><td>The product does not neutralize or incorrectly neutralizes user-controllable input before it is placed in output that is used as a web page that is served to other users.</td></tr></table></div></div></div></div>
+<div id="Extended_Description"><div class="heading">Extended Description</div><p>Extended text here that is not wanted.</p></div></body></html>`
+export const ATT_HTML = `<html><body><div class="description-body"><p>Adversaries may use <a href="/techniques/T1078">Valid Accounts</a> to log into a computer using the Remote Desktop Protocol (RDP). The adversary may then perform actions as the logged-on user.</p></div><div>menu</div></body></html>`
+export const NVD_BODY = { vulnerabilities: [{ cve: { id: 'CVE-2024-3094', descriptions: [{ lang: 'es', value: 'Se descubrio codigo malicioso en los tarballs de xz.' }, { lang: 'en', value: 'Malicious code was discovered in the upstream tarballs of xz, starting with version 5.6.0. Through a series of complex obfuscations, the liblzma build process extracts a prebuilt object file.' }] } }] }
+

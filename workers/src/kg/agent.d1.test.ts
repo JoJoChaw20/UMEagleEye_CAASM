@@ -47,7 +47,7 @@ test('listProblems orders rank numerically, \'10\' above \'9\', NULL rank last',
   problem(t, 'problem:none', undefined)
   problem(t, 'problem:num', 9.5)
   problem(t, 'problem:big', 100)
-  const { result, events } = run(t, { role: 'superadmin', tenantId: null, question: 'what should I fix first?', replies: [tools(call('list_problems', {})), text('Ranked [S1] [S2] [S3] [S4] [S5].')] })
+  const { result, events } = run(t, { role: 'superadmin', tenantId: null, question: 'how do I fix the worst platform problems?', replies: [tools(call('list_problems', {})), text('Ranked [S1] [S2] [S3] [S4] [S5].')] })
   await result
   assert.deepEqual(finalOf(events)?.sources.map(s => s.key), ['problem:big', 'problem:ten', 'problem:num', 'problem:nine', 'problem:none'])
   t.close()
@@ -57,7 +57,7 @@ test('listProblems with a severity filter binds it as ?N after the access parame
   const t = testDb()
   problem(t, 'problem:hi', 5)
   t.raw.prepare(`INSERT INTO kg_nodes (key, tenant_id, visibility, role_group, type, title, body, props) VALUES ('problem:lo', NULL, 'platform', 'analyst', 'problem', 'lo', 'b', '{"rank":50,"severity":"low"}')`).run()
-  const { result, events } = run(t, { role: 'superadmin', tenantId: null, question: 'what should I fix first?', replies: [tools(call('list_problems', { severity: 'high' })), text('One [S1].')] })
+  const { result, events } = run(t, { role: 'superadmin', tenantId: null, question: 'how do I fix the worst platform problems?', replies: [tools(call('list_problems', { severity: 'high' })), text('One [S1].')] })
   await result
   assert.deepEqual(finalOf(events)?.sources.map(s => s.key), ['problem:hi'])
   t.close()

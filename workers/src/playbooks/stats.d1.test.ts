@@ -60,12 +60,13 @@ test('the chat runner: the caller\'s own organisation; totals for the platform s
     const b = await seedTenant(t.db)
     await run(t.db, a, { outcome: 'closed', startedDaysAgo: 2, hoursToFinish: 24 })
     await run(t.db, b, { outcome: 'closed', startedDaysAgo: 2, hoursToFinish: 24 })
-    const mine = await loadPlaybookResults(t.db, { role: 'tenant_user', tenantId: a }, 30) as any
+    const mine = await loadPlaybookResults(t.db, { role: 'tenant_user', tenantId: a, actions: ['advisory.view'] }, 30) as any
     assert.equal(mine.days, 30)
     assert.equal(mine.playbooks[0].runs, 1)
-    const all = await loadPlaybookResults(t.db, { role: 'superadmin', tenantId: null }, 90) as any
+    const all = await loadPlaybookResults(t.db, { role: 'superadmin', tenantId: null, actions: [] }, 90) as any
     assert.equal(all.playbooks[0].runs, 2)
     assert.match(all.scope, /all organisations/)
-    assert.ok((await loadPlaybookResults(t.db, { role: 'tenant_user', tenantId: null }, 30) as any).error)
+    assert.ok((await loadPlaybookResults(t.db, { role: 'tenant_user', tenantId: null, actions: ['advisory.view'] }, 30) as any).error)
+    assert.match(String((await loadPlaybookResults(t.db, { role: 'tenant_user', tenantId: a, actions: ['asset.view'] }, 30) as any).error), /View advisories/)
   } finally { t.close() }
 })

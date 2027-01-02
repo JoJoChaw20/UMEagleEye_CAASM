@@ -4,10 +4,11 @@ import { lookupGraphIdentity, searchGraph, searchGraphDetailed } from './retriev
 import type { Access } from './access'
 import type { Env } from '../types'
 import type { Q } from './store'
+import { TENANT_RULES, TENANT_TYPES } from './typeAccess'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ID = '22222222-2222-4222-8222-222222222222'
-const access: Access = { tenantId: TENANT, platform: false, analyst: true, none: false }
+const access: Access = { tenantId: TENANT, platform: false, analyst: true, none: false, types: TENANT_TYPES, rules: TENANT_RULES }
 const noAi = {} as Env
 const node = (key: string) => ({ key, type: 'asset', title: key, body: 'Recorded observation', props: {} })
 /** A Vectorize stand-in: `hits` are the node keys it returns (in order), or an Error it throws. `calls` counts query() calls. */
@@ -23,7 +24,7 @@ const vz = (hits: string[] | Error = []) => {
 const ai = (hits: string[] | Error = ['asset:semantic']) =>
   ({ AI: { run: async () => ({ data: [[0.1, 0.2]] }) }, VECTORIZE: vz(hits).index }) as unknown as Env
 // The semantic branch's D1 statement is the only one that reads through json_each.
-const isSemantic = (text: string) => text.includes('json_each')
+const isSemantic = (text: string) => text.includes('n.embedding IS NOT NULL') // the access re-check after Vectorize; every query now has json_each (role types)
 
 test('healthy keyword evidence survives a failed Vectorize query', async () => {
   const q: Q = async () => [node('asset:keyword')]

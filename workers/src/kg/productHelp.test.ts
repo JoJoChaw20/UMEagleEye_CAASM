@@ -182,3 +182,13 @@ test('the fix check entry states the numbers the learning sweep uses (playbooks/
   assert.equal(searchProductHelp('why did a fix check start by itself')[0]?.tags.includes('fix-check'), true)
   assert.equal(searchProductHelp('the problem came back after the fix')[0]?.tags.includes('fix-check'), true)
 })
+
+test('the knowledge entry states the self-correction rules (knowledge/selfCorrect.ts) and names no review page', async () => {
+  const { FEEDBACK_MIN_USERS, RECHECK_LIMIT, RECHECK_DAYS } = await import('../knowledge/selfCorrect')
+  const { REMOVED_DAYS } = await import('../knowledge/autoLearn')
+  const e = PRODUCT_HELP.find(x => x.id === 'ph-026')!
+  has(e.guidance, `${FEEDBACK_MIN_USERS} different users`); has(e.guidance, `${RECHECK_LIMIT} entries`)
+  has(e.guidance, `${RECHECK_DAYS} days`); has(e.guidance, `${REMOVED_DAYS} days`)
+  assert.doesNotMatch(`${e.guidance} ${e.where}`, /review page|Knowledge review/i)
+  assert.equal(searchProductHelp('how does the chatbot remove wrong knowledge')[0]?.id, 'ph-026')
+})

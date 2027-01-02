@@ -9,6 +9,7 @@ import { getDb } from '../db/client'
 import type { Env } from '../types'
 import { isoShift, rows } from '../db/d1Sql'
 import { BUILTIN_PLAYBOOKS } from './builtins'
+import { decide, refusalMessage } from '../lib/actions'
 
 export const STATS_DAYS = [30, 90] as const
 export type StatsDays = (typeof STATS_DAYS)[number]
@@ -58,10 +59,17 @@ export async function playbookStats(db: DB, scope: { tenantId: string | null }, 
   })
 }
 
-/** The chat's get_playbook_results (kg/agent.ts): the caller's own organisation, or totals for the Platform Superadmin. */
-export async function loadPlaybookResults(db: DB, user: { role: string; tenantId?: string | null }, days: StatsDays): Promise<unknown> {
+type ResultsUser = { role: string; tenantId?: string | null; actions: readonly string[] }
+
+/** The chat's get_playbook_results (kg/agent.ts): the caller's own organisation, or totals for the Platform Superadmin.
+ *  Anyone else needs advisory.view, as the Advisories page where these results live. */
+export async function loadPlaybookResults(db: DB, user: ResultsUser, days: StatsDays): Promise<unknown> {
   const all = user.role === 'superadmin'
   if (!all && !user.tenantId) return { error: 'No organisation.' }
+  if (!all) {
+    const d = decide(user, 'advisory.view')
+    if (!d.ok) return { error: refusalMessage(d.reason, 'advisory.view') }
+  }
   const playbooks = await playbookStats(db, { tenantId: all ? null : user.tenantId! }, days)
   return {
     days, scope: all ? 'all organisations (totals only)' : 'this organisation', playbooks,
@@ -71,7 +79,7 @@ export async function loadPlaybookResults(db: DB, user: { role: string; tenantId
 }
 
 /** The route's runner (routes/chatbot.ts), with an error fallback so the chat answers without it. */
-export function playbookResultsRunner(env: Env, user: { role: string; tenantId?: string | null }) {
+export function playbookResultsRunner(env: Env, user: ResultsUser) {
   return async (days: StatsDays) => {
     try {
       return await loadPlaybookResults(getDb(env), user, days)

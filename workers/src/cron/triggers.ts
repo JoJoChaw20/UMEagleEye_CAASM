@@ -10,7 +10,8 @@ import { recordJob, refreshPerf, timedJob } from '../kg/perf'
 import { refreshPlatformProblems } from '../kg/problems'
 import { cancelIdleSolveRuns } from '../lib/solveRuns'
 import { queueLearningForAllTenants } from '../playbooks/learn'
-import { callLearnModel, learnFromGaps, withLearnLock } from '../knowledge/autoLearn'
+import { callLearnModel, withLearnLock } from '../knowledge/autoLearn'
+import { weeklyKnowledgeRun } from '../knowledge/selfCorrect'
 import { checkReleases, knowledgeStepsDue } from '../knowledge/releases'
 
 // Maps cron expression to handler name for logging
@@ -42,14 +43,16 @@ async function step(env: Env, name: string, run: () => Promise<string>): Promise
   }
 }
 
-// Plan B (knowledge/), after the feed update is queued: 6 AM Malaysia. Mondays: the knowledge base learns from the most
-// asked gaps (official pages' own text, live at once; at most 5 model calls, only to name a page). The 1st: is a newer
-// MITRE ATT&CK or CWE release out?
+// Plan B (knowledge/), after the feed update is queued: 6 AM Malaysia. Mondays: wrong entries remove themselves (rated
+// down, or their official page changed), then the knowledge base learns from the most asked gaps (official pages' own
+// text, live at once; at most 5 model calls, only to name a page). The 1st: is a newer MITRE ATT&CK or CWE release out?
 async function knowledgeSteps(env: Env, db: ReturnType<typeof getDb>, at: number): Promise<void> {
   const due = knowledgeStepsDue(at)
   if (due.draft) await step(env, 'kb-learn', async () => {
-    const r = await withLearnLock(env.KV_CACHE, () => learnFromGaps(db, { fetch, model: callLearnModel(env) }))
-    return r ? `${r.learned} entr(ies) learned, ${r.skipped.length} gap(s) skipped` : 'Learning already running: skipped'
+    const r = await withLearnLock(env.KV_CACHE, () => weeklyKnowledgeRun(db, { fetch, nvdKey: env.NVD_API_KEY, model: callLearnModel(env) }))
+    return r
+      ? `${r.downvoted.length} removed by ratings, ${r.recheck.removed.length} removed as the page changed (${r.recheck.checked} checked, ${r.recheck.retry} to retry), ${r.learn.learned} learned, ${r.learn.skipped.length} gap(s) skipped`
+      : 'Learning already running: skipped'
   })
   if (due.releases) await step(env, 'kb-releases', async () => {
     const r = await checkReleases(fetch, env.KV_CACHE)

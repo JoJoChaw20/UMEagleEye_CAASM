@@ -17,7 +17,7 @@ import { ACTIVE_ADVISORY_STATUSES } from '../lib/advisoryScope'
 import { isOpenEvent } from '../lib/eventStatus'
 import { dueAtExpr, priorityExpr, tierExpr } from '../lib/priority'
 import { kbLabel } from '../lib/alertSignals'
-import { TIER_LABEL, tierOfPriority } from '../lib/alertRank'
+import { TIER_LABEL, priorityReasons, tierOfPriority, type Severity } from '../lib/alertRank'
 import { actNowExpr, combinePosture, overdueExpr, reviewedDevice, riskExpr, scoredAlert, seenSince } from '../services/postureScore'
 
 type DB = ReturnType<typeof getDb>
@@ -32,6 +32,8 @@ export interface OverviewScope { tenantId?: string; detail: boolean }
 export interface PriorityItem {
   tier: string; priority_score: number; due: string | null; severity: string; alert_type: string; status: string
   device?: string; internet_facing?: boolean; what?: string; advisory?: string | null; first_seen: string | null
+  /** the rules that set its priority (lib/alertRank.ts priorityReasons) */
+  why: string[]
 }
 
 /** PURE. The tier name of an alert's priority number (lib/alertRank.ts): Compromise, Exploited, Fix, Review. */
@@ -104,6 +106,8 @@ export async function loadOverview(db: DB, scope: OverviewScope, now = Date.now(
           eventId: events.eventId, type: events.eventType, severity: events.severity, status: events.status, details: events.details,
           firstSeen: events.firstSeen, score: priorityExpr, dueAt: dueAtExpr, hostname: assets.hostname, ip: assets.ipAddress,
           internet: sql<boolean>`COALESCE(${assets.internetFacingOverride}, ${assets.isInternetFacing})`,
+          // the priority inputs, as priorityExpr reads them (is_internet_facing, not the override), for why
+          rankInternet: assets.isInternetFacing, criticality: assets.criticalityScore, composite: events.compositeRiskScore,
           advisory: sql<string | null>`(SELECT a.advisory_id FROM advisories a WHERE a.event_id = ${events.eventId}
             AND a.status IN (${sql.join(ACTIVE_ADVISORY_STATUSES.map(s => sql`${s}`), sql`, `)}) ORDER BY a.created_at DESC LIMIT 1)`,
         }).from(events).innerJoin(assets, eq(events.assetId, assets.assetId))
@@ -117,7 +121,8 @@ type Counts = Record<string, number | string | null | undefined>
 export interface OverviewRows {
   assets?: Counts; agents: Array<{ kind: string | null; lastHeartbeat: Date | string | null }>; scans?: Counts; alerts?: Counts
   advisories: Array<{ status: string; n: number }>
-  top: Array<{ eventId: string; type: string; severity: string; status: string; details: unknown; firstSeen: Date | string | null; score: number; dueAt?: Date | string | null; hostname: string | null; ip: string | null; internet: boolean; advisory: string | null }>
+  top: Array<{ eventId: string; type: string; severity: string; status: string; details: unknown; firstSeen: Date | string | null; score: number; dueAt?: Date | string | null; hostname: string | null; ip: string | null; internet: boolean; advisory: string | null
+    rankInternet?: boolean | null; criticality?: number | null; composite?: string | number | null }>
 }
 
 const num = (v: unknown) => Number(v ?? 0) || 0
@@ -158,9 +163,14 @@ export function buildOverview(rows: OverviewRows, scope: OverviewScope, now = Da
           severity: t.severity, alert_type: t.type, status: t.status,
           device: short(t.hostname || t.ip, 80), internet_facing: Boolean(t.internet), what: alertWhat(t.type, d),
           advisory: t.advisory ? t.advisory.slice(0, 8) : null, first_seen: iso(t.firstSeen),
+          why: priorityReasons({
+            type: t.type, severity: t.severity as Severity, details: d,
+            compositeRiskScore: t.composite == null || t.composite === '' ? null : Number(t.composite),
+            internetFacing: Boolean(t.rankInternet), criticality: t.criticality ?? 5,
+          }),
         }
       }),
     } : { note: 'Counts only for this role: device names and individual alerts are not shown.' }),
-    tiers_explained: 'Tiers are shown to people as priorities P1-P4. P1 compromise = threat intelligence seen on a device (investigate within 24 hours); P2 exploited = a CVE on CISA KEV (fix within 7 days if internet-facing, otherwise 14); P3 fix = other vulnerabilities and exposures (15/30/90/180 days by severity); P4 review = changes and new devices to confirm (7 days). These are the default resolution SLA targets; the response SLA (a person first acts) is by default P1 1 hour, P2 4 hours, P3 24 hours, P4 72 hours. priority_score is 0-100 within the tier; due is the resolution SLA due date.',
+    tiers_explained: 'Tiers are shown to people as priorities P1-P4. P1 compromise = threat intelligence seen on a device (investigate within 24 hours); P2 exploited = a CVE on CISA KEV (fix within 7 days if internet-facing, otherwise 14); P3 fix = other vulnerabilities and exposures (15/30/90/180 days by severity); P4 review = changes and new devices to confirm (7 days). These are the default resolution SLA targets; the response SLA (a person first acts) is by default P1 1 hour, P2 4 hours, P3 24 hours, P4 72 hours. priority_score is 0-100 within the tier; due is the resolution SLA due date. why lists the rules that set each item\'s priority.',
   }
 }

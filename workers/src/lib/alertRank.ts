@@ -163,6 +163,46 @@ export function rankScore(a: RankInput): number {
   return Math.round(Math.min(100, baseScore(a) + exposure + failed) * 10) / 10
 }
 
+export interface TierReason { text: string; tier: Tier }
+
+/** The rule that set an alert's tier, in plain words. Follows tierOf branch by branch, so the two cannot drift. */
+export function tierReason(a: Pick<RankInput, 'type' | 'severity' | 'details'>): TierReason {
+  const d = a.details
+  if (a.type === 'cti_match') {
+    if (d.rule === 'R12') return d.exploited === true
+      ? { text: "An advisory names this program's installed version and says it is exploited (P2 rule)", tier: 2 }
+      : { text: "An advisory names this program's installed version (P3 rule)", tier: 3 }
+    if (d.match_kind === 'watchlist') return { text: 'A watched program is on this device (P4 rule)', tier: 4 }
+    return SEVERE.has(a.severity)
+      ? { text: 'Threat intelligence matched on this device (P1 rule)', tier: 1 }
+      : { text: 'Threat intelligence match rated below high (P4 rule)', tier: 4 }
+  }
+  if (isKev(d)) return { text: "CVE is on CISA's Known Exploited list (P2 rule)", tier: 2 }
+  if (isMalware(d)) return { text: 'An advisory calls this package release malicious (P2 rule)', tier: 2 }
+  if (a.type === 'os_patch_missing' && Number(d.exploited ?? 0) > 0) return { text: 'A missing update fixes an exploited vulnerability (P2 rule)', tier: 2 }
+  if (a.type === 'cve_detected' && aiUnlikely(d)) return { text: 'AI triage: unlikely exploitable on this host (lowered to P4)', tier: 4 }
+  if (a.type === 'cve_detected' && isNameMalware(d)) return { text: "A malware record matches this package's name only (lowered to P4)", tier: 4 }
+  if (FIX_TYPES.has(a.type)) return { text: 'A vulnerability or exposure to fix (P3 rule)', tier: 3 }
+  if (a.type === 'port_opened' && Number(d.port) in RISKY_PORTS) return { text: `Risky port ${Number(d.port)} open (P3 rule)`, tier: 3 }
+  return { text: 'A change to review (P4 rule)', tier: 4 }
+}
+
+/** Why an alert has its priority: the tier rule first, then one line per score rule that fired (as rankScore applies them). */
+export function priorityReasons(a: RankInput): string[] {
+  const d = a.details
+  const out = [tierReason(a).text]
+  if (a.internetFacing) out.push(SEVERITY_HAS_EXPOSURE.has(a.type) ? 'Device is internet-facing (already in its severity)' : 'Device is internet-facing (+15)')
+  if (a.criticality != null && a.criticality >= 8) out.push(`Asset criticality ${a.criticality}/10`)
+  if (d.fix_failed === true) out.push(`A fix check failed before (+${FIX_FAILED_BUMP})`)
+  if (a.type === 'cve_detected' && a.compositeRiskScore != null) {
+    const urgent = isKev(d) || isMalware(d)
+    if (d.shape === 'package' && Number(d.fixable_count ?? 1) === 0 && !urgent && !isNameMalware(d)) out.push('No fixed version yet (score halved)')
+    const floor = aiLikelyFloor(d)
+    if (floor > 0) out.push(`AI triage: likely exploitable on this host (score at least ${floor})`)
+  }
+  return out
+}
+
 /** One number to sort by, higher first: the tier dominates, the score orders within it. */
 export function priorityOf(a: RankInput): number {
   return (5 - tierOf(a)) * 1000 + rankScore(a)

@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Access } from './access'
 import { countNodes } from './retrieve'
+import { TENANT_RULES, TENANT_TYPES } from './typeAccess'
 
-const access: Access = { tenantId: '11111111-1111-4111-8111-111111111111', platform: false, analyst: true, none: false }
+const access: Access = { tenantId: '11111111-1111-4111-8111-111111111111', platform: false, analyst: true, none: false, types: TENANT_TYPES, rules: TENANT_RULES }
 function fakeQ() {
   const seen: string[] = []
   const q = (async (text: string) => { seen.push(text); return [{ total: 3 }] }) as any

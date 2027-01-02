@@ -1,7 +1,7 @@
 /**
  * knowledge/releases.ts: Plan B (docs/superpowers/specs/2027-01-01-learning-knowledge-design.md). Is a newer MITRE
  * ATT&CK or CWE release out than the copies bundled in src/data (attack.json, cwe.json)? Checked on the 1st of each
- * month and on request; the answer is kept in KV (kb_releases) for the Knowledge review page. Updating the bundled
+ * month; the answer is kept in KV (kb_releases), for the cron log (no page shows it). Updating the bundled
  * copies stays a reviewed change (scripts/attack/build-attack.mjs, scripts/cwe/build-cwe.mjs): nothing is swapped here.
  */
 import attackData from '../data/attack.json'

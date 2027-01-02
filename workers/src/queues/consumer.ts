@@ -21,6 +21,7 @@ import { runNightlyUnit, type NightlyJob } from '../cron/nightly'
 import { ACTIVE_ADVISORY_STATUSES, advisoryInTenant } from '../lib/advisoryScope'
 import { handlePlaybookBatch, isPlaybookQueue } from './playbooks'
 import { putReportMeta } from '../services/reportStore'
+import { handleKbLearnData } from '../knowledge/dataGaps'
 
 interface AdvisoryJob {
   type: 'advisory'
@@ -68,7 +69,12 @@ interface MaliciousPackagesJob {
   osv?: boolean
 }
 
-type Job = AdvisoryJob | ReportJob | CtiIngestJob | NightlyJob | ServiceCveJob | KgSyncJob | MaliciousPackagesJob
+// Learn the public ids seen in alerts from their official pages (knowledge/dataGaps.ts); writes no graph table
+interface KbLearnDataJob {
+  type: 'kb_learn_data'
+}
+
+type Job = AdvisoryJob | ReportJob | CtiIngestJob | NightlyJob | ServiceCveJob | KgSyncJob | MaliciousPackagesJob | KbLearnDataJob
 
 // The same report as the dashboard's download: same data (services/reportData.ts), same
 // layout (frontend/src/utils/reportPdf.js). A queued report is always a tenant's (only tenant
@@ -205,6 +211,9 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
         // of the next message lands in the catch below, and the unit is safe to run again.
         const next = await runNightlyUnit(env, db, job)
         if (next) await env.ADVISORY_QUEUE.send(next)
+        message.ack()
+      } else if (job.type === 'kb_learn_data') {
+        await handleKbLearnData(env, db)
         message.ack()
       } else {
         message.ack()

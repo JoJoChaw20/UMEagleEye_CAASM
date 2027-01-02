@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import type { Env } from '../types'
 import type { Access } from './access'
 import { EVIDENCE_ONLY_BANNER, evidenceOnlyAnswer } from './evidenceOnly'
+import { TENANT_RULES, TENANT_TYPES } from './typeAccess'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
-const access: Access = { tenantId: TENANT_A, platform: false, analyst: true, none: false }
+const access: Access = { tenantId: TENANT_A, platform: false, analyst: true, none: false, types: TENANT_TYPES, rules: TENANT_RULES }
 const env = {} as Env // no AI binding: keyword search only, as when the free allowance is used up
 const NOW = () => Date.UTC(2026, 11, 4, 9, 30)
 

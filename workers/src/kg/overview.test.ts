@@ -133,3 +133,18 @@ test('overview: not offered when the route did not wire it', async () => {
   await runGraphAgent(s.ctx, 'how are we doing?', [], s.emit)
   assert.ok(!(s.seen[0]!.tools as Array<{ function: { name: string } }>).some(t => t.function.name === 'get_overview'))
 })
+
+test('top_priorities carry why, the lines priorityReasons gives', () => {
+  const top = rows().top[0]!
+  const o = buildOverview(rows({ top: [{ ...top, type: 'cti_match', severity: 'critical', details: { match_kind: 'sighting' }, rankInternet: true, criticality: 9, composite: null }] }), { tenantId: 't', detail: true }, NOW)
+  assert.deepEqual(o.top_priorities![0]!.why, ['Threat intelligence matched on this device (P1 rule)', 'Device is internet-facing (+15)', 'Asset criticality 9/10'])
+  assert.match(o.tiers_explained, /why lists the rules/)
+})
+
+test('top_priorities why: a missing criticality counts as 5 and a composite score is read as a number', () => {
+  const top = rows().top[0]!
+  const o = buildOverview(rows({ top: [{ ...top, type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 0 }, rankInternet: false, criticality: null, composite: '60.00' }] }), { tenantId: 't', detail: true }, NOW)
+  const why = o.top_priorities![0]!.why
+  assert.ok(why.includes('No fixed version yet (score halved)'), why.join('|'))
+  assert.equal(why.some((l) => l.startsWith('Asset criticality')), false)
+})

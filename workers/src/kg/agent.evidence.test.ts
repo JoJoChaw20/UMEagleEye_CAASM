@@ -67,11 +67,18 @@ for (const type of ['Breaches', 'Breach', ' BREACH ']) {
   })
 }
 
-test('count_nodes keeps other types as given', async () => {
+test('count_nodes reads a company type in any spelling, so "Assets" counts assets, not a type no node has', async () => {
   const user = { userId: 'u1', role: 'tenant_user', tenantId: A, actions: [...ANALYST, 'breach.view'] }
   const s = setup(user, [tools(call('count_nodes', { type: 'Assets' })), text("I don't know.")])
   await runGraphAgent(s.ctx, 'how many assets do we have?', [], async () => {})
-  assert.equal(s.counts()[0]?.params[0], 'Assets')
+  assert.equal(s.counts()[0]?.params[0], 'asset')
+})
+
+test('count_nodes keeps a type that is not a company type as given', async () => {
+  const user = { userId: 'u1', role: 'tenant_user', tenantId: A, actions: [...ANALYST, 'breach.view'] }
+  const s = setup(user, [tools(call('count_nodes', { type: 'Docs' })), text("I don't know.")])
+  await runGraphAgent(s.ctx, 'how many docs are there?', [], async () => {})
+  assert.equal(s.counts()[0]?.params[0], 'Docs')
 })
 
 test('the tool descriptions name breach and identification', async () => {

@@ -8,6 +8,9 @@
  */
 import { containsSecret } from './redact'
 import { LEVEL_LABEL, importanceLevel } from '../lib/importance'
+import { priorityFacts, priorityLine } from './priorityFacts'
+import { techniqueIds, techniquesFor } from '../lib/attack'
+import { exposureAttackOf } from '../lib/exposureAttack'
 
 export type Visibility = 'company' | 'all_staff' | 'platform'
 export type RoleGroup = 'all' | 'analyst'
@@ -276,12 +279,23 @@ export function extractEvent(r: Row): GraphDelta {
     : [...new Set(listed.map((c) => c?.id).filter(isCveId).map((id) => id.toUpperCase()))].slice(0, 25)
   const cve = cves[0] ?? null
   const facts = eventFacts(d)
+  const prio = priorityFacts(r, open)
+  // the public weakness and technique ids (knowledge/dataGaps.ts learns their official pages)
+  const cwes = [...new Set((Array.isArray(d.cwe_ids) ? d.cwe_ids : []).filter((c: unknown): c is string => typeof c === 'string' && /^CWE-\d+$/.test(c)))].slice(0, 20)
+  const strs = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string')
+  const techSet = new Set(techniqueIds([...strs(d.attack_techniques), ...strs(d.attack_technique), ...strs(d.technique_id)]))
+  for (const i of (Array.isArray(r.indicators) ? r.indicators : []) as Row[]) {
+    for (const id of techniquesFor(typeof i.attack_software === 'string' ? i.attack_software : null, techniqueIds(strs(i.attack_techniques)))) techSet.add(id)
+  }
+  for (const m of exposureAttackOf(String(r.event_type), d, r.internet_facing === true)?.techniques ?? []) techSet.add(m.id)
+  const techniques = [...techSet].slice(0, 10)
   const nodes: KgNode[] = [node(r.tenant_id, key, 'event',
     `${r.severity} ${r.event_type}${cve ? ` ${cve}` : ''} on ${label(r)}`,
-    `Alert ${r.event_type}, severity ${r.severity}, status ${r.status}, on ${label(r)}${r.ip_address ? ` (${r.ip_address})` : ''}. Raised ${iso(r.timestamp)}, seen ${r.occurrences ?? 1} time(s).${r.composite_risk_score != null ? ` Risk score ${r.composite_risk_score}.` : ''}${facts ? ` ${facts}.` : ''}`, {
+    `Alert ${r.event_type}, severity ${r.severity}, status ${r.status}, on ${label(r)}${r.ip_address ? ` (${r.ip_address})` : ''}. Raised ${iso(r.timestamp)}, seen ${r.occurrences ?? 1} time(s).${r.composite_risk_score != null ? ` Risk score ${r.composite_risk_score}.` : ''} ${priorityLine(prio)}${cwes.length ? ` Weaknesses: ${cwes.join(', ')}.` : ''}${techniques.length ? ` ATT&CK techniques: ${techniques.join(', ')}.` : ''}${facts ? ` ${facts}.` : ''}`, {
       eventId: r.event_id, eventType: r.event_type, severity: r.severity, status: r.status, open,
       cve, cves, assetKey: `asset:${r.asset_id}`, timestamp: iso(r.timestamp),
       observedAt: iso(r.last_seen ?? r.timestamp), updatedAt: iso(r.updated_at), source: 'events',
+      ...prio, cwes, techniques,
     })]
   const edges: KgEdge[] = [{ from: key, to: `asset:${r.asset_id}`, relation: 'ALERT_ON', tenantId: r.tenant_id }]
   const entryOf = (id: string) => listed.find((c) => String(c?.id).toUpperCase() === id)
@@ -357,11 +371,15 @@ const ACTIVE_ADVISORY = ['open', 'acknowledged', 'in_progress']
 export function extractAdvisory(r: Row): GraphDelta {
   if (!r.tenant_id) return EMPTY
   const key = `advisory:${r.advisory_id}`, shortId = String(r.advisory_id).slice(0, 8)
+  const active = ACTIVE_ADVISORY.includes(r.status)
+  // the advisory's alert's priority; the deadline only while the advisory is active
+  const prio = priorityFacts(r, active)
   return {
     nodes: [node(r.tenant_id, key, 'advisory', `Advisory ${shortId}: ${clip(r.summary, 120)}`,
-      `Advisory ${shortId}, status ${r.status}, for a ${r.severity} ${r.event_type} on ${label(r)}${r.ip_address ? ` (${r.ip_address})` : ''}. Summary: ${clip(r.summary, 600)} Recommended action: ${clip(r.recommended_action, 1200)}`, {
-        advisoryId: r.advisory_id, shortId, status: r.status, active: ACTIVE_ADVISORY.includes(r.status),
+      `Advisory ${shortId}, status ${r.status}, for a ${r.severity} ${r.event_type} on ${label(r)}${r.ip_address ? ` (${r.ip_address})` : ''}. Summary: ${clip(r.summary, 600)} Recommended action: ${clip(r.recommended_action, 1200)} ${priorityLine(prio)}`, {
+        advisoryId: r.advisory_id, shortId, status: r.status, active,
         severity: r.severity, assetKey: `asset:${r.asset_id}`, createdAt: iso(r.created_at),
+        ...prio,
       })],
     edges: [{ from: key, to: `event:${r.event_id}`, relation: 'ADVISES_ON', tenantId: r.tenant_id }],
   }
