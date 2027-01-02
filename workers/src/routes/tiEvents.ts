@@ -261,7 +261,9 @@ app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
     const db = getDb(c.env)
     const ev = await loadEvent(db, c.req.param('id'))
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
-    // Open alerts this event drives now (in the viewer's own tenant; superadmins: all).
+    // Open alerts this event drives now (in the viewer's own tenant; superadmins: all): those linked through one of its
+    // indicators, and rule R12's, which name the event in details.ti_event_ids (an installed program an advisory
+    // names), the same two the MyCERT list counts (services/mycertAdvisories.ts driven), so the numbers agree.
     const viewerTenant = user.role === 'superadmin' ? sql`true` : sql`a.tenant_id = ${user.tenantId ?? null}`
     const [attrs, matches, setting] = await Promise.all([
       db.select().from(ctiIndicators)
@@ -273,13 +275,23 @@ app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
                -- an SBOM package alert: the CVE of this event it holds, and the package
                CASE WHEN c.indicator_type = 'cve' THEN c.value ELSE e.details->>'cve_id' END AS cve_id,
                e.details->>'package_name' AS package_name,
-               e.details->>'observed' AS observed, e.details->>'match_kind' AS match_kind,
+               e.details->>'observed' AS observed, e.details->>'match_kind' AS match_kind, e.details->>'rule' AS rule,
                a.asset_id, COALESCE(a.hostname, a.ip_address) AS asset_name
         FROM event_cti_indicators l
         JOIN cti_indicators c ON c.indicator_id = l.indicator_id AND c.ti_event_id = ${ev.tiEventId}
         JOIN events e ON e.event_id = l.event_id AND e.status IN ('open', 'in_progress')
         JOIN assets a ON a.asset_id = e.asset_id
         WHERE ${viewerTenant}
+        UNION
+        SELECT e.event_id, e.event_type, e.severity, e.details->>'indicator_value' AS indicator_value,
+               NULL AS cve_id, NULL AS package_name,
+               e.details->>'observed' AS observed, e.details->>'match_kind' AS match_kind, e.details->>'rule' AS rule,
+               a.asset_id, COALESCE(a.hostname, a.ip_address) AS asset_name
+        FROM events e
+        JOIN assets a ON a.asset_id = e.asset_id
+        WHERE e.event_type = 'cti_match' AND e.status IN ('open', 'in_progress') AND e.details->>'rule' = 'R12'
+          AND EXISTS (SELECT 1 FROM json_each(e.details, '$.ti_event_ids') j WHERE j.value = ${ev.tiEventId})
+          AND ${viewerTenant}
         LIMIT 50
       `),
       alertSetting(db, user),

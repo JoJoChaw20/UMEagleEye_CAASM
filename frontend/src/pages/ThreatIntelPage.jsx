@@ -194,7 +194,7 @@ function IndicatorsTab({ sources, showToast }) {
 // view: the sub-pages under Threat Intel in the sidebar: 'matches' (/threat-intel/matches) and 'events'
 // (/threat-intel/events); none: the overview.
 const SUB_PAGES = {
-  matches: { title: 'Matches', listLabel: 'Matches', lead: 'Open threat-intel matches on your devices: an indicator an agent saw, or one listed on a device\'s own address, name or software.' },
+  matches: { title: 'Matches', listLabel: 'Matches', lead: 'Open threat-intel matches on your devices: an indicator an agent saw, one listed on a device\'s own address or name, or installed software an advisory names. A package with a CVE an advisory lists is a CVE alert, not a match: those are under MyCERT advisories → Touching our devices.' },
   events: { title: 'Threat-intel events', listLabel: 'Events', lead: 'Your organisation\'s own threat-intel events and the ones other tenants share with you. MyCERT\'s advisories are under Threat Intelligence → MyCERT advisories.' },
 }
 

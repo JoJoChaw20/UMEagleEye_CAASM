@@ -118,7 +118,9 @@ export default function MatchesPanel({ showToast }) {
           </>
         )}
       </div>
-      {total > 0 && <Link to="/alerts?view=threat_intel" className="inline-block text-sm text-eagle-400 hover:underline">Work them on the Alerts page<ArrowRight aria-hidden="true" className="ml-1 inline h-3.5 w-3.5 align-[-3px]" /></Link>}
+      {/* the same alerts as this list (every threat-intel match), not the Alerts page's "Threat intel" quick filter,
+          which keeps possible compromises only and leaves watched software and advisory-named programs out */}
+      {total > 0 && <Link to="/alerts?type=cti_match" className="inline-block text-sm text-eagle-400 hover:underline">Work them on the Alerts page<ArrowRight aria-hidden="true" className="ml-1 inline h-3.5 w-3.5 align-[-3px]" /></Link>}
     </div>
   )
 }

@@ -7,7 +7,7 @@ import { eq } from 'drizzle-orm'
 import { testDb } from '../db/testing/sqliteDb'
 import { authHeaders, callApi, testEnv } from '../db/testing/appEnv'
 import { catchErrors } from '../db/testing/pending'
-import { seedAsset, seedTenant, seedUser } from '../db/testing/seed'
+import { seedAsset, seedEvent, seedTenant, seedUser } from '../db/testing/seed'
 import { auditLogs, ctiIndicators, eventCtiIndicators, events, tenants, tiEventAlertChoices, tiEvents } from '../db/schema.d1'
 
 const DAY = 86_400_000
@@ -203,6 +203,40 @@ test('a rival tenant sets its own alert choice for a shared event, and the tenan
     await d.update(tenants).set({ sharedEventAlerts: true }).where(eq(tenants.tenantId, w.other))
     await json(await w.call('PUT', `/${ev.tiEventId}/alerts`, { alerts: null }, w.otherHeaders))
     assert.equal((await d.select().from(eventCtiIndicators)).length, 1)
+    assert.deepEqual(errors.messages, [])
+  } finally { errors.restore(); w.t.close() }
+})
+
+test('a MyCERT advisory\'s "On your devices" lists its R12 alerts too, like the advisory list counts them', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    const d = w.t.db
+    const ma = await mk(w, { tenantId: null, createdBy: null, title: 'MyCERT MA-1: JDK', status: 'published', distribution: 'platform', origin: 'mycert', externalId: 'MA-1' })
+    const pc = await seedAsset(d, { tenantId: w.tenantId, hostname: 'pc-01' })
+    const rivalPc = await seedAsset(d, { tenantId: w.other, hostname: 'rival-pc' })
+    // a package alert linked through the advisory's CVE
+    const [cve] = await d.insert(ctiIndicators).values({ source: 'MyCERT', indicatorType: 'cve', value: 'CVE-2026-9', tiEventId: ma.tiEventId }).returning()
+    const pkg = await seedEvent(d, { assetId: pc, details: { package_name: 'jdk', cve_id: 'CVE-2026-9' } })
+    await d.insert(eventCtiIndicators).values({ eventId: pkg, indicatorId: cve!.indicatorId })
+    // R12: the installed program the advisory names; closed and other-tenant ones are left out
+    const r12 = (assetId: string, status: 'open' | 'resolved' = 'open') => seedEvent(d, {
+      assetId, status, eventType: 'cti_match', severity: 'medium',
+      details: { rule: 'R12', match_kind: 'watchlist', observed: 'Java(TM) SE Development Kit 17.0.8', indicator_value: 'MA-1:jdk', ti_event_ids: [ma.tiEventId] },
+    })
+    const mine = await r12(pc)
+    await r12(pc, 'resolved')
+    await r12(rivalPc)
+    const got = await json(await w.call('GET', `/${ma.tiEventId}`))
+    const byId = new Map(got.matching_alerts.map((m: any) => [m.event_id, m]))
+    assert.deepEqual([...byId.keys()].sort(), [pkg, mine].sort())
+    const m = byId.get(mine) as any
+    assert.deepEqual([m.event_type, m.rule, m.observed, m.cve_id, m.asset_name], ['cti_match', 'R12', 'Java(TM) SE Development Kit 17.0.8', null, 'pc-01'])
+    assert.equal((byId.get(pkg) as any).cve_id, 'CVE-2026-9')
+    // the same count the advisory list gives
+    const list = await json(await callApi(w.env, 'GET', '/api/v1/cti/mycert', { headers: w.headers }))
+    const row = (list.items ?? list.advisories ?? []).find((a: any) => a.id === 'MA-1')
+    assert.deepEqual([row?.devices, row?.alerts], [1, got.matching_alerts.length])
     assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })

@@ -517,8 +517,9 @@ export function EventView({ view, setHead, panel, showToast }) {
               {alerts.map(m => (
                 <li key={m.event_id} className="flex items-center gap-2 text-xs text-dark-300">
                   <SevBadge sev={m.severity} />
-                  <span className="text-dark-200">{m.event_type === 'cve_detected' ? `${m.package_name ? `${m.package_name}: ` : ''}${m.cve_id}` : alertLabel({ event_type: m.event_type, details: { match_kind: m.match_kind } })}</span>
-                  <span className="truncate font-mono text-dark-400">{m.event_type === 'cti_match' ? `${m.observed} ↔ ${m.indicator_value}` : ''}</span>
+                  <span className="text-dark-200">{m.event_type === 'cve_detected' ? `${m.package_name ? `${m.package_name}: ` : ''}${m.cve_id}` : alertLabel({ event_type: m.event_type, details: { match_kind: m.match_kind, rule: m.rule } })}</span>
+                  {/* R12: the installed program the advisory names; an indicator match: what was seen and what it matched */}
+                  <span className="truncate font-mono text-dark-400">{m.event_type !== 'cti_match' ? '' : m.rule === 'R12' ? m.observed : `${m.observed} ↔ ${m.indicator_value}`}</span>
                   <Link to={`/inventory/${m.asset_id}`} className="ml-auto text-eagle-400 hover:underline">{m.asset_name}</Link>
                 </li>
               ))}
