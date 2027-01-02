@@ -180,7 +180,10 @@ export function tierReason(a: Pick<RankInput, 'type' | 'severity' | 'details'>):
       ? { text: 'Threat intelligence matched on this device (P1 rule)', tier: 1 }
       : { text: 'Threat intelligence match rated below high (P4 rule)', tier: 4 }
   }
-  if (isKev(d)) return { text: "CVE is on CISA's Known Exploited list (P2 rule)", tier: 2 }
+  // exploited only through a MyCERT advisory the package alert carries (R12 folded in): say so, not "CISA"
+  if (isKev(d)) return d.kev === true || Number(d.kev_count ?? 0) > 0
+    ? { text: "CVE is on CISA's Known Exploited list (P2 rule)", tier: 2 }
+    : { text: "A MyCERT advisory names this program's installed version and says it is exploited (P2 rule)", tier: 2 }
   if (isMalware(d)) return { text: 'An advisory calls this package release malicious (P2 rule)', tier: 2 }
   if (a.type === 'os_patch_missing' && Number(d.exploited ?? 0) > 0) return { text: 'A missing update fixes an exploited vulnerability (P2 rule)', tier: 2 }
   if (a.type === 'cve_detected' && aiUnlikely(d)) return { text: 'AI triage: unlikely exploitable on this host (lowered to P4)', tier: 4 }

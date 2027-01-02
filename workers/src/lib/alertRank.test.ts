@@ -121,6 +121,7 @@ test('tierReason agrees with tierOf for every tier rule', () => {
     alert({ type: 'cti_match', severity: 'high', details: { rule: 'R12', exploited: true } }),
     alert({ type: 'cti_match', severity: 'high', details: { rule: 'R12', exploited: false } }),
     alert({ details: { kev: true } }), alert({ type: 'vulnerable_service', details: { kev_count: 1 } }),
+    alert({ details: { shape: 'package', advisories: [{ id: 'a', exploited: true }] } }),
     alert({ details: { malware: true, malware_scope: 'version' } }), alert({ details: { malware: true, malware_scope: 'name' } }),
     alert({ type: 'os_patch_missing', details: { exploited: 2 } }), alert({ type: 'os_patch_missing', details: { exploited: 0 } }),
     alert({ details: { ai_triage: { exploitability: 'unlikely_on_this_host' } } }),
@@ -135,6 +136,8 @@ test('tierReason agrees with tierOf for every tier rule', () => {
     assert.equal(p?.[1] ?? p?.[2], `P${tierOf(a)}`, r.text)
     assert.equal(priorityReasons(a)[0], r.text)
   }
+  // P2 through a carried MyCERT advisory is not called a CISA listing
+  assert.match(tierReason(alert({ details: { shape: 'package', advisories: [{ id: 'a', exploited: true }] } })).text, /^A MyCERT advisory/)
 })
 
 test('priorityReasons: the spec examples, one line per score rule that fired', () => {
