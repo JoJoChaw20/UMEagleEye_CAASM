@@ -16,6 +16,9 @@ test('tiers: why it is urgent', () => {
   assert.equal(tierOf(alert({ type: 'cti_match', severity: 'high', details: { match_kind: 'watchlist' } })), 4)
   assert.equal(tierOf(alert({ details: { kev: true } })), 2)
   assert.equal(tierOf(alert({ type: 'vulnerable_service', details: { kev_count: 1 } })), 2)
+  // a MyCERT advisory carried by a package alert (R12 folded in) that says the flaw is exploited; one that does not: a fix
+  assert.equal(tierOf(alert({ details: { shape: 'package', advisories: [{ id: 'a', exploited: true }] } })), 2)
+  assert.equal(tierOf(alert({ details: { shape: 'package', advisories: [{ id: 'a', exploited: false }] } })), 3)
   assert.equal(tierOf(alert({ type: 'os_patch_missing', details: { exploited: 2 } })), 2)
   assert.equal(tierOf(alert({ type: 'os_patch_missing', details: { exploited: 0 } })), 3)
   assert.equal(tierOf(alert({ type: 'exposure' })), 3)

@@ -20,7 +20,8 @@ export const EPSS_LIKELY = 0.1
 // used somewhere, not that this asset was attacked. A CVE a feed or an advisory only mentions, watched software (R6)
 // and a program an advisory names (R12) without saying it is exploited are fixes (P3), not here.
 // JSON true only (SQLite's ->> turns it into 1; json_type tells it from a string "true" or the number 1)
-const isKev = sql`(json_type(${events.details}, '$.kev') = 'true' OR COALESCE(CAST(${events.details}->>'kev_count' AS INTEGER), 0) > 0)`
+const isKev = sql`(json_type(${events.details}, '$.kev') = 'true' OR COALESCE(CAST(${events.details}->>'kev_count' AS INTEGER), 0) > 0
+  OR EXISTS (SELECT 1 FROM json_each(${events.details}, '$.advisories') x WHERE json_type(x.value, '$.exploited') = 'true'))`
 const isCve = eq(events.eventType, 'cve_detected')
 // offline AI triage or a package rule judged it unlikely to be exploitable on this host: a review (lib/alertRank.ts),
 // so EPSS or exposure alone does not make it likely; an exploited CVE still counts

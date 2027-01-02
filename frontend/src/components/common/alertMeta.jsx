@@ -389,6 +389,13 @@ export function riskReasons(e) {
     })
     if (!d.kev && !titles.length) out.push({ label: 'Named in threat intel', tone: 'critical' })
   }
+  // MyCERT advisories that name this program in this version with no CVE to link them (rule R12 folded into the package
+  // alert: workers/src/services/advisoryProducts.ts)
+  const carried = e.event_type === 'cve_detected' && Array.isArray(d.advisories) ? d.advisories : []
+  if (carried.length) {
+    if (!d.kev && !d.kev_count && carried.some(a => a.exploited)) out.push({ label: 'Exploited, per MyCERT', tone: 'critical' })
+    out.push({ label: `In threat intel: MyCERT ${carried.map(a => a.external_id).join(', ')}`, title: carried.map(a => a.title).join('\n'), tone: 'critical' })
+  }
   if (e.event_type === 'os_patch_missing' && d.platform === 'linux') {
     out.push({ label: `${d.updates} security update${d.updates === 1 ? '' : 's'} waiting`, tone: 'serious' })
     if (d.restart_pending) out.push({ label: 'Restart pending', tone: 'serious' })

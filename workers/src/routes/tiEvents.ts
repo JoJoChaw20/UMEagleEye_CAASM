@@ -263,7 +263,8 @@ app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
     if (!ev || !canView(user, ev)) return c.json({ detail: 'Event not found' }, 404)
     // Open alerts this event drives now (in the viewer's own tenant; superadmins: all): those linked through one of its
     // indicators, and rule R12's, which name the event in details.ti_event_ids (an installed program an advisory
-    // names), the same two the MyCERT list counts (services/mycertAdvisories.ts driven), so the numbers agree.
+    // names), and SBOM package alerts carrying it (R12 folded in: details.advisories), the same three the MyCERT list
+    // counts (services/mycertAdvisories.ts driven), so the numbers agree.
     const viewerTenant = user.role === 'superadmin' ? sql`true` : sql`a.tenant_id = ${user.tenantId ?? null}`
     const [attrs, matches, setting] = await Promise.all([
       db.select().from(ctiIndicators)
@@ -291,6 +292,16 @@ app.get('/:id', authMiddleware, requireAction('ti_event.view'), async (c) => {
         JOIN assets a ON a.asset_id = e.asset_id
         WHERE e.event_type = 'cti_match' AND e.status IN ('open', 'in_progress') AND e.details->>'rule' = 'R12'
           AND EXISTS (SELECT 1 FROM json_each(e.details, '$.ti_event_ids') j WHERE j.value = ${ev.tiEventId})
+          AND ${viewerTenant}
+        UNION
+        SELECT e.event_id, e.event_type, e.severity, NULL AS indicator_value, NULL AS cve_id,
+               e.details->>'package_name' AS package_name, e.details->>'package_version' AS observed,
+               NULL AS match_kind, 'advisory' AS rule,
+               a.asset_id, COALESCE(a.hostname, a.ip_address) AS asset_name
+        FROM events e
+        JOIN assets a ON a.asset_id = e.asset_id
+        WHERE e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress')
+          AND EXISTS (SELECT 1 FROM json_each(e.details, '$.advisories') j WHERE json_extract(j.value, '$.id') = ${ev.tiEventId})
           AND ${viewerTenant}
         LIMIT 50
       `),

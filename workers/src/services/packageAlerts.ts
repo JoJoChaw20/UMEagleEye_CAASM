@@ -10,6 +10,7 @@ import { inJson, jsonChunks, jsonList, jx, rawStatement, rows, type Decode } fro
 import { advisories, cveFindings, events } from '../db/schema.d1'
 import type { Severity } from '../lib/riskScore'
 import { storedTriage } from '../lib/aiTriage'
+import { storedAdvisories } from '../lib/advisoryProducts'
 import { hostFacts, type HostFacts } from '../lib/packageTriage'
 import { sameJson } from '../lib/rescore'
 import {
@@ -257,6 +258,8 @@ export async function recomputePackageAlerts(db: DB, scope: RecomputeScope): Pro
     const s = summarisePackage(rows.map(rowToFinding), Number(head['crit'] ?? 5))
     const ai = storedTriage((head['alert_details'] ?? {}) as Record<string, unknown>)
     if (ai) s.details.ai_triage = ai                          // the offline AI verdict stays
+    const carried = storedAdvisories((head['alert_details'] ?? {}) as Record<string, unknown>)
+    if (carried) s.details.advisories = carried               // and the advisories R12 folded in (services/advisoryProducts.ts)
     const storedScore = head['stored_score'] == null ? null : Number(head['stored_score'])
     if (s.severity === head['alert_severity'] && storedScore !== null && Math.abs(storedScore - s.score) < 0.005
       && sameJson(s.details, head['alert_details'])) continue

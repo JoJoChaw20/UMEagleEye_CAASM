@@ -36,6 +36,9 @@ export interface ProductEntry {
   advisory: string[]
   /** installed display names (asset_software.name), any case; a trailing * matches any rest */
   installed: string[]
+  /** the package names an SBOM gives this program (lower case, e.g. Syft's binary cataloger: "firefox"): an open
+   *  package alert of the same version carries the advisory instead of a second R12 alert (packageCovering) */
+  sbom?: string[]
   note: string
   source: string
 }
@@ -262,6 +265,61 @@ export function groupHits(hits: AdvisoryHit[]): AdvisoryHit[][] {
   }
   return [...by.values()].map((g) => [...g].sort((a, b) => compareVersions(a.installedVersion, b.installedVersion)))
 }
+
+/** An open SBOM package alert, as packageCovering needs it. */
+export interface PackageAlertRef { eventId: string; assetId: string; name: string; version: string }
+/** An advisory carried by a package alert (events.details.advisories): what the alert and the MyCERT counts show. */
+export interface CarriedAdvisory {
+  id: string; external_id: string; title: string; exploited: boolean; url: string | null
+  fixed_version?: string; last_affected_version?: string
+}
+
+/** A version for comparing an installed program with an SBOM package: its dotted numbers, trailing zeros dropped
+ *  ("150.0" and "150" agree, "17.0.8.0" and "17.0.8" agree, "1.8.0_503" stays "1.8"). */
+export function sameVersionKey(v: string): string {
+  const parts = (/^\d+(?:\.\d+)*/.exec(v.trim())?.[0] ?? '').split('.').filter(Boolean)
+  while (parts.length > 1 && Number(parts[parts.length - 1]) === 0) parts.pop()
+  return parts.map((p) => String(Number(p))).join('.')
+}
+
+/**
+ * The open package alerts that already report this R12 hit's program: the same device, a package the SBOM names this
+ * product (ProductEntry.sbom), and the same version as EVERY installed copy in the hit (Firefox 150.0 from the inventory
+ * and the firefox 150.0 binary the SBOM found are one program; JDK 17.0.8 is not the jdk 1.8.0 package). Empty when
+ * any copy is not covered: the R12 alert then stays, so nothing an advisory names goes unreported.
+ */
+export function packageCovering(details: Record<string, unknown>, assetId: string, pkgs: PackageAlertRef[],
+                                k: ProductKnowledge = PRODUCT_KNOWLEDGE): string[] {
+  const names = k[String(details.product ?? '')]?.sbom ?? []
+  if (!names.length) return []
+  const mine = pkgs.filter((p) => p.assetId === assetId && names.includes(p.name.toLowerCase()) && sameVersionKey(p.version))
+  const copies = Array.isArray(details.installed) ? details.installed as { version?: unknown }[] : []
+  if (!copies.length || !mine.length) return []
+  const found = new Set<string>()
+  for (const c of copies) {
+    const want = sameVersionKey(String(c.version ?? ''))
+    const hit = want ? mine.filter((p) => sameVersionKey(p.version) === want) : []
+    if (!hit.length) return []
+    for (const p of hit) found.add(p.eventId)
+  }
+  return [...found]
+}
+
+/** What a package alert carries for one advisory, from the R12 details it replaces. */
+export function carriedAdvisory(details: Record<string, unknown>, externalId: string): CarriedAdvisory {
+  const ids = Array.isArray(details.ti_event_ids) ? details.ti_event_ids as string[] : []
+  const titles = Array.isArray(details.ti_event_titles) ? details.ti_event_titles as string[] : []
+  return {
+    id: String(ids[0] ?? ''), external_id: externalId, title: String(titles[0] ?? externalId),
+    exploited: details.exploited === true, url: (details.advisory_url as string | null) ?? null,
+    ...(details.fixed_version ? { fixed_version: String(details.fixed_version) } : {}),
+    ...(details.last_affected_version ? { last_affected_version: String(details.last_affected_version) } : {}),
+  }
+}
+
+/** The advisories a stored package alert carries (kept across rescans, as the offline AI verdict is). */
+export const storedAdvisories = (details: Record<string, unknown>): CarriedAdvisory[] | null =>
+  Array.isArray(details.advisories) && details.advisories.length ? details.advisories as CarriedAdvisory[] : null
 
 export function r12Details(hits: AdvisoryHit[], ev: { id: string; externalId: string; title: string; exploited: boolean; url: string | null }): Record<string, unknown> {
   const h = hits[0]!                                         // the oldest installed copy

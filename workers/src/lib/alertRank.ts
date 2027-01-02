@@ -97,7 +97,10 @@ const SEVERITY_HAS_EXPOSURE = new Set(['exposure', 'vulnerable_service', 'port_o
 const BASE: Record<Severity, number> = { critical: 85, high: 70, medium: 50, low: 30 }
 const FIX_TYPES = new Set(['cve_detected', 'vulnerable_service', 'os_patch_missing', 'exposure', 'security_baseline'])
 
+// exploited in the wild: a CVE on CISA KEV or named exploited by MyCERT, or a MyCERT advisory an SBOM package alert
+// carries (R12 folded in: details.advisories) that says the program's flaw is exploited
 const isKev = (d: Record<string, unknown>) => d.kev === true || Number(d.kev_count ?? 0) > 0
+  || (Array.isArray(d.advisories) && d.advisories.some((a) => (a as { exploited?: unknown })?.exploited === true))
 const aiUnlikely = (d: Record<string, unknown>) => (d.ai_triage as { exploitability?: unknown } | undefined)?.exploitability === 'unlikely_on_this_host'
 // a release an advisory calls malicious (lib/packageAlerts.ts details.malware_scope 'version'): remove it, as urgent as an
 // exploited CVE. A name-only match (every version of the name) may be another product's package of that name: a review.

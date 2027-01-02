@@ -32,6 +32,7 @@ import { computeRiskScore, type Severity } from './riskScore'
 import { compareVersions } from './exposure'
 import { fixTarget } from './fixTarget'
 import { storedTriage, type StoredTriage } from './aiTriage'
+import { storedAdvisories, type CarriedAdvisory } from './advisoryProducts'
 import { isMalwareFinding, malwareFindingScope } from './maliciousPackages'
 import { isRuleTriage, ruleTriage, type HostFacts, type Knowledge } from './packageTriage'
 
@@ -88,6 +89,9 @@ export interface PackageDetails {
   /** the offline AI triage verdict (lib/aiTriage.ts StoredTriage), kept across scans; or, with run 'rule', the provisional
    *  verdict of the package knowledge rules (lib/packageTriage.ts), worked out again on every scan */
   ai_triage?: StoredTriage
+  /** MyCERT advisories that name this program in this version without a CVE to link them (rule R12 folded into this
+   *  alert by services/advisoryProducts.ts), kept across scans; one that says the flaw is exploited makes it P2 */
+  advisories?: CarriedAdvisory[]
   /** an advisory says the package itself is malicious (lib/maliciousPackages.ts isMalwareFinding): never "wait for a fix" */
   malware: boolean
   /** 'version': the advisory lists bad releases and this is one (remove it, P2); 'name': it covers every version of the
@@ -394,6 +398,9 @@ export function planPackageAlerts(input: {
           urgent: summary.details.kev || summary.details.has_cti_match || summary.details.malware,
           host: input.host, knowledge: input.knowledge, at, previous: ai })
     if (verdict) write.details = { ...summary.details, ai_triage: verdict }
+    // the advisories R12 folded into this alert stay until R12's next match decides again (services/advisoryProducts.ts)
+    const carried = g ? storedAdvisories(g.kept.details) : null
+    if (carried) write.details = { ...write.details, advisories: carried }
     if (g) fold(g)
 
     if (!g) {

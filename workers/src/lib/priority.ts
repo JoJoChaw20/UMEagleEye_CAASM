@@ -16,7 +16,9 @@ import { EFFORT_HOURS, FIX_FAILED_BUMP, SLA_DEFAULTS } from './alertRank'
 const d = (key: string) => sql`${events.details}->>${sql.raw(`'${key.replace(/[^a-z_]/g, '')}'`)}`
 const num = (key: string) => sql`COALESCE(CAST(${d(key)} AS REAL), 0)`
 // SQLite's ->> turns a JSON true into 1, where Postgres gave the text 'true'; a string "true" stays text.
-const KEV = sql`(${d('kev')} = 'true' OR json_type(${events.details}, '$.kev') = 'true' OR ${num('kev_count')} > 0)`
+// ...or a MyCERT advisory a package alert carries (details.advisories, R12 folded in) says the flaw is exploited
+const KEV = sql`(${d('kev')} = 'true' OR json_type(${events.details}, '$.kev') = 'true' OR ${num('kev_count')} > 0
+  OR EXISTS (SELECT 1 FROM json_each(${events.details}, '$.advisories') x WHERE json_type(x.value, '$.exploited') = 'true'))`
 // offline AI triage, or a package knowledge rule (lib/packageTriage.ts, run 'rule'), judged the package unlikely to be
 // exploitable on this host (lib/aiTriage.ts)
 const AI_UNLIKELY = sql`(json_extract(${events.details}, '$.ai_triage.exploitability') = 'unlikely_on_this_host')`

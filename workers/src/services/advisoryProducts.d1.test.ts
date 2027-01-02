@@ -85,3 +85,47 @@ test('an open R12 alert makes its advisory touch that device; resolved, it no lo
     assert.deepEqual(counts(list), { 'MA-1456.062026': [0, 0], 'MA-1521.122026': [1, 1] })
   } finally { t.close() }
 })
+
+// LAB-WIN11, 2 Jan: Firefox 150.0 raised an R12 alert (MA-1443, which lists no CVE) AND an SBOM package alert for the
+// firefox 150.0 binary: one program, two alerts. The package alert now carries the advisory and the R12 alert goes.
+test('R12 folds into the SBOM package alert of the same program and version, and comes back when that alert goes', async () => {
+  const { t, tenantId, pc1, pc2 } = await world()
+  try {
+    await t.db.insert(assetSoftware).values({ assetId: pc2, name: 'Mozilla Firefox (x64 en-US)', version: '150.0' })
+    const [ma1443] = await t.db.insert(tiEvents).values({ tenantId: null, title: 'MyCERT MA-1443: Mozilla Products Multiple Vulnerabilities',
+      status: 'published', distribution: 'platform', threatLevel: 'medium', origin: 'mycert', externalId: 'MA-1443.052026', exploitedCves: [],
+      sourceMeta: { affected_lines: ['Firefox versions prior to 150.0.3'] } }).returning()
+    // first the R12 alert alone (no SBOM yet)
+    await matchIocs(t.db, { all: true })
+    const fx = () => r12(t).then((l) => l.find((e) => (e.details as any).product === 'firefox')!)
+    assert.equal((await fx()).status, 'open')
+
+    // the SBOM finds the binary: a package alert of the same version; JDK 17.0.8 as a package covers only one of pc1's two copies
+    const pkg = (assetId: string, name: string, version: string) => t.db.insert(events).values({ assetId, eventType: 'cve_detected', severity: 'critical',
+      details: { shape: 'package', package_name: name, package_version: version, cve_count: 3 } }).returning().then((r) => r[0]!.eventId)
+    const fxPkg = await pkg(pc2, 'firefox', '150.0')
+    const jdkPkg = await pkg(pc1, 'jdk', '17.0.8')
+    const res = await matchIocs(t.db, { all: true })
+    assert.equal(res.resolved, 1)
+    const merged = await fx()
+    assert.deepEqual([merged.status, merged.resolutionNote], ['resolved', 'Auto-resolved: the SBOM alert for the same program and version now carries this advisory'])
+    const [fxRow] = await t.db.select().from(events).where(eq(events.eventId, fxPkg))
+    assert.deepEqual((fxRow!.details as any).advisories, [{ id: ma1443!.tiEventId, external_id: 'MA-1443', title: 'MyCERT MA-1443: Mozilla Products Multiple Vulnerabilities',
+      exploited: false, url: (merged.details as any).advisory_url, fixed_version: '150.0.3' }])
+    // JDK: one copy (21.0.1) has no package alert, so the R12 alert stays and the package alert carries nothing
+    assert.equal((await r12(t)).find((e) => (e.details as any).product === 'jdk')!.status, 'open')
+    const [jdkRow] = await t.db.select().from(events).where(eq(events.eventId, jdkPkg))
+    assert.equal((jdkRow!.details as any).advisories, undefined)
+    // the advisory still touches pc2, through the package alert; a second run changes nothing
+    const counts = Object.fromEntries((await listMycertAdvisories(t.db, sql`a.tenant_id = ${tenantId}`)).map((a) => [a.id, [a.devices, a.alerts]]))
+    assert.deepEqual(counts['MA-1443.052026'], [1, 1])
+    const again = await matchIocs(t.db, { all: true })
+    assert.deepEqual([again.created, again.reopened, again.resolved], [0, 0, 0])
+
+    // the package alert closes (say the SBOM stops seeing the binary) while the inventory still shows 150.0: R12 reopens
+    await t.db.update(events).set({ status: 'resolved' }).where(eq(events.eventId, fxPkg))
+    const back = await matchIocs(t.db, { all: true })
+    assert.equal(back.reopened, 1)
+    assert.equal((await fx()).status, 'open')
+  } finally { t.close() }
+})

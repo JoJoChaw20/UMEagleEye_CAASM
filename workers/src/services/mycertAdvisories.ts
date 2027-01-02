@@ -13,8 +13,9 @@ export type MycertAdvisory = Awaited<ReturnType<typeof listMycertAdvisories>>[nu
 export type MycertSummary = ReturnType<typeof mycertSummary>
 
 /** The open alerts an advisory `te` drives, with their devices: those linked through one of its indicators (a CVE,
- *  an IOC), and rule R12's, which name the advisory in details.ti_event_ids instead (an installed program the
- *  advisory names: lib/advisoryProducts.ts r12Details). */
+ *  an IOC), rule R12's, which name the advisory in details.ti_event_ids instead (an installed program the
+ *  advisory names: lib/advisoryProducts.ts r12Details), and SBOM package alerts that carry it (R12 folded into the
+ *  package alert of the same program and version: details.advisories). */
 const driven = (here: SQL) => sql`
   SELECT e.event_id, e.asset_id
     FROM cti_indicators c
@@ -27,7 +28,13 @@ const driven = (here: SQL) => sql`
     FROM events e
     JOIN assets a ON a.asset_id = e.asset_id
    WHERE e.event_type = 'cti_match' AND e.status IN ('open', 'in_progress') AND json_extract(e.details, '$.rule') = 'R12'
-     AND EXISTS (SELECT 1 FROM json_each(e.details, '$.ti_event_ids') j WHERE j.value = te.ti_event_id) AND ${here}`
+     AND EXISTS (SELECT 1 FROM json_each(e.details, '$.ti_event_ids') j WHERE j.value = te.ti_event_id) AND ${here}
+  UNION
+  SELECT e.event_id, e.asset_id
+    FROM events e
+    JOIN assets a ON a.asset_id = e.asset_id
+   WHERE e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress')
+     AND EXISTS (SELECT 1 FROM json_each(e.details, '$.advisories') j WHERE json_extract(j.value, '$.id') = te.ti_event_id) AND ${here}`
 
 /** Every published MyCERT advisory, newest first (no date last); `here` limits the devices and alerts counted
  *  (a condition on the joined assets `a`). Each carries `_cves`, its CVE ids, for a caller's search. */

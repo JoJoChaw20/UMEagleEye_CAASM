@@ -36,6 +36,11 @@ const CASES: Case[] = [
   { name: 'malware, no scope stored', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true }, score: '6.00' },
   { name: 'malware name match, ai likely high', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true, malware_scope: 'name', ai_triage: { exploitability: 'likely', confidence: 'high' } }, score: '6.00' },
   { name: 'malware name match, ai unlikely', type: 'cve_detected', severity: 'critical', details: { shape: 'package', fixable_count: 0, malware: true, malware_scope: 'name', ai_triage: { exploitability: 'unlikely_on_this_host' } }, score: '6.00' },
+  // a MyCERT advisory carried by the package alert (R12 folded in): exploited makes it P2 like KEV, even with no fix or an
+  // AI "unlikely"; not exploited changes nothing
+  { name: 'advisory exploited, no fix', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 0, advisories: [{ id: 'x', exploited: true }] }, score: '6.20' },
+  { name: 'advisory exploited, ai unlikely', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 2, advisories: [{ id: 'x', exploited: true }], ai_triage: { exploitability: 'unlikely_on_this_host' } }, score: '6.20' },
+  { name: 'advisory not exploited', type: 'cve_detected', severity: 'high', details: { shape: 'package', fixable_count: 2, advisories: [{ id: 'x', exploited: false }] }, score: '6.20' },
   { name: 'cve without score', type: 'cve_detected', severity: 'low', details: {} },
   { name: 'kev_count', type: 'vulnerable_service', severity: 'high', details: { kev_count: 2, max_cvss: 8.1 } },
   { name: 'service no cvss', type: 'vulnerable_service', severity: 'medium', details: {} },

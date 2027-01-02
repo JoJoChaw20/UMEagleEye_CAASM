@@ -35,6 +35,8 @@ export function priorityContext(item) {
   else if (item.event_type === 'cve_detected' && d.has_cti_match && !d.kev && !d.kev_count) context.push('CVE named by threat intelligence')
   if (d.kev) context.push(d.kev_count > 1 ? `${d.kev_count} exploited (KEV / MyCERT)` : 'exploited (KEV / MyCERT)')
   if (d.exploited) context.push('Known exploited')
+  // a MyCERT advisory carried by a package alert (R12 folded in) that says the flaw is exploited
+  else if (!d.kev && Array.isArray(d.advisories) && d.advisories.some(a => a.exploited)) context.push('exploited (MyCERT)')
   // a package alert keeps its worst CVE's values as max_epss / max_cvss
   const epss = d.max_epss ?? d.epss_score
   const cvss = d.max_cvss ?? d.cvss_base_score

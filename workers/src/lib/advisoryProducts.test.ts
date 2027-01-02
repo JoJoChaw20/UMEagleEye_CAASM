@@ -2,8 +2,27 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import KNOWLEDGE from '../data/advisoryProducts.json'
 import {
-  advisoryHits, installedProductOf, isAffected, isUnmatchable, parseAffected, parseAffectedAll, planR12, productOf, r12Severity, type R12Have, type R12Want,
+  advisoryHits, installedProductOf, isAffected, isUnmatchable, packageCovering, parseAffected, parseAffectedAll, planR12, productOf, r12Severity,
+  sameVersionKey, type R12Have, type R12Want,
 } from './advisoryProducts'
+
+test('an SBOM package alert of the same program and version covers an R12 hit; a partial or another version does not', () => {
+  assert.deepEqual(['150.0', '150', '17.0.8.0', '1.8.0_503-b01', '22.15.1', ''].map(sameVersionKey), ['150', '150', '17.0.8', '1.8', '22.15.1', ''])
+  const fx = { product: 'firefox', installed: [{ name: 'Mozilla Firefox (x64 en-US)', version: '150.0' }] }
+  const pkgs = [
+    { eventId: 'fx', assetId: 'a', name: 'firefox', version: '150.0' },
+    { eventId: 'jdk17', assetId: 'a', name: 'jdk', version: '17.0.8' },
+    { eventId: 'fx-b', assetId: 'b', name: 'firefox', version: '150.0' },
+    { eventId: 'jdk8', assetId: 'c', name: 'jdk', version: '1.8.0_503-b01' },
+  ]
+  assert.deepEqual(packageCovering(fx, 'a', pkgs), ['fx'])
+  assert.deepEqual(packageCovering({ ...fx, installed: [{ version: '150.0.2' }] }, 'a', pkgs), [])        // another version
+  const jdk = { product: 'jdk', installed: [{ version: '17.0.8.0' }, { version: '21.0.1.0' }] }
+  assert.deepEqual(packageCovering(jdk, 'a', pkgs), [])                                                     // 21.0.1 not covered
+  assert.deepEqual(packageCovering({ ...jdk, installed: [{ version: '17.0.8.0' }] }, 'a', pkgs), ['jdk17'])
+  assert.deepEqual(packageCovering({ product: 'jdk', installed: [{ version: '17.0.8.0' }] }, 'c', pkgs), []) // jdk 1.8 is not 17.0.8
+  assert.deepEqual(packageCovering({ product: 'google-chrome', installed: [{ version: '150.0' }] }, 'a', pkgs), []) // no SBOM names known
+})
 
 // Lines as the stored MyCERT advisories write them (staging, 22 Dec 2026)
 test('affected lines: the product and the fixed or last affected version, in MyCERT\'s wordings', () => {

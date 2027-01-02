@@ -7,9 +7,10 @@
  */
 import { sql, type SQL } from 'drizzle-orm'
 import type { DB } from '../db/client'
-import { jsonList, rows, type Decode } from '../db/d1Sql'
+import { jsonList, rawStatement, rows, type Decode } from '../db/d1Sql'
 import {
-  PRODUCT_KNOWLEDGE, advisoryHits, groupHits, planR12, r12Details, r12Severity, type Installed, type ProductKnowledge, type R12Have, type R12Want,
+  PRODUCT_KNOWLEDGE, advisoryHits, carriedAdvisory, groupHits, packageCovering, planR12, r12Details, r12Severity,
+  type CarriedAdvisory, type Installed, type PackageAlertRef, type ProductKnowledge, type R12Have, type R12Want,
 } from '../lib/advisoryProducts'
 import { mycertAdvisoryUrl } from '../lib/mycert'
 import { insertEvents, refreshEvents, resolveEvents, runStatements } from './eventWrites'
@@ -17,6 +18,7 @@ import type { MatchResult, MatchScope } from './iocMatch'
 
 const REOPEN_NOTE = 'Reopened: an advisory names this program in a vulnerable version again'
 const RESOLVE_NOTE = 'Auto-resolved: the program was updated past the advisory\'s fixed version, or removed'
+const MERGE_NOTE = 'Auto-resolved: the SBOM alert for the same program and version now carries this advisory'
 
 function scopeSql(scope: MatchScope): SQL {
   if ('assetIds' in scope) return scope.assetIds.length ? sql`a.asset_id IN ${jsonList(scope.assetIds)}` : sql`false`
@@ -67,13 +69,45 @@ export async function matchAdvisoryProducts(db: DB, scope: MatchScope, k: Produc
   const have: R12Have[] = haveRows.map((r) => ({ eventId: r.event_id, assetId: r.asset_id, value: String(r.details?.indicator_value ?? ''),
     status: r.status, severity: r.severity, details: r.details ?? {} }))
 
-  const plan = planR12(want, have)
+  // A hit the SBOM already reports (an open package alert of the same program and version on the device) is not a
+  // second alert: the package alert carries the advisory (details.advisories), and an R12 alert for it is resolved
+  const pkgRows = await rows<{ event_id: string; asset_id: string; name: string | null; version: string | null; advisories: CarriedAdvisory[] | null }>(db, sql`
+    SELECT e.event_id, e.asset_id, lower(e.details->>'package_name') AS name, e.details->>'package_version' AS version,
+           e.details->'$.advisories' AS advisories
+    FROM events e JOIN assets a ON a.asset_id = e.asset_id
+    WHERE e.event_type = 'cve_detected' AND e.status IN ('open', 'in_progress') AND e.details->>'shape' = 'package' AND ${inScope}`,
+    { advisories: 'json' } as Decode<{ advisories: CarriedAdvisory[] | null }>)
+  const pkgs: PackageAlertRef[] = pkgRows.filter((r) => r.name && r.version).map((r) => ({ eventId: r.event_id, assetId: r.asset_id, name: r.name!, version: r.version! }))
+  const carried = new Map<string, CarriedAdvisory[]>()           // package alert -> the advisories it now carries
+  const covered = new Set<string>()                              // asset + R12 value the SBOM reports
+  const key = (assetId: string, value: string) => `${assetId}\u0000${value}`
+  const kept = want.filter((w) => {
+    const by = packageCovering(w.details, w.assetId, pkgs, k)
+    if (!by.length) return true
+    covered.add(key(w.assetId, w.value))
+    const adv = carriedAdvisory(w.details, w.value.split(':')[0]!.replace(/\.\d{6}$/, ''))
+    for (const id of by) carried.set(id, [...(carried.get(id) ?? []), adv])
+    return false
+  })
+  const mergedOpen = have.filter((h) => covered.has(key(h.assetId, h.value)) && (h.status === 'open' || h.status === 'in_progress')).map((h) => h.eventId)
+  const plan = planR12(kept, have.filter((h) => !covered.has(key(h.assetId, h.value))))
+  // each package alert's advisories as they should be now (none when nothing covers it any more), written only when changed
+  const advisoryWrites = pkgRows.flatMap((r) => {
+    const next = (carried.get(r.event_id) ?? []).sort((a, b) => a.external_id.localeCompare(b.external_id))
+    return JSON.stringify(next) === JSON.stringify(r.advisories ?? []) ? [] : [{ id: r.event_id, advisories: next }]
+  })
   const now = new Date()
   await runStatements(db, [
     ...insertEvents(db, plan.create.map((w) => ({ assetId: w.assetId, eventType: 'cti_match' as const, severity: w.severity, details: w.details, firstSeen: now, lastSeen: now }))),
     ...refreshEvents(db, plan.refresh.map((r) => ({ eventId: r.eventId, severity: r.want.severity, details: r.want.details, lastSeen: now,
       bump: r.reopen, ...(r.reopen ? { reopen: { note: REOPEN_NOTE } } : {}) })), now, ['open', 'in_progress', 'resolved']),
     ...resolveEvents(db, plan.resolve, RESOLVE_NOTE, now, ['open', 'in_progress']),
+    ...resolveEvents(db, mergedOpen, MERGE_NOTE, now, ['open', 'in_progress']),
+    ...advisoryWrites.map((w) => rawStatement(db, sql`
+      UPDATE events SET details = CASE WHEN ${w.advisories.length} > 0 THEN json_set(details, '$.advisories', json(${JSON.stringify(w.advisories)}))
+                                       ELSE json_remove(details, '$.advisories') END,
+        updated_at = ${now.toISOString()}
+      WHERE event_id = ${w.id}`)),
   ])
-  return { created: plan.create.length, reopened: plan.refresh.filter((r) => r.reopen).length, resolved: plan.resolve.length }
+  return { created: plan.create.length, reopened: plan.refresh.filter((r) => r.reopen).length, resolved: plan.resolve.length + mergedOpen.length }
 }

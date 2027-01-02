@@ -1,16 +1,18 @@
 {
-  "about": "Products an advisory names, and how they appear installed (workers/src/lib/advisoryProducts.ts, rule R12, plan docs/plans/2026-12-21-ai-alert-triage.md step 7). Key: a product id. advisory: lower-case names an affected line starts with (the longest wins). installed: asset_software display names, any case, a trailing * matches the rest. Only vendor-installed programs: a distribution package's version cannot be compared with an upstream fix. Review every entry: it raises alerts for every tenant.",
+  "about": "Products an advisory names, and how they appear installed (workers/src/lib/advisoryProducts.ts, rule R12, plan docs/plans/2026-12-21-ai-alert-triage.md step 7). Key: a product id. advisory: lower-case names an affected line starts with (the longest wins). installed: asset_software display names, any case, a trailing * matches the rest. sbom (optional): the package names an SBOM gives the program; an open package alert of the same version then carries the advisory instead of a second alert. Only vendor-installed programs: a distribution package's version cannot be compared with an upstream fix. Review every entry: it raises alerts for every tenant.",
   "version": 1,
   "products": {
     "firefox": {
       "advisory": ["mozilla firefox", "firefox"],
       "installed": ["Mozilla Firefox (*", "Mozilla Firefox", "Firefox"],
+      "sbom": ["firefox"],
       "note": "Mozilla Firefox (rapid release) for Windows and macOS",
       "source": "MyCERT advisories MA-1443 (22 Dec 2026), names from staging inventories"
     },
     "firefox-esr": {
       "advisory": ["mozilla firefox esr", "firefox esr"],
       "installed": ["Mozilla Firefox ESR*"],
+      "sbom": ["firefox"],
       "note": "Mozilla Firefox Extended Support Release for Windows",
       "source": "MyCERT advisories MA-1443 (22 Dec 2026)"
     },
@@ -23,18 +25,21 @@
     "jdk": {
       "advisory": ["oracle jdk / openjdk", "oracle jdk", "openjdk", "oracle java se", "java se", "jdk"],
       "installed": ["Java(TM) SE Development Kit *", "Java SE Development Kit *", "Eclipse Temurin JDK*", "Microsoft Build of OpenJDK*"],
+      "sbom": ["jdk"],
       "note": "Java Development Kit releases by line (17, 21, ...); Java 8 updates (8u...) use another version format and are not compared",
       "source": "MyCERT advisories MA-1510, MA-1521 (22 Dec 2026), names from staging inventories"
     },
     "nodejs": {
       "advisory": ["node.js", "nodejs"],
       "installed": ["Node.js"],
+      "sbom": ["node"],
       "note": "Node.js installed from nodejs.org (Windows, macOS)",
       "source": "MyCERT advisory MA-1489 (22 Dec 2026), names from staging inventories"
     },
     "postgresql": {
       "advisory": ["postgresql"],
       "installed": ["PostgreSQL *"],
+      "sbom": ["postgresql"],
       "note": "PostgreSQL from the EDB installer on Windows (display name PostgreSQL <major>)",
       "source": "MyCERT advisory MA-1515 (22 Dec 2026), names from staging inventories"
     },
