@@ -151,10 +151,33 @@ def _tool_candidates(name: str) -> list[str]:
     return paths
 
 
+def tool_trusted(path: str, euid: Optional[int] = None, stat: Callable[[Path], os.stat_result] = lambda p: p.stat()) -> bool:
+    """Whether a root process may run `path`. As root (the Linux and macOS services) only a tool that root owns,
+    in folders only root can change, is run: a tool in a folder a normal user writes (Homebrew's /opt/homebrew/bin,
+    a user's ~/bin) would hand that user root. Symbolic links are followed, so a link into Homebrew's Cellar is
+    judged by where it leads. Windows relies on Program Files being administrator-only; a normal user's process
+    has no such limit to keep."""
+    if sys.platform == "win32":
+        return True
+    if euid is None:
+        euid = os.geteuid() if hasattr(os, "geteuid") else -1
+    if euid != 0:
+        return True
+    try:
+        real = Path(path).resolve()
+        for p in (real, *real.parents):
+            st = stat(p)
+            if st.st_uid != 0 or st.st_mode & 0o022:      # not root's, or writable by its group or anyone
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def find_tool(name: str) -> Optional[str]:
     """Path to the syft or grype executable, or None."""
     for path in _tool_candidates(name):
-        if path and Path(path).is_file():
+        if path and Path(path).is_file() and tool_trusted(path):
             return path
     return None
 
@@ -180,7 +203,9 @@ def where_to_put() -> str:
                 "`winget install --scope machine Anchore.Syft` and `winget install --scope machine Anchore.Grype` "
                 "as an administrator")
     if sys.platform == "darwin":
-        return "install them in /usr/local/bin or /opt/homebrew/bin (brew install syft grype)"
+        return ("install them with brew, then copy them as root into /usr/local/bin (sudo cp $(which syft) $(which grype) "
+                "/usr/local/bin/ and sudo chown root:wheel on both): the service, which runs as root, refuses tools in "
+                "a folder a normal user can change, such as Homebrew's")
     return "install them in /usr/local/bin (the commands on the dashboard's Install tab)"
 
 

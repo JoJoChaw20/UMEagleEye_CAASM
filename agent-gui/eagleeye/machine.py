@@ -173,9 +173,15 @@ class MachineSecrets:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_bytes(protect(raw) if sys.platform == "win32" else raw)
-            if sys.platform != "win32":
+            # An empty file first, closed to everyone but SYSTEM and administrators, and only then the
+            # secret: the folder lets Users read, so a file written first and restricted later is readable meanwhile.
+            tmp.write_bytes(b"")
+            if sys.platform == "win32":
+                if self.restrict:
+                    secure(tmp, secret=True)
+            else:
                 tmp.chmod(0o600)
+            tmp.write_bytes(protect(raw) if sys.platform == "win32" else raw)
             tmp.replace(self.path)
             if sys.platform == "win32" and self.restrict:
                 secure(self.path, secret=True)

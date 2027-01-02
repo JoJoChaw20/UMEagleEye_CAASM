@@ -702,6 +702,17 @@ test('the remaining handlers: ai-identify, collect-inventory, scan-sbom, job sta
   } finally { errors.restore(); w.t.close() }
 })
 
+test('POST /assets/import refuses a CSV over 8 MB before reading it', async () => {
+  const w = await world()
+  try {
+    const f = new FormData()
+    f.set('file', new File(['ip_address\n' + '10.0.0.1\n'.repeat(950_000)], 'big.csv'))
+    const r = await app_fetch(w, f)
+    assert.equal(r.status, 413)
+    assert.match((await json(r)).detail, /too large/)
+  } finally { w.t.close() }
+})
+
 async function app_fetch(w: Awaited<ReturnType<typeof world>>, body: FormData): Promise<Response> {
   const app = (await import('../index')).default
   const req = new Request('http://localhost/api/v1/assets/import', { method: 'POST', headers: w.headers, body })

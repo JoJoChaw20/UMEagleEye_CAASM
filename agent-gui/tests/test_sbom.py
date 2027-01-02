@@ -474,3 +474,47 @@ def test_no_shared_folder_means_no_lock(tmp_path):
     with s.GrypeDbLock(None):
         with s.GrypeDbLock(None):                                   # nothing to wait for
             pass
+
+
+def _fake_stat(user_owned: str):
+    """stat() where everything is root's and not writable by others, except paths containing `user_owned`."""
+    from types import SimpleNamespace
+    def stat(p):
+        mine = user_owned in str(p).lower()
+        return SimpleNamespace(st_uid=501 if mine else 0, st_mode=0o100755)
+    return stat
+
+
+def test_root_runs_only_tools_root_owns_in_folders_only_root_can_change(monkeypatch):
+    monkeypatch.setattr(sbom.sys, "platform", "linux")
+    # Homebrew's folder belongs to a normal user: as root it would hand that user root
+    assert sbom.tool_trusted("/opt/homebrew/bin/syft", euid=0, stat=_fake_stat("homebrew")) is False
+    assert sbom.tool_trusted("/usr/local/bin/syft", euid=0, stat=_fake_stat("homebrew")) is True
+    # a folder (or file) anyone in the group or everyone can write is refused too
+    from types import SimpleNamespace
+    assert sbom.tool_trusted("/usr/local/bin/syft", euid=0, stat=lambda p: SimpleNamespace(st_uid=0, st_mode=0o100775)) is False
+    assert sbom.tool_trusted("/usr/local/bin/syft", euid=0, stat=lambda p: SimpleNamespace(st_uid=0, st_mode=0o100757)) is False
+    # an unreadable path is not trusted
+    def broken(p):
+        raise OSError("gone")
+    assert sbom.tool_trusted("/usr/local/bin/syft", euid=0, stat=broken) is False
+
+
+def test_a_normal_user_process_may_run_its_own_tools(monkeypatch):
+    monkeypatch.setattr(sbom.sys, "platform", "linux")
+    assert sbom.tool_trusted("/opt/homebrew/bin/syft", euid=501, stat=_fake_stat("homebrew")) is True
+
+
+def test_windows_keeps_its_own_rule(monkeypatch):
+    monkeypatch.setattr(sbom.sys, "platform", "win32")
+    assert sbom.tool_trusted(r"C:\Program Files\syft\syft.exe", euid=0, stat=_fake_stat("syft")) is True
+
+
+def test_find_tool_skips_a_tool_root_must_not_run(monkeypatch, tmp_path):
+    tool = tmp_path / "syft"
+    tool.write_text("x")
+    monkeypatch.setattr(sbom, "_tool_candidates", lambda name: [str(tool)])
+    monkeypatch.setattr(sbom, "tool_trusted", lambda path, **kw: False)
+    assert sbom.find_tool("syft") is None
+    monkeypatch.setattr(sbom, "tool_trusted", lambda path, **kw: True)
+    assert sbom.find_tool("syft") == str(tool)

@@ -53,6 +53,21 @@ const doc = (components: unknown[]) => ({ bomFormat: 'CycloneDX', specVersion: '
 const ingestBody = (w: W, scanId: string, components: unknown[], extra: Record<string, unknown> = {}) =>
   ({ agent_id: w.agent.agentId, scan_id: scanId, sbom: doc(components), ...extra })
 
+test('the agent routes check the agent key before the body is read: a wrong key on a malformed body is a 401, not a 400', async () => {
+  const w = await world()
+  try {
+    for (const path of ['/agent-start', '/ingest', '/ingest-cve']) {
+      const noKey = await callApi(w.env, 'POST', `/api/v1/sboms${path}`, { body: { not: 'valid' } })
+      assert.equal(noKey.status, 401, `${path} without a key`)
+      const wrong = await callApi(w.env, 'POST', `/api/v1/sboms${path}`,
+        { body: { not: 'valid' }, headers: { Authorization: 'Bearer wrong', 'X-Agent-ID': w.agent.agentId } })
+      assert.equal(wrong.status, 401, `${path} with a wrong key`)
+      // the right key reaches the validator, which refuses the body
+      assert.equal((await w.asAgent('POST', path, { not: 'valid' })).status, 400, `${path} with the right key`)
+    }
+  } finally { w.t.close() }
+})
+
 test('an SBOM upload of 2,000 components stays within the D1 limits and lists back in Neon order', async () => {
   const w = await world()
   const errors = catchErrors()

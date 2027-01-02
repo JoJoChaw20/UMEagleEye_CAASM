@@ -9,16 +9,7 @@
     <link rel="canonical" href="https://umeagleeye.csnet.my/" />
     <meta name="description" content="UMEagleEye - AI-Driven Cyber Asset Attack Surface Management for Malaysian SMEs" />
     <meta name="theme-color" content="#08101F" />
-    <script>
-      // Apply the saved theme before first paint so the page never flashes the wrong mode.
-      (function () {
-        try {
-          var t = localStorage.getItem('theme') || 'system';
-          var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          if (!dark) document.documentElement.classList.add('light');
-        } catch (e) { /* storage blocked: stay dark */ }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <title>UMEagleEye | CAASM Dashboard</title>
   </head>
   <body>

@@ -5,6 +5,7 @@
 
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
+import { createMiddleware } from 'hono/factory'
 import { z } from 'zod'
 import { eq, and, isNull, sql, count } from 'drizzle-orm'
 import type { Env } from '../types'
@@ -569,7 +570,21 @@ app.delete('/by-asset/:assetId', authMiddleware,
 type AgentRow = typeof agents.$inferSelect
 type ScanRow = typeof scanResults.$inferSelect
 
-async function authenticateAgent(c: { req: { header(name: string): string | undefined } }, db: ReturnType<typeof getDb>): Promise<AgentRow | null> {
+// The agent a request proved to be, by request: `agentFirst` checks the key before the body is parsed, and the
+// handler's own authenticateAgent then reuses that answer instead of reading the agent again.
+const provedAgents = new WeakMap<object, AgentRow>()
+
+/** Before zValidator on the agent routes: nobody without a right agent key makes the Worker parse a (large) body. */
+const agentFirst = createMiddleware<{ Bindings: Env }>(async (c, next) => {
+  const agent = await authenticateAgent(c, getDb(c.env))
+  if (!agent) return c.json({ detail: 'Invalid agent credentials' }, 401)
+  provedAgents.set(c.req.raw, agent)
+  await next()
+})
+
+async function authenticateAgent(c: { req: { header(name: string): string | undefined; raw?: object } }, db: ReturnType<typeof getDb>): Promise<AgentRow | null> {
+  const proved = c.req.raw ? provedAgents.get(c.req.raw) : undefined
+  if (proved) return proved
   const authHeader = c.req.header('Authorization')
   const agentId = c.req.header('X-Agent-ID')
   if (!authHeader?.startsWith('Bearer ') || !agentId) return null
@@ -606,7 +621,7 @@ const agentStartSchema = z.object({
   mode:    z.enum(['full', 'quick']).default('full'),
 })
 
-app.post('/agent-start', zValidator('json', agentStartSchema), async (c) => {
+app.post('/agent-start', agentFirst, zValidator('json', agentStartSchema), async (c) => {
   try {
     const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
@@ -704,7 +719,7 @@ const sbomIngestSchema = z.object({
   }).optional(),
 })
 
-app.post('/ingest', zValidator('json', sbomIngestSchema), async (c) => {
+app.post('/ingest', agentFirst, zValidator('json', sbomIngestSchema), async (c) => {
   try {
     const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)
@@ -909,7 +924,7 @@ async function queueMaliciousCheck(env: Env, assetId: string, osv: boolean) {
   }
 }
 
-app.post('/ingest-cve', zValidator('json', cveIngestSchema), async (c) => {
+app.post('/ingest-cve', agentFirst, zValidator('json', cveIngestSchema), async (c) => {
   try {
     const db = getDb(c.env)
     const agent = await authenticateAgent(c, db)

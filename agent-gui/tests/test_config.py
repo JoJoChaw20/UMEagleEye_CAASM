@@ -78,6 +78,56 @@ def test_problems_flags_bad_url_and_short_intervals():
     assert "poll_interval must be at least 5 seconds" in s.problems()
 
 
+@pytest.mark.parametrize("url,ok", [
+    ("https://api.example.com/api/v1", True),
+    ("HTTPS://api.example.com/api/v1", True),
+    ("http://localhost:8787/api/v1", True),          # a server started on this computer for a test
+    ("http://127.0.0.1:8787/api/v1", True),
+    ("http://api.example.com/api/v1", False),        # the key would travel unencrypted
+    ("http://192.168.1.10/api/v1", False),
+    ("http://localhost.evil.example/api/v1", False),
+    ("https:///nohost", False),
+    ("ftp://x", False),
+])
+def test_only_https_or_this_computer(url, ok):
+    from eagleeye.config import api_url_problem
+    assert (api_url_problem(url) is None) == ok
+    assert (not any(p.startswith("api_url") for p in Settings(api_url=url, api_key="k", agent_id="a").problems())) == ok
+
+
+def test_the_fallback_config_file_is_restricted_and_the_restriction_is_undone_if_it_locks_us_out(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from eagleeye.config import restrict_to_current_user
+    monkeypatch.setenv("USERNAME", "amira")
+    monkeypatch.setenv("USERDOMAIN", "LAB")
+    f = tmp_path / "config.json"
+    f.write_text("{}")
+    calls = []
+
+    def ok(args, **kw):
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    assert restrict_to_current_user(f, run=ok) is True
+    assert calls[0][:3] == ["icacls", str(f), "/inheritance:r"]
+    assert "LAB\\amira:F" in calls[0] and "*S-1-5-18:F" in calls[0] and "*S-1-5-32-544:F" in calls[0]
+    assert len(calls) == 1
+
+    calls.clear()
+
+    def refused(args, **kw):
+        calls.append(args)
+        return SimpleNamespace(returncode=1332, stdout="No mapping between account names", stderr="")
+    assert restrict_to_current_user(f, run=refused) is False
+    assert calls[-1] == ["icacls", str(f), "/reset"]        # put back as it was
+
+    monkeypatch.delenv("USERNAME")
+    assert restrict_to_current_user(f, run=ok) is False     # no user name: nothing to grant, nothing changed
+
+
+def test_plain_http_problem_names_the_reason():
+    assert "unencrypted" in Settings(api_url="http://api.example.com", api_key="k", agent_id="a").problems()[0]
+
+
 def test_redacted_masks_secrets():
     s = Settings(api_key="abcdef123456", snmp_priv_key="privatekey")
     red = s.redacted()

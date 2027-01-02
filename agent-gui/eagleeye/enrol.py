@@ -39,6 +39,8 @@ def parse_connection_code(text: str) -> tuple[str, str, str]:
     url, agent_id, key = (str(data.get(k) or "").strip() for k in ("u", "i", "k"))
     if not url.lower().startswith(("https://", "http://")) or not _UUID.match(agent_id) or not key:
         raise ConnectionCodeError("The connection code is incomplete or damaged. Copy the whole code again.")
+    if why := _url_refusal(url):
+        raise ConnectionCodeError(why)
     return url.rstrip("/"), agent_id.lower(), key
 
 
@@ -47,6 +49,13 @@ def parse_connection_code(text: str) -> tuple[str, str, str]:
 # base64url(JSON {u: API URL, t: token}). Each computer exchanges it once, at
 # POST /enrolment/enrol, for an agent of its own (workers/src/routes/enrolment.ts).
 INSTALL_PREFIX = "EE2."
+
+
+def _url_refusal(url: str) -> str | None:
+    """A code's server address must be https (http only to this computer): the key would travel in the clear."""
+    from .config import api_url_problem
+    why = api_url_problem(url)
+    return None if why is None else f"This code points to an address the agent will not use: {why.replace('api_url', 'the address')}."
 _TOKEN = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -65,6 +74,8 @@ def parse_install_code(text: str) -> tuple[str, str]:
     url, token = (str((data or {}).get(k) or "").strip() for k in ("u", "t")) if isinstance(data, dict) else ("", "")
     if not url.lower().startswith(("https://", "http://")) or not _TOKEN.match(token):
         raise ConnectionCodeError("The install code is incomplete or damaged. Copy the whole code again.")
+    if why := _url_refusal(url):
+        raise ConnectionCodeError(why)
     return url.rstrip("/"), token
 
 

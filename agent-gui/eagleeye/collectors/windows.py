@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -34,8 +35,16 @@ NEEDS_ADMIN = ("bitlocker", "tpm", "smb1")
 _LOCAL_ONLY = re.compile(r"^(127\.|::1$)")
 
 
+def powershell_exe() -> str:
+    """Windows PowerShell by its full path: the service runs as SYSTEM, and a bare "powershell" is found through
+    PATH and the current folder, where a planted powershell.exe would run with those rights."""
+    root = Path(os.environ.get("SystemRoot") or r"C:\Windows")
+    exe = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return str(exe) if exe.is_file() else "powershell"
+
+
 def run_script(user_software: bool = False, admin_names: bool = False, timeout: int = TIMEOUT_SECONDS) -> dict[str, Any]:
-    command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT)]
+    command = [powershell_exe(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT)]
     if user_software:
         command.append("-IncludeUserSoftware")
     if admin_names:

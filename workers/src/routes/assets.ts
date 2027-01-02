@@ -16,6 +16,7 @@ import { closeReviewedNewDevices, closeOutOfServiceAlerts } from '../services/al
 import { refreshCveAlertScores } from '../services/alertScores'
 import { ACTIVE_MODEL, agentRoleOf, rescoreAssets, scoreAsset, scoreDetail, scoreInputOf } from '../lib/rescore'
 import { matchedRowFields } from '../lib/csvImport'
+import { MAX_FILE_BYTES } from '../lib/spreadsheet'
 import { originPatch, type TrackedField } from '../lib/fieldTrust'
 import { ARCHIVE_KEEP_DAYS, LIFECYCLES, STALE_DAYS, archivedSql, inService, inServiceValue, isArchived, isLifecycle, lastSeenExpr, outOfService } from '../lib/assetLifecycle'
 import { isSourceKind } from '../lib/assetSources'
@@ -1883,6 +1884,10 @@ app.post('/import', authMiddleware, requireAction('asset.import'), async (c) => 
     const file = formData.get('file') as File | null
     if (!file || file.size === 0) {
       return c.json({ detail: 'No CSV file provided' }, 400)
+    }
+    // the same ceiling as a spreadsheet integration (lib/spreadsheet.ts): read before it is split into rows
+    if (file.size > MAX_FILE_BYTES) {
+      return c.json({ detail: `The CSV is too large (${Math.round(MAX_FILE_BYTES / 1024 / 1024)} MB at most)` }, 413)
     }
 
     const text = await file.text()

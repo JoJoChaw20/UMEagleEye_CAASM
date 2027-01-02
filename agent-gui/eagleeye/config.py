@@ -87,8 +87,8 @@ class Settings:
         for name in ("api_url", "api_key", "agent_id"):
             if not getattr(self, name):
                 out.append(f"{name} is not set")
-        if self.api_url and not self.api_url.lower().startswith(("http://", "https://")):
-            out.append("api_url must start with http:// or https://")
+        if self.api_url and (why := api_url_problem(self.api_url)):
+            out.append(why)
         for name in ("poll_interval", "heartbeat_interval", "passive_interval"):
             if getattr(self, name) < 5:
                 out.append(f"{name} must be at least 5 seconds")
@@ -201,6 +201,24 @@ def env_value(name: str, env: Optional[Mapping[str, str]] = None) -> Optional[st
         return Path(path).read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise ConfigError(f"{name}_FILE: cannot read {path}: {exc}") from exc
+
+
+def api_url_problem(url: str) -> Optional[str]:
+    """Why `url` cannot be the server's address, or None. https only: the agent's key travels in the Authorization
+    header, so plain http is accepted only to this computer itself (a server started for a test)."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url.strip())
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return "api_url is not a valid address"
+    if parts.scheme == "https" and host:
+        return None
+    if parts.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
+        return None
+    if parts.scheme == "http" and host:
+        return "api_url must use https:// (http:// would send the agent's key unencrypted)"
+    return "api_url must start with http:// or https://"
 
 
 def config_dir() -> Path:
@@ -355,4 +373,33 @@ def save_settings(settings: Settings, path: Optional[Path] = None, keychain: Opt
             target.chmod(0o600)
         except OSError:
             pass
+    elif not data.get(KEYCHAIN_MARKER):
+        restrict_to_current_user(target)       # the key is in this file: keep other accounts out of it
     return target
+
+
+def restrict_to_current_user(path: Path, run: Any = None) -> bool:
+    """Windows: only the signed-in user, SYSTEM and administrators may open `path` (chmod 600's counterpart).
+    Undone if the user could no longer read the file afterwards (a name icacls did not resolve), so a settings
+    save never locks the agent out of its own file. True when the file is restricted."""
+    import subprocess
+    run = run or subprocess.run
+    user = os.environ.get("USERNAME")
+    if not user:
+        return False
+    domain = os.environ.get("USERDOMAIN")
+    who = f"{domain}\\{user}" if domain else user
+    try:
+        r = run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{who}:F", "/grant:r", "*S-1-5-18:F",
+                 "/grant:r", "*S-1-5-32-544:F"], capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            path.read_bytes()
+            return True
+        log.warning("Could not restrict %s to the current user: %s", path, (r.stdout + r.stderr).strip()[:300])
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("Could not restrict %s to the current user: %s", path, exc)
+    try:
+        run(["icacls", str(path), "/reset"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False

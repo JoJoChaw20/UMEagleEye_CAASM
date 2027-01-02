@@ -60,3 +60,19 @@ def test_command_line_code_sets_the_three_values(tmp_path, monkeypatch):
 def test_command_line_bad_code_is_a_config_error(tmp_path):
     with pytest.raises(ConfigError, match="not an EagleEye connection code"):
         _settings_from(_args("--config", str(tmp_path / "c.json"), "--connection-code", "hello"))
+
+
+def _code(prefix: str, **fields) -> str:
+    import base64
+    import json
+    return prefix + base64.urlsafe_b64encode(json.dumps(fields).encode()).decode().rstrip("=")
+
+
+def test_a_code_pointing_to_plain_http_is_refused_but_this_computer_is_allowed():
+    from eagleeye.enrol import parse_install_code
+    agent = "7c1e2a90-4b6d-4f3a-9a52-3d8f1c0b6e11"
+    with pytest.raises(ConnectionCodeError, match="unencrypted"):
+        parse_connection_code(_code("EE1.", u="http://api.example.com/api/v1", i=agent, k="key"))
+    with pytest.raises(ConnectionCodeError, match="unencrypted"):
+        parse_install_code(_code("EE2.", u="http://api.example.com/api/v1", t="a" * 64))
+    assert parse_connection_code(_code("EE1.", u="http://localhost:8787/api/v1", i=agent, k="key"))[0] == "http://localhost:8787/api/v1"
