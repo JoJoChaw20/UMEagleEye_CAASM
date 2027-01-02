@@ -453,3 +453,21 @@ test('windows-cves answers 400 for other alert types and lists what is unavailab
     assert.deepEqual(w.env.ADVISORY_QUEUE.sent.filter((m: any) => m.type === 'advisory'), [{ type: 'advisory', eventId: patch, userId: w.userId }])
   } finally { w.t.close() }
 })
+
+test('a vulnerable service with an exploited CVE is an exploitable risky service, not a threat-intel compromise', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    // has_cti_match on a service means kev > 0 (lib/serviceIdentity.ts): an exploited flaw somewhere, nothing seen here
+    const kev = await ev(w, { eventType: 'vulnerable_service', severity: 'critical', details: { port: 161, max_cvss: 10, kev: true, kev_count: 1, has_cti_match: true } })
+    const plain = await ev(w, { eventType: 'vulnerable_service', severity: 'high', details: { port: 22, max_cvss: 7.5, kev: false, kev_count: 0, has_cti_match: false } })
+    const ioc = await ev(w, { eventType: 'cti_match', severity: 'high', details: { match_kind: 'ioc' } })
+    const ids = async (q: string) => (await json(await w.call('GET', q))).items.map((i: any) => i.event_id as string).sort()
+    assert.deepEqual(await ids('?concern=threat_intel'), [ioc])
+    assert.deepEqual(await ids('?concern=exploitable'), [kev])
+    assert.deepEqual(await ids('?concern=exposed_services'), [kev, plain].sort())
+    const s = await json(await w.call('GET', '/stats/summary'))
+    assert.deepEqual([s.concerns.threat_intel, s.concerns.exploitable, s.concerns.exposed_services], [1, 1, 2])
+    assert.deepEqual(errors.messages, [])
+  } finally { errors.restore(); w.t.close() }
+})

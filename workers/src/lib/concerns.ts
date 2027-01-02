@@ -1,4 +1,4 @@
-import { and, eq, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, or, sql, type SQL } from 'drizzle-orm'
 import { inJson } from '../db/d1Sql'
 import { events, assets } from '../db/schema.d1'
 
@@ -24,6 +24,7 @@ const isCve = eq(events.eventType, 'cve_detected')
 const isWatchlist = and(eq(events.eventType, 'cti_match'), sql`${events.details}->>'match_kind' = 'watchlist'`)!
 const isExploitedPatch = and(eq(events.eventType, 'os_patch_missing'),
   sql`COALESCE(CAST(${events.details}->>'exploited' AS INTEGER), 0) > 0`)!
+const isExploitedService = and(eq(events.eventType, 'vulnerable_service'), sql`json_type(${events.details}, '$.kev') = 'true'`)!
 // SBOM package alerts keep their worst CVE's EPSS as max_epss; other alerts as epss_score
 const epssAtLeast = (v: number) => sql`(CASE
   WHEN json_type(${events.details}, '$.max_epss') IN ('integer', 'real') THEN CAST(${events.details}->>'max_epss' AS REAL)
@@ -33,10 +34,10 @@ const epssAtLeast = (v: number) => sql`(CASE
 export function concernCondition(id: ConcernId): SQL {
   switch (id) {
     case 'threat_intel':
-      return or(
-        and(eq(events.eventType, 'cti_match'), sql`COALESCE(${events.details}->>'match_kind', '') <> 'watchlist'`),
-        and(hasCtiMatch, ne(events.eventType, 'cve_detected'), ne(events.eventType, 'cti_match')),
-      )!
+      // a threat-intel match on the device itself (an indicator seen or listed), not watched software. A vulnerable
+      // service's has_cti_match only says one of its CVEs is exploited somewhere (lib/serviceIdentity.ts: kev > 0):
+      // that is an exploited flaw to patch ('exploitable'), not a possible compromise
+      return and(eq(events.eventType, 'cti_match'), sql`COALESCE(${events.details}->>'match_kind', '') <> 'watchlist'`)!
     case 'exposed_services':
       // Risky/low ports newly opened (severity already folds in risky port and
       // internet exposure), a risky setup an active scan saw (Telnet, a database without a
@@ -53,7 +54,8 @@ export function concernCondition(id: ConcernId): SQL {
         sql`${events.details}->>'changed_attribute' IN ('mac_address', 'hostname')`)!
     case 'exploitable':
       // A Windows machine missing a fix for a CVE Microsoft says is exploited counts too
-      return or(isWatchlist, isExploitedPatch, and(isCve, or(
+      // and a service version with an exploited CVE (CISA KEV or MyCERT: services/threatIntel.ts refreshServiceKev)
+      return or(isWatchlist, isExploitedPatch, isExploitedService, and(isCve, or(
         hasCtiMatch,
         epssAtLeast(EPSS_LIKELY),
         and(eq(events.severity, 'critical'), eq(assets.isInternetFacing, true)),

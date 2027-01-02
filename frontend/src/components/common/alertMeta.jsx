@@ -282,7 +282,7 @@ export const CONCERNS = [
   },
   {
     id: 'exploitable', title: 'Likely-exploited CVEs', short: 'Exploitable CVEs', icon: Bug, tone: 'serious',
-    why: 'Exploited in the wild (CISA KEV or a MyCERT advisory, or a missing Windows update Microsoft marks exploited), ≥10% chance of exploitation in the next 30 days (EPSS), or critical on an internet-facing host.',
+    why: 'Exploited in the wild (CISA KEV or a MyCERT advisory, in a package or a network service\'s version, or a missing Windows update Microsoft marks exploited), ≥10% chance of exploitation in the next 30 days (EPSS), or critical on an internet-facing host.',
     action: 'Patch',
   },
   {
@@ -369,7 +369,9 @@ export function riskReasons(e) {
   const crit = e.asset_criticality ?? e.asset?.criticality
   const out = []
   if (isSighting(e)) out.push({ label: 'Contacted by this computer', tone: 'critical' })
-  if (isCtiHit(e)) out.push({ label: e.event_type === 'cti_match' ? `On threat intel: ${(d.sources ?? []).join(', ') || 'feed'}` : 'Threat intel hit', tone: 'critical' })
+  if (isCtiHit(e)) out.push({ label: `On threat intel: ${(d.sources ?? []).join(', ') || 'feed'}`, tone: 'critical' })
+  // a service version with an exploited CVE (CISA KEV or MyCERT: workers/src/services/threatIntel.ts refreshServiceKev)
+  if (e.event_type === 'vulnerable_service' && d.kev) out.push({ label: d.kev_count > 1 ? `${d.kev_count} actively exploited (CISA KEV / MyCERT)` : 'Actively exploited (CISA KEV / MyCERT)', tone: 'critical' })
   if (e.event_type === 'cti_match' && d.rule === 'R12') {
     if (d.exploited) out.push({ label: 'Exploited, per MyCERT', tone: 'critical' })
     // several copies: each has its own fixed version, listed in the evidence and the next step (no single "update to")
@@ -449,9 +451,11 @@ export function aiTriageChip(d) {
 // naming a CVE (KEV) is different: the flaw is exploited somewhere, so patch first.
 // Must match workers/src/lib/concerns.ts and priority.ts.
 // cti_match on watched software (rule R6) is exposure, not compromise.
+// A threat-intel match on the device itself (an indicator seen or listed): a possible compromise. Not watched software,
+// and not a vulnerable service's has_cti_match, which only says one of its CVEs is exploited somewhere
+// (workers/src/lib/serviceIdentity.ts: kev > 0): an exploited flaw to patch, as workers/src/lib/concerns.ts counts it.
 export function isCtiHit(e) {
-  if (e.event_type === 'cti_match') return e.details?.match_kind !== 'watchlist'
-  return e.event_type !== 'cve_detected' && !!e.details?.has_cti_match
+  return e.event_type === 'cti_match' && e.details?.match_kind !== 'watchlist'
 }
 
 // Deadline from the playbook urgency, measured from first_seen.
@@ -644,9 +648,14 @@ function basePlaybook(e) {
           ` Banner menamakan ${d.distro}: pakejnya sering membawa pembetulan tanpa mengubah nombor versi, jadi semak pakej yang dipasang dahulu (cth. apt changelog / rpm -q --changelog).`) : ''
       const urgency = d.kev_count ? '≤72h' : e.severity === 'critical' ? '≤72h' : 'Patch cycle'
       const svc = `${d.product ?? tr('the service', 'perkhidmatan itu')}${d.version ? ` ${d.version}` : ''}`
+      // an exploited CVE: patch first, not isolate (nothing says this device was attacked)
+      const n = Number(d.kev_count ?? 0)
+      const why = !d.kev ? '' : tr(
+        `${n > 1 ? `${n} of its CVEs are` : 'One of its CVEs is'} exploited in the wild (CISA KEV / MyCERT): do this first. `,
+        `${n > 1 ? `${n} daripada CVEnya` : 'Satu daripada CVEnya'} dieksploitasi secara aktif (CISA KEV / MyCERT): lakukan ini dahulu. `)
       return { urgency, text: tr(
-        `Update ${svc} on port ${d.port} to a version without these CVEs, or close the port if it is not needed.${distro} The alert closes itself when a scan sees a version without known CVEs.`,
-        `Kemas kini ${svc} pada port ${d.port} kepada versi tanpa CVE ini, atau tutup port itu jika tidak diperlukan.${distro} Amaran ini ditutup dengan sendirinya apabila imbasan melihat versi tanpa CVE yang diketahui.`) }
+        `${why}Update ${svc} on port ${d.port} to a version without these CVEs, or close the port if it is not needed.${distro} The alert closes itself when a scan sees a version without known CVEs.`,
+        `${why}Kemas kini ${svc} pada port ${d.port} kepada versi tanpa CVE ini, atau tutup port itu jika tidak diperlukan.${distro} Amaran ini ditutup dengan sendirinya apabila imbasan melihat versi tanpa CVE yang diketahui.`) }
     }
     case 'exposure': {
       const urgency = e.severity === 'critical' ? '≤24h' : e.severity === 'high' ? '≤72h' : 'Patch cycle'

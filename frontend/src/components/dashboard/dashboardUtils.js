@@ -1,8 +1,5 @@
-const isDirectThreatIntel = (item) => {
-  const details = item.details ?? {}
-  if (item.event_type === 'cti_match') return details.match_kind !== 'watchlist'
-  return item.event_type !== 'cve_detected' && Boolean(details.has_cti_match)
-}
+// as alertMeta.jsx isCtiHit: a match on the device itself; a vulnerable service's has_cti_match (an exploited CVE) is not one
+const isDirectThreatIntel = (item) => item.event_type === 'cti_match' && (item.details ?? {}).match_kind !== 'watchlist'
 
 // The tier of backend lib/alertRank.ts, read from the priority number ((5 - tier) x 1000 + score)
 // shown as SOC priorities P1-P4
