@@ -134,25 +134,25 @@ export const NO_FIX_NOTE = 'No fix available yet: tracked as a finding until the
 export function summarisePackage(findings: Finding[], criticality: number): PackageSummary {
   if (findings.length === 0) throw new Error('summarisePackage needs at least one finding')
   const first = findings[0]!
-  const cves = new Map<string, { cvss: number; epss: number; kev: boolean; cti: boolean; fix: string | null; fixable: boolean; score: number }>()
+  const cves = new Map<string, { cvss: number; epss: number; kev: boolean; cti: boolean; fix: string | null; fixable: boolean; score: number; sev: number; malware: boolean }>()
   const versions = new Map<string, { cves: Set<string>; fixLists: string[][] }>()
   const titles: string[] = []
   const cwes: string[] = []
   const binaries = new Map<string, Set<string>>()
-  let rank = 0
   for (const f of findings) {
     binaries.set(f.packageName, (binaries.get(f.packageName) ?? new Set<string>()).add(f.packageVersion))
-    rank = Math.max(rank, SEVERITY_RANK[f.severity])
     const epss = f.epss ?? 0
     const score = computeRiskScore(f.cvss, epss, criticality, f.hasCtiMatch)
     const fix = fixFor(f.packageVersion, f.fixVersions)
+    const sev = SEVERITY_RANK[f.severity]
+    const malware = isMalwareFinding(f)
     const c = cves.get(f.cveId)
     cves.set(f.cveId, c ? {
       cvss: Math.max(c.cvss, f.cvss), epss: Math.max(c.epss, epss), kev: c.kev || f.kev, cti: c.cti || f.hasCtiMatch,
       // the fix of the oldest copy matters most; keep the highest so every copy is covered
       fix: c.fix && fix ? (compareVersions(fix, c.fix) > 0 ? fix : c.fix) : (c.fix ?? fix),
-      fixable: c.fixable || fix !== null, score: Math.max(c.score, score),
-    } : { cvss: f.cvss, epss, kev: f.kev, cti: f.hasCtiMatch, fix, fixable: fix !== null, score })
+      fixable: c.fixable || fix !== null, score: Math.max(c.score, score), sev: Math.max(c.sev, sev), malware: c.malware || malware,
+    } : { cvss: f.cvss, epss, kev: f.kev, cti: f.hasCtiMatch, fix, fixable: fix !== null, score, sev, malware })
     const v = versions.get(f.packageVersion) ?? { cves: new Set<string>(), fixLists: [] }
     v.cves.add(f.cveId)
     v.fixLists.push(f.fixVersions)
@@ -162,6 +162,14 @@ export function summarisePackage(findings: Finding[], criticality: number): Pack
   }
   const all = [...cves.entries()]
   const kevCount = all.filter(([, c]) => c.kev).length
+  // What ranks the alert (severity, score, the CVSS/EPSS columns, the CVEs it leads with): the CVEs its fix addresses,
+  // and any exploited, named by threat intel or malware, as a package with nothing to fix is tracked as a finding, not
+  // alerted (NO_FIX_NOTE). A CVE with no fix stays counted and listed; it just does not set the rank. Firefox 150.0 on
+  // LAB-WIN11 (2 Jan): two 2007 NVD records that match every Firefox version, with no fix, set its score and its "29%
+  // exploit chance". With nothing actionable at all, every CVE ranks it, as before (and the score is halved elsewhere).
+  const actionableCve = (c: { fixable: boolean; kev: boolean; cti: boolean; malware: boolean }) => c.fixable || c.kev || c.cti || c.malware
+  const ranked = all.some(([, c]) => actionableCve(c)) ? all.filter(([, c]) => actionableCve(c)) : all
+  let rank = Math.max(...ranked.map(([, c]) => c.sev))
   if (kevCount > 0) rank = Math.max(rank, SEVERITY_RANK.high)
 
   const ordered = [...versions.keys()].sort(compareVersions)
@@ -171,14 +179,14 @@ export function summarisePackage(findings: Finding[], criticality: number): Pack
     if (to && (fixTo === null || compareVersions(to, fixTo) > 0)) fixTo = to
   }
   const fixable = all.filter(([, c]) => c.fixable).length
-  const top = all
+  const top = [...ranked]
     .sort(([ia, a], [ib, b]) => Number(b.kev) - Number(a.kev) || b.score - a.score || b.cvss - a.cvss || ia.localeCompare(ib))
     .slice(0, MAX_TOP_CVES)
     .map(([id, c]) => ({ id, cvss: c.cvss, epss: c.epss, kev: c.kev, fix: c.fix }))
 
   return {
     severity: BY_RANK[rank]!,
-    score: Math.max(...all.map(([, c]) => c.score)),
+    score: Math.max(...ranked.map(([, c]) => c.score)),
     details: {
       shape: PACKAGE_SHAPE,
       package_type: first.packageType,
@@ -192,8 +200,8 @@ export function summarisePackage(findings: Finding[], criticality: number): Pack
       cti_count: all.filter(([, c]) => c.cti).length,
       fixable_count: fixable,
       no_fix_count: cves.size - fixable,
-      max_cvss: Math.max(...all.map(([, c]) => c.cvss)),
-      max_epss: Math.max(...all.map(([, c]) => c.epss)),
+      max_cvss: Math.max(...ranked.map(([, c]) => c.cvss)),
+      max_epss: Math.max(...ranked.map(([, c]) => c.epss)),
       kev: kevCount > 0,
       has_cti_match: all.some(([, c]) => c.cti),
       fix_to: fixTo,

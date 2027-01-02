@@ -42,6 +42,28 @@ test('one package: the worst CVE sets severity, KEV lifts it to high, the score 
   assert.equal(summarisePackage([f('CVE-9', { severity: 'critical', cvss: 9.8 })], 5).severity, 'critical')
 })
 
+// Firefox 150.0 on LAB-WIN11 (2 Jan): old NVD records with no fix (CVE-2007-2176 CVSS 10, CVE-2007-3670 EPSS 29%) set its
+// score and its exploit-chance chip although upgrading fixes every CVE that has a fix
+test('with CVEs that have a fix, a CVE with no fix is counted and listed but does not rank the alert', () => {
+  const s = summarisePackage([
+    f('CVE-2007-2176', { severity: 'critical', cvss: 10, epss: 0.03, fixVersions: [] }),
+    f('CVE-2007-3670', { severity: 'medium', cvss: 4.3, epss: 0.29, fixVersions: [] }),
+    f('CVE-2026-1', { severity: 'high', cvss: 8.8, epss: 0.005 }),
+    f('CVE-2026-2', { severity: 'medium', cvss: 6.1, epss: 0.002 }),
+  ], 4)
+  assert.equal(s.severity, 'high')                                 // not critical from the no-fix record
+  assert.equal(s.score, computeRiskScore(8.8, 0.005, 4, false))
+  assert.deepEqual([s.details.max_cvss, s.details.max_epss], [8.8, 0.005])
+  assert.deepEqual(s.details.top_cves.map((c) => c.id), ['CVE-2026-1', 'CVE-2026-2'])
+  assert.deepEqual([s.details.cve_count, s.details.fixable_count, s.details.no_fix_count], [4, 2, 2])
+  // a no-fix CVE that is exploited or named by threat intel still ranks it
+  const kev = summarisePackage([f('CVE-X', { cvss: 9.8, epss: 0.9, fixVersions: [], kev: true, severity: 'critical' }), f('CVE-2026-1', { cvss: 5 })], 4)
+  assert.deepEqual([kev.severity, kev.details.max_cvss, kev.details.top_cves[0]!.id], ['critical', 9.8, 'CVE-X'])
+  // nothing fixable at all: every CVE ranks it, as before
+  const none = summarisePackage([f('CVE-Y', { cvss: 7.5, fixVersions: [], severity: 'high' }), f('CVE-Z', { cvss: 4, fixVersions: [] })], 4)
+  assert.deepEqual([none.severity, none.details.max_cvss], ['high', 7.5])
+})
+
 test('several installed copies stay one alert; fix_to covers every copy, no-fix CVEs are counted', () => {
   const s = summarisePackage([
     f('CVE-A', { packageVersion: '4.17.20', fixVersions: ['4.17.21'] }),

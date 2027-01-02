@@ -975,8 +975,8 @@ app.get('/:eventId/windows-cves', authMiddleware, requireAction('alert.view'), a
 })
 
 // ── GET /:eventId/cves ─── the CVEs of an SBOM package alert ──────
-// Its present findings (cve_findings), KEV first, then the most likely to be exploited
-// and the most severe; ?q= filters by CVE id, ?fixed=true lists the ones fixed since.
+// Its present findings (cve_findings), KEV first, then those with a fix or named by threat intel, then the most likely
+// to be exploited and the most severe; ?q= filters by CVE id, ?fixed=true lists the ones fixed since.
 // Paged like the other long lists (page_size ≤ 100).
 app.get('/:eventId/cves', authMiddleware, requireAction('alert.view'), async (c) => {
   try {
@@ -1003,7 +1003,11 @@ app.get('/:eventId/cves', authMiddleware, requireAction('alert.view'), async (c)
           first_seen: cveFindings.firstSeen, fixed_at: cveFindings.fixedAt,
         })
         .from(cveFindings).where(where)
-        .orderBy(descPg(cveFindings.kev), sql`${cveFindings.epss} DESC NULLS LAST`, descPg(cveFindings.cvss), cveFindings.cveId, cveFindings.packageVersion)
+        // KEV first, then what the alert is ranked by (a fix exists, or threat intel names it: lib/packageAlerts.ts
+        // summarisePackage) ahead of CVEs with no fix, then the most likely to be exploited and the most severe
+        .orderBy(descPg(cveFindings.kev),
+          sql`CASE WHEN ${cveFindings.hasCtiMatch} OR COALESCE(${cveFindings.fixVersions}, '[]') <> '[]' THEN 0 ELSE 1 END`,
+          sql`${cveFindings.epss} DESC NULLS LAST`, descPg(cveFindings.cvss), cveFindings.cveId, cveFindings.packageVersion)
         .limit(pageSize).offset((page - 1) * pageSize),
       db.select({ n: sql<number>`count(*)` }).from(cveFindings).where(where),
     ])
