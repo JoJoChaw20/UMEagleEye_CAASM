@@ -282,7 +282,7 @@ export const CONCERNS = [
   },
   {
     id: 'exploitable', title: 'Likely-exploited CVEs', short: 'Exploitable CVEs', icon: Bug, tone: 'serious',
-    why: 'Exploited in the wild (CISA KEV or a MyCERT advisory, in a package or a network service\'s version, or a missing Windows update Microsoft marks exploited), ≥10% chance of exploitation in the next 30 days (EPSS), or critical on an internet-facing host.',
+    why: 'Exploited in the wild (on CISA KEV or called exploited by a MyCERT advisory: in a package, a network service\'s version or a program an advisory names, or a missing Windows update Microsoft marks exploited), ≥10% chance of exploitation in the next 30 days (EPSS), or critical on an internet-facing host. A CVE or program an advisory only mentions is a fix (P3), not listed here.',
     action: 'Patch',
   },
   {

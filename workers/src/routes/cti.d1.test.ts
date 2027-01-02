@@ -279,6 +279,23 @@ test('match summary: counts by severity and kind as objects of numbers, with the
   } finally { errors.restore(); w.t.close() }
 })
 
+test('matches summary and list: a program a MyCERT advisory names (R12) is its own kind, not watched software', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    const d = w.t.db
+    const a = await seedAsset(d, { tenantId: w.tenantId, hostname: 'pc' })
+    const r12 = await seedEvent(d, { assetId: a, eventType: 'cti_match', severity: 'medium', details: { rule: 'R12', match_kind: 'watchlist', indicator_value: 'MA-1.012026:firefox' } })
+    const watched = await seedEvent(d, { assetId: a, eventType: 'cti_match', severity: 'medium', details: { match_kind: 'watchlist', indicator_value: 'anydesk' } })
+    assert.deepEqual((await json(await w.get('/matches/summary'))).by_kind, { advisory: 1, watchlist: 1 })
+    assert.equal((await json(await w.get('/matches/summary?match_kind=advisory'))).matches, 1)
+    const list = async (k: string) => (await json(await callApi(w.env, 'GET', `/api/v1/events?event_type=cti_match&match_kind=${k}`, { headers: w.headers }))).items.map((i: any) => i.event_id)
+    assert.deepEqual(await list('advisory'), [r12])
+    assert.deepEqual(await list('watchlist'), [watched])
+    assert.deepEqual(errors.messages, [])
+  } finally { errors.restore(); w.t.close() }
+})
+
 test('feed update: staging queues it once, other environments refuse; the debug check runs with the feeds stubbed', async () => {
   const w = await world('staging')
   const errors = catchErrors()

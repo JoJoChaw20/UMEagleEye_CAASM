@@ -24,12 +24,15 @@ export const KIND = {
   sighting:          { label: 'Seen by an agent', hint: "The device's agent saw it look up or connect to a listed domain or IP, or run a listed program (possible compromise)" },
   ioc:               { label: 'On a device address or name', hint: "A device's public IP or host name is listed by a feed or event" },
   public_address:    { label: 'Our public address', hint: 'An address the organisation reaches the internet from is listed' },
-  watchlist:         { label: 'Watched software', hint: 'Software an event watches, or a program a MyCERT advisory names, is installed on the device' },
+  watchlist:         { label: 'Watched software', hint: 'Software a threat-intel event watches is installed on the device' },
+  // Rule R12 (workers/src/lib/advisoryProducts.ts): stored as a watchlist kind, counted and filtered as 'advisory'
+  // (workers/src/routes/events.ts MATCH_KINDS), so the chip says what the rows say
+  advisory:          { label: 'Named in an advisory', hint: "A MyCERT advisory names this program, and the installed version is below the advisory's fixed version" },
   malicious_package: { label: 'Malicious package', hint: 'A package on the device was published as malware' },
 }
-// Rule R12 (workers/src/lib/advisoryProducts.ts): a watchlist kind whose key is "<advisory>:<product>"
-// ("MA-1443.052026:firefox"), not an indicator, so it is shown as the advisory and never looked up.
-const ADVISORY_KIND = { label: 'Named in an advisory', hint: "A MyCERT advisory names this program, and the installed version is below the advisory's fixed version" }
+// R12's key is "<advisory>:<product>" ("MA-1443.052026:firefox"), not an indicator, so it is shown as the advisory
+// and never looked up.
+const ADVISORY_KIND = KIND.advisory
 const isAdvisoryMatch = (e) => e.details?.rule === 'R12'
 const advisoryId = (d) => String(d.indicator_value ?? '').replace(/\.\d{6}:.*$/, '')
 const kindOf = (e) => (isAdvisoryMatch(e) ? ADVISORY_KIND : KIND[e.details?.match_kind] ?? KIND.ioc)

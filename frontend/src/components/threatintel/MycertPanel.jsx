@@ -75,7 +75,7 @@ export default function MycertPanel({ showToast, startAffecting = false, startTe
         <TenantSelector value={tenantId} onChange={setTenantId} />
         <SearchBox value={q} onChange={setQ} placeholder="Number, title or CVE" label="Search MyCERT advisories" />
         <FilterChip pressed={affecting} onClick={() => setAffecting(!affecting)} icon={Server} count={s?.affecting}>Touching our devices</FilterChip>
-        <FilterChip pressed={exploited} onClick={() => setExploited(!exploited)} icon={Flame} count={s?.exploited}>Exploited CVEs</FilterChip>
+        <FilterChip pressed={exploited} onClick={() => setExploited(!exploited)} icon={Flame} count={s?.exploited} title="Advisories that name a CVE exploited in the wild (the count is advisories, not CVEs)">Naming an exploited CVE</FilterChip>
         {filtered && <ClearFilters onClick={clear} />}
         {data && <ListTotal><b>{data.total.toLocaleString()}</b> {data.total === 1 ? 'advisory' : 'advisories'}</ListTotal>}
       </FilterBar>

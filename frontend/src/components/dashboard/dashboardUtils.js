@@ -31,7 +31,8 @@ export function priorityContext(item) {
   const d = item.details ?? {}
   const context = []
   if (isDirectThreatIntel(item)) context.push('Threat-intel match · possible compromise')
-  else if (item.event_type === 'cve_detected' && d.has_cti_match) context.push('CVE named by threat intelligence')
+  // a KEV CVE is named by threat intelligence too (CISA KEV is a feed): the "exploited" chip below says it better
+  else if (item.event_type === 'cve_detected' && d.has_cti_match && !d.kev && !d.kev_count) context.push('CVE named by threat intelligence')
   if (d.kev) context.push(d.kev_count > 1 ? `${d.kev_count} exploited (KEV / MyCERT)` : 'exploited (KEV / MyCERT)')
   if (d.exploited) context.push('Known exploited')
   // a package alert keeps its worst CVE's values as max_epss / max_cvss
@@ -41,7 +42,7 @@ export function priorityContext(item) {
   if (cvss != null) context.push(`CVSS ${cvss}`)
   if (item.asset?.internet_facing) context.push('Internet-facing')
   if ((item.asset?.criticality ?? 0) >= 8) context.push('Critical importance')
-  if (d.cve_count > 1) context.push(`${d.cve_count} CVEs in this package`)
+  if (d.cve_count > 1) context.push(`${d.cve_count} CVEs in this ${item.event_type === 'vulnerable_service' ? 'version' : 'package'}`)
   return context.slice(0, 4)
 }
 

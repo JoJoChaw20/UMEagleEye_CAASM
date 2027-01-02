@@ -105,7 +105,7 @@ export default function PriorityActionCentre({ actions, openCount, loading, avai
         </table>
       </div>
       <div className="flex items-center gap-2 border-t border-dark-700/50 px-5 py-3 text-xs text-dark-500">
-        <ListFilter className="h-3.5 w-3.5 flex-shrink-0" />P1 Compromise: high or critical threat intelligence seen on a host (a possible compromise, not a confirmed one). P2 Exploited: on CISA KEV. P3 Fix: other vulnerabilities and exposures. P4 Review: changes and new devices.
+        <ListFilter className="h-3.5 w-3.5 flex-shrink-0" />P1 Compromise: high or critical threat intelligence seen on a host (a possible compromise, not a confirmed one). P2 Exploited: a flaw attackers are using (CISA KEV, a MyCERT advisory, a Windows update Microsoft marks exploited) or known malware. P3 Fix: other vulnerabilities and exposures. P4 Review: changes and new devices.
       </div>
       </div>
     </section>

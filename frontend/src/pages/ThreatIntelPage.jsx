@@ -328,7 +328,7 @@ function ThreatIntelContent({ view, showToast }) {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile large label="Matches on our devices" icon={Crosshair} tone={m?.open > 0 ? 'danger' : 'good'}
           value={m ? <>{m.open.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">on {plural(m.assets, 'device')}</span></> : '—'}
-          sub={m ? (m.open > 0 ? <><B>{m.high}</B> are critical or high, <B>{m.overdue ?? 0}</B> {(m.overdue ?? 0) === 1 ? 'is' : 'are'} past their deadline, and {(m.unassigned ?? 0) > 0 ? <><B>{m.unassigned}</B> {m.unassigned === 1 ? 'has' : 'have'} no owner yet</> : 'all have an owner'}.</> : 'Nothing on your devices matches threat intelligence.') : ' '}
+          sub={m ? (m.open > 0 ? <><B>{m.high}</B> {m.high === 1 ? 'is' : 'are'} critical or high, <B>{m.overdue ?? 0}</B> {(m.overdue ?? 0) === 1 ? 'is' : 'are'} past their deadline, and {(m.unassigned ?? 0) > 0 ? <><B>{m.unassigned}</B> {m.unassigned === 1 ? 'has' : 'have'} no owner yet</> : 'all have an owner'}.</> : 'Nothing on your devices matches threat intelligence.') : ' '}
           onClick={canMatches ? () => navigate('/threat-intel/matches') : undefined} />
         <StatTile large label="MyCERT advisories touching our devices" icon={Shield} tone={mycert?.affecting > 0 ? 'warning' : 'muted'}
           value={mycert ? <>{mycert.affecting.toLocaleString()}<span className="ml-1.5 text-sm font-medium text-dark-400">of {mycert.total.toLocaleString()}</span></> : '—'}

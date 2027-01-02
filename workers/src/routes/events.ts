@@ -10,7 +10,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, and, or, sql, gte, isNull, ne } from 'drizzle-orm'
+import { eq, and, or, sql, gte, isNull, ne, type SQL } from 'drizzle-orm'
 import { NOW_ISO, chunkFor, ciLike, descPg, inJson, isoShift } from '../db/d1Sql'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
@@ -87,8 +87,11 @@ function excludeTypeCondition(raw: string | undefined) {
 }
 // A threat-intel match's kind (details.match_kind; none = 'ioc', the oldest R5 matches): what the
 // Threat Intel Matches page filters on. ?match_kind=sighting,address
-export const MATCH_KINDS = ['sighting', 'ioc', 'watchlist', 'malicious_package', 'public_address'] as const
-export const MATCH_KIND_SQL = sql`COALESCE(${events.details}->>'match_kind', 'ioc')`
+// 'advisory': rule R12's alerts (an installed program a MyCERT advisory names: lib/advisoryProducts.ts), stored with
+// match_kind 'watchlist' but shown as "Named in an advisory", so they are a kind of their own here, not "Watched software"
+export const MATCH_KINDS = ['sighting', 'ioc', 'watchlist', 'advisory', 'malicious_package', 'public_address'] as const
+export const matchKindSql = (details: SQL) => sql`(CASE WHEN ${details}->>'rule' = 'R12' THEN 'advisory' ELSE COALESCE(${details}->>'match_kind', 'ioc') END)`
+export const MATCH_KIND_SQL = matchKindSql(sql`${events.details}`)
 function matchKindCondition(raw: string | undefined) {
   const list = csv(raw, MATCH_KINDS)
   return list.length ? and(eq(events.eventType, 'cti_match'), inJson(MATCH_KIND_SQL, list)) : undefined

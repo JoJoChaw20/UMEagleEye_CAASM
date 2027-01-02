@@ -15,16 +15,22 @@ export type ConcernId = typeof CONCERN_IDS[number]
 // EPSS at or above this = meaningful chance of exploitation within 30 days
 export const EPSS_LIKELY = 0.1
 
+// "Likely-exploited CVEs" means what it says: exploited in the wild, or likely to be. Exploited in the wild = on CISA
+// KEV or named exploited by a MyCERT advisory (details.kev / kev_count: services/threatIntel.ts), which says the flaw is
+// used somewhere, not that this asset was attacked. A CVE a feed or an advisory only mentions, watched software (R6)
+// and a program an advisory names (R12) without saying it is exploited are fixes (P3), not here.
 // JSON true only (SQLite's ->> turns it into 1; json_type tells it from a string "true" or the number 1)
-const hasCtiMatch = sql`json_type(${events.details}, '$.has_cti_match') = 'true'`
-// A feed naming a CVE (CISA KEV, later MyCERT advisories) says the flaw is exploited in
-// the wild, not that this asset was attacked, so those CVE alerts are 'exploitable'.
+const isKev = sql`(json_type(${events.details}, '$.kev') = 'true' OR COALESCE(CAST(${events.details}->>'kev_count' AS INTEGER), 0) > 0)`
 const isCve = eq(events.eventType, 'cve_detected')
-// cti_match on watched software (rule R6) is exposure, not compromise
-const isWatchlist = and(eq(events.eventType, 'cti_match'), sql`${events.details}->>'match_kind' = 'watchlist'`)!
+// offline AI triage or a package rule judged it unlikely to be exploitable on this host: a review (lib/alertRank.ts),
+// so EPSS or exposure alone does not make it likely; an exploited CVE still counts
+const aiUnlikely = sql`COALESCE(${events.details}->>'$.ai_triage.exploitability', '') = 'unlikely_on_this_host'`
+// R12: an installed program a MyCERT advisory names, with the advisory saying it is exploited
+const isExploitedAdvisoryProgram = and(eq(events.eventType, 'cti_match'), sql`${events.details}->>'rule' = 'R12'`,
+  sql`json_type(${events.details}, '$.exploited') = 'true'`)!
 const isExploitedPatch = and(eq(events.eventType, 'os_patch_missing'),
   sql`COALESCE(CAST(${events.details}->>'exploited' AS INTEGER), 0) > 0`)!
-const isExploitedService = and(eq(events.eventType, 'vulnerable_service'), sql`json_type(${events.details}, '$.kev') = 'true'`)!
+const isExploitedService = and(eq(events.eventType, 'vulnerable_service'), isKev)!
 // SBOM package alerts keep their worst CVE's EPSS as max_epss; other alerts as epss_score
 const epssAtLeast = (v: number) => sql`(CASE
   WHEN json_type(${events.details}, '$.max_epss') IN ('integer', 'real') THEN CAST(${events.details}->>'max_epss' AS REAL)
@@ -53,12 +59,15 @@ export function concernCondition(id: ConcernId): SQL {
       return and(eq(events.eventType, 'config_change'),
         sql`${events.details}->>'changed_attribute' IN ('mac_address', 'hostname')`)!
     case 'exploitable':
-      // A Windows machine missing a fix for a CVE Microsoft says is exploited counts too
-      // and a service version with an exploited CVE (CISA KEV or MyCERT: services/threatIntel.ts refreshServiceKev)
-      return or(isWatchlist, isExploitedPatch, isExploitedService, and(isCve, or(
-        hasCtiMatch,
-        epssAtLeast(EPSS_LIKELY),
-        and(eq(events.severity, 'critical'), eq(assets.isInternetFacing, true)),
+      // exploited: a package CVE, a service version (services/threatIntel.ts refreshServiceKev), a Windows update
+      // Microsoft marks exploited, a program an advisory names exploited; likely: EPSS >= 10%, or critical on an
+      // internet-facing host
+      return or(isExploitedPatch, isExploitedService, isExploitedAdvisoryProgram, and(isCve, or(
+        isKev,
+        and(sql`NOT ${aiUnlikely}`, or(
+          epssAtLeast(EPSS_LIKELY),
+          and(eq(events.severity, 'critical'), eq(assets.isInternetFacing, true)),
+        )),
       )))!
     case 'new_devices':
       return eq(events.eventType, 'new_device')

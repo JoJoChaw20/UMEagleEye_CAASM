@@ -16,7 +16,7 @@ import { CTI_INGEST_LOCK, FEED_UNITS, LAST_INGEST_KEY, feedRefresh, type LastIng
 import { maybeHarvestMycert } from '../services/mycert'
 import { MYCERT_ORIGIN, MYCERT_SOURCE } from '../lib/mycert'
 import { listMycertAdvisories, mycertSummary } from '../services/mycertAdvisories'
-import { MATCH_KINDS } from './events'
+import { MATCH_KINDS, matchKindSql } from './events'
 import { indicatorUseSql } from '../services/threatIntel'
 import { ctiIndicators, assets, assetAddresses, tiEvents, events, eventCtiIndicators } from '../db/schema.d1'
 import {
@@ -657,7 +657,7 @@ app.get('/matches/summary', authMiddleware, requireAction('cti.view'), requireAc
     const sev = list(c.req.query('severity'), ['critical', 'high', 'medium', 'low', 'info'])
     const kinds = list(c.req.query('match_kind'), MATCH_KINDS)
     const q = c.req.query('q')?.trim()
-    const kind = sql`COALESCE(e.details->>'match_kind', 'ioc')`
+    const kind = matchKindSql(sql`e.details`)
     // on the columns of m below
     const sevCond = sev.length ? sql`severity IN ${jsonList(sev)}` : sql`true`
     const kindCond = kinds.length ? sql`kind IN ${jsonList(kinds)}` : sql`true`

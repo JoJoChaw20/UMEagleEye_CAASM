@@ -333,7 +333,7 @@ export default function AlertsPage() {
               { key: '3', label: 'P3 · Fix', value: tiers[3], unowned: un[3], tone: 'text-orange-400', hot: 'border-dark-700',
                 target: `Critical within ${w('critical')}, high within ${w('high')}`, open: () => { clearFilters(); setTier('3'); pickView('open') } },
               { key: 'late', label: 'Fixes past SLA', value: stats?.sla_breaches_fix, unowned: stats?.sla_breaches_fix_unassigned, tone: 'text-red-400', hot: 'border-red-500/40',
-                target: stats ? `P1–P3 past their target · ${fmtNum(stats.sla_breaches_review ?? 0)} reviews past SLA apart` : '', open: () => { clearFilters(); pickView('overdue-fix') } },
+                target: stats ? `P1–P3 past their target · not counted here: ${fmtNum(stats.sla_breaches_review ?? 0)} P4 reviews past SLA` : '', open: () => { clearFilters(); pickView('overdue-fix') } },
             ].map(m => {
               const hot = (m.value ?? 0) > 0
               return (

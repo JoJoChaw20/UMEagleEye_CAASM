@@ -132,7 +132,8 @@ test('list filters: status, severity, type, sighting, match kind, age, overdue, 
     same(await ids('?concern=new_devices&status=open'), [e.old, e.soon])
     same(await ids('?concern=exposed_services'), [e.critical])
     same(await ids('?concern=threat_intel'), [e.sighting, e.ioc])
-    same(await ids('?concern=exploitable'), [e.watch])
+    // exploited or likely only: the KEV package, not watched software
+    same(await ids('?concern=exploitable'), [e.kev])
     same(await ids('?concern=identity'), [])
     // search is case-insensitive over host, IP, CVE id, a package's CVE finding and package names
     same(await ids('?q=mail-SERVER'), [e.mailEv])
@@ -468,6 +469,33 @@ test('a vulnerable service with an exploited CVE is an exploitable risky service
     assert.deepEqual(await ids('?concern=exposed_services'), [kev, plain].sort())
     const s = await json(await w.call('GET', '/stats/summary'))
     assert.deepEqual([s.concerns.threat_intel, s.concerns.exploitable, s.concerns.exposed_services], [1, 1, 2])
+    assert.deepEqual(errors.messages, [])
+  } finally { errors.restore(); w.t.close() }
+})
+
+test('Likely-exploited CVEs: exploited in the wild or likely to be, not what an advisory or a feed only names', async () => {
+  const w = await world()
+  const errors = catchErrors()
+  try {
+    const inside = await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'pc-01', isInternetFacing: false })
+    const at = (over: Record<string, unknown>) => ev(w, { assetId: inside, ...over })
+    const want = [
+      await at({ eventType: 'cve_detected', severity: 'high', details: { shape: 'package', kev_count: 2, has_cti_match: true } }),   // KEV / MyCERT exploited
+      await at({ eventType: 'cve_detected', severity: 'medium', details: { shape: 'package', max_epss: 0.4 } }),                    // EPSS >= 10%
+      await ev(w, { eventType: 'cve_detected', severity: 'critical', details: { shape: 'package' } }),                             // critical, internet-facing
+      await at({ eventType: 'cve_detected', severity: 'high', details: { kev: true, ai_triage: { exploitability: 'unlikely_on_this_host' } } }), // exploited beats an AI "unlikely"
+      await at({ eventType: 'os_patch_missing', severity: 'high', details: { exploited: 1 } }),
+      await at({ eventType: 'cti_match', severity: 'high', details: { rule: 'R12', match_kind: 'watchlist', exploited: true } }),  // advisory says exploited
+    ]
+    // named only: a MyCERT advisory lists the CVE (has_cti_match) or names the program, watched software, an AI "unlikely" EPSS
+    await at({ eventType: 'cve_detected', severity: 'high', details: { shape: 'package', has_cti_match: true, kev: false, kev_count: 0 } })
+    await at({ eventType: 'cti_match', severity: 'medium', details: { rule: 'R12', match_kind: 'watchlist', exploited: false } })
+    await at({ eventType: 'cti_match', severity: 'medium', details: { match_kind: 'watchlist' } })
+    await at({ eventType: 'cve_detected', severity: 'high', details: { max_epss: 0.9, ai_triage: { exploitability: 'unlikely_on_this_host' } } })
+    await at({ eventType: 'cve_detected', severity: 'critical', details: { shape: 'package' } })                                   // critical, not exposed
+    const got = (await json(await w.call('GET', '?concern=exploitable&page_size=200'))).items.map((i: any) => i.event_id as string).sort()
+    assert.deepEqual(got, [...want].sort())
+    assert.equal((await json(await w.call('GET', '/stats/summary'))).concerns.exploitable, want.length)
     assert.deepEqual(errors.messages, [])
   } finally { errors.restore(); w.t.close() }
 })
