@@ -8,6 +8,7 @@ import { decide, refusalMessage, scanActionFor } from '../lib/actions'
 import { getDb } from '../db/client'
 import { NEW_ID, descPg, inJson, isoShift, jsonChunks, jsonMerge, jx, notInJson, rawStatement, rows } from '../db/d1Sql'
 import { isUniqueViolation } from '../lib/fkViolation'
+import { timingSafeEqualStr } from '../lib/mfa'
 import { scanResults, agents, assets, assetAddresses, auditLogs, events, tenants } from '../db/schema.d1'
 import { matchIocs } from '../services/iocMatch'
 import { ACTIVE_MODEL, agentRoleOf, scoreAsset } from '../lib/rescore'
@@ -204,8 +205,8 @@ app.post('/drift-audit', authMiddleware, requireAction('scan.drift.run'), async 
     const closed = await runAlertHygiene(db, { tenantId })
     // and the nightly Retired but active run (a device marked retired and seen since)
     if (tenantId) await syncRetiredAlerts(db, tenantId)
-    // and the nightly archive of Discovered devices unseen for 30 days (every tenant: it is one statement)
-    await archiveStaleDiscovered(db)
+    // and the nightly archive of Discovered devices unseen for 30 days: a tenant user's run touches only their tenant
+    await archiveStaleDiscovered(db, tenantId)
     return c.json({
       message: 'Drift audit complete', drift_events_generated: count,
       cve_alerts_closed: closed.cve, new_device_alerts_closed: closed.newDevices,
@@ -631,7 +632,7 @@ app.get('/pending', async (c) => {
 
     const db = getDb(c.env)
     const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
-    if (!agent || incomingKeyHash !== agent.apiKeyHash) {
+    if (!agent || !timingSafeEqualStr(incomingKeyHash, agent.apiKeyHash)) {
       return c.json({ detail: 'Invalid agent credentials' }, 401)
     }
 
@@ -868,7 +869,7 @@ async function authenticateAgent(c: { req: { header(name: string): string | unde
   if (!authHeader?.startsWith('Bearer ') || !agentId) return null
   const incomingKeyHash = await sha256Hex(authHeader.slice(7))
   const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
-  return agent && incomingKeyHash === agent.apiKeyHash ? agent : null
+  return agent && timingSafeEqualStr(incomingKeyHash, agent.apiKeyHash) ? agent : null
 }
 
 // ── POST /agent-reset ── the agent (re)started and is running nothing ────────
@@ -993,7 +994,7 @@ app.post('/ingest', bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.jso
     }
 
     // Constant-time comparison: compare SHA-256 of incoming key vs stored hash
-    if (incomingKeyHash !== agent.apiKeyHash) {
+    if (!timingSafeEqualStr(incomingKeyHash, agent.apiKeyHash)) {
       return c.json({ detail: 'Invalid API key' }, 401)
     }
 
@@ -1468,7 +1469,7 @@ app.post('/fail', async (c) => {
       return c.json({ detail: 'Agent not found' }, 401)
     }
 
-    if (incomingKeyHash !== agent.apiKeyHash) {
+    if (!timingSafeEqualStr(incomingKeyHash, agent.apiKeyHash)) {
       return c.json({ detail: 'Invalid API key' }, 401)
     }
 
@@ -1508,7 +1509,7 @@ app.get('/status/:scanId', authMiddleware, requireAction('scan.view'), async (c)
     }
 
     // Tenant check
-    if (user.role !== 'superadmin' && user.tenantId && scan.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && scan.tenantId !== user.tenantId) {
       return c.json({ detail: 'Scan not found' }, 404)
     }
 

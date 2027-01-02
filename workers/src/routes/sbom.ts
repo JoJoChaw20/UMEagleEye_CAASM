@@ -23,6 +23,7 @@ import { isStoredInR2, isDocumentOmitted, licenseNames, sbomObjectKey, sbomSumma
 import { D1_VALUE_TARGET, jsonBytes } from '../lib/valueSize'
 import { computerState, SBOM_STALE_HOURS } from '../lib/sbomCoverage'
 import { mapSeverity } from '../lib/riskScore'
+import { timingSafeEqualStr } from '../lib/mfa'
 import { findingKey, planPackageAlerts, type Finding } from '../lib/packageAlerts'
 import { loadAlerts, loadPresentFindings, planSettings, planStatements, runBatches } from '../services/packageAlerts'
 
@@ -575,7 +576,7 @@ async function authenticateAgent(c: { req: { header(name: string): string | unde
   const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(authHeader.slice(7)))
   const incomingKeyHash = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('')
   const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
-  return agent && incomingKeyHash === agent.apiKeyHash ? agent : null
+  return agent && timingSafeEqualStr(incomingKeyHash, agent.apiKeyHash) ? agent : null
 }
 
 const NOT_BOUND = "This computer's inventory has not reached the server yet, so its SBOM cannot be linked "

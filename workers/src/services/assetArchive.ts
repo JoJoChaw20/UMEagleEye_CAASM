@@ -29,12 +29,15 @@ function auditPerTenant(db: DB, action: string, noun: 'archived' | 'deleted', da
     FROM assets WHERE ${where} GROUP BY tenant_id`)
 }
 
-export async function archiveStaleDiscovered(db: DB): Promise<{ archived: number; deleted: number }> {
+/** `tenantId`: only that tenant's devices (a tenant user's manual run, routes/scans.ts drift-audit); none: every tenant (the nightly job). */
+export async function archiveStaleDiscovered(db: DB, tenantId?: string): Promise<{ archived: number; deleted: number }> {
   const stamp = new Date()
   const unseenSince = isoShift(`-${ARCHIVE_DAYS} days`)
+  const own = tenantId ? sql`assets.tenant_id = ${tenantId}` : sql`1 = 1`
   const [archivedRows] = await db.batch([
     db.update(assets).set({ archivedAt: stamp }).where(sql`
-          NOT assets.in_my_assets
+          ${own}
+      AND NOT assets.in_my_assets
       AND assets.lifecycle NOT IN ('retired', 'lost', 'disposed')
       AND NOT ${sql.raw(HIDDEN)}
       AND COALESCE(${sql.raw(LAST_SEEN)}, assets.created_at) < ${unseenSince}
@@ -49,7 +52,7 @@ export async function archiveStaleDiscovered(db: DB): Promise<{ archived: number
   let deleted = 0
   for (let i = 0; i < MAX_BATCHES; i++) {
     const keepSince = isoShift(`-${ARCHIVE_KEEP_DAYS} days`)
-    const discoveredAndGone = sql`NOT assets.in_my_assets AND ${sql.raw(HIDDEN)} AND assets.archived_at < ${keepSince}`
+    const discoveredAndGone = sql`${own} AND NOT assets.in_my_assets AND ${sql.raw(HIDDEN)} AND assets.archived_at < ${keepSince}`
     const ids = (await db.select({ assetId: assets.assetId }).from(assets).where(discoveredAndGone).limit(BATCH)).map((r) => r.assetId)
     if (ids.length === 0) break
     const guard = and(inJson(assets.assetId, ids), discoveredAndGone)!

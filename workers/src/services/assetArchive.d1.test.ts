@@ -120,3 +120,25 @@ test('bulk delete of 150 assets uses one json_each list and leaves their childre
     assert.deepEqual(logs.map((l) => l.targetEntity), ['150 assets'])
   } finally { t.close() }
 })
+
+test('with a tenant (a tenant user\'s manual drift run), only that tenant\'s devices are archived or deleted', async () => {
+  const t = testDb()
+  try {
+    const d = t.db
+    const t1 = await seedTenant(d)
+    const t2 = await seedTenant(d)
+    const stale = { inMyAssets: false, lastScanned: ago(40), updatedAt: ago(40), createdAt: ago(60) }
+    const mine = await seedAsset(d, { tenantId: t1, hostname: 'mine-stale', ...stale })
+    const theirs = await seedAsset(d, { tenantId: t2, hostname: 'their-stale', ...stale })
+    const theirsOld = await seedAsset(d, { tenantId: t2, hostname: 'their-archived-long-ago', inMyAssets: false,
+      createdAt: ago(300), updatedAt: ago(300), archivedAt: ago(100) })
+    const archivedAt = async (id: string) => (await d.select().from(assets).where(eq(assets.assetId, id)))[0]?.archivedAt ?? null
+
+    assert.deepEqual(await archiveStaleDiscovered(d, t1), { archived: 1, deleted: 0 })
+    assert.notEqual(await archivedAt(mine), null)
+    assert.equal(await archivedAt(theirs), null, 'another tenant\'s device is not archived')
+    assert.equal((await d.select().from(assets).where(eq(assets.assetId, theirsOld))).length, 1, 'nor deleted')
+
+    assert.deepEqual(await archiveStaleDiscovered(d), { archived: 1, deleted: 1 }, 'the nightly run still covers every tenant')
+  } finally { t.close() }
+})

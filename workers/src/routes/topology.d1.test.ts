@@ -183,3 +183,32 @@ test('POST /infer rebuilds a tenant; a superadmin rebuilds every tenant and coun
     assert.equal((await w.t.db.select().from(topologyNodes)).length, 3)
   } finally { w.t.close() }
 })
+
+test('POST /topology/nodes takes only the caller\'s own devices and parent nodes', async () => {
+  const w = await world()
+  try {
+    const other = await seedTenant(w.t.db, { name: 'Other Co' })
+    const theirs = await seedAsset(w.t.db, { tenantId: other, hostname: 'their-pc' })
+    const mine = await seedAsset(w.t.db, { tenantId: w.tenantId, hostname: 'my-pc' })
+    const post = (nodes: unknown[]) => callApi(w.env, 'POST', '/api/v1/topology/nodes', { headers: w.h, body: { nodes } })
+
+    // another tenant's device: refused, nothing stored (it would block that tenant's rebuild)
+    let r = await post([{ asset_id: theirs, node_type: 'host' }])
+    assert.equal(r.status, 404)
+    assert.equal((await w.t.db.select().from(topologyNodes)).length, 0)
+
+    // own device: stored
+    r = await post([{ asset_id: mine, node_type: 'switch' }])
+    assert.equal(r.status, 201)
+    const [myNode] = await w.t.db.select().from(topologyNodes)
+
+    // another tenant's node as parent: refused; own node as parent: stored
+    const theirNode = '00000000-0000-4000-8000-0000000000ab'
+    await w.t.db.insert(topologyNodes).values({ nodeId: theirNode, tenantId: other, nodeType: 'switch', layer: 2 } as never)
+    assert.equal((await post([{ node_type: 'host', parent_node_id: theirNode }])).status, 404)
+    assert.equal((await post([{ node_type: 'host', parent_node_id: myNode!.nodeId }])).status, 201)
+
+    // a size cap on one request
+    assert.equal((await post(Array.from({ length: 5001 }, () => ({ node_type: 'host' })))).status, 400)
+  } finally { w.t.close() }
+})

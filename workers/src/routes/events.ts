@@ -576,7 +576,7 @@ async function loadScopedEvent(db: DB, user: User, eventId: string) {
     .where(eq(events.eventId, eventId))
     .limit(1)
   if (!row) return null
-  if (user.role !== 'superadmin' && user.tenantId && row.asset.tenantId !== user.tenantId) return null
+  if (user.role !== 'superadmin' && row.asset.tenantId !== user.tenantId) return null
   return row
 }
 

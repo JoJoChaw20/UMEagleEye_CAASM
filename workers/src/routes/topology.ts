@@ -1,11 +1,11 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Env } from '../types'
 import { authMiddleware, requireAction } from '../middleware/auth'
 import { getDb, type DB } from '../db/client'
-import { jsonChunks, jx, newId, rawStatement } from '../db/d1Sql'
+import { inJson, jsonChunks, jx, newId, rawStatement } from '../db/d1Sql'
 import { topologyNodes, assets, tenants } from '../db/schema.d1'
 
 const router = new Hono<{ Bindings: Env }>()
@@ -341,6 +341,28 @@ router.get('/', authMiddleware, requireAction('network.view'), async (c) => {
 })
 
 // ── POST /nodes — Create topology nodes manually ──────────────────
+const MAX_MANUAL_NODES = 5000
+
+/** The first asset or parent node id in `nodes` that is not the tenant's (or does not exist), or null. */
+async function foreignRefs(
+  db: DB, tenantId: string, nodes: { asset_id?: string; parent_node_id?: string }[],
+): Promise<string | null> {
+  const owned = async (ids: string[], table: 'asset' | 'node'): Promise<string | null> => {
+    const want = [...new Set(ids)]
+    if (want.length === 0) return null
+    // the ids travel as one JSON parameter (db/d1Sql.ts inJson), so a large request is still one statement
+    const rows = table === 'asset'
+      ? await db.select({ id: assets.assetId }).from(assets).where(and(inJson(assets.assetId, want), eq(assets.tenantId, tenantId)))
+      : await db.select({ id: topologyNodes.nodeId }).from(topologyNodes)
+        .where(and(inJson(topologyNodes.nodeId, want), eq(topologyNodes.tenantId, tenantId)))
+    const found = new Set(rows.map((r) => r.id))
+    return want.find((id) => !found.has(id)) ?? null
+  }
+  const asset = await owned(nodes.flatMap((n) => (n.asset_id ? [n.asset_id] : [])), 'asset')
+  if (asset) return `device ${asset}`
+  const parent = await owned(nodes.flatMap((n) => (n.parent_node_id ? [n.parent_node_id] : [])), 'node')
+  return parent ? `parent node ${parent}` : null
+}
 router.post(
   '/nodes',
   authMiddleware,
@@ -353,7 +375,7 @@ router.post(
       layer:          z.number().int().min(1).max(7).default(4),
       label:          z.string().max(100).optional(),
       metadata:       z.record(z.unknown()).optional(),
-    })),
+    })).max(MAX_MANUAL_NODES),
   })),
   async (c) => {
     const db = getDb(c.env)
@@ -362,6 +384,13 @@ router.post(
 
     if (!user.tenantId && user.role !== 'superadmin') {
       return c.json({ detail: 'User has no tenant assigned' }, 400)
+    }
+
+    // Only the caller's own devices and nodes: an asset id is unique across all topology nodes, so another
+    // tenant's asset placed here would block that tenant's rebuild (the collision described at rebuild below).
+    if (user.role !== 'superadmin') {
+      const foreign = await foreignRefs(db, user.tenantId!, nodes)
+      if (foreign) return c.json({ detail: `Not found in your organisation: ${foreign}` }, 404)
     }
 
     // The ids are made here, so the response needs no read back; one INSERT ... SELECT per few hundred nodes

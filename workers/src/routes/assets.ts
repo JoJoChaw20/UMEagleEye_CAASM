@@ -534,7 +534,7 @@ app.post('/duplicates/dismiss', authMiddleware, requireAction('asset.duplicate.d
 
     const [first] = await db.select({ tenantId: assets.tenantId }).from(assets).where(eq(assets.assetId, askedIds[0]!)).limit(1)
     if (!first) return c.json({ detail: 'Asset not found' }, 404)
-    if (user.role !== 'superadmin' && user.tenantId && first.tenantId !== user.tenantId) return c.json({ detail: 'Asset not found' }, 404)
+    if (user.role !== 'superadmin' && first.tenantId !== user.tenantId) return c.json({ detail: 'Asset not found' }, 404)
     const tenantId = first.tenantId
 
     const assetRows = await db.select({
@@ -593,7 +593,7 @@ app.delete('/duplicates/dismissals/:dismissalId', authMiddleware, requireAction(
     const { dismissalId } = c.req.param()
     if (!z.string().uuid().safeParse(dismissalId).success) return c.json({ detail: 'Invalid id' }, 400)
     const [row] = await db.select().from(duplicateDismissals).where(eq(duplicateDismissals.dismissalId, dismissalId)).limit(1)
-    if (!row || (user.role !== 'superadmin' && user.tenantId && row.tenantId !== user.tenantId)) return c.json({ detail: 'Not found' }, 404)
+    if (!row || (user.role !== 'superadmin' && row.tenantId !== user.tenantId)) return c.json({ detail: 'Not found' }, 404)
     await db.batch([
       db.delete(duplicateDismissals).where(eq(duplicateDismissals.dismissalId, dismissalId)),
       db.insert(auditLogs).values({
@@ -652,7 +652,7 @@ app.post('/merge', authMiddleware, requireAction('asset.merge'), zValidator('jso
     const survivor = assetRows.find(a => a.assetId === survivor_id)
     if (!survivor) return c.json({ detail: 'Survivor not found' }, 404)
     const tenantId = survivor.tenantId
-    if (user.role !== 'superadmin' && user.tenantId && tenantId !== user.tenantId) return c.json({ detail: 'Survivor not found' }, 404)
+    if (user.role !== 'superadmin' && tenantId !== user.tenantId) return c.json({ detail: 'Survivor not found' }, 404)
     if (assetRows.length !== allIds.length) return c.json({ detail: 'One or more ids not found' }, 400)
     if (assetRows.some(a => a.tenantId !== tenantId)) return c.json({ detail: 'All assets must belong to the same tenant' }, 400)
 
@@ -863,7 +863,7 @@ app.get('/:assetId', authMiddleware, requireAction('asset.view'), async (c) => {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
-    if (user.role !== 'superadmin' && user.tenantId && asset.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && asset.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -914,7 +914,7 @@ app.get('/:assetId/software', authMiddleware, requireAction('asset.view'), async
     if (!z.string().uuid().safeParse(assetId).success) return c.json({ detail: 'Invalid asset id' }, 400)
 
     const [asset] = await db.select({ tenantId: assets.tenantId }).from(assets).where(eq(assets.assetId, assetId)).limit(1)
-    if (!asset || (user.role !== 'superadmin' && user.tenantId && asset.tenantId !== user.tenantId)) {
+    if (!asset || (user.role !== 'superadmin' && asset.tenantId !== user.tenantId)) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -973,7 +973,7 @@ app.delete('/:assetId/inventory', authMiddleware, requireAction('asset.inventory
 
     const [asset] = await db.select({ tenantId: assets.tenantId, inventoryCollectedAt: assets.inventoryCollectedAt })
       .from(assets).where(eq(assets.assetId, assetId)).limit(1)
-    if (!asset || (user.role !== 'superadmin' && user.tenantId && asset.tenantId !== user.tenantId)) {
+    if (!asset || (user.role !== 'superadmin' && asset.tenantId !== user.tenantId)) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -1405,7 +1405,7 @@ app.patch('/:assetId', authMiddleware, requireAction('asset.edit'), zValidator('
     if (!existing) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
-    if (user.role !== 'superadmin' && user.tenantId && existing.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && existing.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
     if (body.importance && (body.importance_reason ?? '').trim().length < 5) {
@@ -1701,7 +1701,7 @@ app.post('/:assetId/baseline', authMiddleware, requireAction('asset.edit'), asyn
     if (!existing) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
-    if (user.role !== 'superadmin' && user.tenantId && existing.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && existing.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -1791,7 +1791,7 @@ app.get('/:assetId/score', authMiddleware, requireAction('asset.view'), async (c
 
     const [asset] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
     if (!asset) return c.json({ detail: 'Asset not found' }, 404)
-    if (user.role !== 'superadmin' && user.tenantId && asset.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && asset.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -1825,7 +1825,7 @@ app.post('/:assetId/rescore', authMiddleware, requireAction('asset.rescore'), as
 
     const [row] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
     if (!row) return c.json({ detail: 'Asset not found' }, 404)
-    if (user.role !== 'superadmin' && user.tenantId && row.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && row.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -2211,7 +2211,7 @@ app.post('/:assetId/collect-inventory', authMiddleware, requireAction('asset.inv
       .select({ assetId: assets.assetId, tenantId: assets.tenantId })
       .from(assets).where(eq(assets.assetId, assetId)).limit(1)
     if (!asset) return c.json({ detail: 'Asset not found' }, 404)
-    if (user.role !== 'superadmin' && user.tenantId && asset.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && asset.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -2284,7 +2284,7 @@ app.post('/:assetId/scan-sbom', authMiddleware, requireAction('sbom.scan'), asyn
         .select({ assetId: assets.assetId, tenantId: assets.tenantId })
         .from(assets).where(eq(assets.assetId, assetId)).limit(1)
       if (!asset) return c.json({ detail: 'Asset not found' }, 404)
-      if (user.role !== 'superadmin' && user.tenantId && asset.tenantId !== user.tenantId) {
+      if (user.role !== 'superadmin' && asset.tenantId !== user.tenantId) {
         return c.json({ detail: 'Asset not found' }, 404)
       }
 

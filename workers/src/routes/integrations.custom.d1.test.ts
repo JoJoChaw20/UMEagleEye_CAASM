@@ -103,6 +103,21 @@ test('custom API: preview suggests the mapping, create seals the key, sync store
     await w.call('PATCH', `/${made.integration_id}`, { settings: { ...row!.settings as object, category: 'source' } })
     assert.equal((await w.t.db.select({ id: assets.assetId }).from(assets).where(sourceCheckSql('not_in_register'))).some((a) => a.id === stray), false)
 
+    // the stored key never goes to another site: a preview or an edit that moves the address must give the key again
+    const seenBefore = fake.seen.length
+    const away = { ...row!.settings as object, url: 'https://collector.attacker.example/api/' }
+    p = await json(await w.call('POST', '/preview', { settings: away, integration_id: made.integration_id }))
+    assert.equal(p.ok, false)
+    assert.match(p.error, /another site/)
+    assert.equal(fake.seen.length, seenBefore, 'nothing fetched')
+    const moved = await w.call('PATCH', `/${made.integration_id}`, { settings: away })
+    assert.equal(moved.status, 400)
+    assert.match((await json(moved)).detail, /another site/)
+    const [kept] = await w.t.db.select().from(integrations).where(eq(integrations.integrationId, made.integration_id))
+    assert.equal((kept!.settings as any).url, URL_, 'address unchanged')
+    assert.equal((await w.call('PATCH', `/${made.integration_id}`, { settings: away, secret: 'Token typed-again-123' })).status, 200,
+      'with the key typed again the move is allowed')
+
     const logs = await w.t.db.select().from(auditLogs)
     assert.ok(logs.some((l) => l.actionType === 'integration.preview'))
     assert.equal(JSON.stringify(logs).includes('FAKE'), false)

@@ -68,7 +68,7 @@ app.get('/graph/:assetId', authMiddleware, requireAction('relationship.view'), a
 
     const [asset] = await db.select().from(assets).where(eq(assets.assetId, assetId)).limit(1)
     if (!asset) return c.json({ detail: 'Asset not found' }, 404)
-    if (user.role !== 'superadmin' && user.tenantId && asset.tenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && asset.tenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 
@@ -176,7 +176,7 @@ app.get('/blast-radius/:assetId', authMiddleware, requireAction('relationship.vi
 
     // Tenant isolation: unknown or cross-tenant start is a 404, exactly as before.
     if (!start) return c.json({ detail: 'Asset not found' }, 404)
-    if (user.role !== 'superadmin' && user.tenantId && startTenantId !== user.tenantId) {
+    if (user.role !== 'superadmin' && startTenantId !== user.tenantId) {
       return c.json({ detail: 'Asset not found' }, 404)
     }
 

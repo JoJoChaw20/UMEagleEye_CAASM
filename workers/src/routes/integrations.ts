@@ -16,6 +16,7 @@ import { sealSecret, secretHint } from '../lib/secretBox'
 import { accountOf, type AwsSettings } from '../lib/integrations/aws'
 import { readInstances } from '../lib/integrations/awsClient'
 import { cleanSettings } from '../lib/integrations/settings'
+import { SECRET_FOR_NEW_SITE, movesStoredSecret } from '../lib/integrations/urlRules'
 import { awsCredentials, refreshAwsRegions } from '../services/awsRegions'
 import { INTEGRATION_KINDS } from '../lib/integrations/types'
 import { CONNECTORS, categoryOf, connectorOf } from '../lib/integrations/registry'
@@ -120,6 +121,11 @@ router.patch('/:id', zValidator('param', idParam), zValidator('json', patchSchem
   if (body.settings && !connectorOf(row.kind)?.uploaded) {
     const cleaned = cleanSettings(row.kind, body.settings, row.settings as Record<string, unknown>)
     if (!cleaned.ok) return c.json({ detail: cleaned.error }, 400)
+    // the stored key never follows the address to another site (lib/integrations/urlRules.ts)
+    if ((row.kind === 'snipeit' || row.kind === 'custom') && row.secret && !body.secret
+      && movesStoredSecret(row.settings, cleaned.settings)) {
+      return c.json({ detail: SECRET_FOR_NEW_SITE }, 400)
+    }
     set.settings = cleaned.settings
   }
   if (body.secret && (row.kind === 'snipeit' || row.kind === 'custom')) {
@@ -152,6 +158,8 @@ router.post('/preview', zValidator('json', previewSchema), async (c) => {
   if (!secret && body.integration_id) {
     const row = await ownIntegration(c, body.integration_id)
     if (!row || row.kind !== 'custom') return c.json({ detail: 'Integration not found' }, 404)
+    // only to the site it was saved for (lib/integrations/urlRules.ts)
+    if (row.secret && movesStoredSecret(row.settings, conn.value)) return c.json({ ok: false, error: SECRET_FOR_NEW_SITE })
     if (row.secret) secret = await openSecret(row.secret, c.env.INTEGRATION_KEY)
   }
   if (!secret) return c.json({ ok: false, error: 'Give the key, token or password to sign in with' })

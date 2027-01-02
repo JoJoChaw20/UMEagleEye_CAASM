@@ -244,7 +244,7 @@ app.get('/download/:filename', authMiddleware, requireAction('report.download'),
     const meta = JSON.parse(raw) as { r2_key: string; tenant_id: string | null }
 
     // Tenant check
-    if (user.role !== 'superadmin' && user.tenantId && meta.tenant_id !== user.tenantId) {
+    if (user.role !== 'superadmin' && meta.tenant_id !== user.tenantId) {
       return c.json({ detail: 'Report not found' }, 404)
     }
 
@@ -281,7 +281,7 @@ app.delete('/delete/:filename', authMiddleware, requireAction('report.delete'), 
 
     const meta = JSON.parse(raw) as { r2_key: string; tenant_id: string | null }
 
-    if (user.role !== 'superadmin' && user.tenantId && meta.tenant_id !== user.tenantId) {
+    if (user.role !== 'superadmin' && meta.tenant_id !== user.tenantId) {
       return c.json({ detail: 'Report not found' }, 404)
     }
 

@@ -44,6 +44,7 @@ import { cloudMacs, hardwareUuidForms, machineIdentifiers } from '../lib/machine
 import { originPatch, trustedUpdate } from '../lib/fieldTrust'
 import { sourcesStatement } from '../services/assetSources'
 import { ValueTooLarge } from '../lib/valueSize'
+import { timingSafeEqualStr } from '../lib/mfa'
 import { TENANT_SUSPENDED, isTenantSuspended } from '../services/tenantStatus'
 import {
   INSTALL_KINDS, cleanBuildReport, cleanManifest, updateState, type InstallKind, type PackageManifest, type UpdateState,
@@ -343,7 +344,7 @@ router.get('/:agentId/package', async (c) => {
   const auth = c.req.header('Authorization')
   if (!auth?.startsWith('Bearer ')) return c.json({ detail: 'Missing Authorization header' }, 401)
   const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
-  if (!agent || agent.retiredAt || (await hashApiKey(auth.slice(7))) !== agent.apiKeyHash) return c.json({ detail: 'Invalid credentials' }, 401)
+  if (!agent || agent.retiredAt || !timingSafeEqualStr(await hashApiKey(auth.slice(7)), agent.apiKeyHash)) return c.json({ detail: 'Invalid credentials' }, 401)
   const kind = c.req.query('kind') as InstallKind
   if (!INSTALL_KINDS.includes(kind)) return c.json({ detail: 'kind must be windows or source' }, 400)
   const [job] = await db.select({ scanId: scanResults.scanId }).from(scanResults)
@@ -587,7 +588,7 @@ router.post(
     if (!agent) return c.json({ detail: 'Agent not found' }, 404)
 
     // Verify API key by SHA-256 hash
-    if (providedHash !== agent.apiKeyHash) {
+    if (!timingSafeEqualStr(providedHash, agent.apiKeyHash)) {
       return c.json({ detail: 'Invalid API key' }, 401)
     }
     // its organisation suspended (services/tenantStatus.ts; the other agent routes: middleware/agentTenantGate.ts)
@@ -741,7 +742,7 @@ router.post('/:agentId/inventory', zValidator('json', inventorySchema), async (c
 
     const [agent] = await db.select().from(agents).where(eq(agents.agentId, agentId)).limit(1)
     if (!agent) return c.json({ detail: 'Agent not found' }, 404)
-    if (await hashApiKey(authHeader.slice(7)) !== agent.apiKeyHash) return c.json({ detail: 'Invalid API key' }, 401)
+    if (!timingSafeEqualStr(await hashApiKey(authHeader.slice(7)), agent.apiKeyHash)) return c.json({ detail: 'Invalid API key' }, 401)
     const tenantId = agent.tenantId
     if (!tenantId) return c.json({ detail: 'Agent has no tenant; register it from a tenant account' }, 400)
 
